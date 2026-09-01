@@ -1,0 +1,4 @@
+{
+  "program": "Compositor",
+  "services": ["windows"]
+}

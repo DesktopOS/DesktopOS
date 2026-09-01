@@ -92,6 +92,10 @@
 #include <vfs.rpc.h>
 #include <volume.capnp.h>
 #include <volume.rpc.h>
+#include <window.capnp.h>
+#include <window.rpc.h>
+#include <window/geometry.h>
+#include <window/window.h>
 
 // What the system runs to prove it works. It is statically linked against the base library, which
 // supplies the entry point, the C library and everything under it; there is no dynamic loader.
@@ -1726,6 +1730,7 @@ static int readBootArchive() {
       "/Desktop/Services/VirtioBlock",
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
+      "/Desktop/Manifests/Packages/compositor.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
       "/Desktop/Manifests/Packages/fatfs.json",
@@ -5950,6 +5955,507 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 }
 
 // Opens the display the Device Manager bound and draws on it.
+// The window system, from the protocol upwards. See services/windows.md.
+//
+// Opening "windows" is what starts the compositor, and starting it is what makes it take the
+// display and lay out whatever is already there -- so the first configure sees a finished answer.
+static desktop::base::Task windowCaller(desktop::base::Executor &executor,
+                                        desktop::rpc::Compositor::Client &compositor,
+                                        uint32_t displayWidth, uint32_t displayHeight,
+                                        int &failures) {
+  auto made = co_await [&] {
+    auto request = compositor.createWindowRequest();
+    request.setTitle("Test");
+    return request.send();
+  }();
+
+  if (!made.ok()) {
+    debugf("  making a window failed with %ld.\n", static_cast<long>(made.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel window(desktop::base::ChannelRef(made.handles.window));
+  desktop::base::rpc::Client transport(executor, window.handle(),
+                                       desktop::rpc::Window::kInterfaceId);
+  desktop::rpc::Window::Client client(transport);
+  transport.start();
+
+  // Generation zero is what nothing has been told yet, so asking about it is asking for whatever
+  // there is. A window that has been placed is on a later one, so this is answered rather than
+  // left pending.
+  auto configured = co_await [&] {
+    auto request = client.configureRequest();
+    request.setSince(0);
+    return request.send();
+  }();
+
+  if (!configured.ok()) {
+    debugf("  asking what to be failed with %ld.\n", static_cast<long>(configured.status()));
+    ++failures;
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  auto width = configured.results().getWidth();
+  auto height = configured.results().getHeight();
+  auto scale = configured.results().getScale();
+  auto generation = configured.results().getGeneration();
+
+  if (scale != DESKTOP_DISPLAY_SCALE) {
+    debugf("  a scale of %u where the build asked for %u.\n", scale, DESKTOP_DISPLAY_SCALE);
+    ++failures;
+  }
+
+  if (!generation) {
+    debugf("  a configuration nobody has ever made, which is a window nothing placed.\n");
+    ++failures;
+  }
+
+  // One window fills the screen, so its logical size is the display's pixels at that scale. Asked
+  // of the display rather than of the build, so that a screen somebody has resized still checks.
+  auto wantedWidth = desktop::window::logicalFor(displayWidth, scale);
+  auto wantedHeight = desktop::window::logicalFor(displayHeight, scale);
+
+  if (width != wantedWidth || height != wantedHeight) {
+    debugf("  a %ux%u window on a %ux%u screen at %u/120, which should have been %ux%u.\n", width,
+           height, displayWidth, displayHeight, scale, wantedWidth, wantedHeight);
+    ++failures;
+  }
+
+  auto pixelWidth = desktop::window::pixelsFor(width, scale);
+  auto pixelHeight = desktop::window::pixelsFor(height, scale);
+
+  // A buffer of no size is not a buffer.
+  auto refused = co_await [&] {
+    auto request = client.acquireRequest();
+    request.setWidth(0);
+    request.setHeight(pixelHeight);
+    return request.send();
+  }();
+
+  if (refused.ok() || refused.status() != desktop::SystemCallError::kInvalid) {
+    debugf("  a buffer of no width was not refused.\n");
+    ++failures;
+  }
+
+  auto take = [&](uint32_t wide, uint32_t high) {
+    auto request = client.acquireRequest();
+    request.setWidth(wide);
+    request.setHeight(high);
+    return request.send();
+  };
+
+  auto first = co_await take(pixelWidth, pixelHeight);
+  if (!first.ok()) {
+    debugf("  acquiring a %ux%u buffer failed with %ld.\n", pixelWidth, pixelHeight,
+           static_cast<long>(first.status()));
+    ++failures;
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  auto stride = first.results().getStride();
+  auto extent = static_cast<size_t>(first.results().getSize());
+  auto firstBuffer = first.results().getBuffer();
+
+  if (stride < pixelWidth * 4 || extent < static_cast<size_t>(stride) * pixelHeight) {
+    debugf("  a %u byte stride and %llu bytes for %ux%u, which does not hold it.\n", stride,
+           static_cast<unsigned long long>(extent), pixelWidth, pixelHeight);
+    ++failures;
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Pageset pages(desktop::base::PagesetRef(first.handles.pages, extent));
+  auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+  auto *base = reinterpret_cast<uint8_t *>(
+      reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+
+  // Four quadrants again, for the reason useDisplay paints them: a picture that is obviously right
+  // or obviously wrong from across a room, and one no amount of getting the stride wrong produces.
+  constexpr uint32_t kColors[] = {0x0040c0c0, 0x00c040c0, 0x00c0c040, 0x00404040};
+  for (uint32_t y = 0; y < pixelHeight; ++y) {
+    auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
+    for (uint32_t x = 0; x < pixelWidth; ++x) {
+      row[x] = kColors[((y >= pixelHeight / 2) ? 2 : 0) + ((x >= pixelWidth / 2) ? 1 : 0)];
+    }
+  }
+
+  auto show = [&](uint32_t buffer, uint32_t x, uint32_t y, uint32_t wide, uint32_t high) {
+    auto request = client.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(scale);
+    request.setGeneration(generation);
+    auto damage = request.initDamage(1);
+    damage[0].setX(x);
+    damage[0].setY(y);
+    damage[0].setWidth(wide);
+    damage[0].setHeight(high);
+    return request.send();
+  };
+
+  auto shown = co_await show(firstBuffer, 0, 0, pixelWidth, pixelHeight);
+  if (!shown.ok()) {
+    debugf("  showing the first frame failed with %ld.\n", static_cast<long>(shown.status()));
+    ++failures;
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  // Nothing to release: a first frame replaces nothing.
+  if (shown.results().getReleased().size() != 0) {
+    debugf("  a first frame released %u buffer(s), and it replaced none.\n",
+           shown.results().getReleased().size());
+    ++failures;
+  }
+
+  debugf("  painted %ux%u logical at %u/120 and put it on the screen.\n", width, height, scale);
+
+  // A second buffer, and the frame that replaces the first with it. Committing this is what makes
+  // the first one the client's to draw into again, which is the whole of double buffering.
+  auto second = co_await take(pixelWidth, pixelHeight);
+  if (!second.ok()) {
+    debugf("  acquiring a second buffer failed with %ld.\n", static_cast<long>(second.status()));
+    ++failures;
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  auto secondBuffer = second.results().getBuffer();
+  desktop::base::Pageset secondPages(desktop::base::PagesetRef(second.handles.pages, extent));
+  auto secondReservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+  auto *secondBase = reinterpret_cast<uint8_t *>(
+      secondReservation.map(secondPages, extent, desktop::MemoryPermissions::kReadWrite,
+                            desktop::MemoryCache::kWriteBack, 0, secondReservation.start()));
+
+  for (uint32_t y = 0; y < pixelHeight; ++y) {
+    auto *row = reinterpret_cast<uint32_t *>(secondBase + static_cast<size_t>(y) * stride);
+    for (uint32_t x = 0; x < pixelWidth; ++x) {
+      row[x] =
+          kColors[((y >= pixelHeight / 2) ? 2 : 0) + ((x >= pixelWidth / 2) ? 1 : 0)] ^ 0x00202020;
+    }
+  }
+
+  auto swapped = co_await show(secondBuffer, 0, 0, pixelWidth, pixelHeight);
+  if (!swapped.ok()) {
+    debugf("  showing the second frame failed with %ld.\n", static_cast<long>(swapped.status()));
+    ++failures;
+  } else {
+    auto released = swapped.results().getReleased();
+    if (released.size() != 1 || released[0] != firstBuffer) {
+      debugf("  a frame that replaced buffer %u released %u buffer(s).\n", firstBuffer,
+             released.size());
+      ++failures;
+    }
+  }
+
+  // The buffer on the screen cannot be taken back, because what would replace it is nothing.
+  auto held = co_await [&] {
+    auto request = client.releaseRequest();
+    request.setBuffer(secondBuffer);
+    return request.send();
+  }();
+
+  if (held.ok() || held.status() != desktop::SystemCallError::kNotReady) {
+    debugf("  the buffer on the screen was given up.\n");
+    ++failures;
+  }
+
+  // The one it replaced can.
+  auto gone = co_await [&] {
+    auto request = client.releaseRequest();
+    request.setBuffer(firstBuffer);
+    return request.send();
+  }();
+
+  if (!gone.ok()) {
+    debugf("  releasing a buffer nothing shows failed with %ld.\n",
+           static_cast<long>(gone.status()));
+    ++failures;
+  }
+
+  // And a buffer this window never had is not one to show or to give back.
+  auto stranger = co_await show(firstBuffer, 0, 0, 1, 1);
+  if (stranger.ok() || stranger.status() != desktop::SystemCallError::kNotFound) {
+    debugf("  committing a buffer that was released was not refused.\n");
+    ++failures;
+  }
+
+  // Committing the buffer already on the screen is a client that keeps one and draws into it,
+  // which is what a terminal is. It releases nothing and is not an error.
+  auto again = co_await show(secondBuffer, 0, 0, 8, 8);
+  if (!again.ok()) {
+    debugf("  redrawing into the buffer on the screen failed with %ld.\n",
+           static_cast<long>(again.status()));
+    ++failures;
+  } else if (again.results().getReleased().size() != 0) {
+    debugf("  redrawing into the buffer on the screen released one.\n");
+    ++failures;
+  }
+
+  transport.stop();
+  executor.stop();
+}
+
+// Makes a window and stops the executor, which is how a caller that is not a coroutine gets one.
+static desktop::base::Task makeWindow(desktop::base::Executor &executor,
+                                      desktop::rpc::Compositor::Client &compositor,
+                                      const char *title, desktop::ChannelHandle &found,
+                                      int &failures) {
+  auto request = compositor.createWindowRequest();
+  request.setTitle(title);
+
+  auto made = co_await request.send();
+  if (made.ok()) {
+    found = made.handles.window;
+  } else {
+    debugf("  making a window failed with %ld.\n", static_cast<long>(made.status()));
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Asks a window what to be, and stops the executor.
+static desktop::base::Task askConfiguration(desktop::base::Executor &executor,
+                                            desktop::rpc::Window::Client &client, uint32_t since,
+                                            uint32_t &generation, int &failures) {
+  auto request = client.configureRequest();
+  request.setSince(since);
+
+  auto answered = co_await request.send();
+  if (answered.ok()) {
+    generation = answered.results().getGeneration();
+  } else {
+    debugf("  asking what to be failed with %ld.\n", static_cast<long>(answered.status()));
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Left outstanding on purpose: a configure for the generation a window is already on has nothing
+// to answer with until something changes.
+static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &client, uint32_t since,
+                                              bool &answered) {
+  auto request = client.configureRequest();
+  request.setSince(since);
+  (void)co_await request.send();
+  answered = true;
+}
+
+static desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
+  executor.stop();
+  co_return;
+}
+
+static int useWindows() {
+  debugf("Drawing in a window:\n");
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+
+  // What the screen is now, asked of the display itself. The compositor lays a window out on
+  // whatever this says, so it is what the window's own size has to agree with.
+  uint32_t displayWidth = 0;
+  uint32_t displayHeight = 0;
+
+  {
+    desktop::ChannelHandle devices;
+    if (auto status = openService("devices", devices);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+      return 1;
+    }
+
+    desktop::ChannelHandle device;
+    {
+      desktop::base::rpc::Client transport(executor, devices,
+                                           desktop::rpc::DeviceRegistry::kInterfaceId);
+      desktop::rpc::DeviceRegistry::Client registry(transport);
+      transport.start();
+      executor.spawn(openDevice(executor, registry, "display/0", device, failures));
+      executor.run();
+      transport.stop();
+    }
+
+    desktop::base::handleClose(devices);
+
+    if (!device.isValid()) {
+      debugf("  nothing answers to display/0, and the build gives both machines one.\n");
+      return 1;
+    }
+
+    desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+    desktop::rpc::Display::Client display(transport);
+    transport.start();
+    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
+                      uint32_t &width, uint32_t &height) -> desktop::base::Task {
+      auto mode = co_await display.modeRequest().send();
+      if (mode.ok()) {
+        width = mode.results().getWidth();
+        height = mode.results().getHeight();
+      }
+      executor.stop();
+    }(executor, display, displayWidth, displayHeight));
+    executor.run();
+    transport.stop();
+    desktop::base::handleClose(device);
+  }
+
+  if (!displayWidth || !displayHeight) {
+    debugf("  the display reported no mode to lay a window out on.\n");
+    return 1;
+  }
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  {
+    desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+    desktop::rpc::Compositor::Client compositor(transport);
+    transport.start();
+    executor.spawn(windowCaller(executor, compositor, displayWidth, displayHeight, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(channel);
+
+  // A configure for the generation a window is already on stays pending, which is what makes a
+  // client unable to miss a change that happened while it was drawing.
+  //
+  // Out here rather than in the coroutine above, because the call is deliberately never answered:
+  // stopping a transport wakes what is waiting on it, and everything that waking touches has to
+  // still exist when the executor next runs. Locals of this function do; locals of a coroutine
+  // that has already returned do not.
+  {
+    desktop::ChannelHandle watched;
+    if (auto status = openService("windows", watched);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  opening \"windows\" a second time failed with %ld.\n", static_cast<long>(status));
+      return failures + 1;
+    }
+
+    desktop::base::rpc::Client compositorTransport(executor, watched,
+                                                   desktop::rpc::Compositor::kInterfaceId);
+    desktop::rpc::Compositor::Client compositor(compositorTransport);
+    compositorTransport.start();
+
+    desktop::ChannelHandle windowChannel;
+    executor.spawn(makeWindow(executor, compositor, "Test watcher", windowChannel, failures));
+    executor.run();
+
+    if (!windowChannel.isValid()) {
+      compositorTransport.stop();
+      desktop::base::handleClose(watched);
+      return failures + 1;
+    }
+
+    desktop::base::Channel window{desktop::base::ChannelRef(windowChannel)};
+    desktop::base::rpc::Client windowTransport(executor, window.handle(),
+                                               desktop::rpc::Window::kInterfaceId);
+    desktop::rpc::Window::Client client(windowTransport);
+    windowTransport.start();
+
+    uint32_t generation = 0;
+    executor.spawn(askConfiguration(executor, client, 0, generation, failures));
+    executor.run();
+
+    auto answered = false;
+    executor.spawn(watchConfiguration(client, generation, answered));
+
+    // A round trip behind it, which is what proves the connection is answering at all.
+    uint32_t again = 0;
+    executor.spawn(askConfiguration(executor, client, 0, again, failures));
+    executor.run();
+
+    if (answered) {
+      debugf("  a configure for the current generation was answered, and nothing had changed.\n");
+      ++failures;
+    }
+
+    if (again != generation) {
+      debugf("  two configures for generation zero answered %u and %u.\n", generation, again);
+      ++failures;
+    }
+
+    // Let the outstanding call go while everything it names is still here. Stopping the transport
+    // queues its resumption, and the stopper is spawned after so that the queue is drained in
+    // order.
+    windowTransport.stop();
+    compositorTransport.stop();
+    executor.spawn(stopExecutor(executor));
+    executor.run();
+  }
+
+  // And the same thing through library/base-window, which is what the console draws through. It
+  // opens the compositor itself, so it is a second client rather than a second window on the
+  // first -- which is also what proves two of them can be composited at once.
+  {
+    desktop::window::Window window(executor);
+    auto opened = false;
+
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      bool &opened) -> desktop::base::Task {
+      opened = co_await window.open("Test library");
+      executor.stop();
+    }(executor, window, opened));
+    executor.run();
+
+    if (!opened || !window.valid()) {
+      debugf("  the window library could not open a window.\n");
+      return failures + 1;
+    }
+
+    const auto &surface = window.surface();
+    if (surface.width != window.configuration().pixelWidth() ||
+        surface.height != window.configuration().pixelHeight()) {
+      debugf("  a %ux%u surface for a %ux%u configuration.\n", surface.width, surface.height,
+             window.configuration().pixelWidth(), window.configuration().pixelHeight());
+      ++failures;
+    }
+
+    for (uint32_t y = 0; y < surface.height; ++y) {
+      auto *row = surface.rowAt(y);
+      for (uint32_t x = 0; x < surface.width; ++x) {
+        row[x] = 0x00204060;
+      }
+    }
+
+    auto committed = false;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      bool &committed) -> desktop::base::Task {
+      desktop::window::Rectangle whole{0, 0, window.surface().width, window.surface().height};
+      committed = co_await window.commit(&whole, 1);
+      executor.stop();
+    }(executor, window, committed));
+    executor.run();
+
+    if (!committed) {
+      debugf("  the window library could not show a frame.\n");
+      ++failures;
+    }
+  }
+
+  return failures;
+}
+
 static int useDisplay() {
   debugf("Drawing on the display:\n");
 
@@ -10142,6 +10648,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDisplay", useDisplay)) {
+    return result;
+  }
+
+  if (auto result = runTest("useWindows", useWindows)) {
     return result;
   }
 

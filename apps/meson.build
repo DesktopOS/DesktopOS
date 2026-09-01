@@ -186,7 +186,7 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_entropy_source + base_log_source,
+  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_entropy_source + base_log_source + window_library_source,
   # The descriptor table and the log client, for the reason Test has them: an app's
   # output is a program's answer and belongs on the console, and a program with no
   # descriptor table has no console to reach. Without them Hello's three lines are
@@ -218,6 +218,7 @@ program_schemas += {
     'display',
     'console',
     'keyboard',
+    'window',
   ],
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
@@ -245,6 +246,7 @@ program_extra_flags += {
   'Test': [
     '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
+    '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
   ],
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}

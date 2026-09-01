@@ -1,0 +1,340 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Compositing tests
+ *   Desktop Core Program
+ **********************************************************/
+#include "scene.h"
+
+#include <stdio.h>
+#include <vector>
+
+// What a screen is made of is arithmetic over memory, and arithmetic over memory needs no display
+// to check. The Scene composites into an ordinary allocation here and the pixels are read back.
+namespace {
+
+int failures = 0;
+
+void check(const char *what, bool held) {
+  if (!held) {
+    printf("%s\n", what);
+    ++failures;
+  }
+}
+
+void checkValue(const char *what, unsigned long got, unsigned long wanted) {
+  if (got != wanted) {
+    printf("%s: expected %lu, got %lu\n", what, wanted, got);
+    ++failures;
+  }
+}
+
+void checkRectangle(const char *what, const desktop::compositor::Rectangle &got,
+                    const desktop::compositor::Rectangle &wanted) {
+  if (got != wanted) {
+    printf("%s: expected %ux%u at %u,%u, got %ux%u at %u,%u\n", what, wanted.width, wanted.height,
+           wanted.x, wanted.y, got.width, got.height, got.x, got.y);
+    ++failures;
+  }
+}
+
+// A screen, and a picture to put on it. Both are plain vectors: what a Scene needs is somewhere to
+// write and somewhere to read, and neither has to come from a display.
+struct Picture {
+  Picture(uint32_t width, uint32_t height, uint32_t color)
+      : pixels(static_cast<size_t>(width) * height, color), width(width), height(height) {}
+
+  std::vector<uint32_t> pixels;
+  uint32_t width;
+  uint32_t height;
+
+  uint32_t at(uint32_t x, uint32_t y) const { return pixels[static_cast<size_t>(y) * width + x]; }
+  void put(uint32_t x, uint32_t y, uint32_t color) {
+    pixels[static_cast<size_t>(y) * width + x] = color;
+  }
+
+  uint32_t stride() const { return width * static_cast<uint32_t>(sizeof(uint32_t)); }
+
+  desktop::compositor::Output asOutput(uint32_t scale) {
+    return {pixels.data(), width, height, stride(), scale};
+  }
+
+  desktop::compositor::Buffer asBuffer(uint32_t scale) const {
+    return {pixels.data(), width, height, stride(), scale};
+  }
+};
+
+// How many pixels of the screen hold a color, which is the cheapest way to say "this covered
+// exactly what it should have".
+size_t count(const Picture &screen, uint32_t color) {
+  size_t found = 0;
+  for (auto pixel : screen.pixels) {
+    if (pixel == color) {
+      ++found;
+    }
+  }
+
+  return found;
+}
+
+constexpr uint32_t kBackground = 0x00101010;
+constexpr uint32_t kRed = 0x00ff0000;
+constexpr uint32_t kGreen = 0x0000ff00;
+constexpr uint32_t kBlue = 0x000000ff;
+constexpr uint32_t kNothing = 0x00777777;
+} // namespace
+
+int main() {
+  using desktop::compositor::Buffer;
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::logicalFor;
+  using desktop::compositor::pixelsFor;
+  using desktop::compositor::Rectangle;
+  using desktop::compositor::Scene;
+
+  // The scale arithmetic. Rounded up one way and down the other, so that a logical size always
+  // fits in the pixels it came from and a window is never half a pixel short of its own screen.
+  checkValue("1.0 of 1280", pixelsFor(1280, 120), 1280);
+  checkValue("2.0 of 1280", pixelsFor(1280, 240), 2560);
+  checkValue("1.5 of 1280", pixelsFor(1280, 180), 1920);
+  checkValue("1.25 of 1281", pixelsFor(1281, 150), 1602);
+  checkValue("a scale that does not divide", pixelsFor(101, 125), 106);
+  checkValue("2560 pixels at 2.0", logicalFor(2560, 240), 1280);
+  checkValue("2561 pixels at 2.0", logicalFor(2561, 240), 1280);
+  checkValue("1920 pixels at 1.5", logicalFor(1920, 180), 1280);
+  checkValue("a scale of nothing", logicalFor(1920, 0), 0);
+
+  // Rectangles.
+  {
+    Rectangle whole{0, 0, 100, 100};
+    Rectangle part{10, 10, 20, 20};
+    Rectangle apart{200, 200, 10, 10};
+
+    checkRectangle("a rectangle met with one holding it", part.meet(whole), part);
+    checkRectangle("two that do not meet", part.meet(apart), Rectangle{});
+    checkRectangle("an overlap", Rectangle{0, 0, 20, 20}.meet(Rectangle{10, 10, 20, 20}),
+                   Rectangle{10, 10, 10, 10});
+    checkRectangle("a join", part.join(apart), Rectangle{10, 10, 200, 200});
+    checkRectangle("a join with an empty one", part.join(Rectangle{}), part);
+    check("holding", whole.holds(part));
+    check("not holding", !part.holds(whole));
+    check("an empty rectangle is held by nothing", !whole.holds(Rectangle{50, 50, 0, 10}));
+  }
+
+  // Attaching damages the whole screen: a framebuffer this has not written to cannot be assumed to
+  // hold what it held.
+  {
+    Picture screen(64, 32, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+
+    check("a new screen is dirty", scene.dirty());
+    auto shown = scene.composite();
+    checkValue("one rectangle for the whole screen", shown.size(), 1);
+    checkRectangle("and it is the whole screen", shown[0], Rectangle{0, 0, 64, 32});
+    checkValue("painted with the background", count(screen, kBackground), 64u * 32);
+    check("and it is clean again", !scene.dirty());
+    checkValue("compositing nothing shows nothing", scene.composite().size(), 0);
+  }
+
+  // One window filling the screen, which is the case the console takes.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(64, 32, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    checkValue("a window covering the screen", count(screen, kRed), 64u * 32);
+    checkValue("leaves no background", count(screen, kBackground), 0);
+  }
+
+  // A window smaller than the screen leaves the rest to the compositor. Something has to own the
+  // strip a layout did not cover, and it is not the window.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture green(32, 16, kGreen);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{8, 4, 32, 16});
+    scene.show(1, green.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    checkValue("the window", count(screen, kGreen), 32u * 16);
+    checkValue("and the screen around it", count(screen, kBackground), 64u * 32 - 32u * 16);
+    checkValue("in the right place", screen.at(8, 4), kGreen);
+    check("and not beside it", screen.at(7, 4) == kBackground);
+    check("or below it", screen.at(8, 20) == kBackground);
+  }
+
+  // Two windows, the newer on top, and what happens when it goes away. Uncovering is a redraw out
+  // of the buffer the compositor kept, not a question put to the client.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(64, 32, kRed);
+    Picture blue(16, 16, kBlue);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.show(1, red.asBuffer(kUnitScale));
+    scene.place(2, Rectangle{0, 0, 16, 16});
+    scene.show(2, blue.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    checkValue("the window on top", count(screen, kBlue), 16u * 16);
+    checkValue("and what is left of the one under it", count(screen, kRed), 64u * 32 - 16u * 16);
+
+    scene.forget(2);
+    check("losing a window is a change", scene.dirty());
+    auto shown = scene.composite();
+    checkValue("the rectangle it left", shown.size(), 1);
+    checkRectangle("is where it was", shown[0], Rectangle{0, 0, 16, 16});
+    checkValue("and the window under it comes back", count(screen, kRed), 64u * 32);
+  }
+
+  // A window with no buffer yet is not drawn and does not hide what is under it. A window exists
+  // from createWindow and is visible from its first commit.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(64, 32, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.show(1, red.asBuffer(kUnitScale));
+    scene.place(2, Rectangle{0, 0, 64, 32});
+    (void)scene.composite();
+
+    checkValue("a window that has not committed shows nothing", count(screen, kRed), 64u * 32);
+  }
+
+  // Damage in a window's own pixels reaches the screen where that window is.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(32, 16, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{8, 4, 32, 16});
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    red.put(2, 3, kGreen);
+    scene.damageWindow(1, Rectangle{2, 3, 1, 1});
+    auto shown = scene.composite();
+    checkValue("one rectangle for one pixel", shown.size(), 1);
+    checkRectangle("offset by where the window is", shown[0], Rectangle{10, 7, 1, 1});
+    checkValue("and the pixel changed", screen.at(10, 7), kGreen);
+
+    // Clipped to the screen rather than refused: a caller that rounded a rectangle outward should
+    // not have to have got the arithmetic exactly right.
+    scene.damageWindow(1, Rectangle{0, 0, 1000, 1000});
+    shown = scene.composite();
+    checkValue("damage past the edge is clipped", shown.size(), 1);
+    checkRectangle("to the screen", shown[0], Rectangle{8, 4, 56, 28});
+
+    scene.damageWindow(99, Rectangle{0, 0, 4, 4});
+    check("damage to a window nothing placed", !scene.dirty());
+  }
+
+  // A buffer that is not the size of the place it goes is scaled. This is what a client that could
+  // not draw at the scale it was told, or one answering a configuration the window has left, gets
+  // shown as until the right frame arrives.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture small(2, 2, kRed);
+    small.put(0, 0, kGreen);
+
+    Scene scene;
+    scene.attach(screen.asOutput(240));
+    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.show(1, small.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    checkValue("the top left quarter", count(screen, kGreen), 32u * 16);
+    checkValue("and the rest of it", count(screen, kRed), 64u * 32 - 32u * 16);
+    checkValue("the first pixel", screen.at(0, 0), kGreen);
+    checkValue("the last pixel of that quarter", screen.at(31, 15), kGreen);
+    checkValue("and the one after it", screen.at(32, 15), kRed);
+
+    // Damage in the buffer's pixels covers every screen pixel it reaches, rounded outward.
+    small.put(1, 1, kBlue);
+    scene.damageWindow(1, Rectangle{1, 1, 1, 1});
+    auto shown = scene.composite();
+    checkValue("one rectangle", shown.size(), 1);
+    checkRectangle("covering the quarter that pixel became", shown[0], Rectangle{32, 16, 32, 16});
+    checkValue("and it was drawn", screen.at(63, 31), kBlue);
+  }
+
+  // Damage collapses rather than growing without bound. A frame is cheaper to over-copy than to
+  // describe, and the alternative is a flush per entry.
+  {
+    Picture screen(256, 256, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    (void)scene.composite();
+
+    for (uint32_t index = 0; index < Scene::kMaximumDamage; ++index) {
+      scene.damage(Rectangle{index, index, 1, 1});
+    }
+
+    auto shown = scene.composite();
+    checkValue("up to the cap they are kept apart", shown.size(), Scene::kMaximumDamage);
+
+    for (uint32_t index = 0; index <= Scene::kMaximumDamage; ++index) {
+      scene.damage(Rectangle{index * 2, index * 2, 1, 1});
+    }
+
+    shown = scene.composite();
+    checkValue("past it they become one", shown.size(), 1);
+    checkRectangle("holding them all", shown[0],
+                   Rectangle{0, 0, static_cast<uint32_t>(Scene::kMaximumDamage) * 2 + 1,
+                             static_cast<uint32_t>(Scene::kMaximumDamage) * 2 + 1});
+
+    // A rectangle already inside one that is marked is not a second rectangle.
+    scene.damage(Rectangle{0, 0, 100, 100});
+    scene.damage(Rectangle{10, 10, 10, 10});
+    shown = scene.composite();
+    checkValue("damage already covered", shown.size(), 1);
+
+    // And one entirely off the screen is not damage at all.
+    scene.damage(Rectangle{1000, 1000, 10, 10});
+    check("damage off the screen", !scene.dirty());
+  }
+
+  // Moving a window damages what it left as well as what it took.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(16, 16, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 16, 16});
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    scene.place(1, Rectangle{32, 0, 16, 16});
+    auto shown = scene.composite();
+    checkValue("two rectangles for a move", shown.size(), 2);
+    checkValue("what it left is background", screen.at(0, 0), kBackground);
+    checkValue("and what it took is the window", screen.at(32, 0), kRed);
+
+    // Placing it where it already is changes nothing.
+    scene.place(1, Rectangle{32, 0, 16, 16});
+    check("a window placed where it is", !scene.dirty());
+  }
+
+  if (failures) {
+    printf("%d composition(s) were wrong.\n", failures);
+    return 1;
+  }
+
+  printf("Compositing behaved.\n");
+  return 0;
+}

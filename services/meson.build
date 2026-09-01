@@ -29,6 +29,13 @@ program_sources += {
   # The glyphs come from console_font, which tools/mkfont.py writes out of the art
   # it holds; font.h beside the console is what both of them agree on.
   'Console': files('console/console.cpp') + console_input_source + [console_font] + base_log_source,
+  # Compositing and placement are files of their own so that what the screen is made of and where a
+  # window goes can be exercised on the build machine, the way the console's line discipline is.
+  'Compositor': files(
+    'compositor/compositor.cpp',
+    'compositor/scene.cpp',
+    'compositor/layout.cpp',
+  ) + base_log_source,
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
   # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
@@ -77,6 +84,7 @@ capnp_schemas += {
   'testservice': 'services/testservice/testservice.capnp',
   'logger': 'services/logger/logger.capnp',
   'console': 'services/console/console.capnp',
+  'window': 'services/compositor/window.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem/filesystem.capnp',
@@ -93,6 +101,7 @@ program_schemas += {
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   'Console': ['console', 'display', 'keyboard', 'device', 'service_registry', 'logger'],
+  'Compositor': ['window', 'display', 'device', 'service_registry', 'logger'],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
@@ -113,6 +122,13 @@ program_extra_flags += {
   # font.h is beside the console, and the generated glyph table that includes it
   # is built into the build directory rather than next to it.
   'Console': ['-I' + meson.current_source_dir() / 'console'],
+  # scene.h and layout.h are beside the compositor. The scale is what the build asks QEMU for,
+  # given here for the reason display_width is given to the test suite: there is no EDID and no
+  # other way to learn how dense a screen is.
+  'Compositor': [
+    '-I' + meson.current_source_dir() / 'compositor',
+    '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
+  ],
   'DeviceManager': boost_include,
   'Logger': boost_include,
   'Vfs': boost_include,
@@ -130,6 +146,7 @@ service_programs += [
   'TestService',
   'Logger',
   'Console',
+  'Compositor',
   'DeviceManager',
   'Volumes',
   'FatFs',
@@ -145,6 +162,7 @@ service_manifests += files(
   'testservice/testservice.json',
   'logger/logger.json',
   'console/console.json',
+  'compositor/compositor.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
   'filesystem/fatfs.json',
@@ -201,3 +219,30 @@ naming_test = executable(
   ] + first_party_warning_flags,
 )
 test('mount point naming', naming_test)
+
+# What a screen is made of, which is arithmetic over memory and needs no display to check. The
+# Scene composites into an ordinary allocation and the pixels are read back.
+scene_test = executable(
+  'scene-test',
+  files('compositor/scene_test.cpp', 'compositor/scene.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('compositing', scene_test)
+
+# And where a window goes, which is policy of the same kind and testable the same way.
+layout_test = executable(
+  'layout-test',
+  files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('window placement', layout_test)

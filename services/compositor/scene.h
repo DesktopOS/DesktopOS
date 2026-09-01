@@ -1,0 +1,118 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Compositing a screen out of windows
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include <window/geometry.h>
+
+namespace desktop::compositor {
+
+// The geometry and the scale arithmetic are shared with whoever draws into a window, so they live
+// in <window/geometry.h> beside the client library rather than here. Named again inside this
+// namespace so that the rest of the compositor spells them the way it spells everything else.
+using desktop::window::kUnitScale;
+using desktop::window::logicalFor;
+using desktop::window::pixelsFor;
+using desktop::window::Rectangle;
+
+// Somewhere to put pixels: the display's framebuffer, or a plain allocation in a test.
+struct Output {
+  uint32_t *pixels = nullptr;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0; // bytes between rows
+  uint32_t scale = kUnitScale;
+};
+
+// The last frame a window committed. The compositor keeps it because uncovering a window has to be
+// a redraw out of something, and asking the client for it would mean a window is blank for as long
+// as the client takes to answer.
+struct Buffer {
+  const uint32_t *pixels = nullptr;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0; // bytes between rows
+  uint32_t scale = kUnitScale;
+};
+
+// The screen as a stack of windows, and what has to be drawn again.
+//
+// No channel, no display and no allocation of the pixels it writes: it composites into memory a
+// caller gives it. That is what makes every rule here a test on the build machine rather than
+// something only a person at a screen can check.
+class Scene {
+public:
+  // Past this many rectangles the damage collapses to the one that holds them all. A frame is
+  // cheaper to over-copy than to describe: the alternative is an unbounded list and a flush per
+  // entry.
+  static constexpr size_t kMaximumDamage = 16;
+
+  // What the screen is now. Everything is damaged, because nothing on a framebuffer this has not
+  // written to can be assumed to hold what it held.
+  void attach(const Output &output);
+  const Output &output() const { return output_; }
+
+  // Adds a window on top of the ones already there, or moves one that is already here. `where` is
+  // in the output's pixels.
+  void place(uint32_t window, const Rectangle &where);
+  void forget(uint32_t window);
+
+  // The frame a window is showing from now on. A window with none is not drawn and does not hide
+  // what is under it.
+  void show(uint32_t window, const Buffer &buffer);
+
+  // Says a rectangle of the screen has to be drawn again. `damageWindow` says it in a window's own
+  // buffer pixels and clips to that window, which is what a client's commit carries.
+  void damage(const Rectangle &what);
+  void damageWindow(uint32_t window, const Rectangle &what);
+
+  bool dirty() const { return !damage_.empty(); }
+
+  // Draws the damage and answers the rectangles that changed, which is what has to reach the
+  // display. The damage is taken, so a second call with nothing between them draws nothing.
+  std::vector<Rectangle> composite();
+
+  // What shows through where no window covers.
+  void setBackground(uint32_t color) { background_ = color; }
+
+  size_t windows() const { return windows_.size(); }
+
+private:
+  struct Window {
+    uint32_t identifier = 0;
+    Rectangle where;
+    Buffer buffer;
+
+    bool shown() const { return buffer.pixels != nullptr && !where.empty(); }
+  };
+
+  Window *find(uint32_t window);
+
+  void fill(const Rectangle &what, uint32_t color);
+  void draw(const Window &window, const Rectangle &what);
+
+  uint32_t *rowAt(uint32_t y) {
+    return reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(output_.pixels) +
+                                        static_cast<size_t>(y) * output_.stride);
+  }
+
+  static const uint32_t *rowOf(const Buffer &buffer, uint32_t y) {
+    return reinterpret_cast<const uint32_t *>(
+        reinterpret_cast<const unsigned char *>(buffer.pixels) +
+        static_cast<size_t>(y) * buffer.stride);
+  }
+
+  Output output_;
+  // Bottom to top. A window drawn later covers one drawn earlier, and nothing here decides which
+  // order that is -- Layout does.
+  std::vector<Window> windows_;
+  std::vector<Rectangle> damage_;
+  uint32_t background_ = 0x00101010;
+};
+} // namespace desktop::compositor

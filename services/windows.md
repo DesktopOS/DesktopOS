@@ -1,0 +1,226 @@
+# What a window is here
+
+A display is somewhere to put pixels and a way to say you have. That is the whole of
+`drivers/display.capnp`, deliberately, and it says so: *"there is one framebuffer and it is the
+device's -- so two programs mapping it are two programs writing to one screen, which is a thing to
+be arbitrated above this and not here."*
+
+This document is the thing above it.
+
+Today the arbitration is that there is one program. The Console maps the framebuffer, paints glyphs
+into it and is the terminal zsh runs on, and nothing else may draw because there is nowhere else to
+draw. `services/output.md` named what that costs under "What is not here": *"More than one console.
+One display, one console, one screen. Which window a program's output belongs to is a question that
+needs windows."*
+
+So: windows. A **compositor** owns the display, hands every program memory of its own to draw into,
+and decides what the screen is made of. A **window** is one program's rectangle of that screen and
+the agreement about how big it is, how dense it is, and when what is in it may be shown.
+
+## The shape
+
+```
+  Compositor ---------> Display -------> VirtioGpu -------> QEMU window
+   Scene    composites   one framebuffer  flush(rect)
+   Layout   places       pageset
+
+     ^
+     | Window: configure / acquire / commit
+     |
+   Console --> Stream --> zsh
+   Test    --> a painted window
+```
+
+One process owns the display. Everything else asks it for memory and says when it has drawn into
+it. The pixels cross no channel, which is the bargain `Display.frame` and `File.map` already make,
+made once more one level up.
+
+`Scene` and `Layout` are classes with no channel and no display in them, which is what makes every
+rule in this document a test that runs on the build machine rather than something only a person at
+a screen can check. `Input` and `Escape` are already separated from `Screen` for exactly this
+reason.
+
+## A window is measured in logical units
+
+The single decision this design turns on.
+
+A window's size is in **logical units**, and it is told a **scale** alongside them. The client
+multiplies the two, allocates that many pixels, draws, and says what scale it drew at. A window
+1280 by 960 at a scale of 2.0 is 2560 by 1920 pixels; the same window on a screen half as dense is
+the same 1280 by 960 and half the pixels, and it is the same size to look at on both.
+
+The alternative was to measure a window in pixels, and it is wrong in a way that is not recoverable
+later: a program that laid itself out in pixels is a program that is half the size on the next
+screen, and every one of them would have to be changed rather than the system.
+
+**The scale is a fraction, not an integer.** It is carried in 120ths -- 120 is 1.0, 180 is 1.5, 240
+is 2.0. Integer scale is the mistake every system that made it then spent a decade undoing: a
+display is whatever density it is, 1.5 is an ordinary answer, and a system that can only say 1 or 2
+has to render at 2 and shrink, which is soft, or render at 1 and enlarge, which is worse. Deciding
+this now costs nothing and deciding it later costs every client.
+
+**120ths rather than a floating-point number** because both sides multiply a logical size by the
+scale and have to arrive at the same integer. A float that rounds differently in two processes is a
+buffer whose size the compositor and the client disagree about. 120 divides 1.0, 1.25, 1.5, 1.75,
+2.0, 2.5 and 3.0 exactly, which is every scale anybody ships.
+
+**The client says what it drew at, and it need not be what it was told.** A client that cannot
+render at 1.5 may render at 2.0 and let the compositor shrink it. That is worse and it is allowed,
+because the alternative is a client that cannot be shown at all. When the two agree -- which is the
+ordinary case, and the only case at first -- compositing is a copy and nothing is resampled.
+
+The screen this starts on is QEMU's, 2560 by 1920, at a scale of 2.0. That makes the console's
+window 1280 by 960 logical, which is the 160 by 60 grid of 16 by 32 glyphs it already draws. The
+model costs nothing to adopt here because the system was already at 2x without knowing it.
+
+## The compositor mints the buffers
+
+```capnp
+acquire @1 (width :UInt32, height :UInt32)
+    -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64, stride :UInt32);
+release @2 (buffer :UInt32) -> ();
+```
+
+A client asks for memory and is given a pageset the compositor allocated, not one it made itself.
+
+This is the same trade `Display.frame` makes one level down, and it is made for a reason the
+handle layer forces. A handle arriving on a channel carries its type and its rights and **not its
+size** -- `PagesetRef` says so: *"Zero for one adopted from a handle alone -- a handle that arrived
+in a channel message says nothing about how large what it names is, and there is no call to ask."*
+A client-minted buffer is therefore a size the compositor has to take on trust from the client that
+sent it, checkable only by mapping it and hoping. A compositor-minted one is a size the compositor
+knows because it chose it.
+
+What it also buys is somewhere to go later: the compositor is free to allocate a buffer out of
+memory it can one day point a scanout at, and a client that never chose where its pixels live never
+has to be told they moved.
+
+The stride is answered rather than assumed from the width, for the reason `Display.mode` answers
+one: a caller that computed `width * 4` would be writing diagonally the day an allocator wants its
+rows aligned.
+
+## A frame is one message, and its answer is three things
+
+```capnp
+commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Rect))
+    -> (released :List(UInt32));
+```
+
+**One message, because a frame that arrives in several can be shown half-arrived.** Which buffer,
+what scale it was drawn at, which configuration it answers, and what changed in it are the whole of
+what a frame is, and they are one call. Nothing here is state left over from the last commit, so
+there is no combination of old and new that the compositor can be caught holding.
+
+The `generation` is what makes a resize not flicker. It says which configuration this buffer was
+drawn for. A compositor that is told the answer is stale knows the buffer is the wrong size before
+it looks at it, and can keep showing the last good frame instead of showing a small picture in a
+large window for one frame.
+
+**And the answer is the frame callback, the buffer release, and the backpressure.** It comes back
+when that frame has reached the screen, and it names the buffers the compositor has stopped
+reading.
+
+- As a **frame callback** it is the cue to draw the next frame. A client that drew on a timer would
+  be drawing frames the screen never shows.
+- As a **buffer release** it is what makes reuse safe. A client that drew into a buffer the
+  compositor was still reading would tear.
+- As **backpressure** it is what stops a client outrunning the display. There is no queue to fill,
+  because the client is holding the only permission to draw.
+
+Three round trips collapsed into one. A client with two buffers draws into whichever the last
+answer handed back, and that is the whole of double buffering.
+
+**Damage is in buffer pixels and never in logical units.** A rectangle in logical units has to be
+rounded outward by whoever receives it, and a rounded rectangle is either a copy of pixels nobody
+changed or -- if anyone ever rounds it the other way -- a pixel left stale. The client knows which
+pixels it wrote. It says so.
+
+## What to be, and when that changes
+
+```capnp
+configure @0 (since :UInt32) -> (configuration :Configuration);
+```
+
+Answered at once when `since` is not the generation the window is on now, and left pending until it
+is. This is the shape `Display.watch` already has and it is here for the same reason: one
+compositor serves every client through one channel each, so there is nowhere to keep "what this
+client has seen" that is not the client itself. A client passes back what it last drew for and
+cannot miss a change that happened while it was drawing.
+
+A window changes size because the screen did, or because the layout did. Those are the same event
+to a client, which is the point: a window that could tell them apart would be a window with an
+opinion about the layout.
+
+**A window exists from `createWindow` and is visible from its first commit.** There is no map
+message. A window with nothing in it has nothing to show, and a message saying so would be a
+message the compositor could act on before there was anything to act on. Closing the channel
+destroys the window, which is how every other per-caller object here ends.
+
+## Where a window goes is not the window's business
+
+A client never asks for a position and is never told one. `Layout` decides, out of the set of
+windows and the size of the output, and hands each one a rectangle.
+
+That is what makes a tiling shell a change to one class rather than a change to the protocol, and
+it is why the policy can start as "one window fills the screen" without that being a shape anything
+has to be rescued from later. It is also the honest description of what a tiling system is: the
+windows do not negotiate, they are placed.
+
+## What is not here
+
+Named so that their absence is a decision rather than an oversight.
+
+**Input.** There is no pointer device anywhere in this tree. `drivers/keyboard.capnp` is the only
+input interface there is, and `virtiokeyboard.cpp` explicitly declines a tablet so as not to
+publish one as a keyboard. A pointer is a device class, a driver, a QEMU device and a `Seat` in the
+compositor that owns focus and routes both devices to it, and it is phase 3. Until then the console
+keeps reading `keyboard/0` directly, exactly as it does today.
+
+**Direct scanout.** A window that covers the whole output at the output's own scale is still
+copied, once, into the framebuffer. Removing that copy means `Display` accepting a pageset instead
+of handing one out, which is a change to the driver interface rather than to this one, and it is
+worth making when there is something whose frame rate it decides.
+
+**Blending, subsurfaces and popups.** One opaque format -- the display's -- and one role. A menu
+that overhangs its window is a second role and a second set of placement rules; translucency is a
+per-pixel alpha the scanout format does not carry.
+
+**A hardware cursor.** virtio-gpu's cursor queue is queue one and is unused. It needs a cursor to
+put on it, and there is no pointer yet.
+
+**vblank.** The device exposes no frame boundary, so there is nothing to synchronise to. A commit
+is paced by the flush that carries it, which is honest: the screen has shown the frame when the
+device says it has.
+
+**GPU rendering.** No VIRGL is negotiated and no 3D context exists. Clients draw with the
+processor, into memory, which is what makes a compositor affordable as a program.
+
+**More than one output.** One scanout, one `Layout`, one screen. A second is a second of each and
+a question about which windows belong to which, and nothing needs it.
+
+**A second terminal.** Two windows running two shells needs a pty or a second `Input`, which
+`services/terminal.md` already names under its own "What is not here". Windows are the half of that
+question this document answers.
+
+**Remoting, and X11.** Neither is wanted. A window here is memory two processes share on one
+machine, and that assumption is load-bearing in `acquire`.
+
+## Phases
+
+| | | |
+|---|---|---|
+| 0 | This document | |
+| 1 | The protocol, the Compositor, `Scene` and `Layout` with their tests, the client library | |
+| 2 | The Console draws into a window, and the font follows the scale | |
+| 3 | A pointer driver, and a `Seat` that routes both devices to the focused window | |
+| 4 | Tiling: more than one window, and a way to put a program in one | |
+
+Phase 1 has a client already -- the test suite, which opens a window and paints into it -- so it is
+checkable before anything real depends on it. Phase 2 is the phase whose output is identical to its
+input: the same shell, the same glyphs, the same screen, reached a different way. That is what makes
+it exactly checkable, and it is why the console moves before anything else does.
+
+Phases 3 and 4 are each useless without the other in the way phases 3 and 4 of `services/terminal.md`
+were: a pointer with one window has nothing to point at, and a second window with no pointer has no
+way to be chosen. They are still separate, because a pointer that moves a cursor over one window is
+a thing that can be seen to work.

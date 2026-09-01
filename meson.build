@@ -192,6 +192,13 @@ home_volume_identifier = 'desktopfs:' + data_volume_uuid
 display_width = 2560
 display_height = 1920
 
+# And how dense it is taken to be, in 120ths of a logical pixel: 120 is 1.0, 180 is 1.5, 240 is
+# 2.0. There is nothing to ask -- virtio-gpu negotiates no EDID, so the device knows how many
+# pixels it has and nothing about how large they are -- so like the size above it is decided here,
+# once. 240 makes the numbers above a 1280 by 960 logical screen, which is the grid of 16 by 32
+# glyphs the console already draws. See services/windows.md.
+display_scale = 240
+
 # And what boots. The test build starts the test suite, which runs everything and then starts a
 # shell of its own with an environment it chooses; the product starts the shell directly, so the
 # environment a shell needs has to come from here instead. Both are properties of an install, which
@@ -286,6 +293,12 @@ console_font = custom_target(
 # other target, and is where the Loader's own lines go before it has started the Logger. Compiled in
 # rather than a library for the reason the two above are.
 base_log_source = files('library/base-log/log.cpp')
+
+# The client half of the window system: opening the compositor, holding the memory a window draws
+# into, and saying what changed in it. A source list for the reason the two above are -- the schema
+# it speaks is generated per program, so it is compiled into each program that draws. Its header is
+# in user-include/window, beside the base library's own.
+window_library_source = files('library/base-window/window.cpp')
 
 # The half of a file system that is the same in every format: reading the volume, caching the pages
 # of every open file, and answering the page faults on them. A source list rather than a library for
@@ -1024,6 +1037,7 @@ if user_space_supported
   boot_service_manifests = files(
     'services/logger/logger.json',
     'services/console/console.json',
+    'services/compositor/compositor.json',
     'services/devicemanager/devicemanager.json',
     'services/volumes/volumes.json',
     'services/filesystem/fatfs.json',
