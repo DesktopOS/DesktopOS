@@ -691,7 +691,18 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   // a flag per row would be the way to do that, and is not here. See services/terminal.md.
   auto carried = (rows < rows_) ? rows : rows_;
   auto across = (columns < columns_) ? columns : columns_;
-  auto first = (y_ >= carried) ? (y_ - carried + 1) : 0;
+
+  // Which row of the old screen becomes the top of the new one. The top of it, unless the cursor
+  // would not fit in what is carried -- and then exactly enough is dropped to keep it.
+  //
+  // Nothing carried is not that case, whatever the arithmetic says. It is the first call, from
+  // attach(), where there is no old screen and the cursor is at the top of a blank one; asking
+  // whether it fits in nothing and dropping a row to make room put the prompt on the last row of
+  // every fresh boot.
+  uint32_t first = 0;
+  if (carried && (y_ >= carried)) {
+    first = y_ - carried + 1;
+  }
 
   std::vector<Cell> kept(static_cast<size_t>(columns) * rows, Cell{' ', foreground_, background_});
   for (uint32_t row = 0; row < carried; ++row) {
