@@ -14,54 +14,33 @@
 program_sources += {
   'NullDriver': files('nulldriver/nulldriver.cpp'),
   'PciBus': files('pcibus/pcibus.cpp'),
-  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'pci/pci.cpp'),
+  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
-  # The transport and the queue are files of the driver's rather than a library
-  # of their own, the way the Loader keeps its ELF work in files of its own.
-  # There is one virtio driver; when there are three, a shared object in the
-  # boot archive is the question to ask, and this is a few hundred lines until
-  # then.
-  'VirtioEntropy': files(
-    'virtioentropy/virtioentropy.cpp',
-    'virtio/transport.cpp',
-    'virtio/pci.cpp',
-    'pci/pci.cpp',
-    'virtio/queue.cpp',
-  ),
-  'VirtioBlock': files(
-    'virtioblock/virtioblock.cpp',
-    'virtio/transport.cpp',
-    'virtio/pci.cpp',
-    'pci/pci.cpp',
-    'virtio/queue.cpp',
-  ),
+  'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
+  'VirtioBlock': files('virtioblock/virtioblock.cpp'),
   # The command layout is a file of its own, so that what the device reads is one
   # thing to get right and the order the commands go in is another -- the split
   # services/fatfs keeps between fat.cpp and the code that awaits.
-  'VirtioGpu': files(
-    'virtiogpu/virtiogpu.cpp',
-    'virtio/transport.cpp',
-    'virtio/pci.cpp',
-    'pci/pci.cpp',
-    'virtio/queue.cpp',
-  ),
-  'VirtioKeyboard': files(
-    'virtiokeyboard/virtiokeyboard.cpp',
-    'virtio/transport.cpp',
-    'virtio/pci.cpp',
-    'pci/pci.cpp',
-    'virtio/queue.cpp',
-  ),
+  'VirtioGpu': files('virtiogpu/virtiogpu.cpp'),
+  'VirtioKeyboard': files('virtiokeyboard/virtiokeyboard.cpp'),
   # A second driver for the same device id. Which of the two takes a virtio input
   # device is decided by asking it what it can produce, not by the id: a keyboard
   # and a tablet are both pci:1af4:1052, so each declines what the other is for.
-  'VirtioPointer': files(
-    'virtiopointer/virtiopointer.cpp',
-    'virtio/transport.cpp',
-    'virtio/pci.cpp',
-    'pci/pci.cpp',
-    'virtio/queue.cpp',
-  ),
+  'VirtioPointer': files('virtiopointer/virtiopointer.cpp'),
+}
+
+# The transport, the queue and the capability programming are libraries in
+# library/virtio and library/pci. They were a set of files each driver compiled,
+# with a note here saying to ask about a shared object when there were three
+# virtio drivers; there are five, and libvirtio.so is the answer. Xhci takes the
+# PCI half alone, being the one bus-mastering driver that is not virtio.
+program_libraries += {
+  'Xhci': ['pci'],
+  'VirtioEntropy': ['virtio'],
+  'VirtioBlock': ['virtio'],
+  'VirtioGpu': ['virtio'],
+  'VirtioKeyboard': ['virtio'],
+  'VirtioPointer': ['virtio'],
 }
 
 capnp_schemas += {
@@ -108,16 +87,3 @@ service_manifests += files(
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',
 )
-
-# Capability programming is pure memory/register layout and is cheaper and clearer to exercise on
-# the build machine than through a synthetic PCI function in every booted image.
-pci_test = executable(
-  'pci-test',
-  files('pci/pci_test.cpp', 'pci/pci.cpp'),
-  native: true,
-  cpp_args: [
-    '-std=gnu++23',
-    '-I' + meson.current_source_dir() / 'pci',
-  ] + first_party_warning_flags,
-)
-test('PCI message interrupts', pci_test)

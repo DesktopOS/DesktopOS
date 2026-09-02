@@ -3,9 +3,9 @@
  *   Copyright (C) Andrew Harper
  *
  *   PCI function helpers
- *   Desktop Drivers
+ *   Desktop PCI Library
  **********************************************************/
-#include "pci.h"
+#include <pci/pci.h>
 
 namespace desktop::pci {
 namespace {

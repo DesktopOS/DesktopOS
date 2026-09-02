@@ -4,7 +4,7 @@
  *
  *   PCI function helper tests
  **********************************************************/
-#include "pci.h"
+#include <pci/pci.h>
 
 #include <cassert>
 #include <cstdint>

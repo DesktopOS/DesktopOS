@@ -3,11 +3,12 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio PCI transport
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
 #pragma once
-#include "../pci/pci.h"
-#include "transport.h"
+#include <desktop/export.h>
+#include <pci/pci.h>
+#include <virtio/transport.h>
 
 namespace desktop::virtio {
 
@@ -23,7 +24,7 @@ namespace desktop::virtio {
 // capabilities out of configuration space and says which registers it needs; the driver maps those
 // and calls `attach`. What sits between them is a round trip to the Device Manager, which is why it
 // cannot be one call.
-class PciTransport : public Transport {
+class Export PciTransport : public Transport {
 public:
   // Where a modern-only function's device identifier starts. A PCI device identifier of
   // kModernDeviceBase plus a kind is a virtio 1.0 function saying what it is; anything below it is

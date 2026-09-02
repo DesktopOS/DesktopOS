@@ -5,10 +5,10 @@
  *   Virtio GPU driver
  *   Desktop Drivers
  **********************************************************/
-#include "../virtio/pci.h"
-#include "../virtio/queue.h"
-#include "../virtio/transport.h"
 #include "protocol.h"
+#include <virtio/pci.h>
+#include <virtio/queue.h>
+#include <virtio/transport.h>
 
 #include <base/async.h>
 #include <base/channel.h>

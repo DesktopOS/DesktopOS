@@ -1115,19 +1115,23 @@ if user_space_supported
     'libc++.so': cxx_shared_library[0],
     'libbase-cpp.so': base_cpp_shared_library[0],
     'libfilesystem.so': filesystem_shared_library[0],
+    'libpci.so': pci_shared_library[0],
+    'libvirtio.so': virtio_shared_library[0],
     'libwindow.so': window_shared_library[0],
   }
 
-  # And the ones the archive carries: the three every program links, and the file
-  # system library, because mounting the system volume is what the archive exists
-  # for and FatFs and DesktopFs are in here to do it. Nothing that boots draws,
-  # so libwindow.so is read off the volume with the Console and the Compositor
-  # that need it.
+  # And the ones the archive carries: the three every program links, and the three
+  # that mounting the system volume takes -- the file system library FatFs and
+  # DesktopFs are built on, and the two the driver that reaches the disk is.
+  # Nothing that boots draws, so libwindow.so is read off the volume with the
+  # Console and the Compositor that need it.
   boot_libraries = {
     'libbase.so': base_shared_library[0],
     'libc++.so': cxx_shared_library[0],
     'libbase-cpp.so': base_cpp_shared_library[0],
     'libfilesystem.so': filesystem_shared_library[0],
+    'libpci.so': pci_shared_library[0],
+    'libvirtio.so': virtio_shared_library[0],
   }
   foreach name, file : boot_libraries
     boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]

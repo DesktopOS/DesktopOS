@@ -3,11 +3,10 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio PCI transport
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
-#include "pci.h"
-
 #include <atomic>
+#include <virtio/pci.h>
 
 namespace desktop::virtio {
 namespace {

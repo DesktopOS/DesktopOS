@@ -1722,6 +1722,8 @@ static int readBootArchive() {
       "/Desktop/Libraries/libc++.so",
       "/Desktop/Libraries/libbase-cpp.so",
       "/Desktop/Libraries/libfilesystem.so",
+      "/Desktop/Libraries/libpci.so",
+      "/Desktop/Libraries/libvirtio.so",
       "/Desktop/Services/Loader",
       "/Desktop/Services/Logger",
       "/Desktop/Services/DeviceManager",

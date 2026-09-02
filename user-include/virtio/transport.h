@@ -3,11 +3,12 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio MMIO transport
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 
 namespace desktop::virtio {
 
@@ -26,7 +27,7 @@ namespace desktop::virtio {
 //
 // One of these is one device. It owns nothing: the registers belong to the pagesets the Device
 // Manager handed over, and this is the arithmetic for reaching them.
-class Transport {
+class Export Transport {
 public:
   virtual ~Transport() = default;
 
@@ -106,7 +107,7 @@ protected:
 
 // The modern MMIO transport: virtio 1.x with the Version register reading 2, which is what the virt
 // board's thirty-two transports are once the run target asks for it.
-class MmioTransport : public Transport {
+class Export MmioTransport : public Transport {
 public:
   // Points this at a mapped register window, checking that a device is really there.
   //

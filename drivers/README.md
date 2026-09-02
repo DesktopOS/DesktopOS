@@ -457,7 +457,7 @@ the driver holds the registers to program with it, and neither can do the other'
 
 ### The transport a driver actually talks to
 
-`drivers/virtio` implements the **modern** MMIO transport, which is virtio 1.x with the `Version`
+`library/virtio` implements the **modern** MMIO transport, which is virtio 1.x with the `Version`
 register reading 2. Not the legacy one, which is a different register interface: one page-frame
 number where this has three ring addresses, a guest page size to write, and a queue whose three
 rings must be laid out contiguously with a device-chosen alignment between them.

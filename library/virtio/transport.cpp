@@ -3,9 +3,9 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio MMIO transport
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
-#include "transport.h"
+#include <virtio/transport.h>
 
 #include <atomic>
 

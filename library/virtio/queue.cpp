@@ -3,9 +3,9 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio split virtqueue
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
-#include "queue.h"
+#include <virtio/queue.h>
 
 #include <atomic>
 #include <cstring>

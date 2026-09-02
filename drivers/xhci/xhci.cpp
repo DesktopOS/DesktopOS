@@ -5,8 +5,8 @@
  *   xHCI USB host controller
  *   Desktop Drivers
  **********************************************************/
-#include "../pci/pci.h"
 #include "ring.h"
+#include <pci/pci.h>
 
 #include <algorithm>
 #include <atomic>

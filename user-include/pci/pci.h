@@ -3,18 +3,19 @@
  *   Copyright (C) Andrew Harper
  *
  *   PCI function helpers
- *   Desktop Drivers
+ *   Desktop PCI Library
  **********************************************************/
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 
 namespace desktop::pci {
 
 // The small part every bus-mastering PCI driver otherwise gets subtly differently wrong: enable
 // memory and DMA, discover MSI-X/MSI, name any BAR containing an MSI-X table, and program one
 // vector. Firmware routes neither pins nor messages here; it only assigns the function's windows.
-class Function {
+class Export Function {
 public:
   void probe(volatile void *configuration);
 

@@ -3,13 +3,14 @@
  *   Copyright (C) Andrew Harper
  *
  *   Virtio split virtqueue
- *   Desktop Drivers
+ *   Desktop Virtio Library
  **********************************************************/
 #pragma once
-#include "transport.h"
+#include <virtio/transport.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 
 namespace desktop::virtio {
 
@@ -28,7 +29,7 @@ namespace desktop::virtio {
 // read is a header the device reads, a payload it writes and a status byte it writes, and the three
 // are one request precisely because they are chained. A device with nothing to say beyond "fill
 // this" is a chain of one, which is what an entropy read is.
-class Queue {
+class Export Queue {
 public:
   // The three rings, at the offsets this lays them out at within the memory it was given.
   //
