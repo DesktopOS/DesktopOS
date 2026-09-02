@@ -46,6 +46,15 @@ program_sources += {
     'virtio/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
+  # A second driver for the same device id. Which of the two takes a virtio input
+  # device is decided by asking it what it can produce, not by the id: a keyboard
+  # and a tablet are both pci:1af4:1052, so each declines what the other is for.
+  'VirtioPointer': files(
+    'virtiopointer/virtiopointer.cpp',
+    'virtio/transport.cpp',
+    'virtio/pci.cpp',
+    'virtio/queue.cpp',
+  ) + base_log_source,
 }
 
 capnp_schemas += {
@@ -53,6 +62,7 @@ capnp_schemas += {
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
   'keyboard': 'drivers/keyboard.capnp',
+  'pointer': 'drivers/pointer.capnp',
 }
 
 program_schemas += {
@@ -62,6 +72,7 @@ program_schemas += {
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
+  'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
 }
 
 service_programs += [
@@ -71,6 +82,7 @@ service_programs += [
   'VirtioBlock',
   'VirtioGpu',
   'VirtioKeyboard',
+  'VirtioPointer',
 ]
 
 service_manifests += files(
@@ -80,4 +92,5 @@ service_manifests += files(
   'virtioblock/virtioblock.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
+  'virtiopointer/virtiopointer.json',
 )

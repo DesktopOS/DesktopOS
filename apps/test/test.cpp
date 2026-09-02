@@ -65,6 +65,8 @@
 #include <loader.rpc.h>
 #include <malloc.h>
 #include <mutex>
+#include <pointer.capnp.h>
+#include <pointer.rpc.h>
 #include <poll.h>
 #include <pthread.h>
 #include <service_registry.capnp.h>
@@ -1742,6 +1744,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Manifests/Packages/virtiogpu.json",
       "/Desktop/Manifests/Packages/virtiokeyboard.json",
+      "/Desktop/Manifests/Packages/virtiopointer.json",
       "/Desktop/Configuration/Boot.json",
       "/Desktop/Configuration/Log.json",
   };
@@ -6456,6 +6459,87 @@ static int useWindows() {
   return failures;
 }
 
+// The pointer device class. See services/windows.md; the compositor is what turns these into a
+// cursor, and this checks the device underneath it.
+static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
+                                         desktop::rpc::Pointer::Client &pointer, int &failures) {
+  auto axes = co_await pointer.axesRequest().send();
+  if (!axes.ok()) {
+    debugf("  asking pointer/0 what it reports in failed with %ld.\n",
+           static_cast<long>(axes.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto absolute = axes.results().getAbsolute();
+  auto width = axes.results().getWidth();
+  auto height = axes.results().getHeight();
+
+  // The build gives both machines a tablet rather than a mouse, so that the pointer says where it
+  // is instead of how far it moved. A relative device here is a device that was matched wrongly.
+  if (!absolute) {
+    debugf("  pointer/0 reports relative motion, and the build asks for a tablet.\n");
+    ++failures;
+  }
+
+  // An absolute device with no range is one nothing could scale onto a screen, which the driver is
+  // meant to have declined rather than published.
+  if (!width || !height) {
+    debugf("  an absolute pointer whose axes are %ux%u.\n", width, height);
+    ++failures;
+  }
+
+  // Nothing is read. There is no one at the keyboard in a headless run, so a read would be a call
+  // that never returns; what the events mean is checked where the cursor is, not here.
+  debugf("  pointer/0 is absolute in %ux%u.\n", width, height);
+  executor.stop();
+}
+
+static int usePointer() {
+  debugf("Asking the pointer what it is:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::ChannelHandle device;
+
+  {
+    desktop::base::rpc::Client transport(executor, channel,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client devices(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, devices, "pointer/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(channel);
+
+  if (!device.isValid()) {
+    debugf("  nothing answers to pointer/0, and the build gives both machines one.\n");
+    return 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Pointer::kInterfaceId);
+  desktop::rpc::Pointer::Client pointer(transport);
+  transport.start();
+  executor.spawn(pointerCaller(executor, pointer, failures));
+  executor.run();
+
+  desktop::base::handleClose(device);
+  return failures;
+}
+
 static int useDisplay() {
   debugf("Drawing on the display:\n");
 
@@ -10648,6 +10732,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDisplay", useDisplay)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePointer", usePointer)) {
     return result;
   }
 

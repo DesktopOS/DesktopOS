@@ -1068,6 +1068,7 @@ if user_space_supported
     'drivers/virtioblock/virtioblock.json',
     'drivers/virtiogpu/virtiogpu.json',
     'drivers/virtiokeyboard/virtiokeyboard.json',
+    'drivers/virtiopointer/virtiopointer.json',
   )
 
   boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
@@ -1457,6 +1458,12 @@ if machine == 'pc'
     'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
     '-device',
     'virtio-keyboard-pci',
+    # A tablet rather than a mouse, so that the pointer reports where it is instead of how far it
+    # moved. In a virtual machine that is what makes the host's cursor and the guest's coincide
+    # without a pointer grab, and it is what lets a test drive the pointer over VNC -- whose own
+    # PointerEvent carries an absolute position -- and then assert where it ended up.
+    '-device',
+    'virtio-tablet-pci',
     # The boot disk, which SeaBIOS runs GRUB out of. bootindex says to boot it rather than any of
     # the drives behind it, none of which has a boot sector.
     '-drive',
@@ -1532,6 +1539,9 @@ else
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
     '-device',
     'virtio-keyboard-device',
+    # And a pointer, absolute for the reason the q35 line above gives.
+    '-device',
+    'virtio-tablet-device',
     # And a disk, whose every sector says which sector it is -- see
     # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
     # against is that the bytes at a sector are the bytes written to that sector,

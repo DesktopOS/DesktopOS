@@ -1,0 +1,6 @@
+{
+  "program": "VirtioPointer",
+  "services": ["driver.virtio-pointer"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1052"],
+  "class": "pointer"
+}

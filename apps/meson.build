@@ -218,6 +218,7 @@ program_schemas += {
     'display',
     'console',
     'keyboard',
+    'pointer',
     'window',
   ],
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
