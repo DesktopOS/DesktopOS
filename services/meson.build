@@ -19,18 +19,18 @@ program_sources += {
     'loader/dynamic.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source + vfs_client_source,
-  'TestService': files('testservice/testservice.cpp') + base_log_source,
+  ) + boot_archive_source,
+  'TestService': files('testservice/testservice.cpp'),
   # The filter is a file of its own so that what is kept and what is thrown away can be exercised on
   # the build machine, the way manifest policy and mount point naming are. Boost.JSON's one
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
-  'Volumes': files('volumes/volumes.cpp') + base_log_source,
+  'Volumes': files('volumes/volumes.cpp'),
   # The glyphs come from console_fonts, which tools/mkfont.py writes out of the art
   # it holds; font.h beside the console is what both of them agree on. Three of
   # them, because which one a cell is drawn with follows from the scale the
   # compositor gave the window.
-  'Console': files('console/console.cpp') + console_input_source + console_fonts + base_log_source + window_library_source,
+  'Console': files('console/console.cpp') + console_input_source + console_fonts + window_library_source,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(
@@ -38,7 +38,7 @@ program_sources += {
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
-  ) + base_log_source,
+  ),
   # One program per format -- a directory each, as every service has -- because what a program can
   # read is declared in its manifest and matched by asking it. The reading, the caching and the
   # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
@@ -47,7 +47,7 @@ program_sources += {
     'fatfs/fatfs.cpp',
     'fatfs/fat.cpp',
     'fatfs/fatformat.cpp',
-  ) + filesystem_library_source + base_log_source,
+  ) + filesystem_library_source,
   # The copy-on-write format, which is the one this system's own volumes are: desktopfs.cpp says
   # what the bytes mean and desktopformat.cpp answers the questions the library asks. See
   # services/storage.md.
@@ -55,10 +55,10 @@ program_sources += {
     'desktopfs/desktopfs_service.cpp',
     'desktopfs/desktopfs.cpp',
     'desktopfs/desktopformat.cpp',
-  ) + filesystem_library_source + base_log_source,
+  ) + filesystem_library_source,
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
-  'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source + base_log_source,
+  'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
   # The naming rule is a file of its own so that what a mount point is called can be exercised on
   # the build machine, the way manifest policy is.
   # The manifest parser is the Loader's, compiled again here for the reason the Device Manager
@@ -69,7 +69,7 @@ program_sources += {
     'vfs/naming.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source + base_log_source,
+  ) + boot_archive_source,
   # The manifest parser is the Loader's, compiled again here rather than copied:
   # a driver's declaration and a service's are one schema in one file, and the
   # two readers take the keys each cares about.
@@ -77,7 +77,7 @@ program_sources += {
     'devicemanager/devicemanager.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source + device_table_source + base_log_source,
+  ) + boot_archive_source + device_table_source,
 }
 
 # Paths from the source root, because the schema's directory is also the
@@ -100,10 +100,11 @@ capnp_schemas += {
 }
 
 # Every program that logs over a channel names the logger schema, which is what
-# library/base-log speaks. The Loader and the Logger are the two that do not: the
-# Loader has no bootstrap channel to open a service on, being the thing services
-# are opened through, and the Logger would be sending its lines to itself. Both
-# keep libbase's fallback straight to the debug port.
+# the client in library/base-cpp speaks. The Loader and the Logger are the two
+# that do not: the Loader has no bootstrap channel to open a service on, being
+# the thing services are opened through, and the Logger would be sending its
+# lines to itself. Both keep libbase's fallback straight to the debug port, the
+# Loader by being statically linked and the Logger by saying so in main.
 program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],

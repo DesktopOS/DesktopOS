@@ -10,6 +10,7 @@
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <base/vmar.h>
+#include <desktop/export.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -68,7 +69,7 @@ inline constexpr uintptr_t kAuxStandardError = 0x1006;
 // Invalid is what the first process sees. The kernel starts that one with system authority but no
 // channel -- a program that finds nothing here is the one at the bottom, which has to build its
 // communication graph out of the reserved handles instead.
-ChannelHandle bootstrapChannel();
+Export ChannelHandle bootstrapChannel();
 
 // The channel a service was started to answer on, or an invalid handle for a program that is not
 // one.
@@ -81,21 +82,32 @@ ChannelHandle bootstrapChannel();
 // process is the client and asks for things; on this one it is the service and is asked. One
 // channel cannot be both without both ends being both, which is a protocol nobody would want to
 // write down.
-ChannelHandle providerChannel();
+Export ChannelHandle providerChannel();
 
 // The streams this process was created holding, or invalid handles for one that was given none.
 //
 // A program does not usually ask: the C library's descriptors 0, 1 and 2 are built on these, and
 // writing to one is what printf does. What asks is whatever wants to know where its output is
 // actually going -- and whatever is about to hand one on to a process it is building.
-ChannelHandle standardOutChannel();
-ChannelHandle standardErrorChannel();
-ChannelHandle standardInChannel();
+Export ChannelHandle standardOutChannel();
+Export ChannelHandle standardErrorChannel();
+Export ChannelHandle standardInChannel();
+
+// The two the start-up archive calls and nothing else does. A program is entered through one of
+// library/base/mlibc/entry.cpp and mlibc/dynamic.cpp, and each hands the initial stack here before
+// anything can ask a question above: the six accessors read what this recorded, and the loader's
+// module table is the one other thing on that stack, which dynamic.cpp asks for by tag.
+//
+// Six accessors in libbase rather than in whichever of the two start-up files ran, because a
+// definition living only inside the program image is not one libbase-cpp.so can resolve -- and
+// because the two files carried a copy each of the same six before this.
+Export void recordProcessHandles(uintptr_t *entryStack);
+Export uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag);
 
 // Authority over system-wide operations granted when this process was built, or an invalid handle
 // when its service manifest granted none. The kernel gives the initial Loader the all-rights root;
 // every other value is a narrowed handle the Loader installed at process creation.
-SystemHandle systemHandle();
+Export SystemHandle systemHandle();
 
 class ProcessRef;
 

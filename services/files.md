@@ -183,7 +183,7 @@ servicing a pager request does not wait, and everything else does.
 
 A file system says where a byte is. It does not move bytes, it does not own pages, and it does not
 know what a fault is. Everything else lives in `library/filesystem`, which is compiled into each
-file system service the way `services/vfs/client.cpp` is compiled into each of its callers.
+file system service the way the namespace walk is in libbase-cpp with the descriptor table built on it.
 
 ```
 library/filesystem      the pager loop -- one port, requests in, supplies out
@@ -257,7 +257,7 @@ and hides; here it is in the type.
 
 `Vfs` serves one method, `root()`, and there is deliberately no `resolve(path)` anywhere: a
 `Directory` handle is the capability, a path is walked one component at a time by the caller
-through `services/vfs/client.cpp`, and a container is a process handed a different root. None of
+through the walk in `library/base-cpp/vfs.cpp`, and a container is a process handed a different root. None of
 that moves. A file is reached the same way it is reached today and only what a `File` can do
 changes.
 
@@ -488,7 +488,7 @@ bootstrap handle beside the service registry rather than anything above this lin
 There is one obstacle and it is a layering one. The sysdeps live in `libbase.so` and the RPC stack
 is linked above it per program, so a sysdep cannot reach an executor or a Cap'n Proto client. The
 answer is the one `__desktop_processVmar` already uses for the same shape: a small table of
-function pointers in `<base/files.h>` that `library/base-files` installs from a static constructor,
+function pointers in `<base/files.h>` that `library/base-cpp/files.cpp` installs from a static constructor,
 and which a program that links none of it leaves empty. Those programs keep the `ENOSYS` they
 always had.
 

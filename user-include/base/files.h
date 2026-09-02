@@ -17,8 +17,8 @@ namespace desktop::base {
 //
 // Because of where the two halves live. The C library's system dependencies are in libbase, which
 // is below the RPC stack: reaching a file system means a Cap'n Proto client running on an executor,
-// and both of those are linked above this. So whichever library provides files installs itself
-// here, and a program that links none leaves the table empty and gets the ENOSYS it always had.
+// and both of those are above this. So libbase-cpp installs itself here before a program's own
+// code runs, and a program linked against libbase alone leaves the table empty and gets ENOSYS.
 // It is the arrangement `__desktop_processVmar` already uses for the same shape.
 //
 // Errno values rather than SystemCallError, because every caller is a system dependency and that is

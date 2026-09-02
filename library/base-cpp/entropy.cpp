@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *
  *   Entropy device client
- *   Desktop Base Library
+ *   Desktop C++ Base Library
  **********************************************************/
 #include <base/channel.h>
 #include <base/entropy.h>

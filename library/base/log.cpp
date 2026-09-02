@@ -11,7 +11,7 @@
 #include <string.h>
 
 // The bottom of logging: where a line is formatted, and where it goes when nothing better has been
-// installed. Everything that needs a channel is in library/base-log, above the RPC stack.
+// installed. Everything that needs a channel is in library/base-cpp, above the RPC stack.
 namespace desktop::base {
 namespace {
 
@@ -82,6 +82,8 @@ void logToPort(LogLevel level, const char *tag, const char *message, size_t leng
 }
 
 void setLogOperations(const LogOperations *operations) { Installed = operations; }
+
+void logToDebugPort() { Installed = nullptr; }
 
 const LogOperations *logOperations() { return Installed; }
 

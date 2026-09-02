@@ -75,7 +75,7 @@ interface Stream {
 thing it holds. A stream that is not a terminal -- a pipe, a captured stream in a test -- answers
 `terminal = false` and refuses `setMode`, which is `ENOTTY` and is what `isatty` has always meant.
 
-**And `isatty` is what asks it.** `library/base-files` answered every stream-backed descriptor as a
+**And `isatty` is what asks it.** `library/base-cpp/files.cpp` answered every stream-backed descriptor as a
 character device for a while, because it had no way to tell one stream from another and stdio has
 to be told something. So `cmd | cat` told `cat` that a screen was watching, and a command that lays
 its output out differently for a person did it into a pipe. The answer to `mode` is what separates
@@ -155,7 +155,7 @@ time from the screen it borders.
 
 A program blocked reading the terminal is the one thing a console can reach that is not asking it
 anything, so that is where this is delivered. `Stream.read` answers with bytes or a `ReadEvent`; a
-resize answers `windowChanged`, and `library/base-files` turns that into `SIGWINCH` followed by
+resize answers `windowChanged`, and `library/base-cpp/files.cpp` turns that into `SIGWINCH` followed by
 `EINTR`, calling whatever handler the program registered through `sigaction`. `library/base` keeps
 those registrations -- see `<base/signal.h>` -- which it previously accepted and discarded.
 

@@ -78,7 +78,7 @@ desktopfs that carries them -- see `services/storage.md`.
 There is no kernel record of a working directory -- it is a string the file library keeps -- so a
 child cannot be handed one the way it is handed a stream. What it inherits is its environment, and
 `PWD` is where a shell has always put the answer: `ports/zsh/launcher.cpp` writes `getcwd()` into
-the child's `PWD`, and the constructor of `Files` in `library/base-files/files.cpp` reads it back.
+the child's `PWD`, and the constructor of `Files` in `library/base-cpp/files.cpp` reads it back.
 A program launched by something that sets nothing starts at the root.
 
 This is why inode numbers mattered before any of it worked. zsh does not trust `$PWD`: it checks it

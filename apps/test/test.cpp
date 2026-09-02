@@ -22,6 +22,7 @@
 #include <base/system/timer.h>
 #include <base/thread.h>
 #include <base/timer.h>
+#include <base/vfs.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -34,7 +35,6 @@
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include "../../services/console/escape.h"
 #include "../../services/console/input.h"
-#include "../../services/vfs/client.h"
 
 #include <algorithm>
 #include <atomic>
@@ -3895,7 +3895,7 @@ public:
     auto wanted = static_cast<size_t>(context.params().getCount());
 
     // The real console recognizes ISIG Ctrl-C before it becomes a byte. Script the same terminal
-    // event here so the end-to-end test reaches library/base-files and zsh's own handler.
+    // event here so the end-to-end test reaches the descriptor table and zsh's own handler.
     if (wanted && (position_ < typed_.size()) && (typed_[position_] == '\3')) {
       ++position_;
       context.results().initData(0);

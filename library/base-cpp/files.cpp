@@ -3,10 +3,8 @@
  *   Copyright (C) Andrew Harper
  *
  *   The descriptor table
- *   Desktop File Library
+ *   Desktop C++ Base Library
  **********************************************************/
-#include "../../services/vfs/client.h"
-
 #include <console.capnp.h>
 #include <console.rpc.h>
 
@@ -22,6 +20,7 @@
 #include <base/rpc/client.h>
 #include <base/signal.h>
 #include <base/system/debug.h>
+#include <base/vfs.h>
 #include <base/vmar.h>
 #include <dirent.h>
 #include <filesystem.capnp.h>
@@ -48,8 +47,9 @@
 // none. See services/files.md.
 //
 // This is above the RPC stack and libbase is below it, so what connects the two is the table in
-// <base/files.h>: this installs itself into it before a program's own code runs, and a program that
-// does not link this library leaves it empty and gets ENOSYS from the C library instead.
+// <base/files.h>: this installs itself into it before a program's own code runs. It is in
+// libbase-cpp rather than in libbase because reaching a file means a Cap'n Proto client on an
+// executor, and both are above the C library.
 namespace desktop::files {
 namespace {
 

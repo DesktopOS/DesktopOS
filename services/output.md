@@ -109,7 +109,7 @@ The C library's system dependencies live in `libbase`, and the RPC stack is link
 sysdep cannot reach an executor or a Cap'n Proto client, and neither can anything else in `libbase`.
 
 This is the same obstacle files met, and it takes the same answer: a small table of function pointers
-in `<base/log.h>` that `library/base-log` installs from a static constructor, and which a program
+in `<base/log.h>` that `library/base-cpp/log.cpp` installs from a static constructor, and which a program
 linking none of it leaves empty.
 
 What is different is the fallback. An empty file table means `ENOSYS` -- a program with no file
@@ -152,7 +152,7 @@ built the process. A program given none opens `"console"` itself and gets the de
 makes the common case cost the Loader nothing.
 
 **Writing stops bypassing the descriptor table.** `Sysdeps<Write>` used to go straight to the
-console system call, and `library/base-files` used to carve descriptors 0 through 2 out of the
+console system call, and the descriptor table used to carve descriptors 0 through 2 out of the
 table it answers for. Both existed because the console was not reachable any other way. Once it
 was, `FileOperations` grew a `write`; the three descriptors became ordinary entries in phase 7 --
 which is the whole of what made `>` possible, and `ports/zsh/README.md` is where the rest of that

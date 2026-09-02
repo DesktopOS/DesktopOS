@@ -39,7 +39,7 @@ size_t vectorLength(char *const values[]) {
 //
 // A working directory is not something a process can be given: there is no kernel record of one,
 // only the string the file library keeps, so what a child starts in is what its environment says --
-// see the constructor of Files in library/base-files/files.cpp. This is the one place that knows
+// see the constructor of Files in library/base-cpp/files.cpp. This is the one place that knows
 // the answer, so this is where it is written.
 //
 // Replaced rather than appended, because getenv() answers with the first match and zsh has its own

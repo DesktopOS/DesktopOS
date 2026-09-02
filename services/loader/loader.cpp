@@ -9,8 +9,6 @@
 #include "image.h"
 #include "manifest.h"
 
-#include "../vfs/client.h"
-
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -25,6 +23,7 @@
 #include <base/rpc/server.h>
 #include <base/system.h>
 #include <base/thread.h>
+#include <base/vfs.h>
 #include <base/vmar.h>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>

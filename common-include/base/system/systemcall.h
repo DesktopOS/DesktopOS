@@ -77,7 +77,8 @@ enum class SystemCallError : long {
   //
   // The kernel never returns this: it is what a *service* answers a pending call with when the
   // reason to stop waiting is one the caller has to act on rather than an error -- a console
-  // telling a blocked reader that the terminal has changed size. library/base-files turns it into
+  // telling a blocked reader that the terminal has changed size. the descriptor table in
+  // library/base-cpp turns it into
   // the SIGWINCH it stands for. It is not kCanceled, which says what was waited for was taken away
   // and is not coming; this says ask again.
   kInterrupted = 4,

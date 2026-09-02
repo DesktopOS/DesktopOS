@@ -12,10 +12,10 @@
 #############################################################
 
 program_sources += {
-  'NullDriver': files('nulldriver/nulldriver.cpp') + base_log_source,
-  'PciBus': files('pcibus/pcibus.cpp') + base_log_source,
-  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'pci/pci.cpp') + base_log_source,
-  'UsbStorage': files('usbstorage/usbstorage.cpp') + base_log_source,
+  'NullDriver': files('nulldriver/nulldriver.cpp'),
+  'PciBus': files('pcibus/pcibus.cpp'),
+  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'pci/pci.cpp'),
+  'UsbStorage': files('usbstorage/usbstorage.cpp'),
   # The transport and the queue are files of the driver's rather than a library
   # of their own, the way the Loader keeps its ELF work in files of its own.
   # There is one virtio driver; when there are three, a shared object in the
@@ -27,14 +27,14 @@ program_sources += {
     'virtio/pci.cpp',
     'pci/pci.cpp',
     'virtio/queue.cpp',
-  ) + base_log_source,
+  ),
   'VirtioBlock': files(
     'virtioblock/virtioblock.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
     'pci/pci.cpp',
     'virtio/queue.cpp',
-  ) + base_log_source,
+  ),
   # The command layout is a file of its own, so that what the device reads is one
   # thing to get right and the order the commands go in is another -- the split
   # services/fatfs keeps between fat.cpp and the code that awaits.
@@ -44,14 +44,14 @@ program_sources += {
     'virtio/pci.cpp',
     'pci/pci.cpp',
     'virtio/queue.cpp',
-  ) + base_log_source,
+  ),
   'VirtioKeyboard': files(
     'virtiokeyboard/virtiokeyboard.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
     'pci/pci.cpp',
     'virtio/queue.cpp',
-  ) + base_log_source,
+  ),
   # A second driver for the same device id. Which of the two takes a virtio input
   # device is decided by asking it what it can produce, not by the id: a keyboard
   # and a tablet are both pci:1af4:1052, so each declines what the other is for.
@@ -61,7 +61,7 @@ program_sources += {
     'virtio/pci.cpp',
     'pci/pci.cpp',
     'virtio/queue.cpp',
-  ) + base_log_source,
+  ),
 }
 
 capnp_schemas += {

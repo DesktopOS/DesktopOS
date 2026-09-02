@@ -12,7 +12,7 @@
 namespace desktop::base {
 
 // Installed above the RPC stack for the same reason FileOperations is: mlibc is part of libbase
-// and cannot itself open a service, while a program linked with the client source can. The return
+// and cannot itself open a service, while libbase-cpp above it can. The return
 // value is zero or an errno and success means the entire buffer was filled.
 struct EntropyOperations {
   int (*get)(void *buffer, size_t length);

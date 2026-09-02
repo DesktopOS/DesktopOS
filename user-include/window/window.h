@@ -19,8 +19,7 @@
 // The client half of services/compositor/window.capnp: opening the compositor, making a window,
 // holding memory to draw into, and saying what changed in it.
 //
-// A source list rather than a library, for the reason library/base-files is one: the schema it
-// speaks is generated per program, so it is compiled into each program that draws.
+// A source list rather than a library, still: it is compiled into each program that draws.
 namespace desktop::window {
 
 // What a window is told about the keyboard and the pointer. The same set

@@ -32,73 +32,9 @@ extern "C" {
 [[gnu::visibility("hidden")]] void *__dso_handle = nullptr;
 }
 
-namespace {
-
-// Read off the initial stack before anything else runs, and never written again.
-uint64_t BootstrapValue;
-uint64_t ProviderValue;
-uint64_t SystemValue;
-uint64_t StandardInValue;
-uint64_t StandardOutValue;
-uint64_t StandardErrorValue;
-
-// The auxiliary vector's value for a tag, or zero if it does not carry one.
-//
-// mlibc parses this stack too, but only as far as the three vectors: exec_stack_data holds the
-// argument count, the arguments and the environment and nothing after them. So the walk to the
-// auxiliary vector is ours, and it is done before __dlapi_enter rather than after because what it
-// finds is a handle -- and a C library that has begun starting up has already made calls that a
-// handle table this process was given could be the subject of.
-//
-// The layout is the System V one the loader wrote and crt1.S passed on untouched: the count, that
-// many argument pointers, a null, the environment pointers, a null, then tag and value pairs ending
-// in a tag of zero.
-uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
-  auto cursor = entryStack;
-
-  // The count itself, then one pointer each and the null that ends them.
-  cursor += 1 + static_cast<size_t>(*cursor) + 1;
-
-  while (*cursor) {
-    ++cursor;
-  }
-
-  // The null that ended the environment. The pairs begin after it.
-  ++cursor;
-
-  for (; *cursor; cursor += 2) {
-    if (*cursor == tag) {
-      return cursor[1];
-    }
-  }
-
-  return 0;
-}
-} // namespace
-
-namespace desktop::base {
-
-ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
-
-ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
-
-SystemHandle systemHandle() { return SystemHandle(SystemValue); }
-
-ChannelHandle standardInChannel() { return ChannelHandle(StandardInValue); }
-
-ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
-
-ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
-} // namespace desktop::base
-
 extern "C" void __mlibc_entry(uintptr_t *entryStack,
                               int (*mainFunction)(int argc, char *argv[], char *env[])) {
-  BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
-  ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
-  SystemValue = auxiliaryValue(entryStack, desktop::base::kAuxSystem);
-  StandardInValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardIn);
-  StandardOutValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardOut);
-  StandardErrorValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardError);
+  desktop::base::recordProcessHandles(entryStack);
 
   __dlapi_enter(entryStack);
 

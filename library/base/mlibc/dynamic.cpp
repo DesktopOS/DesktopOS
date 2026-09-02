@@ -51,40 +51,15 @@ extern "C" uintptr_t __stack_chk_guard;
 
 namespace {
 
-// Read off the initial stack before anything else runs, and never written again.
+// Read off the initial stack before anything else runs, and never written again. The handles the
+// loader put there are read by library/base/process.cpp instead, which is where the rest of the
+// system asks for them.
 uintptr_t *EntryStack;
-uint64_t BootstrapValue;
-uint64_t ProviderValue;
-uint64_t SystemValue;
-uint64_t StandardInValue;
-uint64_t StandardOutValue;
-uint64_t StandardErrorValue;
 const desktop::base::Modules *Modules;
 
 // What mlibc asks about the environment it was started in. Nothing here reads LD_ variables or
 // debugs the loader, so every answer is the quiet one.
 constexpr mlibc::RtldConfig kConfig{false, false, false};
-
-// The auxiliary vector's value for a tag, or zero if it does not carry one. The layout is the
-// System V one the loader wrote and crt1.S passed on untouched.
-uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
-  auto cursor = entryStack;
-  cursor += 1 + static_cast<size_t>(*cursor) + 1;
-
-  while (*cursor) {
-    ++cursor;
-  }
-
-  ++cursor;
-
-  for (; *cursor; cursor += 2) {
-    if (*cursor == tag) {
-      return cursor[1];
-    }
-  }
-
-  return 0;
-}
 
 uintptr_t alignUp(uintptr_t value, uintptr_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -272,14 +247,9 @@ void __dlapi_exit() {}
 // there is; then main.
 void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char **)) {
   EntryStack = entryStack;
-  BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
-  ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
-  SystemValue = auxiliaryValue(entryStack, desktop::base::kAuxSystem);
-  StandardInValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardIn);
-  StandardOutValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardOut);
-  StandardErrorValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardError);
+  desktop::base::recordProcessHandles(entryStack);
   Modules = reinterpret_cast<const desktop::base::Modules *>(
-      auxiliaryValue(entryStack, desktop::base::kAuxModules));
+      desktop::base::auxiliaryValue(entryStack, desktop::base::kAuxModules));
 
   // A dynamically linked program is made of objects it was told about. Without that table there is
   // no thread-local storage to lay out and no constructors to run, and the first thing to touch
@@ -339,18 +309,3 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   exit(mainFunction(argc, argv, environ));
 }
 }
-
-namespace desktop::base {
-
-ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
-
-ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
-
-SystemHandle systemHandle() { return SystemHandle(SystemValue); }
-
-ChannelHandle standardInChannel() { return ChannelHandle(StandardInValue); }
-
-ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
-
-ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
-} // namespace desktop::base

@@ -245,7 +245,7 @@ namespace says so and carries on.
 A link and not a mount. The volume is already under `/Volumes` beneath its own label, and mounting
 it a second time somewhere else would be one volume wearing two names with nothing saying they were
 the same place -- so the second name says outright where it went. Following one costs nothing: the
-walker in `services/vfs/client.cpp` already does it for the toybox commands.
+walker in `library/base-cpp/vfs.cpp` already does it for the toybox commands.
 
 ## Snapshots
 

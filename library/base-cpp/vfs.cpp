@@ -3,9 +3,9 @@
  *   Copyright (C) Andrew Harper
  *
  *   Path walking
- *   Desktop Core Program
+ *   Desktop C++ Base Library
  **********************************************************/
-#include "client.h"
+#include <base/vfs.h>
 
 #include <base/handle.h>
 #include <base/rpc/client.h>

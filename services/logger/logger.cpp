@@ -200,6 +200,11 @@ void readConfiguration(desktop::logger::Filter &filter) {
 } // namespace
 
 int main(int, char *argv[], char *[]) {
+  // Before anything else says anything. libbase-cpp installed the Logger client in this program as
+  // it does in every other, and this is the one program for which that is the wrong answer: its own
+  // lines would be a message to itself. What it installs below is the same port by another route.
+  desktop::base::logToDebugPort();
+
   // The channel this was started to answer on. A program that finds nothing here was launched
   // rather than declared, and has nobody to serve.
   auto provider = desktop::base::providerChannel();

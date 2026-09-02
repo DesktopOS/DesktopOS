@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *
  *   Logging over a channel
- *   Desktop Log Library
+ *   Desktop C++ Base Library
  **********************************************************/
 #include <base/executor.h>
 #include <base/log.h>
@@ -20,13 +20,13 @@
 // The half of logging that needs a channel.
 //
 // libbase is below the RPC stack, so what connects the two is the table in <base/log.h>: this
-// installs itself into it from a static constructor, and a program that does not link this library
-// leaves it empty and reaches the kernel's debug port instead. It is the arrangement
-// library/base-files already uses for files, for the same reason.
+// installs itself into it from a static constructor. It is the arrangement files.cpp beside it uses
+// for files, for the same reason.
 //
-// What differs is that the fallback here is not a failure. A program with no log library still
-// logs; it logs somewhere else. So everything below may give up at any point and the caller loses
-// nothing but the routing.
+// What differs is that the fallback here is not a failure. A program that reaches no Logger still
+// logs; it logs to the kernel's debug port instead. So everything below may give up at any point
+// and the caller loses nothing but the routing -- and a program for which the port is the right
+// answer says so, with logToDebugPort.
 namespace desktop::log {
 namespace {
 

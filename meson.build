@@ -258,19 +258,6 @@ endforeach
 # separate implementations of the boot archive format.
 boot_archive_source = files('common/boot_archive.cpp')
 
-# Walking a path is the caller's job rather than the namespace's -- see services/vfs/client.h for
-# why -- so the walk is compiled into whoever wants it, exactly as the two parsers below are.
-vfs_client_source = files('services/vfs/client.cpp')
-
-# The descriptor table, which is what open, read, seek, close, stat and mmap are built on. A program
-# that links this can reach files through the C library; one that does not gets ENOSYS from it, the
-# table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
-# below are, and because it is what installs itself into libbase from above.
-base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
-
-# The RPC half of getentropy(). Like the file source above, it installs a small operation table in
-# libbase from a layer that can reach Cap'n Proto and the process bootstrap channel.
-base_entropy_source = files('library/base-entropy/entropy.cpp')
 # The two halves of what the console is when it is a terminal, and the two things in it that are
 # rules rather than devices: what a key means, and what a sequence means. Compiled into Test as
 # well as into the Console, which is what makes both checkable without a keyboard or a screen.
@@ -305,13 +292,6 @@ foreach font : [
     ],
   )
 endforeach
-
-# The half of logging that needs a channel, which is the client of the Logger service. A program
-# that links this sends its log lines to the Logger; one that does not leaves the table in
-# <base/log.h> empty and reaches the kernel's debug port instead -- which is not an error but the
-# other target, and is where the Loader's own lines go before it has started the Logger. Compiled in
-# rather than a library for the reason the two above are.
-base_log_source = files('library/base-log/log.cpp')
 
 # The client half of the window system: opening the compositor, holding the memory a window draws
 # into, and saying what changed in it. A source list for the reason the two above are -- the schema
@@ -846,9 +826,13 @@ if user_space_supported
   # interface one thing in the build as well as one file on disk.
   #
   # Compiled as a library rather than with program_flags, because this is linked
-  # into shared objects as well as into programs: it is position independent, and
-  # -ftype-visibility=default comes with it for the reason a program has it.
-  schema_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
+  # into shared objects as well as into programs and so is position independent.
+  #
+  # No user_visibility_flags, for the reason library/capnp does without them: a
+  # program includes the generated header, so what it declares has to be
+  # reachable -- and libbase-cpp.so exports the seven schemas it carries to the
+  # programs that would otherwise each hold a copy.
+  schema_flags = user_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
 
   schema_libraries = {}
   foreach name, schema : capnp_schemas
@@ -862,6 +846,20 @@ if user_space_supported
       ),
     }
   endforeach
+
+  # The interfaces libbase-cpp.so carries, because the descriptor table, the
+  # Logger client and the entropy client are in it and speak them. A dynamic
+  # program resolves these against that object rather than linking a second copy;
+  # the Loader, which is static, links the archives like any other.
+  base_cpp_schemas = [
+    'service_registry',
+    'logger',
+    'entropy',
+    'device',
+    'vfs',
+    'filesystem',
+    'console',
+  ]
 
   # The libraries, which link against the base library and against the interfaces
   # they speak. After the three subdirectories above rather than before them, and
@@ -886,8 +884,10 @@ if user_space_supported
     schema_archives = []
     schema_headers = []
     foreach schema : program_schemas.get(name, [])
-      schema_archives += schema_libraries[schema]
       schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
+      if static_programs.contains(name) or not base_cpp_schemas.contains(schema)
+        schema_archives += schema_libraries[schema]
+      endif
     endforeach
 
     # The interface headers end with the generated calls.h, so it has to be
@@ -934,8 +934,10 @@ if user_space_supported
     # parts of each that it reaches -- the interfaces included: a schema a program
     # names but half uses costs it half.
     #
-    # The schema archives come first, immediately after the program. They call the
-    # encoding and nothing calls them.
+    # The schema archives sit between what refers to them and the encoding they
+    # call. In a dynamic link that is immediately after the program; in the
+    # Loader's it is after libbase-cpp's archive too, since the descriptor table
+    # and the namespace walk in there speak an interface as well.
     #
     # The order is the dependency order: start-up calls mlibc's own start-up path
     # and the C library, base-rpc calls the executor and the encoding, base-cpp
@@ -955,6 +957,7 @@ if user_space_supported
         mlibc_rtld_library,
         base_rpc_library,
         base_cpp_library,
+      ] + schema_archives + [
         capnp_library,
         kj_library,
         cxx_library,
@@ -968,7 +971,7 @@ if user_space_supported
       #
       # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
       # a program that reaches the encoding reaches it there.
-      link_libraries = [
+      link_libraries = schema_archives + [
         base_dynamic_library,
         base_cpp_shared_library[0],
         cxx_shared_library[0],
@@ -979,10 +982,10 @@ if user_space_supported
 
     # Named positionally, because how many schemas a program speaks is the
     # program's to say and not something this list can be written out for.
-    link_inputs = [lib] + schema_archives + link_libraries
+    link_inputs = [lib] + link_libraries
     link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
     position = 1
-    foreach input : schema_archives + link_libraries
+    foreach input : link_libraries
       link_arguments += '@INPUT' + position.to_string() + '@'
       position += 1
     endforeach

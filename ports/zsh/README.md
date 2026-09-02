@@ -16,7 +16,7 @@ paths, parameters, aliases, builtins and functions from the line editor.
 commands and external commands alike, and they are zsh's own: `movefd` saves the descriptor,
 `addfd` and `redup` put the new one over it, and `fixfds` restores it when the command is done.
 Nothing forks, so that is the shell's own descriptor table being changed and put back -- which is
-also why it works: `library/base-files` keeps descriptors 0, 1 and 2 as ordinary entries, so
+also why it works: `library/base-cpp/files.cpp` keeps descriptors 0, 1 and 2 as ordinary entries, so
 `dup2` may put a file where standard output was.
 
 An external command is not given descriptors, though. A process is built holding channels -- see
@@ -99,7 +99,7 @@ window, see `services/terminal.md` -- and zsh finds out the way it does anywhere
 `SIGWINCH` handler runs, calls `adjustwinsize`, asks `TIOCGWINSZ` and redraws the line at the new
 width. Nothing here is patched to make that happen. The console answers the pending read with a
 `windowChanged` event, and
-`library/base-files` calls the handler zsh registered through `sigaction`, which `library/base` now
+`library/base-cpp/files.cpp` calls the handler zsh registered through `sigaction`, which `library/base` now
 keeps rather than discards.
 
 `^C` at a prompt is the other read event. It calls zsh's recorded `SIGINT` handler at the same

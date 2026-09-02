@@ -47,7 +47,7 @@
 // **/Home is a link and not a mount.** The configured home volume is already at /Volumes under its
 // own name, and mounting it a second time somewhere else would be one volume wearing two names with
 // nothing saying they were the same place. A link says where it went, and costs nothing: the walker
-// in services/vfs/client.cpp already follows one, and an absolute target restarts at the root the
+// in library/base-cpp/vfs.cpp already follows one, and an absolute target restarts at the root the
 // caller was given -- so a program handed a different root gets whatever /Home means there rather
 // than this machine's.
 //

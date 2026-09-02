@@ -174,7 +174,7 @@ zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
   files(zsh_port_root / 'launcher.cpp'),
-] + base_files_source + base_log_source
+]
 
 program_upstream_sources += {
   'zsh': zsh_upstream_sources + [
@@ -186,15 +186,11 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_entropy_source + base_log_source + window_library_source,
-  # The descriptor table and the log client, for the reason Test has them: an app's
-  # output is a program's answer and belongs on the console, and a program with no
-  # descriptor table has no console to reach. Without them Hello's three lines are
-  # the last thing left printing into the log.
-  'Hello': files('hello/hello.cpp') + base_files_source + base_log_source,
+  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + window_library_source,
+  'Hello': files('hello/hello.cpp'),
   # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
   # exercises libc's read path without waiting for somebody at the keyboard.
-  'Echo': files('echo/echo.cpp') + base_files_source + base_log_source,
+  'Echo': files('echo/echo.cpp'),
   'zsh': zsh_sources,
 }
 
@@ -342,7 +338,7 @@ toybox_commands = run_command(
 toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
-] + base_files_source + base_entropy_source + base_log_source
+]
 
 program_sources += {'toybox': toybox_sources}
 program_upstream_sources += {'toybox': toybox_upstream_sources}

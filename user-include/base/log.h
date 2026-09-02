@@ -96,11 +96,11 @@ Export void logToPort(LogLevel level, const char *tag, const char *message, size
 // the same reason: reaching the Logger means a Cap'n Proto client on an executor, and both are
 // linked above this library rather than in it.
 //
-// What is different is what an empty table means. No file library means a program genuinely cannot
-// open a file, so those calls answer ENOSYS. But a program with no log library can still log: the
-// kernel's port is one system call away, and that is where the line goes. So the fallback is not an
-// error path, it is the other target -- and it is the one the Loader uses for everything it says
-// before it has started the Logger it would otherwise send to.
+// What is different is what an empty table means. An empty file table means a program genuinely
+// cannot open a file, so those calls answer ENOSYS. But a program with no table here can still log:
+// the kernel's port is one system call away, and that is where the line goes. So the fallback is
+// not an error path, it is the other target -- and it is the one the Loader uses for everything it
+// says, having no Logger to send to.
 struct LogOperations {
   // Already formatted and already filtered by level. `length` excludes the terminator.
   void (*write)(LogLevel level, const char *tag, const char *message, size_t length);
@@ -111,10 +111,19 @@ struct LogOperations {
 };
 
 // Installs them, which whatever provides logging does once before anything can ask. Null
-// uninstalls, which nothing has a reason to do.
+// uninstalls; logToDebugPort below is the one caller that means it.
 Export void setLogOperations(const LogOperations *operations);
 
-// What is installed, or null in a program that links no log library.
+// Sends this program's lines straight to the kernel's debug port, whatever was installed.
+//
+// libbase-cpp carries the Logger client and installs it in every program that loads it, which is
+// the right answer for all but two: the Logger itself, which would be sending its lines to itself,
+// and anything running before there is a Logger to send to. Those say so here. It used to be said
+// by leaving a source file out of the link, which made the target a property of the build rather
+// than a decision the program had made.
+Export void logToDebugPort();
+
+// What is installed, or null in a program that has said it wants the port.
 Export const LogOperations *logOperations();
 
 // What the fallback keeps, for a program with no log library or one whose Logger is not reachable.
