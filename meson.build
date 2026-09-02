@@ -556,6 +556,23 @@ user_program_flags = user_flags + ['-fno-pic']
 # is not something anything should be resolving across a library boundary.
 user_visibility_flags = ['-fvisibility=hidden', '-fvisibility-inlines-hidden']
 
+# -ftype-visibility=default undoes the above for vtables and RTTI alone, and is
+# the same decision library/capnp/meson.build makes about upstream's headers,
+# seen from the other side. A class an upstream header declares without an export
+# annotation -- kj::Exception is the one that matters -- has vague linkage, so
+# hidden visibility leaves one object holding a private copy of its type_info
+# while libbase-cpp.so holds another. A catch clause compares type_info by
+# address, so catch (const kj::Exception &) then matches nothing. Functions stay
+# hidden: this is about identity, not surface.
+#
+# Everything that catches such a type carries it -- the programs, the schema
+# archives, and every library above the encoding. The alternative was dropping
+# user_visibility_flags from all of them, which answers the same question by
+# making every symbol preemptible.
+#
+# -Xclang because clang exposes this to the front end only.
+user_type_visibility_flags = ['-Xclang', '-ftype-visibility=default']
+
 # Exceptions and RTTI, now that library/cxx supplies libc++abi and libunwind to
 # resolve the __cxa_* and _Unwind_* a throw or a typeid produces.
 #
@@ -718,9 +735,6 @@ subdir('kernel')
 
 if user_space_supported
 
-  # Before the programs, which link against the base library it builds.
-  subdir('library')
-
   #############################################################
   # Programs
   #
@@ -755,21 +769,7 @@ if user_space_supported
   subdir('drivers')
   subdir('apps')
 
-  # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
-  # alone, and is the same decision library/capnp/meson.build makes about
-  # upstream's headers, seen from the other side. A class an upstream header
-  # declares without an export annotation -- kj::Exception is the one that matters
-  # -- has vague linkage, so hidden visibility leaves a program holding a private
-  # copy of its type_info while libbase-cpp.so holds another. A catch clause
-  # compares type_info by address, so catch (const kj::Exception &) then matches
-  # nothing. Functions stay hidden: this is about identity, not surface.
-  #
-  # -Xclang because clang exposes this to the front end only. The alternative was
-  # dropping user_visibility_flags here entirely, which answers the same question
-  # by making every symbol a program has preemptible.
-  program_flags = user_program_flags + user_visibility_flags + user_include + [
-    '-Xclang',
-    '-ftype-visibility=default',
+  program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
     '-fmacro-prefix-map=../services/=',
     '-fmacro-prefix-map=../apps/=',
   ]
@@ -840,6 +840,36 @@ if user_space_supported
     }
   endforeach
 
+  # One archive per schema, rather than the generated source compiled again into
+  # every program that names the interface. Both sides of an interface link the
+  # same object, and so does every library that speaks it, which is what makes an
+  # interface one thing in the build as well as one file on disk.
+  #
+  # Compiled as a library rather than with program_flags, because this is linked
+  # into shared objects as well as into programs: it is position independent, and
+  # -ftype-visibility=default comes with it for the reason a program has it.
+  schema_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
+
+  schema_libraries = {}
+  foreach name, schema : capnp_schemas
+    schema_libraries += {
+      name: static_library(
+        'schema-' + name,
+        capnp_generated[name][1],
+        sources: capnp_generated[name][0],
+        cpp_args: schema_flags + first_party_warning_flags,
+        pic: true,
+      ),
+    }
+  endforeach
+
+  # The libraries, which link against the base library and against the interfaces
+  # they speak. After the three subdirectories above rather than before them, and
+  # after the schemas: what interfaces exist is declared in services/, drivers/
+  # and apps/, and a library that could not name a generated header is a library
+  # that had to be a list of source files instead.
+  subdir('library')
+
   # The link address. It has to be page aligned, comfortably above zero so that a
   # null dereference still faults, and inside the lower half.
   #
@@ -853,10 +883,10 @@ if user_space_supported
   program_bins = []
 
   foreach name, sources : program_sources
-    schema_sources = []
+    schema_archives = []
     schema_headers = []
     foreach schema : program_schemas.get(name, [])
-      schema_sources += capnp_generated[schema][1]
+      schema_archives += schema_libraries[schema]
       schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
     endforeach
 
@@ -884,7 +914,7 @@ if user_space_supported
 
     lib = static_library(
       'program_' + name,
-      sources + schema_sources,
+      sources,
       sources: program_edges,
       # Taken whole rather than linked, so that a port is one archive by the time
       # the link below reaches it and that link stays one name per program.
@@ -900,8 +930,12 @@ if user_space_supported
     # to the entry symbol alone is how an image comes to enter at zero.
     #
     # The program's own archive is taken whole, having no undefined symbol for the
-    # linker to find it by. The libraries' are not, so a program carries only the
-    # parts of them that it reaches.
+    # linker to find it by. Nothing after it is, so a program carries only the
+    # parts of each that it reaches -- the interfaces included: a schema a program
+    # names but half uses costs it half.
+    #
+    # The schema archives come first, immediately after the program. They call the
+    # encoding and nothing calls them.
     #
     # The order is the dependency order: start-up calls mlibc's own start-up path
     # and the C library, base-rpc calls the executor and the encoding, base-cpp
@@ -916,8 +950,7 @@ if user_space_supported
     if static_programs.contains(name)
       # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
       # kj are still built as archives at all.
-      link_inputs = [
-        lib,
+      link_libraries = [
         base_startup_library,
         mlibc_rtld_library,
         base_rpc_library,
@@ -928,20 +961,6 @@ if user_space_supported
         base_library,
         compiler_rt_library,
       ]
-      link_arguments = [
-        '--whole-archive',
-        '@INPUT0@',
-        '--no-whole-archive',
-        '@INPUT1@',
-        '@INPUT2@',
-        '@INPUT3@',
-        '@INPUT4@',
-        '@INPUT5@',
-        '@INPUT6@',
-        '@INPUT7@',
-        '@INPUT8@',
-        '@INPUT9@',
-      ]
     else
       # The archives first and the shared objects after, which is the same
       # dependency order the static link uses: an archive only answers the
@@ -949,25 +968,24 @@ if user_space_supported
       #
       # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
       # a program that reaches the encoding reaches it there.
-      link_inputs = [
-        lib,
+      link_libraries = [
         base_dynamic_library,
         base_cpp_shared_library[0],
         cxx_shared_library[0],
         base_shared_library[0],
         compiler_rt_library,
       ]
-      link_arguments = [
-        '--whole-archive',
-        '@INPUT0@',
-        '--no-whole-archive',
-        '@INPUT1@',
-        '@INPUT2@',
-        '@INPUT3@',
-        '@INPUT4@',
-        '@INPUT5@',
-      ]
     endif
+
+    # Named positionally, because how many schemas a program speaks is the
+    # program's to say and not something this list can be written out for.
+    link_inputs = [lib] + schema_archives + link_libraries
+    link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
+    position = 1
+    foreach input : schema_archives + link_libraries
+      link_arguments += '@INPUT' + position.to_string() + '@'
+      position += 1
+    endforeach
 
     # A static program is one image and its class hierarchy ends at this link, so
     # the optimiser may devirtualise across the whole of it. A dynamic one shares
