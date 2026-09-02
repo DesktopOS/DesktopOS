@@ -7,6 +7,10 @@
  **********************************************************/
 #pragma once
 
+// Here rather than in user-include, because this is one of the C library's own headers and mlibc
+// ships no <sys/ioctl.h>: the port supplies what upstream leaves out, beside the abi-bits it
+// supplies for the same reason.
+
 #ifdef __cplusplus
 extern "C" {
 #endif

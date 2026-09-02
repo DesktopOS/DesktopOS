@@ -81,14 +81,18 @@ libbase-cpp.so ──► libc++.so ──► libbase.so
 
 | | exports | undefined | NEEDED |
 |---|---|---|---|
-| `libbase.so` | 1958 | 13 | — |
-| `libc++.so` | 1332 | 134 | `libbase.so` |
-| `libbase-cpp.so` | 771 | 98 | `libc++.so`, `libbase.so` |
+| `libbase.so` | 2454 | 13 | — |
+| `libc++.so` | 1337 | 135 | `libbase.so` |
+| `libbase-cpp.so` | 963 | 127 | `libc++.so`, `libbase.so` |
 
-`libbase-cpp.so` is the executor, the RPC layer and Cap'n Proto, linked as one. The 771 are mostly
-capnp's and kj's: they are compiled without `-fvisibility=hidden` because a program includes
-upstream's headers, so what those headers declare has to be reachable. The nine this library used
-to export are still in there. See `library/base-cpp/meson.build`.
+These three are what every program is bound against. `library/README.md` has the four above them
+and the rule for which library a thing goes in.
+
+`libbase-cpp.so` is the executor, the RPC layer, Cap'n Proto, the clients that make the C library
+work, and the seven interfaces those speak, linked as one. Most of what it exports is capnp's and
+kj's and the generated schemas': all three are compiled without `-fvisibility=hidden`, because a
+program includes upstream's headers and the generated ones, so what those declare has to be
+reachable. See `library/base-cpp/meson.build`.
 
 The graph is a line and not a loop, which took arranging: libc++abi and libunwind are inside
 `libbase.so` rather than beside libc++, because mlibc is compiled `-fexceptions` and so refers to

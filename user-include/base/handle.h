@@ -14,8 +14,8 @@
 // at all.
 //
 // It stays a header of its own so that a program includes <base/handle.h> alongside
-// <base/console.h> and <base/process.h> without knowing which of the three are wrappers. A call
-// that later earns a wrapper -- as write and exit have, both going through the C library so that
+// <base/files.h> and <base/process.h> without knowing which of the three are wrappers. A call that
+// later earns a wrapper -- as write and exit have, both going through the C library so that
 // buffered output and atexit handlers survive -- becomes one by changing this file.
 #include <base/system/handle.h>
 

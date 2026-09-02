@@ -6,7 +6,6 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/channel.h>
-#include <base/console.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
