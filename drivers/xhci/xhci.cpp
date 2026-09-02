@@ -89,6 +89,7 @@ struct Interface {
   uint8_t protocol = 0;
   std::vector<uint8_t> endpoints;
   uint64_t publication = 0;
+  size_t transport = std::numeric_limits<size_t>::max();
 };
 
 struct Device {
@@ -96,6 +97,10 @@ struct Device {
 
   unsigned slot = 0;
   unsigned rootPort = 0;
+  Device *parent = nullptr;
+  unsigned parentPort = 0;
+  unsigned tier = 0;
+  uint32_t route = 0;
   unsigned speed = 0;
   uint8_t address = 0;
   uint16_t vendor = 0;
@@ -106,6 +111,13 @@ struct Device {
   uint8_t deviceProtocol = 0;
   uint8_t configuration = 0;
   bool connected = true;
+  bool hub = false;
+  bool hubSuperSpeed = false;
+  bool hubMultiTt = false;
+  unsigned hubPorts = 0;
+  unsigned hubTtThink = 0;
+  unsigned ttHubSlot = 0;
+  unsigned ttPort = 0;
 
   DmaPool::Allocation deviceContext;
   DmaPool::Allocation inputContext;
@@ -126,6 +138,7 @@ struct TransferResult {
   bool ok = false;
   bool stalled = false;
   bool timedOut = false;
+  bool canceled = false;
   unsigned transferred = 0;
 };
 
@@ -141,12 +154,23 @@ static_assert(sizeof(SetupPacket) == 8);
 constexpr uint8_t kRequestGetDescriptor = 6;
 constexpr uint8_t kRequestSetConfiguration = 9;
 constexpr uint8_t kRequestClearFeature = 1;
+constexpr uint8_t kRequestSetFeature = 3;
+constexpr uint8_t kRequestSetHubDepth = 12;
 constexpr uint16_t kFeatureEndpointHalt = 0;
 constexpr uint8_t kDescriptorDevice = 1;
 constexpr uint8_t kDescriptorConfiguration = 2;
 constexpr uint8_t kDescriptorInterface = 4;
 constexpr uint8_t kDescriptorEndpoint = 5;
 constexpr uint8_t kDescriptorSsCompanion = 48;
+constexpr uint8_t kDescriptorHub = 0x29;
+constexpr uint8_t kDescriptorSuperSpeedHub = 0x2a;
+constexpr uint16_t kFeaturePortPower = 8;
+constexpr uint16_t kFeaturePortReset = 4;
+constexpr uint16_t kFeaturePortConnectionChange = 16;
+constexpr uint32_t kHubPortConnected = 1 << 0;
+constexpr uint32_t kHubPortEnabled = 1 << 1;
+constexpr uint32_t kHubPortLowSpeed = 1 << 9;
+constexpr uint32_t kHubPortHighSpeed = 1 << 10;
 } // namespace
 
 class Controller;
@@ -276,7 +300,9 @@ public:
                                               void *buffer) {
     auto held = co_await device.transferLock.lock();
     if (!device.connected || (setup.length > device.bounce.size)) {
-      co_return TransferResult{};
+      TransferResult result;
+      result.canceled = !device.connected;
+      co_return result;
     }
 
     auto input = (setup.requestType & 0x80) != 0;
@@ -316,7 +342,9 @@ public:
                                                size_t length) {
     auto held = co_await device.transferLock.lock();
     if (!device.connected || (length > device.bounce.size)) {
-      co_return TransferResult{};
+      TransferResult result;
+      result.canceled = !device.connected;
+      co_return result;
     }
 
     auto input = (endpoint.address & 0x80) != 0;
@@ -607,6 +635,7 @@ private:
     TransferResult result;
     result.stalled = completion.code == kCompletionStall;
     result.timedOut = completion.timedOut;
+    result.canceled = completion.canceled;
     result.ok = (completion.code == kCompletionSuccess) || (completion.code == kCompletionShort) ||
                 completion.shortPacket;
     if (result.ok) {
@@ -694,6 +723,10 @@ private:
       write32(interrupter_, kInterrupterManagement,
               read32(interrupter_, kInterrupterManagement) | 3);
       interrupt_.acknowledge();
+      if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {
+        rootChangeRunning_ = true;
+        executor_.spawn(serviceRootChanges());
+      }
     }
   }
 
@@ -702,6 +735,72 @@ private:
     if (completion.waiter) {
       executor_.ready(std::exchange(completion.waiter, {}));
     }
+  }
+
+  void cancelCompletion(Completion &completion) {
+    if (completion.active && !completion.done) {
+      completion.canceled = true;
+      complete(completion);
+    }
+  }
+
+  void cancelTransfers(Device &device) {
+    cancelCompletion(device.control.completion);
+    for (auto &endpoint : device.endpoints) {
+      cancelCompletion(endpoint.completion);
+    }
+    for (unsigned dci = 0; dci < 32; ++dci) {
+      activeTransfers_[device.slot][dci] = nullptr;
+    }
+  }
+
+  base::Async<bool> removeDevice(Device &device) {
+    if (!device.connected) {
+      co_return true;
+    }
+    device.connected = false;
+    cancelTransfers(device);
+    base::logInfo("%s disconnected USB %04x:%04x on root port %u, slot %u.", name_.c_str(),
+                  device.vendor, device.product, device.rootPort, device.slot);
+
+    for (auto &candidate : devices_) {
+      if (candidate->connected && (candidate->parent == &device)) {
+        (void)co_await removeDevice(*candidate);
+      }
+    }
+
+    for (auto &interface : device.interfaces) {
+      if (interface.publication) {
+        auto request = manager_->removeRequest();
+        request.setDeviceId(interface.publication);
+        (void)co_await request.send();
+        interface.publication = 0;
+      }
+      if (interface.transport < interfaceChannels_.size()) {
+        interfaceChannels_[interface.transport] = {};
+      }
+    }
+
+    auto disabled = co_await command({0, 0, trbType(kTrbDisableSlot) | (device.slot << 24)});
+    reinterpret_cast<uint64_t *>(dcbaa_.memory)[device.slot] = 0;
+    device.control.ring.release(pool_);
+    for (auto &endpoint : device.endpoints) {
+      endpoint.ring.release(pool_);
+    }
+    pool_.release(device.bounce);
+    pool_.release(device.inputContext);
+    pool_.release(device.deviceContext);
+    device.bounce = {};
+    device.inputContext = {};
+    device.deviceContext = {};
+    co_return disabled.ok;
+  }
+
+  base::Async<bool> delay(uint64_t microseconds) {
+    auto timer = base::Timer::create();
+    timer.set(kSystemCallTimerRelative, microseconds);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    co_return true;
   }
 
   uint32_t port(unsigned number) const {
@@ -742,8 +841,12 @@ private:
 
   void buildSlotContext(Device &device, uint32_t *slot, unsigned entries) {
     memset(slot, 0, contextSize_);
-    slot[0] = ((device.speed & 0xf) << 20) | ((entries & 0x1f) << 27);
-    slot[1] = (device.rootPort & 0xff) << 16;
+    slot[0] = (device.route & 0xfffff) | ((device.speed & 0xf) << 20) |
+              (device.hubMultiTt ? 1u << 25 : 0) | (device.hub ? 1u << 26 : 0) |
+              ((entries & 0x1f) << 27);
+    slot[1] = ((device.rootPort & 0xff) << 16) | ((device.hubPorts & 0xff) << 24);
+    slot[2] = (device.ttHubSlot & 0xff) | ((device.ttPort & 0xff) << 8) |
+              ((device.hub && (device.speed == 3) ? device.hubTtThink : 0) << 16);
   }
 
   unsigned endpointType(uint8_t address, uint8_t attributes) {
@@ -790,8 +893,218 @@ private:
         std::max<unsigned>(8, endpoint.maxPacket) | (uint32_t{endpoint.bytesPerInterval} << 16);
   }
 
-  base::Async<std::unique_ptr<Device>> enumeratePort(unsigned rootPort) {
-    if (!resetPort(rootPort)) {
+  Endpoint *hubInterruptEndpoint(Device &device) {
+    for (auto &interface : device.interfaces) {
+      if (interface.classCode != 9) {
+        continue;
+      }
+      for (auto address : interface.endpoints) {
+        auto endpoint = findEndpoint(device, address);
+        if (endpoint && (endpoint->address & 0x80) && ((endpoint->attributes & 3) == 3)) {
+          return endpoint;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  base::Async<bool> hubFeature(Device &hub, unsigned portNumber, uint16_t feature, bool set) {
+    SetupPacket setup{0x23, set ? kRequestSetFeature : kRequestClearFeature, feature,
+                      static_cast<uint16_t>(portNumber), 0};
+    auto result = co_await controlTransfer(hub, setup, nullptr);
+    co_return result.ok;
+  }
+
+  base::Async<uint32_t> hubPortStatus(Device &hub, unsigned portNumber) {
+    uint8_t bytes[4] = {};
+    SetupPacket setup{0xa3, 0, 0, static_cast<uint16_t>(portNumber), sizeof(bytes)};
+    auto result = co_await controlTransfer(hub, setup, bytes);
+    if (!result.ok || (result.transferred < sizeof(bytes))) {
+      co_return 0xffffffffu;
+    }
+    co_return uint32_t{bytes[0]} | (uint32_t{bytes[1]} << 8) | (uint32_t{bytes[2]} << 16) |
+        (uint32_t{bytes[3]} << 24);
+  }
+
+  base::Async<bool> clearHubChanges(Device &hub, unsigned portNumber, uint32_t status) {
+    auto changes = status >> 16;
+    for (unsigned bit = 0; bit < 8; ++bit) {
+      if ((changes & (1u << bit)) &&
+          !(co_await hubFeature(
+              hub, portNumber, static_cast<uint16_t>(kFeaturePortConnectionChange + bit), false))) {
+        co_return false;
+      }
+    }
+    co_return true;
+  }
+
+  base::Async<unsigned> resetHubPort(Device &hub, unsigned portNumber) {
+    if (!(co_await hubFeature(hub, portNumber, kFeaturePortReset, true))) {
+      co_return 0;
+    }
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+      (void)co_await delay(10000);
+      auto status = co_await hubPortStatus(hub, portNumber);
+      if ((status == 0xffffffffu) || !(status & kHubPortConnected)) {
+        co_return 0;
+      }
+      if ((status & kHubPortEnabled) || (status & (1u << 20))) {
+        (void)co_await clearHubChanges(hub, portNumber, status);
+        if (hub.hubSuperSpeed) {
+          co_return 4;
+        }
+        if (status & kHubPortHighSpeed) {
+          co_return 3;
+        }
+        co_return (status & kHubPortLowSpeed) ? 2 : 1;
+      }
+    }
+    co_return 0;
+  }
+
+  Device *childOn(Device &hub, unsigned portNumber) {
+    for (auto &candidate : devices_) {
+      if (candidate->connected && (candidate->parent == &hub) &&
+          (candidate->parentPort == portNumber)) {
+        return candidate.get();
+      }
+    }
+    return nullptr;
+  }
+
+  base::Async<bool> handleHubPort(Device &hub, unsigned portNumber) {
+    auto status = co_await hubPortStatus(hub, portNumber);
+    if (status == 0xffffffffu) {
+      co_return false;
+    }
+    (void)co_await clearHubChanges(hub, portNumber, status);
+
+    auto existing = childOn(hub, portNumber);
+    if (!(status & kHubPortConnected)) {
+      if (existing) {
+        (void)co_await removeDevice(*existing);
+      }
+      co_return true;
+    }
+    if (existing) {
+      co_return true;
+    }
+
+    auto speed = co_await resetHubPort(hub, portNumber);
+    if (!speed) {
+      co_return false;
+    }
+    auto child = co_await enumeratePort(hub.rootPort, &hub, portNumber, speed);
+    if (!child) {
+      co_return false;
+    }
+    co_return co_await acceptDevice(std::move(child));
+  }
+
+  base::Task monitorHub(Device &hub, Endpoint &endpoint) {
+    std::vector<uint8_t> changes((hub.hubPorts + 1 + 7) / 8);
+    while (hub.connected) {
+      std::fill(changes.begin(), changes.end(), 0);
+      auto result = co_await endpointTransfer(hub, endpoint, changes.data(), changes.size());
+      if (result.canceled || !hub.connected) {
+        co_return;
+      }
+      if (!result.ok) {
+        if (result.stalled) {
+          (void)co_await clearEndpointHalt(hub, endpoint);
+        }
+        (void)co_await delay(100000);
+        continue;
+      }
+      for (unsigned portNumber = 1; portNumber <= hub.hubPorts; ++portNumber) {
+        if (changes[portNumber / 8] & (1u << (portNumber % 8))) {
+          (void)co_await handleHubPort(hub, portNumber);
+        }
+      }
+    }
+  }
+
+  base::Async<bool> configureHub(Device &hub) {
+    auto endpoint = hubInterruptEndpoint(hub);
+    if (!endpoint) {
+      co_return false;
+    }
+
+    hub.hubSuperSpeed = hub.speed >= 4;
+    uint8_t descriptor[64] = {};
+    auto descriptorType = hub.hubSuperSpeed ? kDescriptorSuperSpeedHub : kDescriptorHub;
+    SetupPacket getHub{0xa0, kRequestGetDescriptor, static_cast<uint16_t>(descriptorType << 8), 0,
+                       sizeof(descriptor)};
+    auto result = co_await controlTransfer(hub, getHub, descriptor);
+    if (!result.ok || (result.transferred < 7) || (descriptor[1] != descriptorType) ||
+        !descriptor[2]) {
+      co_return false;
+    }
+
+    hub.hub = true;
+    hub.hubPorts = descriptor[2];
+    auto characteristics = descriptor[3] | (uint16_t{descriptor[4]} << 8);
+    hub.hubTtThink = (characteristics >> 5) & 3;
+    for (const auto &interface : hub.interfaces) {
+      if (interface.classCode == 9) {
+        hub.hubMultiTt = !hub.hubSuperSpeed && (interface.protocol == 2);
+        break;
+      }
+    }
+    if (hub.hubSuperSpeed) {
+      SetupPacket setDepth{0x20, kRequestSetHubDepth, static_cast<uint16_t>(hub.tier), 0, 0};
+      if (!(co_await controlTransfer(hub, setDepth, nullptr)).ok) {
+        co_return false;
+      }
+    }
+
+    memset(hub.inputContext.memory, 0, kPageSize);
+    inputContext(hub, 0)[1] = 1;
+    buildSlotContext(hub, inputContext(hub, 1),
+                     static_cast<unsigned>(deviceContext(hub, 0)[0] >> 27));
+    auto evaluated = co_await command(
+        {hub.inputContext.physical, 0, trbType(kTrbEvaluateContext) | (hub.slot << 24)});
+    if (!evaluated.ok) {
+      co_return false;
+    }
+
+    for (unsigned portNumber = 1; portNumber <= hub.hubPorts; ++portNumber) {
+      if (!(co_await hubFeature(hub, portNumber, kFeaturePortPower, true))) {
+        co_return false;
+      }
+    }
+    (void)co_await delay(std::max<uint64_t>(2000, uint64_t{descriptor[5]} * 2000));
+    for (unsigned portNumber = 1; portNumber <= hub.hubPorts; ++portNumber) {
+      (void)co_await handleHubPort(hub, portNumber);
+    }
+    executor_.spawn(monitorHub(hub, *endpoint));
+    co_return true;
+  }
+
+  base::Async<bool> acceptDevice(std::unique_ptr<Device> device) {
+    auto raw = device.get();
+    devices_.push_back(std::move(device));
+    auto published = co_await publishInterfaces(*raw);
+    base::logInfo("%s port %u has USB %04x:%04x with %u published interface(s).", name_.c_str(),
+                  raw->rootPort, raw->vendor, raw->product, published);
+    if (hubInterruptEndpoint(*raw) && !(co_await configureHub(*raw))) {
+      base::logError("%s could not configure the hub on root port %u.", name_.c_str(),
+                     raw->rootPort);
+      (void)co_await removeDevice(*raw);
+      co_return false;
+    }
+    co_return true;
+  }
+
+  base::Async<std::unique_ptr<Device>> enumeratePort(unsigned rootPort, Device *parent = nullptr,
+                                                     unsigned parentPort = 0,
+                                                     unsigned childSpeed = 0) {
+    if (!parent) {
+      if (!resetPort(rootPort)) {
+        co_return nullptr;
+      }
+      childSpeed = (port(rootPort) >> 10) & 0xf;
+    } else if (!parentPort || (parentPort > 15) || (parent->tier >= 5)) {
       co_return nullptr;
     }
 
@@ -803,7 +1116,20 @@ private:
     auto device = std::make_unique<Device>(executor_);
     device->slot = enabled.slot;
     device->rootPort = rootPort;
-    device->speed = (port(rootPort) >> 10) & 0xf;
+    device->parent = parent;
+    device->parentPort = parentPort;
+    device->tier = parent ? parent->tier + 1 : 0;
+    device->route = parent ? parent->route | (parentPort << (parent->tier * 4)) : 0;
+    device->speed = childSpeed;
+    if (parent && (childSpeed <= 2)) {
+      if (parent->speed == 3) {
+        device->ttHubSlot = parent->slot;
+        device->ttPort = parentPort;
+      } else {
+        device->ttHubSlot = parent->ttHubSlot;
+        device->ttPort = parent->ttPort;
+      }
+    }
     device->deviceContext = pool_.allocate(kPageSize, kPageSize, kBoundary);
     device->inputContext = pool_.allocate(kPageSize, kPageSize, kBoundary);
     device->bounce = pool_.allocate(kBounceSize, 64, kBoundary);
@@ -966,17 +1292,60 @@ private:
         base::logError("%s could not enumerate root port %u.", name_.c_str(), portNumber);
         continue;
       }
-      auto published = co_await publishInterfaces(*device);
-      base::logInfo("%s port %u has USB %04x:%04x with %u published interface(s).", name_.c_str(),
-                    portNumber, device->vendor, device->product, published);
-      devices_.push_back(std::move(device));
+      (void)co_await acceptDevice(std::move(device));
     }
 
     auto response = co_await manager_->enumeratedRequest().send();
     if (!response.ok()) {
       base::logError("%s could not complete its initial scan.", name_.c_str());
     }
+    initialScanComplete_ = true;
+    if (portChangePending_ && !rootChangeRunning_) {
+      rootChangeRunning_ = true;
+      executor_.spawn(serviceRootChanges());
+    }
     co_return;
+  }
+
+  Device *rootDevice(unsigned portNumber) {
+    for (auto &device : devices_) {
+      if (device->connected && !device->parent && (device->rootPort == portNumber)) {
+        return device.get();
+      }
+    }
+    return nullptr;
+  }
+
+  base::Task serviceRootChanges() {
+    while (portChangePending_) {
+      portChangePending_ = false;
+      for (unsigned portNumber = 1; portNumber <= ports_; ++portNumber) {
+        auto status = port(portNumber);
+        if (status & kPortChangeBits) {
+          writePort(portNumber, (status & kPortNeutral) | (status & kPortChangeBits));
+        }
+        auto existing = rootDevice(portNumber);
+        if (!(status & kPortConnected)) {
+          if (existing) {
+            (void)co_await removeDevice(*existing);
+          }
+          continue;
+        }
+        if (existing) {
+          continue;
+        }
+        auto device = co_await enumeratePort(portNumber);
+        if (!device || !(co_await acceptDevice(std::move(device)))) {
+          base::logError("%s could not enumerate hot-plugged root port %u.", name_.c_str(),
+                         portNumber);
+        }
+      }
+    }
+    rootChangeRunning_ = false;
+    if (portChangePending_) {
+      rootChangeRunning_ = true;
+      executor_.spawn(serviceRootChanges());
+    }
   }
 
   static std::string hex(unsigned value, unsigned digits) {
@@ -1028,6 +1397,7 @@ private:
         continue;
       }
       interface.publication = response.results().getDeviceId();
+      interface.transport = interfaceChannels_.size();
       interfaceChannels_.push_back(std::move(pair.first));
       usbServices_.push_back(std::move(service));
       usbServers_.push_back(std::move(server));
@@ -1072,6 +1442,8 @@ private:
   Completion commandCompletion_;
   Endpoint *activeTransfers_[kMaximumSlots + 1][32] = {};
   bool portChangePending_ = false;
+  bool initialScanComplete_ = false;
+  bool rootChangeRunning_ = false;
   uint64_t completionSerial_ = 0;
 
   base::Channel provider_;
@@ -1176,7 +1548,8 @@ base::rpc::Handled UsbService::control(ControlContext context) {
     auto result = co_await controller_.controlTransfer(
         device_, setup, length ? window->memory() + offset : nullptr);
     if (!result.ok) {
-      context.fail(result.stalled    ? SystemCallError::kNotReady
+      context.fail(result.canceled   ? SystemCallError::kCanceled
+                   : result.stalled  ? SystemCallError::kNotReady
                    : result.timedOut ? SystemCallError::kTimedOut
                                      : SystemCallError::kUnexpected);
       co_return;
@@ -1212,7 +1585,8 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
     auto result =
         co_await controller_.endpointTransfer(device_, *endpoint, window.memory() + offset, length);
     if (!result.ok) {
-      context.fail(result.stalled    ? SystemCallError::kNotReady
+      context.fail(result.canceled   ? SystemCallError::kCanceled
+                   : result.stalled  ? SystemCallError::kNotReady
                    : result.timedOut ? SystemCallError::kTimedOut
                                      : SystemCallError::kUnexpected);
       co_return;

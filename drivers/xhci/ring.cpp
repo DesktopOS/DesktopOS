@@ -24,11 +24,39 @@ void DmaPool::attach(uint8_t *memory, uint64_t physical, size_t size) {
 }
 
 DmaPool::Allocation DmaPool::allocate(size_t size, size_t alignment, size_t boundary) {
+  if (!size || !alignment) {
+    return {};
+  }
+  for (size_t i = 0; i < free_.size(); ++i) {
+    auto start = free_[i].offset;
+    auto end = start + free_[i].size;
+    auto offset = alignUp(start, alignment);
+    if (boundary &&
+        ((physical_ + offset) / boundary != (physical_ + offset + size - 1) / boundary)) {
+      offset = alignUp(offset, boundary);
+    }
+    if ((offset > end) || (size > end - offset)) {
+      continue;
+    }
+
+    auto original = free_[i];
+    free_.erase(free_.begin() + i);
+    if (offset > original.offset) {
+      free_.push_back({original.offset, offset - original.offset});
+    }
+    if (offset + size < original.offset + original.size) {
+      free_.push_back({offset + size, original.offset + original.size - (offset + size)});
+    }
+    Allocation answer{memory_ + offset, physical_ + offset, size};
+    memset(answer.memory, 0, size);
+    return answer;
+  }
+
   auto offset = alignUp(used_, alignment);
   if (boundary && ((physical_ + offset) / boundary != (physical_ + offset + size - 1) / boundary)) {
     offset = alignUp(offset, boundary);
   }
-  if (!size || (size > size_) || (offset > size_ - size)) {
+  if ((size > size_) || (offset > size_ - size)) {
     return {};
   }
 
@@ -36,6 +64,29 @@ DmaPool::Allocation DmaPool::allocate(size_t size, size_t alignment, size_t boun
   memset(answer.memory, 0, size);
   used_ = offset + size;
   return answer;
+}
+
+void DmaPool::release(Allocation allocation) {
+  if (!allocation.memory || !allocation.size || (allocation.physical < physical_) ||
+      (allocation.physical - physical_ > size_) ||
+      (allocation.size > size_ - (allocation.physical - physical_))) {
+    return;
+  }
+  free_.push_back({static_cast<size_t>(allocation.physical - physical_), allocation.size});
+  for (size_t i = 0; i < free_.size(); ++i) {
+    for (size_t j = i + 1; j < free_.size();) {
+      if (free_[i].offset + free_[i].size == free_[j].offset) {
+        free_[i].size += free_[j].size;
+        free_.erase(free_.begin() + j);
+      } else if (free_[j].offset + free_[j].size == free_[i].offset) {
+        free_[i].offset = free_[j].offset;
+        free_[i].size += free_[j].size;
+        free_.erase(free_.begin() + j);
+      } else {
+        ++j;
+      }
+    }
+  }
 }
 
 bool ProducerRing::create(DmaPool &pool) {
@@ -46,6 +97,14 @@ bool ProducerRing::create(DmaPool &pool) {
   trbs_ = reinterpret_cast<volatile Trb *>(allocation_.memory);
   reset();
   return true;
+}
+
+void ProducerRing::release(DmaPool &pool) {
+  pool.release(allocation_);
+  allocation_ = {};
+  trbs_ = nullptr;
+  index_ = 0;
+  cycle_ = true;
 }
 
 void ProducerRing::reset() {

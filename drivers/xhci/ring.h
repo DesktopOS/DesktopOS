@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <utility>
+#include <vector>
 
 namespace desktop::xhci {
 constexpr size_t kPageSize = 0x1000;
@@ -61,17 +62,24 @@ public:
 
   void attach(uint8_t *memory, uint64_t physical, size_t size);
   Allocation allocate(size_t size, size_t alignment, size_t boundary = 0);
+  void release(Allocation allocation);
 
 private:
+  struct FreeRange {
+    size_t offset;
+    size_t size;
+  };
   uint8_t *memory_ = nullptr;
   uint64_t physical_ = 0;
   size_t size_ = 0;
   size_t used_ = 0;
+  std::vector<FreeRange> free_;
 };
 
 class ProducerRing {
 public:
   bool create(DmaPool &pool);
+  void release(DmaPool &pool);
   void reset();
   uint64_t enqueue(Trb trb);
 
@@ -156,6 +164,7 @@ struct Completion {
   unsigned shortLength = 0;
   uint64_t serial = 0;
   bool timedOut = false;
+  bool canceled = false;
   std::coroutine_handle<> waiter;
 };
 

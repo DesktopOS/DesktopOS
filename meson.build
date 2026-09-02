@@ -1454,7 +1454,7 @@ if machine == 'pc'
     '-device',
     'virtio-rng-pci',
     '-device',
-    'qemu-xhci,msi=off,msix=on',
+    'qemu-xhci,id=xhci,msi=off,msix=on',
     # The display. -vga none because QEMU would otherwise give this machine a
     # second display adapter nothing drives, and two of them are two consoles in
     # the window with only one of them painted. The kernel's VGA text mode went
@@ -1543,7 +1543,7 @@ else
     '-device',
     'virtio-rng-device',
     '-device',
-    'qemu-xhci,msi=off,msix=on',
+    'qemu-xhci,id=xhci,msi=off,msix=on',
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
