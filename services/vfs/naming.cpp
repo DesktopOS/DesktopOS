@@ -7,14 +7,14 @@
  **********************************************************/
 #include "naming.h"
 
-#include <base/name.h>
+#include <filesystem/name.h>
 
 namespace desktop::vfs {
 namespace {
 
 bool isTaken(const std::vector<std::string> &taken, std::string_view name) {
   for (const auto &already : taken) {
-    if (base::sameName(already, name)) {
+    if (filesystem::sameName(already, name)) {
       return true;
     }
   }

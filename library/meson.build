@@ -24,3 +24,4 @@ subdir('base-cpp')
 # And the libraries above the base system, which link against it and against the
 # interfaces they speak. A program names one of these in program_libraries.
 subdir('window')
+subdir('filesystem')

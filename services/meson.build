@@ -47,7 +47,7 @@ program_sources += {
     'fatfs/fatfs.cpp',
     'fatfs/fat.cpp',
     'fatfs/fatformat.cpp',
-  ) + filesystem_library_source,
+  ),
   # The copy-on-write format, which is the one this system's own volumes are: desktopfs.cpp says
   # what the bytes mean and desktopformat.cpp answers the questions the library asks. See
   # services/storage.md.
@@ -55,7 +55,7 @@ program_sources += {
     'desktopfs/desktopfs_service.cpp',
     'desktopfs/desktopfs.cpp',
     'desktopfs/desktopformat.cpp',
-  ) + filesystem_library_source,
+  ),
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
@@ -83,7 +83,14 @@ program_sources += {
 # The Console draws, so it links the client half of the window system. The
 # Compositor is the other side of that interface and does not: it answers the
 # schema rather than calling it.
-program_libraries += {'Console': ['window']}
+program_libraries += {
+  'Console': ['window'],
+  # A format program is the format and nothing else: the reading, the caching and
+  # the paging are the library's. ArchiveFs is not here because an archive is
+  # already in memory and none of that applies to it.
+  'FatFs': ['filesystem'],
+  'DesktopFs': ['filesystem'],
+}
 
 # Paths from the source root, because the schema's directory is also the
 # --src-prefix the capnp targets are given and those are built at the top level.

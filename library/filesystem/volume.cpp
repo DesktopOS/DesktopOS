@@ -8,13 +8,13 @@
 #include <base/channel.h>
 #include <base/handle.h>
 #include <base/log.h>
-#include <base/name.h>
 #include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
+#include <filesystem/name.h>
 #include <filesystem/volume.h>
 #include <string.h>
 #include <utility>
@@ -342,7 +342,7 @@ public:
     }
 
     for (auto &entry : directory_.entries) {
-      if (base::sameName(entry.name, name)) {
+      if (filesystem::sameName(entry.name, name)) {
         entry = updated;
         break;
       }
@@ -352,7 +352,8 @@ public:
     // view in step with the entry just written so stat() through an existing descriptor and after
     // reopening report the same value.
     for (auto &file : volume_.files) {
-      if (!file->stale && (file->parent == directory_.inode) && base::sameName(file->name, name)) {
+      if (!file->stale && (file->parent == directory_.inode) &&
+          filesystem::sameName(file->name, name)) {
         volume_.record(*file, updated);
       }
     }

@@ -6,7 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
-#include <base/name.h>
+#include <filesystem/name.h>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -65,7 +65,7 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
 template <typename Entries>
 const auto *findEntry(const Entries &entries, const char *name, bool directory) {
   for (const auto &entry : entries) {
-    if ((entry.directory() == directory) && base::sameName(entry.name, name)) {
+    if ((entry.directory() == directory) && filesystem::sameName(entry.name, name)) {
       return &entry;
     }
   }

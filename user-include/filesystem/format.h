@@ -10,6 +10,7 @@
 #include <base/executor.h>
 #include <base/pageset.h>
 #include <base/system/handle.h>
+#include <desktop/export.h>
 #include <memory>
 #include <stddef.h>
 #include <stdint.h>
@@ -81,7 +82,7 @@ class Reader;
 //
 // Move-only, and giving the buffer back is what its destructor is for: the paths below throw, and a
 // read that failed must not leave a mounted volume one buffer poorer.
-class Held {
+class Export Held {
 public:
   // Written out rather than defaulted, so that every member is set in one place. A defaulted
   // constructor over default member initialisers is the same thing to the compiler and not to the
@@ -116,7 +117,7 @@ private:
 // Several reads of one volume can be in flight, because the block driver underneath runs several
 // transfers at once and because the callers here are page faults. A read that finds every buffer
 // taken waits for one.
-class Reader {
+class Export Reader {
 public:
   Reader(base::Executor &executor, ChannelHandle volume);
   ~Reader();

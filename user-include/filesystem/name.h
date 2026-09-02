@@ -3,13 +3,13 @@
  *   Copyright (C) Andrew Harper
  *
  *   File name matching
- *   Desktop Base Library
+ *   Desktop File System Library
  **********************************************************/
 #pragma once
 #include <stddef.h>
 #include <string_view>
 
-namespace desktop::base {
+namespace desktop::filesystem {
 
 // Whether two names name the same thing.
 //
@@ -18,9 +18,12 @@ namespace desktop::base {
 // expects -- so "Sectors.txt" and "SECTORS.TXT" are one name, and a listing still shows the one
 // that was written.
 //
-// Here rather than in either service that wants it. Two services carrying their own copy of a
-// name-matching rule is how two services come to disagree about whether two names are the same, and
-// the namespace has to agree with the file systems mounted into it about what a name is.
+// Here rather than in any one of the six that want it. Two of them carrying their own copy of a
+// name-matching rule is how two come to disagree about whether two names are the same, and the
+// namespace has to agree with the file systems mounted into it about what a name is.
+//
+// Header only, so this is a rule rather than a library: the Loader and the namespace reach it
+// without linking libfilesystem, and neither has a volume to read.
 //
 // The folding is ASCII only. Matching the rest of Unicode means a case table -- FAT keeps one
 // beside its boot block -- which nothing here writes and nothing here has yet had to read, so a
@@ -47,4 +50,4 @@ constexpr bool sameName(std::string_view left, std::string_view right) {
 
   return true;
 }
-} // namespace desktop::base
+} // namespace desktop::filesystem

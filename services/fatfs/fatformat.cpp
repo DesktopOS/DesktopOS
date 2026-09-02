@@ -8,7 +8,7 @@
 #include "fatformat.h"
 
 #include <base/log.h>
-#include <base/name.h>
+#include <filesystem/name.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -846,7 +846,7 @@ base::Async<bool> FatFormat::setModified(Reader &reader, Inode directory, const 
     co_return false;
   }
   for (auto &entry : refreshed) {
-    if (base::sameName(entry.name, name)) {
+    if (filesystem::sameName(entry.name, name)) {
       into = std::move(entry);
       co_return true;
     }

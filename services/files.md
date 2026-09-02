@@ -182,8 +182,8 @@ servicing a pager request does not wait, and everything else does.
 ## What a file system supplies
 
 A file system says where a byte is. It does not move bytes, it does not own pages, and it does not
-know what a fault is. Everything else lives in `library/filesystem`, which is compiled into each
-file system service the way the namespace walk is in libbase-cpp with the descriptor table built on it.
+know what a fault is. Everything else lives in `library/filesystem`, which is `libfilesystem.so`:
+one object in the boot archive that FatFs and DesktopFs are both bound against.
 
 ```
 library/filesystem      the pager loop -- one port, requests in, supplies out

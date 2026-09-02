@@ -29,7 +29,7 @@ namespace desktop::filesystem {
 // the caller holds its channel, and collecting one needs the kernel to have dropped its pages
 // first, which is the phase that adds reclaim. This process ends when the machine has no further
 // use for it, and what it holds goes with it.
-class Volume {
+class Export Volume {
 public:
   Volume(base::Executor &executor, std::unique_ptr<Format> format, std::unique_ptr<Reader> reader);
   ~Volume();

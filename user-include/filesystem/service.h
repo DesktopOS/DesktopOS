@@ -26,5 +26,5 @@ namespace desktop::filesystem {
 //
 // `what` names the format for the log. `make` is asked for a fresh Format per volume, because a
 // mounted one holds what it read while probing.
-int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make);
+Export int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make);
 } // namespace desktop::filesystem

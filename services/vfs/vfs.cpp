@@ -14,7 +14,6 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
-#include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -26,6 +25,7 @@
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/name.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -260,7 +260,7 @@ public:
 private:
   const Point *find(const char *name) const {
     for (const auto &point : points_) {
-      if (point.active && base::sameName(point.name, name)) {
+      if (point.active && filesystem::sameName(point.name, name)) {
         return &point;
       }
     }

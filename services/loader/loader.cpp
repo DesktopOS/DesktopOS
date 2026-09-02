@@ -16,7 +16,6 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
-#include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -33,6 +32,7 @@
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/name.h>
 #include <loader.rpc.h>
 #include <memory>
 #include <service_registry.rpc.h>
@@ -268,7 +268,7 @@ class NamespaceSource : public loader::Source {
 public:
   bool find(const std::string &name, loader::Located &into) const override {
     for (const auto &file : files_) {
-      if (desktop::base::sameName(file->name, name)) {
+      if (desktop::filesystem::sameName(file->name, name)) {
         into.payload = file->payload;
         into.pages = file->pages;
         return true;

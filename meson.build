@@ -293,17 +293,6 @@ foreach font : [
   )
 endforeach
 
-# The half of a file system that is the same in every format: reading the volume, caching the pages
-# of every open file, and answering the page faults on them. A source list rather than a library for
-# the reason the two above are: it is compiled into each program that speaks it, and the schema it
-# serves is generated per program. Its headers are in user-include/filesystem, beside the base
-# library's own.
-filesystem_library_source = files(
-  'library/filesystem/reader.cpp',
-  'library/filesystem/service.cpp',
-  'library/filesystem/volume.cpp',
-)
-
 # The same arrangement for the device table, and for the same reason: the kernel writes it and a
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')
@@ -1125,16 +1114,20 @@ if user_space_supported
     'libbase.so': base_shared_library[0],
     'libc++.so': cxx_shared_library[0],
     'libbase-cpp.so': base_cpp_shared_library[0],
+    'libfilesystem.so': filesystem_shared_library[0],
     'libwindow.so': window_shared_library[0],
   }
 
-  # And the ones the archive carries, which is the three every program links.
-  # Nothing that boots draws, so libwindow.so is read off the volume with the
-  # Console and the Compositor that need it.
+  # And the ones the archive carries: the three every program links, and the file
+  # system library, because mounting the system volume is what the archive exists
+  # for and FatFs and DesktopFs are in here to do it. Nothing that boots draws,
+  # so libwindow.so is read off the volume with the Console and the Compositor
+  # that need it.
   boot_libraries = {
     'libbase.so': base_shared_library[0],
     'libc++.so': cxx_shared_library[0],
     'libbase-cpp.so': base_cpp_shared_library[0],
+    'libfilesystem.so': filesystem_shared_library[0],
   }
   foreach name, file : boot_libraries
     boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]

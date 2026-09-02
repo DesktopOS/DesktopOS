@@ -8,7 +8,7 @@
 #include "desktopformat.h"
 
 #include <base/log.h>
-#include <base/name.h>
+#include <filesystem/name.h>
 #include <string.h>
 #include <utility>
 
@@ -923,7 +923,7 @@ namespace {
 // Where in a directory's records a name is, or the end of them.
 size_t indexOf(const std::vector<desktopfs::Record> &records, const std::string &name) {
   for (size_t index = 0; index < records.size(); ++index) {
-    if (base::sameName(records[index].name, name)) {
+    if (filesystem::sameName(records[index].name, name)) {
       return index;
     }
   }

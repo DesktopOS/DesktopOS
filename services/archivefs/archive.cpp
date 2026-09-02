@@ -33,7 +33,7 @@ std::string_view step(std::string_view &path) {
 
 size_t Tree::directory(size_t parent, std::string_view name) {
   for (const auto &entry : nodes_[parent].entries) {
-    if (entry.directory() && base::sameName(entry.name, name)) {
+    if (entry.directory() && filesystem::sameName(entry.name, name)) {
       return entry.index;
     }
   }
