@@ -68,6 +68,10 @@ public:
   base::Async<bool> listSnapshots(std::vector<std::string> &into);
   base::Async<bool> forgetSnapshot(const std::string &name);
 
+  // Immediately takes a removable volume offline. Dirty cache is discarded, mapped pages are
+  // revoked and existing directory and file channels remain only to answer kCanceled.
+  void detach();
+
   // Everything this holds, out of line so that the header costs its includers nothing but the base
   // library and the format contract. Named here rather than hidden because the services it serves
   // are written against it.

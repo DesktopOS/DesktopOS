@@ -28,6 +28,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -40,21 +41,6 @@ constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packa
 // Where a program the archive carries is, which is what says whether a driver can be started before
 // the system volume is mounted.
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
-
-// What each device gets to talk to itself with. A split virtqueue of a hundred and twenty-eight
-// descriptors is a little over three kilobytes across its three regions, so a page holds the rings
-// of any queue a driver here will build and the rest is what data moves through.
-//
-// A quarter of a megabyte, because a block driver has to be able to move several transfers at once:
-// its callers are page faults now, and a fault that is refused has no sensible way to ask again. It
-// is also exactly a block the allocator hands out in one piece, so a pool asked for is a pool
-// allocated rather than one rounded up to the next power of two with the difference wasted.
-//
-// One pool per device, minted at bind time, because that is what keeps a driver's fast path free of
-// round trips while leaving it holding no authority to make memory of its own. One size for every
-// device, which the entropy driver spends four bytes of; a size per driver would be a manifest key
-// and a field in the device description, and is what to add when the waste is worth a schema.
-constexpr size_t kDmaPoolSize = 64 * kPageSize;
 
 // A blob mapped read-only, which is how both of the things this program reads arrive: neither is a
 // file, because there is no filesystem, and both are pagesets the kernel hands to whoever asks.
@@ -96,6 +82,7 @@ struct Driver {
   // do: publishing decides which physical addresses get minted into a pageset for somebody, so it
   // is not something a driver comes to hold by being a driver.
   bool bus = false;
+  size_t dmaSize = loader::Declaration::kDefaultDmaSize;
 
   // Built the first time a device is offered to this driver, and kept afterwards: one channel
   // serves every device it takes, and opening the name again would start a second conversation with
@@ -121,6 +108,8 @@ struct Driver {
 // rule, which is the whole point of publishing: a driver cannot tell where the device it was handed
 // came from, and nothing about matching changes when a bus is what found it.
 struct Pending {
+  uint64_t id = 0;
+  uint64_t publisher = 0;
   uint32_t node = desktop::DeviceTable::kNoNode;
   std::string name;
   std::vector<std::string> identifiers;
@@ -128,6 +117,8 @@ struct Pending {
   uint32_t interruptNumber = 0;
   uint32_t interruptFlags = 0;
   bool hasInterrupt = false;
+  uint32_t messageRequester = 0xffffffffu;
+  std::shared_ptr<desktop::base::Channel> childTransport;
 
   // Which drivers this device has already been offered to, and whether one took it. A pass runs
   // twice -- once over what the archive carries and once over everything -- and an offer costs a
@@ -136,6 +127,7 @@ struct Pending {
   // first one could not do.
   std::vector<size_t> tried;
   bool taken = false;
+  bool removed = false;
 
   bool wasOffered(size_t driver) const {
     for (auto which : tried) {
@@ -150,8 +142,11 @@ struct Pending {
 
 // One device a driver took, and the channel callers reach it through.
 struct Bound {
+  uint64_t deviceId = 0;
   std::string name;
   std::string deviceClass;
+  bool active = true;
+  bool accepting = true;
   desktop::base::Channel provider;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DeviceProvider::Client> connect;
@@ -169,18 +164,20 @@ class Manager;
 // Declared here and defined below Manager, because it is held by one and calls the other.
 class DeviceChannel : public desktop::rpc::DeviceManager::Service {
 public:
-  DeviceChannel(Manager &manager, Pending device, bool bus)
-      : manager_(manager), device_(std::move(device)), bus_(bus) {}
+  DeviceChannel(Manager &manager, Pending device, bool bus, uint64_t publisher)
+      : manager_(manager), device_(std::move(device)), bus_(bus), publisher_(publisher) {}
 
   desktop::base::rpc::Handled publish(PublishContext context) override;
   desktop::base::rpc::Handled enumerated(EnumeratedContext context) override;
   desktop::base::rpc::Handled region(RegionContext context) override;
   desktop::base::rpc::Handled messageInterrupt(MessageInterruptContext context) override;
+  desktop::base::rpc::Handled remove(RemoveContext context) override;
 
 private:
   Manager &manager_;
   Pending device_;
   bool bus_;
+  uint64_t publisher_;
 };
 
 // The manager's end of one driver's conversation about one device.
@@ -242,6 +239,7 @@ public:
       driver.program = declaration.program;
       driver.deviceClass = declaration.deviceClass;
       driver.bus = declaration.bus;
+      driver.dmaSize = declaration.dmaSize;
       driver.identifiers = std::move(declaration.devices);
 
       desktop::BootArchive::File image;
@@ -285,6 +283,7 @@ public:
         pending.interruptFlags = device.interrupts[0].flags;
       }
 
+      pending.id = nextDeviceId_++;
       queue_.push_back(std::move(pending));
     }
   }
@@ -322,7 +321,7 @@ public:
         // Copied out, because publishing during the awaits below can move the vector underneath
         // this.
         auto device = queue_[at];
-        if (device.taken) {
+        if (device.taken || device.removed) {
           continue;
         }
 
@@ -376,6 +375,7 @@ public:
             desktop::base::Interrupt line;
             desktop::base::Pageset dma;
             desktop::base::Channel manager;
+            desktop::base::Channel childTransport;
             uint64_t offset = 0;
             uintptr_t dmaAddress = 0;
 
@@ -398,8 +398,14 @@ public:
                                                            device.interruptFlags);
               }
 
-              dma =
-                  desktop::base::PagesetRef::createContiguous(system_, kDmaPoolSize, 0, dmaAddress);
+              if (driver.dmaSize) {
+                dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize, 0,
+                                                                  dmaAddress);
+              }
+
+              if (device.childTransport) {
+                childTransport = device.childTransport->duplicate(desktop::ChannelRights::kAll);
+              }
             } catch (const std::exception &thrown) {
               desktop::base::logError("%s could not be prepared: %s.", device.name.c_str(),
                                       thrown.what());
@@ -431,12 +437,13 @@ public:
             description.setRegisterOffset(offset);
             description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
             description.setDmaAddress(dmaAddress);
-            description.setDmaSize(kDmaPoolSize);
+            description.setDmaSize(driver.dmaSize);
 
             request.handles.registers = registers.handle();
             request.handles.interrupt = line.handle();
             request.handles.dma = dma.handle();
             request.handles.manager = manager.handle();
+            request.handles.transport = childTransport.handle();
 
             auto response = co_await request.send();
             if (!response.ok()) {
@@ -458,10 +465,13 @@ public:
             line.release();
             dma.release();
             manager.release();
+            childTransport.release();
 
             auto bound = std::make_unique<Bound>();
+            bound->deviceId = device.id;
             bound->deviceClass = driver.deviceClass;
-            bound->name = driver.deviceClass + "/" + std::to_string(indexIn(driver.deviceClass));
+            bound->name =
+                driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
             bound->provider =
                 desktop::base::Channel(desktop::base::ChannelRef(response.handles.provider));
             bound->transport = std::make_unique<desktop::base::rpc::Client>(
@@ -473,10 +483,21 @@ public:
             desktop::base::logDebug("%s took %s as %s.", driver.service.c_str(),
                                     device.name.c_str(), bound->name.c_str());
 
+            if (queue_[at].removed) {
+              bound->active = false;
+              bound->accepting = false;
+            }
+
             bound_.push_back(std::move(bound));
             queue_[at].taken = true;
             taken = true;
             ++count;
+
+            if (queue_[at].removed) {
+              executor_.spawn(detachAfterCrossedBind(*bound_.back()));
+            } else {
+              membershipChanged();
+            }
 
             // What this pass has to wait for before it can call the machine enumerated.
             if (driver.bus) {
@@ -522,6 +543,7 @@ public:
                            static_cast<unsigned long long>(bound),
                            static_cast<unsigned long long>(queue_.size()));
 
+    bootComplete_ = true;
     executor_.stop();
     co_return;
   }
@@ -590,7 +612,11 @@ public:
   // It joins the same list everything else is on, so it is matched against the same manifests by
   // the same rule -- and because the loop above walks that list by index, a device published while
   // it is running is picked up on a later turn without anything having to notice.
-  void add(Pending device) {
+  uint64_t add(Pending device, uint64_t publisher) {
+    device.id = nextDeviceId_++;
+    device.publisher = publisher;
+    auto id = device.id;
+
     std::string identifiers;
     for (const auto &identifier : device.identifiers) {
       identifiers += ' ';
@@ -599,6 +625,59 @@ public:
 
     desktop::base::logInfo("A bus published %s:%s.", device.name.c_str(), identifiers.c_str());
     queue_.push_back(std::move(device));
+
+    if (bootComplete_ && !bindScheduled_) {
+      bindScheduled_ = true;
+      executor_.spawn(bindPublished());
+    }
+
+    return id;
+  }
+
+  desktop::base::rpc::Handled removeFrom(uint64_t publisher, uint64_t id,
+                                         desktop::rpc::DeviceManager::RemoveContext context) {
+    size_t pendingIndex = queue_.size();
+    for (size_t index = 0; index < queue_.size(); ++index) {
+      if (queue_[index].id == id) {
+        pendingIndex = index;
+        break;
+      }
+    }
+
+    if (pendingIndex == queue_.size()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!publisher || (queue_[pendingIndex].publisher != publisher)) {
+      context.fail(desktop::SystemCallError::kAccess);
+      co_return;
+    }
+
+    if (queue_[pendingIndex].removed) {
+      context.reply();
+      co_return;
+    }
+
+    queue_[pendingIndex].removed = true;
+    Bound *bound = nullptr;
+    for (auto &candidate : bound_) {
+      if ((candidate->deviceId == id) && candidate->active) {
+        bound = candidate.get();
+        break;
+      }
+    }
+
+    if (bound) {
+      bound->accepting = false;
+      (void)co_await detachBound(*bound);
+      bound->active = false;
+      membershipChanged();
+    }
+
+    queue_[pendingIndex].childTransport.reset();
+    context.reply();
+    co_return;
   }
 
   // A bus saying it has published everything on it, which is what releases a pass waiting for one.
@@ -624,7 +703,7 @@ public:
 
     std::vector<const Bound *> matched;
     for (const auto &device : bound_) {
-      if (wanted.empty() || (device->deviceClass == wanted)) {
+      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
         matched.push_back(device.get());
       }
     }
@@ -643,7 +722,7 @@ public:
 
     Bound *device = nullptr;
     for (auto &candidate : bound_) {
-      if (candidate->name == wanted) {
+      if (candidate->active && candidate->accepting && (candidate->name == wanted)) {
         device = candidate.get();
         break;
       }
@@ -695,7 +774,66 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled watch(WatchContext context) override {
+    std::string wanted = context.params().getClass().cStr();
+    auto generation = context.params().getGeneration();
+
+    if (generation == generation_) {
+      auto signal = desktop::base::Channel::create();
+      membershipWaiters_.push_back(std::move(signal.first));
+      (void)co_await desktop::base::Awaitable(executor_, signal.second.handle());
+    }
+
+    std::vector<const Bound *> matched;
+    for (const auto &device : bound_) {
+      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
+        matched.push_back(device.get());
+      }
+    }
+
+    context.results().setGeneration(generation_);
+    auto names = context.results().initDevices(static_cast<unsigned>(matched.size()));
+    for (unsigned i = 0; i < matched.size(); ++i) {
+      names.set(i, matched[i]->name.c_str());
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
+  desktop::base::Task bindPublished() {
+    (void)co_await bindPass(false);
+    bindScheduled_ = false;
+    co_return;
+  }
+
+  desktop::base::Async<bool> detachBound(Bound &device) {
+    if (device.connect) {
+      auto request = device.connect->detachRequest();
+      auto response = co_await request.send();
+      if (!response.ok() && (response.status() != desktop::SystemCallError::kNotFound)) {
+        desktop::base::logWarning("Detaching %s failed with %ld.", device.name.c_str(),
+                                  static_cast<long>(response.status()));
+      }
+    }
+
+    device.connect.reset();
+    device.transport.reset();
+    device.provider = {};
+    co_return true;
+  }
+
+  desktop::base::Task detachAfterCrossedBind(Bound &device) {
+    (void)co_await detachBound(device);
+    co_return;
+  }
+
+  void membershipChanged() {
+    ++generation_;
+    membershipWaiters_.clear();
+  }
+
   // The conversations nothing can reach any more.
   //
   // A declined bind leaves one behind. The driver was handed the caller's end and closed it when it
@@ -721,17 +859,6 @@ private:
     });
   }
 
-  size_t indexIn(const std::string &deviceClass) const {
-    size_t count = 0;
-    for (const auto &device : bound_) {
-      if (device->deviceClass == deviceClass) {
-        ++count;
-      }
-    }
-
-    return count;
-  }
-
   desktop::base::Executor &executor_;
   desktop::SystemHandle system_;
   desktop::base::rpc::Client registryTransport_;
@@ -746,6 +873,13 @@ private:
   // calls the object, so they have to go together and in that order, which is what the declaration
   // order of Conversation says.
   std::vector<std::unique_ptr<Conversation>> conversations_;
+  std::unordered_map<std::string, uint64_t> nextClassIndex_;
+  uint64_t nextDeviceId_ = 1;
+  uint64_t nextPublisherId_ = 1;
+  uint64_t generation_ = 1;
+  std::vector<desktop::base::Channel> membershipWaiters_;
+  bool bootComplete_ = false;
+  bool bindScheduled_ = false;
 
   // The buses this pass has bound that have not yet said they published everything on them, and the
   // ends whose closing wakes a pass waiting for the last of them.
@@ -779,7 +913,14 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     published.interruptFlags = context.params().getInterruptFlags();
   }
 
-  manager_.add(std::move(published));
+  published.messageRequester = context.params().getMessageRequester();
+  if (context.paramHandles.transport.isValid()) {
+    published.childTransport = std::make_shared<desktop::base::Channel>(
+        desktop::base::ChannelRef(context.paramHandles.transport));
+  }
+
+  auto id = manager_.add(std::move(published), publisher_);
+  context.results().setDeviceId(id);
   context.reply();
   co_return;
 }
@@ -809,6 +950,11 @@ desktop::base::rpc::Handled DeviceChannel::messageInterrupt(MessageInterruptCont
   return manager_.messageInterruptFor(std::move(context));
 }
 
+desktop::base::rpc::Handled DeviceChannel::remove(RemoveContext context) {
+  auto id = context.params().getDeviceId();
+  return manager_.removeFrom(bus_ ? publisher_ : 0, id, std::move(context));
+}
+
 Manager::~Manager() = default;
 
 desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bus) {
@@ -821,7 +967,8 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
   auto pair = desktop::base::Channel::create();
 
   auto conversation = std::make_unique<Conversation>();
-  conversation->device = std::make_unique<DeviceChannel>(*this, device, bus);
+  auto publisher = bus ? nextPublisherId_++ : 0;
+  conversation->device = std::make_unique<DeviceChannel>(*this, device, bus, publisher);
   conversation->server = std::make_unique<desktop::rpc::DeviceManager::Server>(
       executor_, pair.first.handle(), *conversation->device);
   conversation->server->start();

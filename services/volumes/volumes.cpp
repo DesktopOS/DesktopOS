@@ -5,6 +5,8 @@
  *   Volumes
  *   Desktop Core Program
  **********************************************************/
+#include <algorithm>
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -83,12 +85,13 @@ uint32_t readLittle(const uint8_t *from) {
 // further use for it, and what it holds goes with it.
 struct Disk {
   std::string name;
-  ChannelHandle channel;
+  base::Channel channel;
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Block::Client> block;
   uint32_t blockSize = 0;
   uint64_t blockCount = 0;
   bool readOnly = false;
+  bool active = true;
 };
 
 // One partition, as a Block.
@@ -102,6 +105,11 @@ public:
   Volume(Disk &disk, uint64_t first, uint64_t count) : disk_(disk), first_(first), count_(count) {}
 
   base::rpc::Handled info(InfoContext context) override {
+    if (!disk_.active) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
     context.results().setBlockSize(disk_.blockSize);
     context.results().setBlockCount(count_);
     context.results().setReadOnly(disk_.readOnly);
@@ -116,6 +124,12 @@ public:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
+    if (!disk_.active) {
+      base::handleClose(buffer);
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
     if (!within(block, count)) {
       base::handleClose(buffer);
       context.fail(SystemCallError::kOutOfBounds);
@@ -129,6 +143,10 @@ public:
     request.handles.buffer = buffer;
 
     auto answer = co_await request.send();
+    if (!disk_.active) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
     if (!answer.ok()) {
       context.fail(answer.status());
       co_return;
@@ -144,6 +162,12 @@ public:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
+    if (!disk_.active) {
+      base::handleClose(buffer);
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
     if (!within(block, count)) {
       base::handleClose(buffer);
       context.fail(SystemCallError::kOutOfBounds);
@@ -157,6 +181,10 @@ public:
     request.handles.buffer = buffer;
 
     auto answer = co_await request.send();
+    if (!disk_.active) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
     if (!answer.ok()) {
       context.fail(answer.status());
       co_return;
@@ -174,7 +202,16 @@ public:
   // alternative, refusing to flush a partitioned disk, would leave no volume able to promise
   // anything about ordering.
   base::rpc::Handled flush(FlushContext context) override {
+    if (!disk_.active) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
     auto answer = co_await disk_.block->flushRequest().send();
+    if (!disk_.active) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
     if (!answer.ok()) {
       context.fail(answer.status());
       co_return;
@@ -225,89 +262,24 @@ public:
 
     devicesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
                                                             rpc::DeviceRegistry::kInterfaceId);
-    rpc::DeviceRegistry::Client devices(*devicesTransport_);
+    devices_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
     devicesTransport_->start();
 
-    auto listRequest = devices.listRequest();
-    listRequest.setClass("block");
+    auto watchRequest = devices_->watchRequest();
+    watchRequest.setClass("block");
+    watchRequest.setGeneration(0);
 
-    auto listed = co_await listRequest.send();
-    if (!listed.ok()) {
+    auto watched = co_await watchRequest.send();
+    if (!watched.ok()) {
       desktop::base::logError("Listing block devices failed with %ld.",
-                              static_cast<long>(listed.status()));
+                              static_cast<long>(watched.status()));
       executor_.stop();
       co_return;
     }
 
-    // One buffer for every record read below. Its pages are wherever the allocator had them, which
-    // is why the driver underneath copies through the pool it was given rather than pointing the
-    // device at this.
-    auto buffer = base::PagesetRef::create(kBufferSize);
-    buffer.alloc(0, kBufferSize);
-
-    auto vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
-    auto record = reinterpret_cast<const uint8_t *>(
-        vmar.map(buffer, kBufferSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
-                 vmar.start()));
-
-    for (auto listedName : listed.results().getDevices()) {
-      std::string name = listedName.cStr();
-
-      auto openRequest = devices.openRequest();
-      openRequest.setName(name.c_str());
-
-      auto device = co_await openRequest.send();
-      if (!device.ok()) {
-        desktop::base::logError("Opening %s failed with %ld.", name.c_str(),
-                                static_cast<long>(device.status()));
-        continue;
-      }
-
-      auto disk = std::make_unique<Disk>();
-      disk->name = name;
-      disk->channel = device.handles.device;
-      disk->transport =
-          std::make_unique<base::rpc::Client>(executor_, disk->channel, rpc::Block::kInterfaceId);
-      disk->block = std::make_unique<rpc::Block::Client>(*disk->transport);
-      disk->transport->start();
-
-      auto described = co_await disk->block->infoRequest().send();
-      if (!described.ok()) {
-        desktop::base::logError("Asking %s about itself failed with %ld.", name.c_str(),
-                                static_cast<long>(described.status()));
-        continue;
-      }
-
-      disk->blockSize = described.results().getBlockSize();
-      disk->blockCount = described.results().getBlockCount();
-      disk->readOnly = described.results().getReadOnly();
-
-      if (disk->blockSize != kRecordBlockSize) {
-        desktop::base::logInfo(
-            "%s is %u bytes to a block, and a master boot record is addressed in %u.", name.c_str(),
-            disk->blockSize, kRecordBlockSize);
-        continue;
-      }
-
-      // Duplicated because sending a handle gives it away, and the next disk wants this buffer.
-      auto copy = buffer.duplicate(PagesetRights::kAll);
-
-      auto readRequest = disk->block->readRequest();
-      readRequest.setBlock(0);
-      readRequest.setCount(1);
-      readRequest.setOffset(0);
-      readRequest.handles.buffer = copy.handle();
-
-      auto answer = co_await readRequest.send();
-      if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-        desktop::base::logError("Reading the first block of %s failed with %ld.", name.c_str(),
-                                static_cast<long>(answer.status()));
-        continue;
-      }
-
-      copy.release();
-      cut(*disk, record);
-      disks_.push_back(std::move(disk));
+    deviceGeneration_ = watched.results().getGeneration();
+    for (auto listedName : watched.results().getDevices()) {
+      (void)co_await scanDisk(listedName.cStr());
     }
 
     desktop::base::logInfo("The partition layer found %u volume(s) on %u disk(s).",
@@ -316,10 +288,19 @@ public:
     executor_.stop();
   }
 
+  void startWatching() { executor_.spawn(watchDevices()); }
+
   base::rpc::Handled list(ListContext context) override {
-    auto names = context.results().initVolumes(static_cast<unsigned>(volumes_.size()));
-    for (unsigned index = 0; index < volumes_.size(); ++index) {
-      names.set(index, volumes_[index].name.c_str());
+    std::vector<const Named *> active;
+    for (const auto &volume : volumes_) {
+      if (volume.active) {
+        active.push_back(&volume);
+      }
+    }
+
+    auto names = context.results().initVolumes(static_cast<unsigned>(active.size()));
+    for (unsigned index = 0; index < active.size(); ++index) {
+      names.set(index, active[index]->name.c_str());
     }
 
     context.reply();
@@ -331,7 +312,7 @@ public:
 
     Named *named = nullptr;
     for (auto &candidate : volumes_) {
-      if (candidate.name == wanted) {
+      if (candidate.active && (candidate.name == wanted)) {
         named = &candidate;
         break;
       }
@@ -360,11 +341,163 @@ public:
     co_return;
   }
 
+  base::rpc::Handled watch(WatchContext context) override {
+    auto generation = context.params().getGeneration();
+    if (generation == generation_) {
+      auto signal = base::Channel::create();
+      volumeWaiters_.push_back(std::move(signal.first));
+      (void)co_await base::Awaitable(executor_, signal.second.handle());
+    }
+
+    std::vector<const Named *> active;
+    for (const auto &volume : volumes_) {
+      if (volume.active) {
+        active.push_back(&volume);
+      }
+    }
+
+    context.results().setGeneration(generation_);
+    auto names = context.results().initVolumes(static_cast<unsigned>(active.size()));
+    for (unsigned index = 0; index < active.size(); ++index) {
+      names.set(index, active[index]->name.c_str());
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
   struct Named {
     std::string name;
     std::unique_ptr<Volume> volume;
+    Disk *disk = nullptr;
+    bool active = true;
   };
+
+  base::Async<bool> scanDisk(std::string name) {
+    auto openRequest = devices_->openRequest();
+    openRequest.setName(name.c_str());
+
+    auto device = co_await openRequest.send();
+    if (!device.ok()) {
+      desktop::base::logError("Opening %s failed with %ld.", name.c_str(),
+                              static_cast<long>(device.status()));
+      co_return false;
+    }
+
+    auto disk = std::make_unique<Disk>();
+    disk->name = name;
+    disk->channel = base::Channel(base::ChannelRef(device.handles.device));
+    disk->transport = std::make_unique<base::rpc::Client>(executor_, disk->channel.handle(),
+                                                          rpc::Block::kInterfaceId);
+    disk->block = std::make_unique<rpc::Block::Client>(*disk->transport);
+    disk->transport->start();
+
+    auto described = co_await disk->block->infoRequest().send();
+    if (!described.ok()) {
+      desktop::base::logError("Asking %s about itself failed with %ld.", name.c_str(),
+                              static_cast<long>(described.status()));
+      co_return false;
+    }
+
+    disk->blockSize = described.results().getBlockSize();
+    disk->blockCount = described.results().getBlockCount();
+    disk->readOnly = described.results().getReadOnly();
+
+    if (disk->blockSize == kRecordBlockSize) {
+      auto buffer = base::PagesetRef::create(kBufferSize);
+      buffer.alloc(0, kBufferSize);
+      auto vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
+      auto record = reinterpret_cast<const uint8_t *>(
+          vmar.map(buffer, kBufferSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+                   vmar.start()));
+
+      auto copy = buffer.duplicate(PagesetRights::kAll);
+      auto readRequest = disk->block->readRequest();
+      readRequest.setBlock(0);
+      readRequest.setCount(1);
+      readRequest.setOffset(0);
+      readRequest.handles.buffer = copy.handle();
+
+      auto answer = co_await readRequest.send();
+      copy.release();
+      if (!answer.ok() || (answer.results().getTransferred() != 1)) {
+        desktop::base::logError("Reading the first block of %s failed with %ld.", name.c_str(),
+                                static_cast<long>(answer.status()));
+        co_return false;
+      }
+
+      cut(*disk, record);
+    } else {
+      desktop::base::logInfo(
+          "%s is %u bytes to a block, and a master boot record is addressed in %u.", name.c_str(),
+          disk->blockSize, kRecordBlockSize);
+    }
+
+    disks_.push_back(std::move(disk));
+    co_return true;
+  }
+
+  base::Task watchDevices() {
+    for (;;) {
+      auto request = devices_->watchRequest();
+      request.setClass("block");
+      request.setGeneration(deviceGeneration_);
+      auto watched = co_await request.send();
+      if (!watched.ok()) {
+        desktop::base::logError("Watching block devices failed with %ld.",
+                                static_cast<long>(watched.status()));
+        co_return;
+      }
+
+      std::vector<std::string> current;
+      for (auto name : watched.results().getDevices()) {
+        current.emplace_back(name.cStr());
+      }
+
+      for (auto &disk : disks_) {
+        if (disk->active &&
+            (std::find(current.begin(), current.end(), disk->name) == current.end())) {
+          withdraw(*disk);
+        }
+      }
+
+      for (const auto &name : current) {
+        auto found = std::find_if(disks_.begin(), disks_.end(), [&](const auto &disk) {
+          return disk->active && (disk->name == name);
+        });
+        if (found == disks_.end()) {
+          (void)co_await scanDisk(name);
+        }
+      }
+
+      deviceGeneration_ = watched.results().getGeneration();
+    }
+  }
+
+  void withdraw(Disk &disk) {
+    disk.active = false;
+    bool changed = false;
+    for (auto &volume : volumes_) {
+      if (volume.active && (volume.disk == &disk)) {
+        volume.active = false;
+        changed = true;
+      }
+    }
+
+    disk.block.reset();
+    disk.transport.reset();
+    disk.channel = {};
+    if (changed) {
+      membershipChanged();
+    }
+    desktop::base::logInfo("Withdrew the volumes on %s.", disk.name.c_str());
+  }
+
+  void membershipChanged() {
+    ++generation_;
+    volumeWaiters_.clear();
+  }
 
   // Cuts one disk's record into volumes. A record with no signature is not a partitioned disk,
   // which is an ordinary thing for a disk to be and not an error: the pattern image the block
@@ -393,13 +526,15 @@ private:
         continue;
       }
 
-      std::string name = "volume/" + std::to_string(volumes_.size());
+      std::string name = "volume/" + std::to_string(nextVolumeIndex_++);
       desktop::base::logInfo("%s is %s partition %u: type %02x, %llu blocks at %llu.", name.c_str(),
                              disk.name.c_str(), index, entry[kTypeOffset],
                              static_cast<unsigned long long>(count),
                              static_cast<unsigned long long>(first));
 
-      volumes_.push_back({std::move(name), std::make_unique<Volume>(disk, first, count)});
+      volumes_.push_back(
+          {std::move(name), std::make_unique<Volume>(disk, first, count), &disk, true});
+      membershipChanged();
     }
   }
 
@@ -407,10 +542,15 @@ private:
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::unique_ptr<base::rpc::Client> devicesTransport_;
+  std::unique_ptr<rpc::DeviceRegistry::Client> devices_;
   std::vector<std::unique_ptr<Disk>> disks_;
   std::vector<Named> volumes_;
   std::vector<std::unique_ptr<rpc::Block::Server>> servers_;
   std::vector<base::Channel> held_;
+  std::vector<base::Channel> volumeWaiters_;
+  uint64_t deviceGeneration_ = 0;
+  uint64_t generation_ = 1;
+  uint64_t nextVolumeIndex_ = 0;
 };
 
 // What the Loader says to this process when somebody opened its name.
@@ -466,6 +606,7 @@ int main(int, char *argv[], char *[]) {
     executor.run();
 
     server.start();
+    registry.startWatching();
     executor.run();
   } catch (const std::exception &thrown) {
     desktop::base::logError("Could not read the disks: %s.", thrown.what());

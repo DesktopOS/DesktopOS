@@ -85,8 +85,12 @@ interface DeviceManager {
               identifiers     :List(Text),
               registers       :List(Region),
               interruptNumber :UInt32,
-              interruptFlags  :UInt32)
-          -> ();
+              interruptFlags  :UInt32,
+              # PCI segment/requester, or 0xffffffff when this is not a PCI function.
+              messageRequester :UInt32,
+              # The bus-specific channel the eventual class driver talks to.
+              transport       :UInt32 $Rpc.handle(channel))
+          -> (deviceId :UInt64);
 
   # Said once, by a bus that has published everything it is going to.
   #
@@ -96,6 +100,10 @@ interface DeviceManager {
   # started with would stop before a disk on a PCI bus had ever been offered to anybody. This is
   # what the pass waits for instead.
   enumerated @3 () -> ();
+
+  # Withdraws one child previously published through this particular bus channel. A device id from
+  # another bus is refused even if guessed.
+  remove @4 (deviceId :UInt64) -> ();
 }
 
 # What a driver answers so that devices can be given to it.
@@ -123,7 +131,8 @@ interface DriverProvider {
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),
            dma        :UInt32 $Rpc.handle(pageset),
-           manager    :UInt32 $Rpc.handle(channel))
+           manager    :UInt32 $Rpc.handle(channel),
+           transport  :UInt32 $Rpc.handle(channel))
        -> (provider :UInt32 $Rpc.handle(channel));
 }
 
@@ -134,6 +143,10 @@ interface DriverProvider {
 # end each one will speak on.
 interface DeviceProvider {
   connect @0 (client :UInt32 $Rpc.handle(channel)) -> ();
+
+  # The device disappeared. Stop new work, cancel what is outstanding and answer once no operation
+  # can still touch it.
+  detach @1 () -> ();
 }
 
 # The directory of devices, which is what everything else in the system talks to.
@@ -156,4 +169,8 @@ interface DeviceRegistry {
   # Loader calls once it has one, and it is idempotent: a device already offered to a driver is not
   # offered to it again, so calling this twice costs a walk of the list and nothing else.
   rescan @2 () -> (bound :UInt32);
+
+  # A lossless membership watch. Generation zero returns immediately; otherwise the call waits
+  # until membership changes and returns a full snapshot, so a slow watcher cannot miss events.
+  watch @3 (class :Text, generation :UInt64) -> (generation :UInt64, devices :List(Text));
 }

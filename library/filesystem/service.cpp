@@ -175,10 +175,28 @@ public:
     co_return;
   }
 
+  base::rpc::Handled unmount(UnmountContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    for (auto &mounted : mounted_) {
+      if (mounted->active && (mounted->name == wanted)) {
+        // Offline first: a crossed probe cannot find this mount once detach starts.
+        mounted->active = false;
+        mounted->volume->detach();
+        desktop::base::logInfo("Unmounted %s after its device disappeared.", wanted.c_str());
+        context.reply();
+        co_return;
+      }
+    }
+
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
 private:
   struct Mounted {
     std::string name;
     std::unique_ptr<Volume> volume;
+    bool active = true;
   };
 
   // The volume called `source`, mounted if this is the first time anything asked. Null for one this
@@ -190,8 +208,8 @@ private:
   // makes two openings of one file share a pageset, the cache being the volume's.
   base::Async<const Mounted *> reach(const std::string &source) {
     for (const auto &mounted : mounted_) {
-      if (mounted.name == source) {
-        co_return &mounted;
+      if (mounted->active && (mounted->name == source)) {
+        co_return mounted.get();
       }
     }
 
@@ -233,8 +251,12 @@ private:
     }
 
     desktop::base::logInfo("%s calls itself \"%s\".", source.c_str(), volume->label().c_str());
-    mounted_.push_back({source, std::move(volume)});
-    co_return &mounted_.back();
+    auto mounted = std::make_unique<Mounted>();
+    mounted->name = source;
+    mounted->volume = std::move(volume);
+    auto *result = mounted.get();
+    mounted_.push_back(std::move(mounted));
+    co_return result;
   }
 
   base::Executor &executor_;
@@ -244,7 +266,7 @@ private:
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<rpc::VolumeRegistry::Client> volumes_;
 
-  std::vector<Mounted> mounted_;
+  std::vector<std::unique_ptr<Mounted>> mounted_;
   std::vector<std::unique_ptr<Volume>> retired_;
 };
 

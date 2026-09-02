@@ -122,6 +122,39 @@ int main() {
   failures += expectDriver(
       R"({"program":"Program","services":["service"],"devices":["dt:virtio,mmio","pci:1af4:1001"],"class":"block"})");
 
+  {
+    loader::Declaration driver;
+    std::string dmaError;
+    if (!loader::parseManifest(
+            R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":0})",
+            driver, dmaError) ||
+        driver.dmaSize != 0) {
+      std::fprintf(stderr, "A zero-DMA driver manifest was not preserved: %s.\n", dmaError.c_str());
+      ++failures;
+    }
+  }
+
+  {
+    loader::Declaration driver;
+    std::string dmaError;
+    if (!loader::parseManifest(
+            R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":4194304})",
+            driver, dmaError) ||
+        driver.dmaSize != loader::Declaration::kMaximumDmaSize) {
+      std::fprintf(stderr, "A 4 MiB DMA driver manifest was not preserved: %s.\n",
+                   dmaError.c_str());
+      ++failures;
+    }
+  }
+
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":4097})",
+      "power of two");
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":8388608})",
+      "4 MiB");
+  failures += expectRefused(R"({"program":"Program","services":["service"],"dma":0})", "driver");
+
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"devices":"dt:x"})", "array");
   failures += expectRefused(

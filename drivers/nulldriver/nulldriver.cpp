@@ -76,6 +76,7 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
+    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
 
     // Claimed before anything can go wrong, so that a decline below closes them rather than leaving
     // them in this process with nothing naming them. The manager will not: they moved into this

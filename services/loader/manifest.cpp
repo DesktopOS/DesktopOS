@@ -19,7 +19,7 @@ namespace {
 // than leaving a caller to work out why an attribute it wrote had no effect.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
-         (key == "class") || (key == "bus") || (key == "filesystems");
+         (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma");
 }
 
 bool isProgramName(std::string_view name) {
@@ -240,8 +240,42 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     declaration.bus = bus->get_bool();
   }
 
+  auto dma = object->if_contains("dma");
+  if (dma) {
+    if (!dma->is_uint64() && !dma->is_int64()) {
+      error = "\"dma\" is a byte count";
+      return false;
+    }
+
+    uint64_t size = 0;
+    if (dma->is_uint64()) {
+      size = dma->get_uint64();
+    } else {
+      auto signedSize = dma->get_int64();
+      if (signedSize < 0) {
+        error = "\"dma\" is not negative";
+        return false;
+      }
+      size = static_cast<uint64_t>(signedSize);
+    }
+
+    constexpr uint64_t kPageSize = 0x1000;
+    if (size && ((size < kPageSize) || (size > Declaration::kMaximumDmaSize) ||
+                 (size & (size - 1)) || (size % kPageSize))) {
+      error = "\"dma\" is zero or a page-sized power of two no larger than 4 MiB";
+      return false;
+    }
+
+    declaration.dmaSize = static_cast<size_t>(size);
+  }
+
   if (declaration.bus && declaration.devices.empty()) {
     error = "\"bus\" belongs to a driver, which is a program that declares devices";
+    return false;
+  }
+
+  if (dma && declaration.devices.empty()) {
+    error = "\"dma\" belongs to a driver, which is a program that declares devices";
     return false;
   }
 

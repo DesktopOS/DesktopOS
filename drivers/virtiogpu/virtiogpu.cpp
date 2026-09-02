@@ -721,6 +721,7 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
+    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
 
     // Claimed first, so that every way out of here closes them. A decline leaves nothing behind.
     auto device = std::make_unique<BoundDevice>();

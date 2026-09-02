@@ -48,6 +48,8 @@ struct Volume::State {
   // has to do rather than as a thread of its own.
   base::Port port;
   base::Pager pager;
+  base::Timer flushTimer;
+  bool active = true;
 
   // One open file: what the format calls it, how long it is, and the pages that are its cache. Two
   // openings of one name are handed the same pageset, which is the whole of the caching model.
@@ -198,6 +200,9 @@ public:
       : volume_(volume), directory_(directory) {}
 
   base::rpc::Handled open(OpenContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), false);
     if (!entry) {
       context.fail(SystemCallError::kNotFound);
@@ -219,6 +224,9 @@ public:
   }
 
   base::rpc::Handled create(CreateContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string name = context.params().getName().cStr();
     auto directory = context.params().getDirectory();
 
@@ -256,6 +264,9 @@ public:
   }
 
   base::rpc::Handled rename(RenameContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string name = context.params().getName().cStr();
     std::string to = context.params().getTo().cStr();
 
@@ -300,6 +311,9 @@ public:
   }
 
   base::rpc::Handled setModified(SetModifiedContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string name = context.params().getName().cStr();
 
     if (volume_.readOnly || directory_.readOnly) {
@@ -355,6 +369,9 @@ public:
   }
 
   base::rpc::Handled remove(RemoveContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string name = context.params().getName().cStr();
 
     if (volume_.readOnly || directory_.readOnly) {
@@ -413,6 +430,9 @@ public:
   }
 
   base::rpc::Handled info(InfoContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     context.results().setModified(directory_.modified);
     context.results().setReadOnly(volume_.readOnly || directory_.readOnly);
     context.results().setInode(directory_.inode);
@@ -421,6 +441,9 @@ public:
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string wanted = context.params().getName().cStr();
     const auto *entry = findEntry(directory_.entries, wanted.c_str(), true);
     if (!entry) {
@@ -444,6 +467,9 @@ public:
   }
 
   base::rpc::Handled readLink(ReadLinkContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     std::string wanted = context.params().getName().cStr();
     const auto *entry = findEntry(directory_.entries, wanted.c_str(), false);
     if (!entry) {
@@ -477,6 +503,9 @@ public:
   }
 
   base::rpc::Handled list(ListContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     if (!listEntries(context.results(), directory_.entries, context.params().getCursor(),
                      volume_.readOnly)) {
       context.fail(SystemCallError::kOutOfBounds);
@@ -488,6 +517,15 @@ public:
   }
 
 private:
+  template <typename Context> bool available(Context &context) const {
+    if (volume_.active) {
+      return true;
+    }
+
+    context.fail(SystemCallError::kCanceled);
+    return false;
+  }
+
   Volume::State &volume_;
   Volume::State::Directory &directory_;
 };
@@ -498,6 +536,9 @@ public:
   FileService(Volume::State &volume, size_t index) : volume_(volume), index_(index) {}
 
   base::rpc::Handled info(InfoContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     auto &file = *volume_.files[index_];
 
     context.results().setSize(file.size);
@@ -510,6 +551,9 @@ public:
   }
 
   base::rpc::Handled map(MapContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     auto &file = *volume_.files[index_];
 
     // The handle moves when it is sent, and this pageset is the cache: what goes out is a duplicate
@@ -542,6 +586,9 @@ public:
   }
 
   base::rpc::Handled flush(FlushContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     if (!co_await volume_.writeBack(index_)) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -565,6 +612,9 @@ public:
   }
 
   base::rpc::Handled setSize(SetSizeContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
     auto &file = *volume_.files[index_];
     if (volume_.readOnly || file.readOnly) {
       context.fail(SystemCallError::kAccess);
@@ -582,6 +632,15 @@ public:
   }
 
 private:
+  template <typename Context> bool available(Context &context) const {
+    if (volume_.active) {
+      return true;
+    }
+
+    context.fail(SystemCallError::kCanceled);
+    return false;
+  }
+
   Volume::State &volume_;
   size_t index_;
 };
@@ -741,7 +800,7 @@ ChannelHandle Volume::State::serveFile(size_t index) {
 }
 
 base::Task Volume::State::serve() {
-  for (;;) {
+  while (active) {
     PortPacket packets[8];
     size_t count = sizeof(packets) / sizeof(packets[0]);
 
@@ -778,6 +837,10 @@ base::Task Volume::State::serve() {
 }
 
 base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
+  if (!active) {
+    co_return;
+  }
+
   auto &file = *files[index];
   auto blockSize = reader->blockSize();
 
@@ -787,7 +850,7 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   auto scratch = co_await reader->claim();
   auto ok = static_cast<bool>(scratch);
 
-  if (ok) {
+  if (ok && active) {
     // Everything the reads below do not cover: a hole, a short file, the slack at the end of the
     // last cluster. What map() promises is that the bytes past the file's length read as zero, and
     // a volume does not clear that slack, so this is where the promise is kept.
@@ -860,15 +923,16 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
                                 scratch.pages().handle(), 0, length) == SystemCallError::kSuccess;
   }
 
-  if (!ok) {
+  if (!ok || !active) {
     // Permanent, and every faulter waiting on the run is told. A page that could not be read is not
     // a page that will read next time: what failed is the volume, and saying so is better than
     // leaving a program blocked on a request nothing is going to answer.
     desktop::base::logError("Reading %llu bytes at %llu of a file failed.",
                             static_cast<unsigned long long>(length),
                             static_cast<unsigned long long>(offset));
-    base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
-                         static_cast<long>(SystemCallError::kUnexpected));
+    base::pagerFailPages(
+        pager.handle(), file.pages.handle(), offset, length,
+        static_cast<long>(active ? SystemCallError::kUnexpected : SystemCallError::kCanceled));
   }
 
   co_return;
@@ -878,7 +942,7 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   auto &file = *files[index];
   auto allowed = false;
 
-  if (!readOnly && !file.readOnly) {
+  if (active && !readOnly && !file.readOnly) {
     // Where the bytes will go, found before the write is allowed rather than after it is written.
     // A volume with no room says so here, which is a write that fails at the instruction that made
     // it rather than a file that quietly loses its last page.
@@ -895,7 +959,8 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
                               static_cast<unsigned long long>(length),
                               static_cast<unsigned long long>(offset));
     base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length,
-                            static_cast<long>(readOnly || file.readOnly
+                            static_cast<long>(!active ? SystemCallError::kCanceled
+                                              : readOnly || file.readOnly
                                                   ? SystemCallError::kAccess
                                                   : SystemCallError::kNoMemory));
     co_return;
@@ -923,6 +988,10 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
 }
 
 base::Async<bool> Volume::State::writeBack(size_t index) {
+  if (!active) {
+    co_return false;
+  }
+
   auto &file = *files[index];
   if (file.granted.empty()) {
     co_return true;
@@ -1078,6 +1147,10 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 }
 
 base::Async<bool> Volume::State::flushEverything() {
+  if (!active) {
+    co_return false;
+  }
+
   auto ok = true;
   for (size_t index = 0; index < files.size(); ++index) {
     ok = (co_await writeBack(index)) && ok;
@@ -1094,16 +1167,16 @@ base::Async<bool> Volume::State::flushEverything() {
 }
 
 base::Task Volume::State::flusher() {
-  auto timer = base::TimerRef::create();
-
-  for (;;) {
+  while (active) {
     // Rearmed each time round rather than left running, because what this waits for is a quiet
     // moment after the last flush rather than a drumbeat: a volume nothing is writing to should
     // cost one wakeup every five seconds that finds nothing to do, and one that is busy should not
     // have deadlines piling up behind a writeback that is still going.
-    timer.set(kSystemCallTimerRelative, kFlushInterval, kFlushInterval / 2);
-    co_await base::Awaitable(executor, timer.handle());
-    (void)co_await flushEverything();
+    flushTimer.set(kSystemCallTimerRelative, kFlushInterval, kFlushInterval / 2);
+    co_await base::Awaitable(executor, flushTimer.handle());
+    if (active) {
+      (void)co_await flushEverything();
+    }
   }
 }
 
@@ -1157,7 +1230,8 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
 Volume::State::State(base::Executor &running, std::unique_ptr<Format> reading,
                      std::unique_ptr<Reader> volume)
     : executor(running), format(std::move(reading)), reader(std::move(volume)),
-      port(base::PortRef::create()), pager(base::PagerRef::create(port)) {}
+      port(base::PortRef::create()), pager(base::PagerRef::create(port)),
+      flushTimer(base::TimerRef::create()) {}
 
 Volume::State::~State() = default;
 
@@ -1243,5 +1317,32 @@ base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
   // Nothing they hold moves, but a listing read across the sweep would be read out of blocks the
   // sweep is deciding about, so it is done with nothing outstanding.
   co_return co_await state_->format->forgetSnapshot(*state_->reader, name);
+}
+
+void Volume::detach() {
+  if (!state_->active) {
+    return;
+  }
+
+  state_->active = false;
+  state_->readOnly = true;
+  state_->flushTimer.cancel();
+  state_->flushTimer = {};
+
+  for (auto &file : state_->files) {
+    file->granted.clear();
+    file->stale = true;
+    if (file->extent) {
+      (void)base::pagerDiscardPages(state_->pager.handle(), file->pages.handle(), 0,
+                                    static_cast<size_t>(file->extent));
+    }
+    (void)base::pagerDetachPageset(state_->pager.handle(), file->pages.handle());
+  }
+
+  for (auto &directory : state_->directories) {
+    directory->stale = true;
+  }
+
+  state_->reader->cancel();
 }
 } // namespace desktop::filesystem

@@ -445,6 +445,7 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
+    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
     device->registers = base::Pageset(base::PagesetRef(

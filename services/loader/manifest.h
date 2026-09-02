@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,9 @@ namespace loader {
 // than having to have been told about it first -- and so that permissions and whatever else a
 // service needs said about it have somewhere to be said that is not code.
 struct Declaration {
+  static constexpr size_t kDefaultDmaSize = 256 * 1024;
+  static constexpr size_t kMaximumDmaSize = 4 * 1024 * 1024;
+
   std::string program;
   std::vector<std::string> services;
   desktop::SystemRights system = desktop::SystemRights::kNone;
@@ -61,6 +65,12 @@ struct Declaration {
   // publishes decides which physical addresses are minted into a pageset for somebody else. That
   // makes it authority, and authority is declared.
   bool bus = false;
+
+  // The contiguous DMA pool minted for each device this driver takes. Zero is a driver which
+  // reaches hardware only through another driver (a USB class driver, for example). Kept in the
+  // manifest so that a compromised driver cannot turn the Device Manager into an unbounded
+  // contiguous-memory allocator.
+  size_t dmaSize = kDefaultDmaSize;
 
   bool operator==(const Declaration &) const = default;
 };

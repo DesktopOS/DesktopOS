@@ -150,6 +150,7 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
+    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
 
     registers_ = desktop::base::Pageset(desktop::base::PagesetRef(
         context.paramHandles.registers,
@@ -403,6 +404,8 @@ private:
     // worse than publishing none.
     request.setInterruptNumber(0);
     request.setInterruptFlags(0);
+    request.setMessageRequester((uint32_t{found.bus} << 8) | (uint32_t{found.device} << 3) |
+                                found.function);
     return name;
   }
 

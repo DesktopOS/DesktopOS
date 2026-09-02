@@ -19,4 +19,8 @@ interface VolumeRegistry {
   # A channel of its own for every caller, for the reason the Loader's ServiceRegistry gives: a
   # channel end is one endpoint, and two callers holding it would read each other's replies.
   open @1 (name :Text) -> (volume :UInt32 $Rpc.handle(channel));
+
+  # Generation zero returns immediately. A current generation waits until disk membership changes,
+  # then returns the complete current set so additions and removals cannot be missed.
+  watch @2 (generation :UInt64) -> (generation :UInt64, volumes :List(Text));
 }

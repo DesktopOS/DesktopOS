@@ -89,14 +89,15 @@ struct Pool {
 // base library.
 struct Reader::State {
   base::Executor &executor;
-  ChannelHandle channel;
+  base::Channel channel;
   base::rpc::Client transport;
   rpc::Block::Client block;
   Pool pools[kPools];
+  bool active = true;
 
   State(base::Executor &running, ChannelHandle volume)
-      : executor(running), channel(volume), transport(running, volume, rpc::Block::kInterfaceId),
-        block(transport) {
+      : executor(running), channel(base::ChannelRef(volume)),
+        transport(running, channel.handle(), rpc::Block::kInterfaceId), block(transport) {
     transport.start();
   }
 
@@ -190,6 +191,10 @@ Reader::~Reader() = default;
 size_t Reader::bufferSize() const { return kBufferSize; }
 
 base::Async<bool> Reader::describe() {
+  if (!state_->active) {
+    co_return false;
+  }
+
   auto described = co_await state_->block.infoRequest().send();
   if (!described.ok()) {
     co_return false;
@@ -225,6 +230,10 @@ static void describeTransfer(Request &request, uint64_t block, uint32_t count, u
 
 base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
                                    uint64_t offset, bool writing) {
+  if (!state_->active) {
+    co_return false;
+  }
+
   // One loop for both directions. Written twice it would be two places for the bounds arithmetic to
   // be wrong in, and a test that reads would exercise only one of them -- which is the reasoning
   // the block driver's own transfer() gives for the same shape.
@@ -254,6 +263,10 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::P
       }
 
       moved = answer.results().getTransferred();
+    }
+
+    if (!state_->active) {
+      co_return false;
     }
 
     if (!moved || (moved > left)) {
@@ -302,6 +315,10 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
 }
 
 base::Async<bool> Reader::flush() {
+  if (!state_->active) {
+    co_return false;
+  }
+
   // A read-only volume has nothing outstanding to make durable, and answering true saves every
   // caller a special case for the mount it is least likely to be testing.
   if (readOnly_) {
@@ -313,6 +330,10 @@ base::Async<bool> Reader::flush() {
 }
 
 base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
+  if (!state_->active) {
+    co_return false;
+  }
+
   if (!count) {
     co_return true;
   }
@@ -340,6 +361,14 @@ base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
 }
 
 base::Async<Held> Reader::claim() {
+  if (!state_->active) {
+    co_return Held();
+  }
   co_return Held(*this, kFillPool, co_await BufferAwaiter(*state_, kFillPool));
+}
+
+void Reader::cancel() {
+  state_->active = false;
+  state_->channel = {};
 }
 } // namespace desktop::filesystem

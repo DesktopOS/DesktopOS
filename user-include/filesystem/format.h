@@ -183,6 +183,10 @@ public:
   // zeroes, which is what growing one promises.
   base::Async<bool> zero(uint64_t block, uint32_t count);
 
+  // Makes every outstanding and future transfer fail. Used for surprise removal; no writeback is
+  // attempted because the medium is already gone.
+  void cancel();
+
   // Everything this holds, out of line so that the header costs its includers nothing but the base
   // library. Named here rather than hidden because the buffer pools are what Held reaches through.
   struct State;

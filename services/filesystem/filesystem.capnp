@@ -114,6 +114,10 @@ interface FileSystem {
   # Probing is mounting, so a source recognised here is one the mount above then answers out of what
   # it read. A source nothing recognises costs one read of its first block per format.
   probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text);
+
+  # Surprise-removes a nonessential source. Cached pages are revoked rather than written back and
+  # existing handles fail with kCanceled. kNotFound means this format never mounted the source.
+  unmount @5 (source :Text) -> ();
 }
 
 # A directory, and the whole of what a caller holding one may reach.

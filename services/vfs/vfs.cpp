@@ -8,6 +8,7 @@
 #include "../loader/manifest.h"
 #include "naming.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -127,6 +128,11 @@ public:
     // not mounted and has no device: it is a name and the text it stands for, which is the whole of
     // what a symbolic link is.
     std::string target;
+
+    // Synthetic identities are allocated once and never derived from a vector position, because
+    // points can now disappear while their old handles remain alive.
+    uint64_t inode = 0;
+    bool active = true;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -160,7 +166,7 @@ public:
     }
 
     context.results().setTarget(point->target.c_str());
-    context.results().setInode(kNamespaceInode + 1 + static_cast<uint64_t>(point - points_.data()));
+    context.results().setInode(point->inode);
     context.reply();
     co_return;
   }
@@ -193,10 +199,16 @@ public:
       co_return;
     }
 
-    auto count = static_cast<uint32_t>(points_.size()) - cursor;
-    auto listed = context.results().initEntries(count);
-    for (uint32_t index = 0; index < count; ++index) {
-      const auto &point = points_[cursor + index];
+    std::vector<const Point *> active;
+    for (size_t index = cursor; index < points_.size(); ++index) {
+      if (points_[index].active) {
+        active.push_back(&points_[index]);
+      }
+    }
+
+    auto listed = context.results().initEntries(static_cast<unsigned>(active.size()));
+    for (uint32_t index = 0; index < active.size(); ++index) {
+      const auto &point = *active[index];
       listed[index].setName(point.name.c_str());
 
       // A link's size is the length of what it names, which is what a volume reports for one. A
@@ -206,19 +218,49 @@ public:
 
       // One apiece, and stable for as long as the namespace is: a mount point is at a fixed
       // position in this list, and the list is built once.
-      listed[index].setInode(kNamespaceInode + 1 + cursor + index);
+      listed[index].setInode(point.inode);
     }
 
-    context.results().setNext(cursor + count);
+    context.results().setNext(points_.size());
     context.results().setMore(false);
     context.reply();
     co_return;
   }
 
+  void add(Point point) { points_.push_back(std::move(point)); }
+
+  const Point *bySource(const std::string &source) const {
+    for (const auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        return &point;
+      }
+    }
+    return nullptr;
+  }
+
+  bool withdraw(const std::string &source) {
+    for (auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        point.active = false;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  std::vector<std::string> usedNames() const {
+    std::vector<std::string> names;
+    names.reserve(points_.size());
+    for (const auto &point : points_) {
+      names.push_back(point.name);
+    }
+    return names;
+  }
+
 private:
   const Point *find(const char *name) const {
     for (const auto &point : points_) {
-      if (base::sameName(point.name, name)) {
+      if (point.active && base::sameName(point.name, name)) {
         return &point;
       }
     }
@@ -279,8 +321,6 @@ public:
     std::vector<Mounts::Point> volumes;
     Mounts::Point system;
     size_t systemMatches = 0;
-    uint64_t nextDevice = kNamespaceDevice + 1;
-
     // Where /Home ends up pointing, remembered as the volume it names goes by. The mount point name
     // is what mountPointName settled on rather than the label, so a second volume calling itself
     // the same thing leaves the link naming the right one of the two.
@@ -297,7 +337,8 @@ public:
 
       if (found.identifier == systemVolume_) {
         // Read-only, always. See the note on Point::readOnly.
-        system = {kSystemMount, name, found.format, nextDevice++, true};
+        system = {kSystemMount, name, found.format, nextDevice_++, true};
+        systemSource_ = name;
         ++systemMatches;
         continue;
       }
@@ -320,7 +361,7 @@ public:
         homeFormat = found.format;
       }
 
-      volumes.push_back({std::move(point), name, found.format, nextDevice++, readOnly});
+      volumes.push_back({std::move(point), name, found.format, nextDevice_++, readOnly});
     }
 
     if (systemMatches != 1) {
@@ -343,18 +384,23 @@ public:
       auto target = std::string("/") + kVolumesMount + "/" + homeName + "/" + kHomeDirectory;
       desktop::base::logInfo("/%s is %s.", kHomeMount, target.c_str());
       roots.push_back({kHomeMount, std::string(), 0, 0, false, std::move(target)});
+      homeSource_ = homeSource;
     } else if (!homeVolume_.empty()) {
       desktop::base::logWarning("No volume answered to the configured home %s, so there is no /%s.",
                                 homeVolume_.c_str(), kHomeMount);
     }
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
+    assignInodes(volumes);
+    assignInodes(roots);
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
     root_ = std::make_unique<Mounts>(*this, std::move(roots), kNamespaceInode);
     ready_ = true;
 
     executor_.stop();
   }
+
+  void startWatching() { executor_.spawn(watchVolumes()); }
 
   // The one directory that is not a mount point: /Volumes, which this serves rather than mounts.
   Mounts *volumes() { return volumes_.get(); }
@@ -386,6 +432,116 @@ public:
   }
 
 private:
+  void assignInodes(std::vector<Mounts::Point> &points) {
+    for (auto &point : points) {
+      point.inode = nextInode_++;
+    }
+  }
+
+  base::Async<bool> addVolume(const std::string &source) {
+    auto found = co_await recognise(source);
+    if (found.format == kNoFormat) {
+      desktop::base::logWarning("%s holds no file system anything here can read.", source.c_str());
+      co_return false;
+    }
+
+    if (found.identifier == systemVolume_) {
+      desktop::base::logError("A second volume appeared with the configured system identity %s; "
+                              "terminating the namespace.",
+                              systemVolume_.c_str());
+      executor_.stop();
+      co_return false;
+    }
+
+    auto pointName = mountPointName(found.label, volumes_->usedNames());
+    auto readOnly = !bootVolume_.empty() && (found.identifier == bootVolume_);
+    Mounts::Point point{pointName, source, found.format, nextDevice_++, readOnly};
+    point.inode = nextInode_++;
+    volumes_->add(std::move(point));
+
+    desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, pointName.c_str(),
+                           source.c_str(), formats_[found.format]->service.c_str(),
+                           readOnly ? ", mounted read only" : "");
+
+    if (!homeVolume_.empty() && homeSource_.empty() && (found.identifier == homeVolume_) &&
+        co_await ensureHome(source, found.format)) {
+      auto target = std::string("/") + kVolumesMount + "/" + pointName + "/" + kHomeDirectory;
+      Mounts::Point home{kHomeMount, std::string(), 0, 0, false, std::move(target)};
+      home.inode = nextInode_++;
+      root_->add(std::move(home));
+      homeSource_ = source;
+      desktop::base::logInfo("/%s was established from newly attached %s.", kHomeMount,
+                             source.c_str());
+    }
+
+    co_return true;
+  }
+
+  base::Async<bool> removeVolume(const std::string &source) {
+    if ((source == systemSource_) || (!homeSource_.empty() && (source == homeSource_))) {
+      desktop::base::logError("Essential volume %s disappeared; terminating the namespace.",
+                              source.c_str());
+      executor_.stop();
+      co_return false;
+    }
+
+    const auto *point = volumes_->bySource(source);
+    if (!point) {
+      co_return true;
+    }
+
+    auto format = point->format;
+    auto name = point->name;
+    volumes_->withdraw(source);
+
+    auto request = formats_[format]->client->unmountRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok() && (answer.status() != SystemCallError::kNotFound)) {
+      desktop::base::logError("Unmounting removed volume %s failed with %ld.", source.c_str(),
+                              static_cast<long>(answer.status()));
+    }
+
+    desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, name.c_str());
+    co_return true;
+  }
+
+  base::Task watchVolumes() {
+    for (;;) {
+      auto request = volumeRegistry_->watchRequest();
+      request.setGeneration(volumeGeneration_);
+      auto watched = co_await request.send();
+      if (!watched.ok()) {
+        desktop::base::logError("Watching volumes failed with %ld.",
+                                static_cast<long>(watched.status()));
+        co_return;
+      }
+
+      std::vector<std::string> current;
+      for (auto name : watched.results().getVolumes()) {
+        current.emplace_back(name.cStr());
+      }
+
+      for (const auto &known : currentVolumes_) {
+        if (std::find(current.begin(), current.end(), known) == current.end()) {
+          if (!co_await removeVolume(known)) {
+            co_return;
+          }
+        }
+      }
+
+      for (const auto &source : current) {
+        if (std::find(currentVolumes_.begin(), currentVolumes_.end(), source) ==
+            currentVolumes_.end()) {
+          (void)co_await addVolume(source);
+        }
+      }
+
+      currentVolumes_ = std::move(current);
+      volumeGeneration_ = watched.results().getGeneration();
+    }
+  }
+
   // Makes sure the home volume holds the directory /Home names, and answers whether it does.
   //
   // Mounted writable, which settles the volume that way for everything after it: Mounter::restrict
@@ -448,19 +604,23 @@ private:
 
     volumesTransport_ =
         std::make_unique<base::rpc::Client>(executor_, reached, rpc::VolumeRegistry::kInterfaceId);
-    rpc::VolumeRegistry::Client volumes(*volumesTransport_);
+    volumeRegistry_ = std::make_unique<rpc::VolumeRegistry::Client>(*volumesTransport_);
     volumesTransport_->start();
 
-    auto listed = co_await volumes.listRequest().send();
+    auto request = volumeRegistry_->watchRequest();
+    request.setGeneration(0);
+    auto listed = co_await request.send();
     if (!listed.ok()) {
       desktop::base::logError("Listing volumes failed with %ld.",
                               static_cast<long>(listed.status()));
       co_return names;
     }
 
+    volumeGeneration_ = listed.results().getGeneration();
     for (auto name : listed.results().getVolumes()) {
       names.push_back(name.cStr());
     }
+    currentVolumes_ = names;
 
     co_return names;
   }
@@ -611,10 +771,17 @@ private:
   std::string homeVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
+  std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
   std::vector<std::unique_ptr<rpc::Directory::Server>> servers_;
   std::vector<base::Channel> held_;
+  std::vector<std::string> currentVolumes_;
+  std::string systemSource_;
+  std::string homeSource_;
+  uint64_t volumeGeneration_ = 0;
+  uint64_t nextDevice_ = kNamespaceDevice + 1;
+  uint64_t nextInode_ = kNamespaceInode + 2;
   bool ready_ = false;
 };
 
@@ -641,15 +808,17 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
     co_return;
   }
 
-  auto source = point->source;
-  auto root = co_await owner_.remount(source, point->format, point->readOnly);
+  // A hot-add may grow the backing vector while remount waits. Copy the point so the coroutine
+  // never retains a vector address across that await.
+  auto selected = *point;
+  auto root = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
   if (!root.isValid()) {
     context.fail(SystemCallError::kUnexpected);
     co_return;
   }
 
   context.handles.directory = root;
-  context.results().setDevice(point->device);
+  context.results().setDevice(selected.device);
   context.reply();
   co_return;
 }
@@ -709,6 +878,7 @@ int main(int, char *argv[], char *[]) {
     }
 
     server.start();
+    tree.startWatching();
     executor.run();
   } catch (const std::exception &thrown) {
     desktop::base::logError("Could not assemble a namespace: %s.", thrown.what());
