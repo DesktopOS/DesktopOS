@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the LZ4 compressor and the chunked stream the volume writer stores.
 
-The compressor here and the decompressor in services/filesystem/desktopfs.cpp are two
+The compressor here and the decompressor in services/desktopfs/desktopfs.cpp are two
 implementations of one format, and nothing about a volume can catch them disagreeing: a chunk that
 expands wrongly is a file that reads wrongly, with every checksum and the seal intact. What catches
 that is the running system reading a compressed install byte for byte. What is here is the half that

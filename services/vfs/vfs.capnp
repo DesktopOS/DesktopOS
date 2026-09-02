@@ -6,7 +6,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # system's own files at /Desktop.
 #
 # One method, because a directory is a directory: what this answers with speaks the Directory
-# interface in services/filesystem/filesystem.capnp, and everything below a mount point is served by
+# interface in services/filesystem.capnp, and everything below a mount point is served by
 # whoever mounted it rather than proxied through here.
 #
 # **There is deliberately no resolve(path).** A path is walked one component at a time from a

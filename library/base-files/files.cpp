@@ -643,7 +643,7 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     // that reached it: what a directory knows about itself is in the entry its parent holds, and
     // each component here was opened by name rather than listed. A backend that records nothing
     // answers zero, and one that does not answer at all leaves it zero -- neither is a reason to
-    // fail an open. See Directory.info in services/filesystem/filesystem.capnp.
+    // fail an open. See Directory.info in services/filesystem.capnp.
     base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
     rpc::Directory::Client asked(transport);
     transport.start();

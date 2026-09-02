@@ -394,7 +394,7 @@ public:
     auto removed = entry->inode;
 
     // What is open stays open, and the blocks behind it have gone. See the note on Directory.remove
-    // in services/filesystem/filesystem.capnp: holding a file past its name is what the phase that
+    // in services/filesystem.capnp: holding a file past its name is what the phase that
     // collects them adds.
     if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
       context.fail(SystemCallError::kNotReady);
@@ -752,7 +752,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
 }
 
 // The metadata defaults because the root is opened without an entry to take it from -- see the
-// note on Directory.info in services/filesystem/filesystem.capnp.
+// note on Directory.info in services/filesystem.capnp.
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
                                                                      bool readOnly) {
   for (auto &directory : directories) {

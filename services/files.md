@@ -199,7 +199,7 @@ library/filesystem      the pager loop -- one port, requests in, supplies out
         │          │      Async<Extent> extent(Inode, uint64_t fileOffset);
         │          │    };
         │          │
-  services/filesystem/fat     services/filesystem/archive
+  services/fatfs/fat            services/archivefs/archive
 ```
 
 `extent(inode, fileOffset)` answers with a device block and how many consecutive bytes of the file
@@ -209,7 +209,7 @@ reads, and supplies. A file system that has no extents -- a compressed one, a ne
 need a second entry point that produces bytes rather than locations, and that is a real extension
 rather than something to design in now.
 
-`services/filesystem/fat.cpp` already has the pieces and already has the discipline this asks for:
+`services/fatfs/fat.cpp` already has the pieces and already has the discipline this asks for:
 it decodes bytes and reads nothing, so that the awaits are in one file and the byte layout is in
 another. Its chain walk becomes `extent`, its `Scanner` becomes `list`, and `readGeometry` becomes
 `probe`.

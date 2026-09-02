@@ -39,25 +39,26 @@ program_sources += {
     'compositor/layout.cpp',
     'compositor/seat.cpp',
   ) + base_log_source,
-  # One program per format, because what a program can read is declared in its manifest and matched
-  # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
-  # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
+  # One program per format -- a directory each, as every service has -- because what a program can
+  # read is declared in its manifest and matched by asking it. The reading, the caching and the
+  # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
+  # answers the three questions the library asks.
   'FatFs': files(
-    'filesystem/fatfs.cpp',
-    'filesystem/fat.cpp',
-    'filesystem/fatformat.cpp',
+    'fatfs/fatfs.cpp',
+    'fatfs/fat.cpp',
+    'fatfs/fatformat.cpp',
   ) + filesystem_library_source + base_log_source,
   # The copy-on-write format, which is the one this system's own volumes are: desktopfs.cpp says
   # what the bytes mean and desktopformat.cpp answers the questions the library asks. See
   # services/storage.md.
   'DesktopFs': files(
-    'filesystem/desktopfs_service.cpp',
-    'filesystem/desktopfs.cpp',
-    'filesystem/desktopformat.cpp',
+    'desktopfs/desktopfs_service.cpp',
+    'desktopfs/desktopfs.cpp',
+    'desktopfs/desktopformat.cpp',
   ) + filesystem_library_source + base_log_source,
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
-  'ArchiveFs': files('filesystem/archivefs.cpp', 'filesystem/archive.cpp') + boot_archive_source + base_log_source,
+  'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source + base_log_source,
   # The naming rule is a file of its own so that what a mount point is called can be exercised on
   # the build machine, the way manifest policy is.
   # The manifest parser is the Loader's, compiled again here for the reason the Device Manager
@@ -81,6 +82,10 @@ program_sources += {
 
 # Paths from the source root, because the schema's directory is also the
 # --src-prefix the capnp targets are given and those are built at the top level.
+#
+# A schema lives with the program that serves it, except filesystem.capnp: three
+# programs serve it, so it sits at the top of services/ the way drivers/ keeps
+# block.capnp above the drivers that produce one.
 capnp_schemas += {
   'loader': 'services/loader/loader.capnp',
   'service_registry': 'services/loader/service_registry.capnp',
@@ -90,7 +95,7 @@ capnp_schemas += {
   'window': 'services/compositor/window.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
-  'filesystem': 'services/filesystem/filesystem.capnp',
+  'filesystem': 'services/filesystem.capnp',
   'vfs': 'services/vfs/vfs.capnp',
 }
 
@@ -168,9 +173,9 @@ service_manifests += files(
   'compositor/compositor.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
-  'filesystem/fatfs.json',
-  'filesystem/desktopfs.json',
-  'filesystem/archivefs.json',
+  'fatfs/fatfs.json',
+  'desktopfs/desktopfs.json',
+  'archivefs/archivefs.json',
   'vfs/vfs.json',
 )
 

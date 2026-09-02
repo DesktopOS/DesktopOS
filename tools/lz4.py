@@ -6,7 +6,7 @@ volume already says how long a compressed chunk is and already has a checksum of
 in, so a container would be saying both again.
 
 Chosen because the decompressor is fifty lines and the format is small enough to be sure of. What
-reads this is services/filesystem/desktopfs.cpp, and the two are held together by the round trip in
+reads this is services/desktopfs/desktopfs.cpp, and the two are held together by the round trip in
 tools/lz4_test.py and by the running system reading a compressed install byte for byte.
 
 A sequence is a token byte, then literals, then a match:

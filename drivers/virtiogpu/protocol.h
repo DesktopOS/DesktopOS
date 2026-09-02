@@ -10,7 +10,7 @@
 
 // What the device reads and writes, exactly as the specification lays it out. Packed because their
 // shape is fixed by the device on the other side and not by this compiler, and separate from the
-// driver for the reason services/filesystem/fat.cpp is separate from the code that awaits: the byte
+// driver for the reason services/fatfs/fat.cpp is separate from the code that awaits: the byte
 // layout is one thing to get right and the sequence of operations is another.
 namespace desktop::virtiogpu {
 

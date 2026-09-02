@@ -299,7 +299,7 @@ two lengths; the stream is a table of chunk lengths followed by the chunks, back
 
 LZ4's block format, because the decompressor is fifty lines and the format is small enough to be
 sure of. The compressor is `tools/lz4.py` and the decompressor is in
-`services/filesystem/desktopfs.cpp`, and **nothing about a volume can catch them disagreeing**: a
+`services/desktopfs/desktopfs.cpp`, and **nothing about a volume can catch them disagreeing**: a
 chunk that expands wrongly is a file that reads wrongly, with every checksum and the seal intact.
 What catches it is the running system reading a compressed install byte for byte, which is why that
 test matters more here than anywhere else.

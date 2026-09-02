@@ -12,7 +12,7 @@
 
 // The on-disk format, and nothing else.
 //
-// Not one function here reads a disk, for the reason services/filesystem/fat.h gives: the reading
+// Not one function here reads a disk, for the reason services/fatfs/fat.h gives: the reading
 // is asynchronous and the format is not, and keeping them apart is what lets the awaits live in one
 // file and the byte layout in another.
 //

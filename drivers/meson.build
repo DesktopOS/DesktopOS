@@ -37,7 +37,7 @@ program_sources += {
   ) + base_log_source,
   # The command layout is a file of its own, so that what the device reads is one
   # thing to get right and the order the commands go in is another -- the split
-  # services/filesystem keeps between fat.cpp and the code that awaits.
+  # services/fatfs keeps between fat.cpp and the code that awaits.
   'VirtioGpu': files(
     'virtiogpu/virtiogpu.cpp',
     'virtio/transport.cpp',
