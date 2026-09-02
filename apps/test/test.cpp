@@ -1730,6 +1730,7 @@ static int readBootArchive() {
       "/Desktop/Services/Vfs",
       "/Desktop/Services/PciBus",
       "/Desktop/Services/Xhci",
+      "/Desktop/Services/UsbStorage",
       "/Desktop/Services/VirtioBlock",
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
@@ -1742,6 +1743,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/xhci.json",
+      "/Desktop/Manifests/Packages/usbstorage.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Manifests/Packages/virtiogpu.json",
@@ -7845,10 +7847,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. What is there is the other two volumes,
-  // each under the name it calls itself: the data volume, which is the one file system on this
-  // machine anything is allowed to write to, and the boot volume, which is FAT and is read only for
-  // the reason /Desktop is -- it holds the kernel this machine is running.
+  // The system volume is not also exposed under /Volumes. The two volumes attached by every QEMU
+  // run must be present under the names they call themselves. Removable storage may add more
+  // entries while this is running, so membership above that baseline is deliberately not counted.
   //
   // The two formats are told apart by nothing above this line; each was mounted by whichever
   // program claimed it.
@@ -7882,8 +7883,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
   }
 
-  if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !data || !boot) {
-    debugf("  /Volumes does not hold the two mounted volumes and nothing else.\n");
+  if (!mounts.ok() || (mounts.results().getEntries().size() < 2) || !data || !boot) {
+    debugf("  /Volumes does not hold both permanently attached volumes.\n");
     ++failures;
   }
 

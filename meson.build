@@ -1056,6 +1056,7 @@ if user_space_supported
     'Vfs',
     'PciBus',
     'Xhci',
+    'UsbStorage',
     'VirtioBlock',
   ]
   boot_service_manifests = files(
@@ -1070,6 +1071,7 @@ if user_space_supported
     'drivers/nulldriver/nulldriver.json',
     'drivers/pcibus/pcibus.json',
     'drivers/xhci/xhci.json',
+    'drivers/usbstorage/usbstorage.json',
     'drivers/virtioentropy/virtioentropy.json',
     'drivers/virtioblock/virtioblock.json',
     'drivers/virtiogpu/virtiogpu.json',

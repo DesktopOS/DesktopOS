@@ -15,6 +15,7 @@ program_sources += {
   'NullDriver': files('nulldriver/nulldriver.cpp') + base_log_source,
   'PciBus': files('pcibus/pcibus.cpp') + base_log_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'pci/pci.cpp') + base_log_source,
+  'UsbStorage': files('usbstorage/usbstorage.cpp') + base_log_source,
   # The transport and the queue are files of the driver's rather than a library
   # of their own, the way the Loader keeps its ELF work in files of its own.
   # There is one virtio driver; when there are three, a shared object in the
@@ -76,6 +77,7 @@ program_schemas += {
   'NullDriver': ['device', 'service_registry', 'logger'],
   'PciBus': ['device', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
+  'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
@@ -87,6 +89,7 @@ service_programs += [
   'NullDriver',
   'PciBus',
   'Xhci',
+  'UsbStorage',
   'VirtioEntropy',
   'VirtioBlock',
   'VirtioGpu',
@@ -98,6 +101,7 @@ service_manifests += files(
   'nulldriver/nulldriver.json',
   'pcibus/pcibus.json',
   'xhci/xhci.json',
+  'usbstorage/usbstorage.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
   'virtiogpu/virtiogpu.json',

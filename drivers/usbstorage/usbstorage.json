@@ -1,0 +1,7 @@
+{
+  "program": "UsbStorage",
+  "services": ["driver.usb-storage"],
+  "devices": ["usb-class:08:06:50"],
+  "class": "block",
+  "dma": 0
+}
