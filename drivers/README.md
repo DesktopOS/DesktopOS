@@ -7,14 +7,12 @@ It holds no privilege: everything it can do, it can do because something gave it
 That is the whole of the model. The rest of this file is what each of those words means, what is
 already in the tree to build it on, and what has to be written.
 
-This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **All seven are built, and both machines drive the same two devices.**
-The kernel enumerates each machine and hands user space one table; device memory, DMA memory and
-interrupt lines are behind System rights a manifest grants; the Device Manager matches devices to
-drivers and hands each one over; a user mode PCI bus driver publishes what is on its bus; and one
-entropy driver and one block driver work over virtio-mmio on the virt board and virtio-pci on the
-PC without knowing which. `entropy/0` returns bytes that differ on every boot and `block/0` reads a
-disk whose every sector says which sector it is, on both.
+This is the document the original driver implementation phases were written against. Both machines
+now drive virtio and PCI devices, and the live device model also supports xHCI, USB hubs and USB mass
+storage. The kernel enumerates each machine and hands user space one table; device memory, DMA memory
+and interrupt lines are behind System rights a manifest grants; the Device Manager matches devices
+to drivers and hands each one over; and bus drivers publish and withdraw devices discovered after
+boot.
 
 ## The shape
 
@@ -224,7 +222,8 @@ interface DriverProvider {
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),
            dma        :UInt32 $Rpc.handle(pageset),
-           dmaAddress :UInt64)
+           manager    :UInt32 $Rpc.handle(channel),
+           transport  :UInt32 $Rpc.handle(channel))
        -> (provider :UInt32 $Rpc.handle(channel));
 }
 ```
@@ -256,6 +255,8 @@ What everything else in the system talks to:
 interface DeviceRegistry {
   list @0 (class :Text) -> (devices :List(Text));
   open @1 (name  :Text) -> (device  :UInt32 $Rpc.handle(channel));
+  watch @3 (class :Text, generation :UInt64)
+      -> (generation :UInt64, devices :List(Text));
 }
 ```
 
@@ -367,9 +368,11 @@ instant end-of-interrupt is written. A message is not a wire being held up -- it
 device made, and it will make another when it has something else to say. The count the interrupt
 object keeps is what stops the second message being lost while the driver works on the first.
 
-aarch64 has none. Message interrupts there go through the GIC's interrupt translation service, which
-is a device of its own with tables to build; the virt board publishes one -- `its@8080000` is in the
-device table -- and nothing needs it, because every device on that board is reached over a wire.
+On aarch64, message interrupts go through the GICv3 interrupt translation service. The QEMU virt
+machine describes its `arm,gic-v3-its` and the PCI host bridge's `msi-map` in the devicetree. The
+kernel allocates one ITS device and interrupt translation table per PCI requester, maps thirty-two
+logical message lines to LPIs beginning at 8192, and presents the same address/data result that the
+x86-64 implementation does. PCI and device drivers do not contain ITS-specific code.
 
 ### What x86-64 needed before it could carry a real device
 
@@ -498,6 +501,11 @@ from `pagesetCreatePhysical`, because saying where memory is is the other half o
 at it. The Device Manager reaches the contiguous form directly with its manifest-granted System
 handle; a driver whose protocol accepts a scatter list may be granted the scattered form instead.
 
+A driver's numeric `dma` manifest field selects its pool. An absent field keeps the original
+256 KiB default, zero allocates no pool, and a nonzero value must be a page-sized power of two no
+larger than 4 MiB. xHCI uses 4 MiB for rings, contexts and bounce buffers; USB-storage uses zero
+because only the controller submits physical addresses.
+
 The kernel side is better prepared than it looks. `order` gives 2^order pages contiguous and aligned
 to their own size, up to 4 MB. `limit` already exists for *"a device that cannot address all of
 memory"*, the regions are already pre-cut at exactly 4 GB so the bound is a choice of region rather
@@ -611,13 +619,73 @@ Two other things the transport already settles, so nothing here re-invents them:
   `take()` checks the kind, and `ok()` on a response already means every handle was what the schema
   said it would be. There is no way to forget to check.
 
+## Live devices and USB
+
+`DeviceManager.publish` returns a monotonic `UInt64` identity. Only the bus channel that published
+that identity may remove it. Published children may carry a transport channel and a PCI requester
+ID; the manager forwards the transport to the selected driver and uses the requester when allocating
+a message interrupt. A disappearing device is detached before it is withdrawn: new opens stop,
+outstanding driver work is cancelled, crossed RPCs finish against tombstoned state, and then the
+public name disappears. Class names such as `block/N` are never reused during a boot.
+
+`DeviceRegistry.watch(class, generation)` is a lossless membership watch. Generation zero returns
+the current snapshot immediately. A current generation waits for a change and returns a complete
+new snapshot, so consumers do not need an event queue and cannot miss an intermediate notification.
+`list` and `open` retain their original behavior.
+
+### xHCI
+
+`Xhci` is the only USB host-controller driver. It claims PCI class `0c:03:30` and the standard
+platform-xHCI devicetree compatibles. PCI attachment maps the function and BARs, enables memory and
+bus mastering, and asks the shared PCI helper to program one MSI-X vector with MSI fallback.
+Platform attachment uses the firmware-provided MMIO window and wired interrupt. UHCI, OHCI and EHCI
+remain unclaimed.
+
+The only firmware handoff implemented is the standardized xHCI extended capability. If firmware
+asserts ownership, the driver requests OS ownership, waits for a bounded interval, and clears the
+xHCI-defined SMI enables after the transfer. It refuses a controller whose firmware does not release
+ownership. There is no chipset-specific BIOS handoff, port-routing or legacy-controller support.
+
+The controller core uses 4 KiB pages, up to 32 slots, one interrupter, 32- or 64-byte contexts, and
+cycle-correct command, event and transfer rings. Rings and contexts are page aligned and ring
+segments do not cross 64 KiB boundaries. Control, bulk and interrupt transfers support short packets,
+stalls, endpoint reset, timeouts and disconnect cancellation. Isochronous transfers are rejected.
+Every transfer copies through the controller's own DMA pool; class drivers cannot submit arbitrary
+physical addresses.
+
+The host selects the first usable configuration and alternate setting zero, configures endpoints,
+and publishes each non-hub interface with its interface and device identities. Hub handling remains
+inside the host driver. USB 2 and SuperSpeed hub descriptors, port power, interrupt status endpoints,
+transaction-translator fields and nested route strings are supported through xHCI's five-tier limit.
+Root and hub disconnects recursively cancel transfers, disable slots, close transports and withdraw
+all published interfaces. `enumerated()` reports only completion of the initial scan; port-change
+service continues afterward.
+
+### USB mass storage
+
+`UsbStorage` is a separate class driver for `usb-class:08:06:50`: SCSI transparent commands over
+Bulk-Only Transport. It requires bulk-IN and bulk-OUT endpoints, implements the GET_MAX_LUN stall
+fallback, and publishes LUN 0 through the existing `Block` protocol. CBW/CSW signatures, tags,
+residue and status are checked, with endpoint-stall and BOT-reset recovery.
+
+The supported command set is INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY(10/16), MODE
+SENSE write-protect detection, READ/WRITE(10/16), SYNCHRONIZE CACHE. Requests are serialized,
+bounds checked and split into at most 64 KiB transfers. Removal fails active and queued work with
+`kCanceled`. UAS, CBI, multiple published LUNs, optical media, isochronous transfers and USB power
+management are outside this implementation.
+
+Both xHCI and USB-storage are in the boot archive. QEMU uses `qemu-xhci` with MSI-X, and the headless
+test runner attaches a partitioned USB disk at boot, removes it, inserts it behind an external hub,
+removes it again and reinserts it. The test verifies publication through `/Volumes`, file I/O and
+flush, cancellation of old handles, revocation of pager mappings, fresh identities, and both x86-64
+and aarch64 interrupt delivery.
+
 ## What is not here
 
 Named so that their absence is a decision rather than an oversight.
 
-**Hot-plug.** The device table is a snapshot taken at boot. On these machines the hardware does not
-change. When it does, that is a second mechanism beside the table -- an interface the Device Manager
-watches -- and not a reason to have made the table an interface from the start.
+**Non-USB hot-plug.** The firmware device table is still a boot snapshot and the PCI bus is not
+rescanned. USB topology is the dynamic bus currently supported.
 
 **Device isolation.** No IOMMU. See above.
 

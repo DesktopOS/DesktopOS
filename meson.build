@@ -1457,9 +1457,27 @@ if user_space_supported
     build_by_default: true,
   )
 
-  # The three media, which a plain `ninja` already builds. The name is kept because that is what
+  usb_test_image = custom_target(
+    'UsbTest.img',
+    output: 'UsbTest.img',
+    command: [
+      mkfatimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--label',
+      'USBTEST',
+      '--serial',
+      '55534231',
+      '--fixture',
+      '/UsbFixture.txt',
+      '16',
+    ],
+    build_by_default: true,
+  )
+
+  # The four media, which a plain `ninja` already builds. The name is kept because that is what
   # .vscode/tasks.json and habit ask for.
-  alias_target('disk', boot_disk, volume_image, data_image)
+  alias_target('disk', boot_disk, volume_image, data_image, usb_test_image)
 
 endif  # user_space_supported
 
@@ -1543,7 +1561,7 @@ if machine == 'pc'
     '-device',
     'virtio-blk-pci,drive=disk0',
   ]
-  qemu_depends = [boot_disk, volume_image, data_image, disk_image]
+  qemu_depends = [boot_disk, volume_image, data_image, disk_image, usb_test_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1629,7 +1647,15 @@ else
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, boot_disk, volume_image, data_image, disk_image]
+  qemu_depends = [
+    arm64_image,
+    boot_archive,
+    boot_disk,
+    volume_image,
+    data_image,
+    disk_image,
+    usb_test_image,
+  ]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

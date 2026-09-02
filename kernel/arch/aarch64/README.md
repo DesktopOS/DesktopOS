@@ -1,7 +1,7 @@
 # aarch64
 
-Builds and boots on the QEMU `virt` board, and runs ring three. Not at parity with x86-64: what
-works is listed below, and what does not is SMP and dynamic linking.
+Builds and boots on the QEMU `virt` board, runs ring three, and supports the same user-space driver
+stack as x86-64. QEMU is the acceptance machine; Raspberry Pi machine bring-up remains separate.
 
     meson setup build-aarch64 --cross-file cross/aarch64-elf.ini
     ninja -C build-aarch64 run
@@ -26,7 +26,7 @@ one board that goes with it.
 | Paging against `kernel/memory/` | works |
 | Kernel address space, per-segment permissions | works |
 | Kernel heap | works |
-| GICv3, interrupt dispatch | works |
+| GICv3, wired interrupts and ITS message interrupts | works |
 | Generic timer, monotonic clock, PL031 wall clock | works |
 | Interrupt protection level (ICC_PMR_EL1) | works |
 | Context switch, scheduler, idle thread | works |
@@ -36,12 +36,9 @@ one board that goes with it.
 | Dynamic linking, thread-local storage | works |
 | SMP | works |
 
-`ninja -C build-aarch64 run` reaches the same end state the PC does, on four processors: the `Loader`
-binds `Test` against the three shared objects, `Test` drives `TestService` over RPC, and it exits
-with code 0.
-
-What is left is drivers. There is no virtio, so there is no disk and no network, and the boot
-archive is still the whole of what the system can read.
+`tools/run.py test aarch64 --headless` reaches the same end state as x86-64 on four processors. The
+virtio-mmio devices provide the normal disks and display, PCI ECAM publishes xHCI, and the test suite
+exercises boot-attached and hot-plugged USB storage through an external hub.
 
 ## What is worth knowing before adding to it
 
@@ -138,6 +135,19 @@ The mask has to hold something sensible before the first lock in the boot path, 
 zero admits nothing, so it reads back as the highest level and every raise looks like an attempt to
 lower one. The first allocation in `archPrepareKernelAddressSpace` is what finds that out.
 
+**PCI messages are LPIs delivered through the ITS.** The machine devicetree supplies an
+`arm,gic-v3-its` node and an `msi-map` on the PCI host bridge. Initialization allocates the command
+queue, LPI property and per-processor pending tables, creates the boot processor's collection, and
+reserves thirty-two logical message lines at LPI 8192. Each allocation includes the PCI requester
+ID, from which the kernel creates the ITS device and interrupt translation table and issues
+MAPD/MAPC/MAPTI/SYNC commands. Delivered LPIs map back to the architecture-independent interrupt
+objects used on x86-64. Logical message mask and acknowledgement remain no-ops because an MSI is an
+edge-like memory write rather than an asserted wire.
+
+The shared PCI helper enables memory decoding and bus mastering and programs one MSI-X vector with
+MSI fallback. Virtio PCI and xHCI use it without knowing whether the returned message address is an
+x86 APIC address or an ITS translator address.
+
 **`PSTATE.I` is the master switch and stays clear.** What decides whether an interrupt is delivered
 is the priority mask; a second switch that also had to be open would be a second thing to get wrong.
 Only the tail of a panic and the wait in the idle loop set it. QEMU starts a processor with the
@@ -167,6 +177,10 @@ SIMD registers. The trap frame saves them, as it does on x86-64.
 
 `kernel/machine/raspi4b/` is the other half of the DesktopRPI import and is still uncompiled. It is
 kept because its PL011, GPIO and VideoCore mailbox code is the starting point for that board.
+
+The USB host driver accepts a standards-compliant platform-MMIO xHCI controller and therefore does
+not depend on PCI. This preserves the interface needed by modern Raspberry Pi hardware, but this
+work does not add a Raspberry Pi boot target, firmware integration or board-specific xHCI setup.
 
 Do not reuse its `linker.ld`: it discards `.eh_frame`, and this kernel unwinds. Do not reuse its
 `pl011_uart.cpp` for the virt board either -- it drives a Pi 4 peripheral window and carries its own

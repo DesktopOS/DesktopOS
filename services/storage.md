@@ -247,6 +247,29 @@ it a second time somewhere else would be one volume wearing two names with nothi
 the same place -- so the second name says outright where it went. Following one costs nothing: the
 walker in `library/base-cpp/vfs.cpp` already does it for the toybox commands.
 
+## Removable volumes
+
+The partition and namespace layers are live. `Volumes` watches the Device Registry's complete
+generation snapshots for the `block` class, inspects each new disk, and withdraws every partition of
+a disk that disappears. `VolumeRegistry.watch(generation)` exposes the same snapshot model to VFS.
+Neither `block/N` nor `volume/N` is reused during a boot, even after removal.
+
+VFS probes each newly published partition and mounts every recognized file system beneath
+`/Volumes`. Mount names remain unique when labels repeat, and mount device and namespace inode
+numbers are monotonic rather than derived from mutable vector positions. If the configured home
+identity was absent at startup, its later arrival establishes `/Home` after the `Home` directory is
+validated.
+
+Ordinary surprise removal is forced rather than clean. VFS first takes the mount out of the
+namespace, then calls `FileSystem.unmount(source)`. The file system marks the mount offline, cancels
+timers and outstanding I/O, discards dirty state, detaches pager-backed pages, and makes existing
+operations fail with `kCanceled`. Mappings of removed files fault after their resident pages are
+revoked; cached data is not written back to a device that is no longer present.
+
+The configured system and home sources are essential. Their removal is unsupported: VFS logs the
+loss and terminates the namespace instead of attempting orderly unmount or recovery. No guarantee is
+made about continued operation after that point.
+
 ## Snapshots
 
 A snapshot is an object-table header that was kept, plus a name. The snapshot table is an object

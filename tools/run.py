@@ -26,8 +26,10 @@ import json
 import os
 import re
 import selectors
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,6 +47,88 @@ SUCCESS = {
 # And what says it did not, in either build: a suite that failed, a program the loader could not
 # start, and the panic screen, which is what a panic prints when DBG is not defined to print more.
 FAILURE = re.compile(r"failed with \d+ failed check|could not be started|has encountered a problem")
+
+HOTPLUG_MARKERS = (
+    "USB-HOTPLUG remove-root",
+    "USB-HOTPLUG add-nested",
+    "USB-HOTPLUG remove-nested",
+    "USB-HOTPLUG reinsert-nested",
+    "USB-HOTPLUG complete",
+)
+
+
+class Qmp:
+    def __init__(self, path: str, deadline: float):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        while True:
+            try:
+                self.socket.connect(path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("QMP did not create its control socket") from None
+                time.sleep(0.01)
+        self.stream = self.socket.makefile("rwb", buffering=0)
+        self.receive()
+        self.serial = 0
+        self.execute("qmp_capabilities")
+
+    def close(self) -> None:
+        self.stream.close()
+        self.socket.close()
+
+    def receive(self) -> dict:
+        line = self.stream.readline()
+        if not line:
+            raise ConnectionError("QMP closed its control socket")
+        return json.loads(line)
+
+    def execute(self, command: str, arguments: dict | None = None) -> None:
+        self.serial += 1
+        message = {"execute": command, "id": self.serial}
+        if arguments:
+            message["arguments"] = arguments
+        self.stream.write(json.dumps(message).encode("utf-8") + b"\n")
+        while True:
+            response = self.receive()
+            if response.get("id") != self.serial:
+                continue
+            if "error" in response:
+                raise RuntimeError("QMP " + command + " failed: " + response["error"]["desc"])
+            return
+
+
+def hotplug(qmp: Qmp, marker: str) -> None:
+    if marker == HOTPLUG_MARKERS[0]:
+        qmp.execute("device_del", {"id": "usb-root"})
+    elif marker == HOTPLUG_MARKERS[1]:
+        qmp.execute(
+            "device_add",
+            {"driver": "usb-hub", "id": "usb-hub", "bus": "xhci.0", "port": "2"},
+        )
+        qmp.execute(
+            "device_add",
+            {
+                "driver": "usb-storage",
+                "id": "usb-hot",
+                "drive": "usbtest",
+                "bus": "xhci.0",
+                "port": "2.1",
+            },
+        )
+    elif marker == HOTPLUG_MARKERS[2]:
+        qmp.execute("device_del", {"id": "usb-hot"})
+    elif marker == HOTPLUG_MARKERS[3]:
+        qmp.execute(
+            "device_add",
+            {
+                "driver": "usb-storage",
+                "id": "usb-hot",
+                "drive": "usbtest",
+                "bus": "xhci.0",
+                "port": "2.1",
+            },
+        )
 
 
 def build_directory(mode: str, architecture: str) -> str:
@@ -111,6 +195,8 @@ def prepare(directory: str, mode: str, architecture: str) -> None:
     else:
         configure(directory, mode, architecture)
 
+    if mode == "test":
+        subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
     subprocess.run(["ninja", "-C", directory], check=True)
     verify(directory, mode)
 
@@ -147,7 +233,7 @@ def claim(directory: str):
     return lock
 
 
-def watch(command: list[str], directory: str, mode: str, timeout: float, log: str) -> int:
+def watch(command: list[str], directory: str, mode: str, timeout: float, log: str, qmp_path: str = "") -> int:
     """Run QEMU with nothing to look at, and say whether the system came up.
 
     Nothing ends on its own: the machine is started with -no-shutdown, and a system that boots keeps
@@ -160,6 +246,8 @@ def watch(command: list[str], directory: str, mode: str, timeout: float, log: st
     deadline = time.monotonic() + timeout
     transcript = ""
     outcome = 1
+    qmp = None
+    next_hotplug_marker = 0
 
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
@@ -187,6 +275,17 @@ def watch(command: list[str], directory: str, mode: str, timeout: float, log: st
             sys.stdout.flush()
             transcript += text
 
+            while (
+                qmp_path
+                and next_hotplug_marker < len(HOTPLUG_MARKERS)
+                and HOTPLUG_MARKERS[next_hotplug_marker] in transcript
+            ):
+                marker = HOTPLUG_MARKERS[next_hotplug_marker]
+                if qmp is None:
+                    qmp = Qmp(qmp_path, deadline)
+                hotplug(qmp, marker)
+                next_hotplug_marker += 1
+
             if FAILURE.search(transcript):
                 sys.stdout.flush()
                 print("\nThe boot failed. The lines above say where.", file=sys.stderr)
@@ -199,6 +298,8 @@ def watch(command: list[str], directory: str, mode: str, timeout: float, log: st
                 break
     finally:
         selector.close()
+        if qmp is not None:
+            qmp.close()
         stop(process)
         with open(log, "w", encoding="utf-8") as into:
             into.write(transcript)
@@ -247,7 +348,34 @@ def main() -> int:
     lock = claim(directory)
     try:
         if arguments.headless:
-            return watch(command, directory, arguments.mode, arguments.timeout, os.path.join(directory, "run.log"))
+            if arguments.mode == "test":
+                with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
+                    qmp_path = os.path.join(private, "qmp.sock")
+                    command += [
+                        "-blockdev",
+                        "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
+                        "-blockdev",
+                        "driver=raw,node-name=usbtest,file=usbfile",
+                        "-device",
+                        "usb-storage,id=usb-root,bus=xhci.0,port=1,drive=usbtest",
+                        "-qmp",
+                        "unix:" + qmp_path + ",server=on,wait=off",
+                    ]
+                    return watch(
+                        command,
+                        directory,
+                        arguments.mode,
+                        arguments.timeout,
+                        os.path.join(directory, "run.log"),
+                        qmp_path,
+                    )
+            return watch(
+                command,
+                directory,
+                arguments.mode,
+                arguments.timeout,
+                os.path.join(directory, "run.log"),
+            )
 
         return subprocess.run(command, cwd=directory, check=False).returncode
     finally:

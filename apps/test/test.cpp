@@ -10521,7 +10521,460 @@ static int runTest(const char *name, int (*test)()) {
   return result;
 }
 
+static int usbStaleMappingChild() {
+  constexpr const char *kPath = "/Volumes/USBTEST/UsbFixture.txt";
+  auto descriptor = open(kPath, O_RDONLY);
+  if (descriptor < 0) {
+    return 2;
+  }
+  struct stat information = {};
+  if (fstat(descriptor, &information) || !information.st_size) {
+    return 3;
+  }
+  auto mapping = static_cast<const volatile unsigned char *>(
+      mmap(nullptr, information.st_size, PROT_READ, MAP_SHARED, descriptor, 0));
+  if (mapping == MAP_FAILED || mapping[0] != 'D') {
+    return 4;
+  }
+
+  desktop::base::logInfo("USB-HOTPLUG remove-root");
+  timespec pause{0, 50 * 1000 * 1000};
+  bool disappeared = false;
+  for (unsigned attempt = 0; attempt < 600; ++attempt) {
+    struct stat mounted = {};
+    if (stat("/Volumes/USBTEST", &mounted) && (errno == ENOENT || errno == ECANCELED)) {
+      disappeared = true;
+      break;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  if (!disappeared) {
+    return 5;
+  }
+
+  auto stale = mapping[0];
+  desktop::base::logError("A removed USB mapping remained readable as %u.", stale);
+  return 6;
+}
+
+static bool contains(const std::vector<std::string> &names, const std::string &wanted) {
+  return std::find(names.begin(), names.end(), wanted) != names.end();
+}
+
+static std::vector<std::string> difference(const std::vector<std::string> &before,
+                                           const std::vector<std::string> &after) {
+  std::vector<std::string> result;
+  for (const auto &name : before) {
+    if (!contains(after, name)) {
+      result.push_back(name);
+    }
+  }
+  return result;
+}
+
+template <typename Reader> static std::vector<std::string> copyNames(Reader names) {
+  std::vector<std::string> result;
+  result.reserve(names.size());
+  for (auto name : names) {
+    result.emplace_back(name.cStr());
+  }
+  return result;
+}
+
+static bool checkUsbFiles(const std::string &root, bool writeFile) {
+  constexpr char kContents[] = "USB storage write and flush\n";
+  auto fixturePath = root + "/UsbFixture.txt";
+  auto writtenPath = root + "/Written.txt";
+
+  char fixture[16] = {};
+  auto input = open(fixturePath.c_str(), O_RDONLY);
+  if (input < 0 || read(input, fixture, sizeof(fixture)) != sizeof(fixture) ||
+      memcmp(fixture, "DTOPDISK", 8)) {
+    if (input >= 0) {
+      close(input);
+    }
+    return false;
+  }
+  close(input);
+
+  if (writeFile) {
+    auto output = open(writtenPath.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
+    if (output < 0 || write(output, kContents, sizeof(kContents) - 1) != sizeof(kContents) - 1 ||
+        fsync(output)) {
+      if (output >= 0) {
+        close(output);
+      }
+      return false;
+    }
+    close(output);
+  }
+
+  char written[sizeof(kContents)] = {};
+  auto saved = open(writtenPath.c_str(), O_RDONLY);
+  auto valid = saved >= 0 && read(saved, written, sizeof(kContents) - 1) == sizeof(kContents) - 1 &&
+               !memcmp(written, kContents, sizeof(kContents) - 1);
+  if (saved >= 0) {
+    close(saved);
+  }
+  return valid;
+}
+
+struct HeldBlock {
+  std::string name;
+  desktop::base::Channel channel;
+  std::unique_ptr<desktop::base::rpc::Client> transport;
+  std::unique_ptr<desktop::rpc::Block::Client> block;
+};
+
+static desktop::base::Async<std::vector<HeldBlock>>
+holdBlocks(desktop::base::Executor &executor, desktop::rpc::DeviceRegistry::Client &devices,
+           const std::vector<std::string> &names) {
+  std::vector<HeldBlock> held;
+  held.reserve(names.size());
+  for (const auto &name : names) {
+    auto request = devices.openRequest();
+    request.setName(name.c_str());
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      continue;
+    }
+    HeldBlock item;
+    item.name = name;
+    item.channel = desktop::base::Channel(desktop::base::ChannelRef(response.handles.device));
+    item.transport = std::make_unique<desktop::base::rpc::Client>(
+        executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
+    item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
+    item.transport->start();
+    held.push_back(std::move(item));
+  }
+  co_return held;
+}
+
+static desktop::base::Async<std::vector<HeldBlock>>
+holdVolumes(desktop::base::Executor &executor, desktop::rpc::VolumeRegistry::Client &volumes,
+            const std::vector<std::string> &names) {
+  std::vector<HeldBlock> held;
+  held.reserve(names.size());
+  for (const auto &name : names) {
+    auto request = volumes.openRequest();
+    request.setName(name.c_str());
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      continue;
+    }
+    HeldBlock item;
+    item.name = name;
+    item.channel = desktop::base::Channel(desktop::base::ChannelRef(response.handles.volume));
+    item.transport = std::make_unique<desktop::base::rpc::Client>(
+        executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
+    item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
+    item.transport->start();
+    held.push_back(std::move(item));
+  }
+  co_return held;
+}
+
+static desktop::base::Async<bool> heldBlockCanceled(HeldBlock &held) {
+  auto response = co_await held.block->infoRequest().send();
+  co_return !response.ok() && response.status() == desktop::SystemCallError::kCanceled;
+}
+
+static std::string usbMount(uint64_t *inode = nullptr) {
+  auto directory = opendir("/Volumes");
+  if (!directory) {
+    return {};
+  }
+  std::string result;
+  while (auto entry = readdir(directory)) {
+    std::string_view name(entry->d_name);
+    if (name == "USBTEST" || name.starts_with("USBTEST (")) {
+      result = "/Volumes/" + std::string(name);
+      if (inode) {
+        *inode = entry->d_ino;
+      }
+      break;
+    }
+  }
+  closedir(directory);
+  return result;
+}
+
+static bool waitForUsbMount(std::string &path, struct stat &identity, uint64_t &mountInode) {
+  timespec pause{0, 50 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 600; ++attempt) {
+    path = usbMount(&mountInode);
+    if (!path.empty() && !stat(path.c_str(), &identity)) {
+      return true;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  return false;
+}
+
+static bool waitForUsbRemoval() {
+  timespec pause{0, 50 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 600; ++attempt) {
+    if (usbMount().empty()) {
+      return true;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  return false;
+}
+
+static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
+                                            desktop::rpc::DeviceRegistry::Client &devices,
+                                            desktop::rpc::VolumeRegistry::Client &volumes,
+                                            desktop::rpc::Vfs::Client &vfs,
+                                            desktop::rpc::Loader::Client &loader, int &failures) {
+  auto deviceSnapshotRequest = devices.watchRequest();
+  deviceSnapshotRequest.setClass("block");
+  auto deviceSnapshot = co_await deviceSnapshotRequest.send();
+  auto volumeSnapshot = co_await volumes.watchRequest().send();
+  if (!deviceSnapshot.ok() || !volumeSnapshot.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  auto deviceGeneration = deviceSnapshot.results().getGeneration();
+  auto volumeGeneration = volumeSnapshot.results().getGeneration();
+  auto deviceNames = copyNames(deviceSnapshot.results().getDevices());
+  auto volumeNames = copyNames(volumeSnapshot.results().getVolumes());
+  auto heldDevices = co_await holdBlocks(executor, devices, deviceNames);
+  auto heldVolumes = co_await holdVolumes(executor, volumes, volumeNames);
+
+  auto rootAnswer = co_await vfs.rootRequest().send();
+  if (!rootAnswer.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  desktop::base::Channel rootChannel(desktop::base::ChannelRef(rootAnswer.handles.root));
+  desktop::base::rpc::Client rootTransport(executor, rootChannel.handle(),
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+  auto openedFile = co_await desktop::vfs::openPath(
+      executor, root, "/Volumes/USBTEST/UsbFixture.txt", rootAnswer.results().getDevice());
+  if (!openedFile.ok() || !openedFile.file.isValid()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  desktop::base::Channel fileChannel(desktop::base::ChannelRef(openedFile.file));
+  desktop::base::rpc::Client fileTransport(executor, fileChannel.handle(),
+                                           desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client oldFile(fileTransport);
+  fileTransport.start();
+
+  struct stat firstIdentity = {};
+  std::string firstMount;
+  uint64_t firstMountInode = 0;
+  if (!waitForUsbMount(firstMount, firstIdentity, firstMountInode) ||
+      !checkUsbFiles(firstMount, true)) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto childRequest = loader.launchRequest();
+  childRequest.setName("Test");
+  auto arguments = childRequest.initArguments(2);
+  arguments.set(0, "Test");
+  arguments.set(1, "--usb-stale-map");
+  auto childAnswer = co_await childRequest.send();
+  if (!childAnswer.ok() ||
+      co_await desktop::base::Awaitable(executor, childAnswer.handles.process) !=
+          desktop::SystemCallError::kSuccess) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  long childCode = 0;
+  desktop::base::processGetExitCode(childAnswer.handles.process, &childCode);
+  desktop::base::handleClose(childAnswer.handles.process);
+  if (childCode != -1) {
+    desktop::base::logError("The stale USB mapping child exited with %ld.", childCode);
+    ++failures;
+  }
+
+  auto deviceRemovedRequest = devices.watchRequest();
+  deviceRemovedRequest.setClass("block");
+  deviceRemovedRequest.setGeneration(deviceGeneration);
+  auto deviceRemoved = co_await deviceRemovedRequest.send();
+  auto volumeRemovedRequest = volumes.watchRequest();
+  volumeRemovedRequest.setGeneration(volumeGeneration);
+  auto volumeRemoved = co_await volumeRemovedRequest.send();
+  if (!deviceRemoved.ok() || !volumeRemoved.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  auto afterDeviceRemoval = copyNames(deviceRemoved.results().getDevices());
+  auto afterVolumeRemoval = copyNames(volumeRemoved.results().getVolumes());
+  auto removedDevices = difference(deviceNames, afterDeviceRemoval);
+  auto removedVolumes = difference(volumeNames, afterVolumeRemoval);
+  if ((removedDevices.size() != 1) || (removedVolumes.size() != 1)) {
+    ++failures;
+  } else {
+    for (auto &held : heldDevices) {
+      if ((held.name == removedDevices[0]) && !(co_await heldBlockCanceled(held))) {
+        ++failures;
+      }
+    }
+    for (auto &held : heldVolumes) {
+      if ((held.name == removedVolumes[0]) && !(co_await heldBlockCanceled(held))) {
+        ++failures;
+      }
+    }
+  }
+  auto oldFileAnswer = co_await oldFile.infoRequest().send();
+  if (oldFileAnswer.ok() || oldFileAnswer.status() != desktop::SystemCallError::kCanceled) {
+    ++failures;
+  }
+
+  desktop::base::logInfo("USB-HOTPLUG add-nested");
+  auto deviceAddedRequest = devices.watchRequest();
+  deviceAddedRequest.setClass("block");
+  deviceAddedRequest.setGeneration(deviceRemoved.results().getGeneration());
+  auto deviceAdded = co_await deviceAddedRequest.send();
+  auto volumeAddedRequest = volumes.watchRequest();
+  volumeAddedRequest.setGeneration(volumeRemoved.results().getGeneration());
+  auto volumeAdded = co_await volumeAddedRequest.send();
+  struct stat secondIdentity = {};
+  std::string secondMount;
+  uint64_t secondMountInode = 0;
+  if (!deviceAdded.ok() || !volumeAdded.ok() ||
+      !waitForUsbMount(secondMount, secondIdentity, secondMountInode) ||
+      !checkUsbFiles(secondMount, false)) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  auto afterDeviceAddition = copyNames(deviceAdded.results().getDevices());
+  auto afterVolumeAddition = copyNames(volumeAdded.results().getVolumes());
+  auto addedDevices = difference(afterDeviceAddition, afterDeviceRemoval);
+  auto addedVolumes = difference(afterVolumeAddition, afterVolumeRemoval);
+  if ((addedDevices.size() != 1) || (addedVolumes.size() != 1) || removedDevices.empty() ||
+      removedVolumes.empty() || (addedDevices[0] == removedDevices[0]) ||
+      (addedVolumes[0] == removedVolumes[0]) || (secondIdentity.st_dev == firstIdentity.st_dev) ||
+      (secondMountInode == firstMountInode) || (secondMount == firstMount)) {
+    ++failures;
+  }
+
+  desktop::base::logInfo("USB-HOTPLUG remove-nested");
+  auto secondDeviceRemovedRequest = devices.watchRequest();
+  secondDeviceRemovedRequest.setClass("block");
+  secondDeviceRemovedRequest.setGeneration(deviceAdded.results().getGeneration());
+  auto secondDeviceRemoved = co_await secondDeviceRemovedRequest.send();
+  auto secondVolumeRemovedRequest = volumes.watchRequest();
+  secondVolumeRemovedRequest.setGeneration(volumeAdded.results().getGeneration());
+  auto secondVolumeRemoved = co_await secondVolumeRemovedRequest.send();
+  if (!secondDeviceRemoved.ok() || !secondVolumeRemoved.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  if (!waitForUsbRemoval()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::logInfo("USB-HOTPLUG reinsert-nested");
+  auto reinsertedDeviceRequest = devices.watchRequest();
+  reinsertedDeviceRequest.setClass("block");
+  reinsertedDeviceRequest.setGeneration(secondDeviceRemoved.results().getGeneration());
+  auto reinsertedDevice = co_await reinsertedDeviceRequest.send();
+  auto reinsertedVolumeRequest = volumes.watchRequest();
+  reinsertedVolumeRequest.setGeneration(secondVolumeRemoved.results().getGeneration());
+  auto reinsertedVolume = co_await reinsertedVolumeRequest.send();
+  struct stat thirdIdentity = {};
+  std::string thirdMount;
+  uint64_t thirdMountInode = 0;
+  if (!reinsertedDevice.ok() || !reinsertedVolume.ok() ||
+      !waitForUsbMount(thirdMount, thirdIdentity, thirdMountInode) ||
+      !checkUsbFiles(thirdMount, false)) {
+    ++failures;
+  } else {
+    auto finalDevices = copyNames(reinsertedDevice.results().getDevices());
+    auto finalVolumes = copyNames(reinsertedVolume.results().getVolumes());
+    auto readdedDevices =
+        difference(finalDevices, copyNames(secondDeviceRemoved.results().getDevices()));
+    auto readdedVolumes =
+        difference(finalVolumes, copyNames(secondVolumeRemoved.results().getVolumes()));
+    if ((readdedDevices.size() != 1) || (readdedVolumes.size() != 1) || addedDevices.empty() ||
+        addedVolumes.empty() || (readdedDevices[0] == addedDevices[0]) ||
+        (readdedVolumes[0] == addedVolumes[0]) || (thirdIdentity.st_dev == secondIdentity.st_dev) ||
+        (thirdMountInode == secondMountInode) || (thirdMount == secondMount)) {
+      ++failures;
+    }
+  }
+
+  for (auto &held : heldDevices) {
+    held.transport->stop();
+  }
+  for (auto &held : heldVolumes) {
+    held.transport->stop();
+  }
+  fileTransport.stop();
+  rootTransport.stop();
+  desktop::base::logInfo("USB-HOTPLUG complete");
+  executor.stop();
+  co_return;
+}
+
+static int useUsbHotplug() {
+  struct stat usb = {};
+  if (stat("/Volumes/USBTEST", &usb)) {
+    return 0;
+  }
+
+  desktop::ChannelHandle deviceChannel;
+  desktop::ChannelHandle volumeChannel;
+  desktop::ChannelHandle vfsChannel;
+  desktop::ChannelHandle loaderChannel;
+  if ((openService("devices", deviceChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("volumes", volumeChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("loader", loaderChannel) != desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  int failures = 0;
+  desktop::base::rpc::Client deviceTransport(executor, deviceChannel,
+                                             desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(deviceTransport);
+  desktop::base::rpc::Client volumeTransport(executor, volumeChannel,
+                                             desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(volumeTransport);
+  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(vfsTransport);
+  desktop::base::rpc::Client loaderTransport(executor, loaderChannel,
+                                             desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(loaderTransport);
+  deviceTransport.start();
+  volumeTransport.start();
+  vfsTransport.start();
+  loaderTransport.start();
+  executor.spawn(usbHotplugCaller(executor, devices, volumes, vfs, loader, failures));
+  executor.run();
+  deviceTransport.stop();
+  volumeTransport.stop();
+  vfsTransport.stop();
+  loaderTransport.stop();
+  desktop::base::handleClose(deviceChannel);
+  desktop::base::handleClose(volumeChannel);
+  desktop::base::handleClose(vfsChannel);
+  desktop::base::handleClose(loaderChannel);
+  return failures;
+}
+
 int main(int argc, char *argv[], char *[]) {
+  if ((argc == 2) && !strcmp(argv[1], "--usb-stale-map")) {
+    return usbStaleMappingChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -10777,6 +11230,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStandardLibrary", useStandardLibrary)) {
+    return result;
+  }
+
+  if (auto result = runTest("useUsbHotplug", useUsbHotplug)) {
     return result;
   }
 
