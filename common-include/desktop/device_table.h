@@ -52,6 +52,9 @@ const char *deviceTableStatusMessage(DeviceTableStatus status);
 struct DeviceRegister {
   uint64_t address;
   uint64_t size;
+  // The address a child of a translating bus writes into its own register. It is the same as
+  // address for an ordinary MMIO window and differs for a PCI host bridge range.
+  uint64_t busAddress;
 };
 
 // One interrupt of a device, as the number the machine's controller uses rather than the number the

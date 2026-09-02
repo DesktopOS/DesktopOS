@@ -40,7 +40,9 @@ struct DeviceTableEntry {
   std::vector<DeviceInterrupt> interrupts;
 
   void identifier(std::string_view value) { identifiers.emplace_back(value); }
-  void reg(uint64_t address, uint64_t size) { registers.push_back({address, size}); }
+  void reg(uint64_t address, uint64_t size, uint64_t busAddress = 0) {
+    registers.push_back({address, size, busAddress ? busAddress : address});
+  }
   void interrupt(uint32_t number, uint32_t flags) { interrupts.push_back({number, flags}); }
 
   void clear() {

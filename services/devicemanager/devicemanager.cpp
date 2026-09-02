@@ -434,6 +434,14 @@ public:
               description.setRegisterSize(device.registers[0].size);
             }
 
+            auto describedRegisters =
+                description.initRegisters(static_cast<unsigned>(device.registers.size()));
+            for (unsigned i = 0; i < device.registers.size(); ++i) {
+              describedRegisters[i].setAddress(device.registers[i].address);
+              describedRegisters[i].setSize(device.registers[i].size);
+              describedRegisters[i].setBusAddress(device.registers[i].busAddress);
+            }
+
             description.setRegisterOffset(offset);
             description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
             description.setDmaAddress(dmaAddress);
@@ -574,8 +582,10 @@ public:
       context.results().setSize(device.registers[index].size);
       context.handles.pages = pageset.release();
     } catch (const std::exception &thrown) {
-      desktop::base::logError("%s's window %u could not be minted: %s.", device.name.c_str(), index,
-                              thrown.what());
+      desktop::base::logError(
+          "%s's window %u at %llx+%llu could not be minted: %s.", device.name.c_str(), index,
+          static_cast<unsigned long long>(device.registers[index].address),
+          static_cast<unsigned long long>(device.registers[index].size), thrown.what());
       context.fail(desktop::SystemCallError::kAccess);
       co_return;
     }
@@ -905,7 +915,7 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   }
 
   for (auto region : context.params().getRegisters()) {
-    published.registers.push_back({region.getAddress(), region.getSize()});
+    published.registers.push_back({region.getAddress(), region.getSize(), region.getBusAddress()});
   }
 
   auto number = context.params().getInterruptNumber();

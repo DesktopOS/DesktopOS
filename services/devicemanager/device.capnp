@@ -38,12 +38,17 @@ struct Device {
   # this is what a driver writes into a descriptor.
   dmaAddress @7 :UInt64;
   dmaSize @8 :UInt64;
+
+  # All firmware-described windows. The first is the one carried by registerAddress/registerSize;
+  # later entries let a bus driver see outbound windows without receiving handles for them.
+  registers @9 :List(Region);
 }
 
 # One register window of a device a bus driver found.
 struct Region {
   address @0 :UInt64;
   size @1 :UInt64;
+  busAddress @2 :UInt64;
 }
 
 # What a bus driver says back to the manager: here is something on my bus.

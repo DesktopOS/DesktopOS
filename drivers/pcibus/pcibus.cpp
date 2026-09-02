@@ -39,6 +39,7 @@ constexpr unsigned kDevicesPerBus = 32;
 // firmware or means nothing to enumeration.
 constexpr size_t kVendorId = 0x00;
 constexpr size_t kDeviceId = 0x02;
+constexpr size_t kCommand = 0x04;
 constexpr size_t kClassCode = 0x09;
 constexpr size_t kHeaderType = 0x0e;
 constexpr size_t kBaseAddress = 0x10;
@@ -47,6 +48,7 @@ constexpr size_t kSubsystemId = 0x2e;
 constexpr size_t kSecondaryBus = 0x19;
 
 constexpr uint16_t kNoVendor = 0xffff;
+constexpr uint16_t kCommandMemory = 1 << 1;
 constexpr uint8_t kHeaderTypeMask = 0x7f;
 constexpr uint8_t kHeaderTypeBridge = 1;
 constexpr uint8_t kHeaderMultiFunction = 0x80;
@@ -72,6 +74,13 @@ struct Function {
   uint8_t classCode;
   uint8_t subclass;
   uint8_t interface;
+};
+
+struct ResourceWindow {
+  uint64_t address;
+  uint64_t busAddress;
+  uint64_t size;
+  uint64_t next;
 };
 
 // Configuration space is device memory: every access has to be exactly as wide as it is declared,
@@ -102,6 +111,10 @@ public:
 
   static void write32(volatile uint8_t *header, size_t offset, uint32_t value) {
     *reinterpret_cast<volatile uint32_t *>(header + offset) = value;
+  }
+
+  static void write16(volatile uint8_t *header, size_t offset, uint16_t value) {
+    *reinterpret_cast<volatile uint16_t *>(header + offset) = value;
   }
 
 private:
@@ -200,6 +213,14 @@ public:
 
     node_ = description.getNode();
     base_ = description.getRegisterAddress();
+    auto describedRegisters = description.getRegisters();
+    for (unsigned i = 1; i < describedRegisters.size(); ++i) {
+      auto region = describedRegisters[i];
+      if (region.getSize()) {
+        auto busAddress = region.getBusAddress() ? region.getBusAddress() : region.getAddress();
+        windows_.push_back({region.getAddress(), busAddress, region.getSize(), busAddress});
+      }
+    }
 
     // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
     // the name the manager gave it.
@@ -338,64 +359,105 @@ private:
     // here, and so is the MSI-X capability it programs to be interrupted at all -- neither is in a
     // base address register, and a driver given only those could not start.
     std::vector<uint64_t> addresses;
+    std::vector<uint64_t> busAddresses;
     std::vector<uint64_t> sizes;
 
     addresses.push_back(base_ + (uint64_t{found.bus} << kBusShift) +
                         (uint64_t{found.device} << kDeviceShift) +
                         (uint64_t{found.function} << kFunctionShift));
+    busAddresses.push_back(addresses.back());
     sizes.push_back(uint64_t{1} << kFunctionShift);
 
-    // The base address registers, as firmware left them. Nothing here assigns one: the addresses a
-    // bridge forwards are the firmware's to divide up, and a driver that moved one would be moving
-    // it out from under whatever else the firmware placed around it.
+    // The base address registers, as firmware left them. A direct QEMU boot has no UEFI PCI
+    // enumerator, so a zero BAR is assigned from a host-bridge memory range; firmware-assigned
+    // functions keep their addresses.
     // One slot per register, empty ones included, so that a register's number is its index here. A
     // driver reads which register a structure is in out of a capability, and that number has to
     // mean something without it having to know which of them this driver decided to leave out.
     addresses.resize(1 + kBaseAddressCount, 0);
+    busAddresses.resize(1 + kBaseAddressCount, 0);
     sizes.resize(1 + kBaseAddressCount, 0);
+
+    // A BAR pair describes one value. Disable memory decoding while asking it for its mask, and
+    // write every half of a 64-bit BAR before reading either half back. Restoring the low half
+    // before probing the high half can make hardware return the address rather than the mask,
+    // turning a small window above 4 GiB into an almost address-space-sized one.
+    auto command = Configuration::read16(space, kCommand);
+    Configuration::write16(space, kCommand, static_cast<uint16_t>(command & ~kCommandMemory));
 
     for (unsigned index = 0; index < kBaseAddressCount; ++index) {
       auto offset = kBaseAddress + size_t{index} * 4;
       auto low = Configuration::read32(space, offset);
-      if (!low || (low & kBaseAddressIo)) {
+      Configuration::write32(space, offset, ~uint32_t{0});
+      auto probed = Configuration::read32(space, offset);
+      if (!probed || (probed & kBaseAddressIo)) {
+        Configuration::write32(space, offset, low);
         continue;
       }
 
-      auto wide = (low & kBaseAddressTypeMask) == kBaseAddressType64;
-      uint64_t address = low & kBaseAddressMemoryMask;
+      auto wide = (probed & kBaseAddressTypeMask) == kBaseAddressType64;
+      auto high = wide ? Configuration::read32(space, offset + 4) : 0;
       if (wide) {
-        address |= uint64_t{Configuration::read32(space, offset + 4)} << 32;
-      }
-
-      // How large it is, which a register only says when it is asked: all ones written back reads
-      // as the size, in the bits the register does not implement. Put back afterwards, because what
-      // is in there is where firmware decided this lives.
-      Configuration::write32(space, offset, ~uint32_t{0});
-      auto probed = Configuration::read32(space, offset);
-      Configuration::write32(space, offset, low);
-
-      uint64_t mask = probed & kBaseAddressMemoryMask;
-      if (wide) {
-        auto high = Configuration::read32(space, offset + 4);
         Configuration::write32(space, offset + 4, ~uint32_t{0});
-        auto probedHigh = Configuration::read32(space, offset + 4);
+      }
+      auto probedHigh = wide ? Configuration::read32(space, offset + 4) : ~uint32_t{0};
+      Configuration::write32(space, offset, low);
+      if (wide) {
         Configuration::write32(space, offset + 4, high);
-        mask |= uint64_t{probedHigh} << 32;
-      } else {
-        mask |= ~uint64_t{0xffffffff};
       }
 
+      uint64_t mask = (uint64_t{probedHigh} << 32) | (probed & kBaseAddressMemoryMask);
       auto size = ~mask + 1;
-      if (address && size) {
+      uint64_t busAddress = low & kBaseAddressMemoryMask;
+      if (wide) {
+        busAddress |= uint64_t{high} << 32;
+      }
+
+      if (!busAddress && size) {
+        for (auto &window : windows_) {
+          auto aligned = (window.next + size - 1) & ~(size - 1);
+          auto end = aligned + size;
+          if ((aligned < window.next) || (end < aligned) || (aligned < window.busAddress) ||
+              (end > window.busAddress + window.size) || (!wide && (end > 0x100000000ull))) {
+            continue;
+          }
+          busAddress = aligned;
+          window.next = end;
+          Configuration::write32(space, offset,
+                                 static_cast<uint32_t>(busAddress) |
+                                     (probed & ~kBaseAddressMemoryMask));
+          if (wide) {
+            Configuration::write32(space, offset + 4, static_cast<uint32_t>(busAddress >> 32));
+          }
+          break;
+        }
+      }
+
+      if (busAddress && size) {
+        auto address = busAddress;
+        for (const auto &window : windows_) {
+          if ((busAddress >= window.busAddress) &&
+              (busAddress - window.busAddress <= window.size) &&
+              (size <= window.size - (busAddress - window.busAddress))) {
+            address = window.address + (busAddress - window.busAddress);
+            break;
+          }
+        }
         addresses[1 + index] = address;
+        busAddresses[1 + index] = busAddress;
         sizes[1 + index] = size;
       }
+      if (wide) {
+        ++index;
+      }
     }
+    Configuration::write16(space, kCommand, command);
 
     auto regions = request.initRegisters(static_cast<unsigned>(addresses.size()));
     for (unsigned i = 0; i < addresses.size(); ++i) {
       regions[i].setAddress(addresses[i]);
       regions[i].setSize(sizes[i]);
+      regions[i].setBusAddress(busAddresses[i]);
     }
 
     // No interrupt yet. A function's line is either a message it sends, which needs a vector this
@@ -421,6 +483,7 @@ private:
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
   uint64_t base_ = 0;
+  std::vector<ResourceWindow> windows_;
   uint32_t node_ = 0;
   size_t published_ = 0;
 };

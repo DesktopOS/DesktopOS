@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include <algorithm>
 #include <arch/gic.h>
 
 namespace desktop::kernel::boot {
@@ -688,6 +689,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   // in whichever order the writer chose and reg cannot be read before the cell counts are known.
   std::vector<const uint32_t *> reg(kMaxDepth, nullptr);
   std::vector<uint32_t> regLength(kMaxDepth, 0);
+  std::vector<const uint32_t *> ranges(kMaxDepth, nullptr);
+  std::vector<uint32_t> rangesLength(kMaxDepth, 0);
   std::vector<const uint32_t *> interrupts(kMaxDepth, nullptr);
   std::vector<uint32_t> interruptLength(kMaxDepth, 0);
   std::vector<bool> disabled(kMaxDepth, false);
@@ -710,6 +713,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
         pending[depth].name = name;
         reg[depth] = nullptr;
         regLength[depth] = 0;
+        ranges[depth] = nullptr;
+        rangesLength[depth] = 0;
         interrupts[depth] = nullptr;
         interruptLength[depth] = 0;
         disabled[depth] = false;
@@ -727,6 +732,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
           // Present and empty is a bus that passes its children's addresses through unchanged.
           // Present and not empty is one that translates them, and nothing here can follow that.
           levels[depth].emptyRanges = !length;
+          ranges[depth] = value;
+          rangesLength[depth] = length;
         } else if (!strcmp(name, "compatible")) {
           auto entry = reinterpret_cast<const char *>(value);
           auto end = entry + length;
@@ -784,6 +791,38 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
             auto start = readCells(cells, addressCells);
             auto size = readCells(cells, sizeCells);
             device.reg(start, size);
+          }
+        }
+
+        // A PCI host bridge's ranges are both its resource apertures and its address translation.
+        // Keep only memory spaces: programs cannot issue PCI I/O-port transactions, and the first
+        // child address cell's top byte identifies I/O (1), 32-bit memory (2), or 64-bit memory
+        // (3) in the standard binding.
+        if (ranges[depth] &&
+            device.identifiers.end() != std::find(device.identifiers.begin(),
+                                                  device.identifiers.end(),
+                                                  "dt:pci-host-ecam-generic") &&
+            (levels[depth].addressCells == 3)) {
+          auto childAddressCells = levels[depth].addressCells;
+          auto parentAddressCells = levels[depth - 1].addressCells;
+          auto sizeCells = levels[depth].sizeCells;
+          auto stride = childAddressCells + parentAddressCells + sizeCells;
+          auto cellCount = rangesLength[depth] / sizeof(uint32_t);
+          for (uint32_t offset = 0; stride && (offset + stride <= cellCount); offset += stride) {
+            auto cells = ranges[depth] + offset;
+            auto space = (readBigEndian(cells[0]) >> 24) & 3;
+            if ((space != 2) && (space != 3)) {
+              continue;
+            }
+            auto busCells = cells + 1;
+            auto parentCells = cells + childAddressCells;
+            auto extentCells = parentCells + parentAddressCells;
+            auto busAddress = readCells(busCells, 2);
+            auto address = readCells(parentCells, parentAddressCells);
+            auto size = readCells(extentCells, sizeCells);
+            if (size) {
+              device.reg(address, size, busAddress);
+            }
           }
         }
 

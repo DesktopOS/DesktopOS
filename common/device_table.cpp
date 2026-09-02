@@ -44,7 +44,7 @@ struct WireNode {
 
 static_assert(sizeof(Header) == 64);
 static_assert(sizeof(WireNode) == 32);
-static_assert(sizeof(DeviceRegister) == 16);
+static_assert(sizeof(DeviceRegister) == 24);
 static_assert(sizeof(DeviceInterrupt) == 8);
 
 // A section is `count` items of `size` starting at `offset`. Everything below is checked against

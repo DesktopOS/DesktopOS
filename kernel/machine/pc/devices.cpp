@@ -134,6 +134,7 @@ bool configurationWindow(uint16_t segment, DeviceRegister &window) {
     auto buses = uint64_t{entry->EndBusNumber} - entry->StartBusNumber + 1;
     window.address = entry->Address + (uint64_t{entry->StartBusNumber} << 20);
     window.size = buses << 20;
+    window.busAddress = window.address;
     return true;
   }
 
