@@ -37,6 +37,7 @@ program_sources += {
     'compositor/compositor.cpp',
     'compositor/scene.cpp',
     'compositor/layout.cpp',
+    'compositor/seat.cpp',
   ) + base_log_source,
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
@@ -103,7 +104,7 @@ program_schemas += {
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   'Console': ['console', 'window', 'keyboard', 'device', 'service_registry', 'logger'],
-  'Compositor': ['window', 'display', 'device', 'service_registry', 'logger'],
+  'Compositor': ['window', 'display', 'keyboard', 'pointer', 'device', 'service_registry', 'logger'],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
@@ -248,3 +249,17 @@ layout_test = executable(
   ] + first_party_warning_flags,
 )
 test('window placement', layout_test)
+
+# And who an event goes to, which is the third rule of the same kind: a seat has no schema and no
+# display in it, so where a click lands is checked without either.
+seat_test = executable(
+  'seat-test',
+  files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('input routing', seat_test)

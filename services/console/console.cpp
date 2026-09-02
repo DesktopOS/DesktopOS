@@ -870,9 +870,20 @@ public:
     co_return co_await screen_.show();
   }
 
-  desktop::base::Async<bool> keys(capnp::List<::KeyEvent>::Reader events) {
-    for (auto event : events) {
-      auto echo = input_.accept(event.getKey(), event.getAction());
+  // What the compositor sent this window. Only the keys are read: the console has nothing to do
+  // with a pointer yet, and a window that is not being typed at is sent no keys at all -- which is
+  // what the focus is for and why there is nothing here that asks about it.
+  desktop::base::Async<bool> keys(const std::vector<desktop::window::Event> &events) {
+    for (const auto &event : events) {
+      if (event.kind != desktop::window::Input::kKey) {
+        continue;
+      }
+
+      // The one place the window library's numbers become drivers/keyboard.capnp's enums again.
+      // The library carries ordinals so that a program drawing into a window needs no schema; this
+      // one has the schema, because a line discipline is written in terms of named keys.
+      auto echo =
+          input_.accept(static_cast<::Key>(event.key), static_cast<::KeyAction>(event.keyAction));
       escape_.write(echo.data(), echo.size());
       if (input_.takeInterrupt()) {
         (void)co_await interrupted();
@@ -1019,37 +1030,6 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Stream::Server>> callers_;
 };
 
-desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle bootstrap,
-                                desktop::ChannelHandle &found) {
-  desktop::base::rpc::Client transport(executor, bootstrap,
-                                       desktop::rpc::ServiceRegistry::kInterfaceId);
-  desktop::rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("devices");
-
-  auto opened = co_await request.send();
-  if (opened.ok()) {
-    found = opened.handles.service;
-  }
-
-  transport.stop();
-  executor.stop();
-}
-
-desktop::base::Task attachKeyboard(desktop::base::Executor &executor,
-                                   desktop::rpc::DeviceRegistry::Client &devices,
-                                   desktop::ChannelHandle &found) {
-  auto request = devices.openRequest();
-  request.setName("keyboard/0");
-  auto opened = co_await request.send();
-  if (opened.ok()) {
-    found = opened.handles.device;
-  }
-  executor.stop();
-}
-
 // Follows the window's configuration for as long as the console runs.
 //
 // A long-pending call and not a poll, exactly as readKeyboard is: the generation the console is
@@ -1085,21 +1065,23 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
   executor.stop();
 }
 
-desktop::base::Task readKeyboard(desktop::base::Executor &executor,
-                                 desktop::rpc::Keyboard::Client &keyboard, StreamService &streams,
-                                 ProviderImplementation &callers) {
+// What the compositor sends this window, for as long as the console runs.
+//
+// The keyboard is not opened here any more. There is one keyboard and more than one window could
+// want it, so which of them is being typed at is the compositor's to decide -- and a console that
+// read the device directly would be a console that went on receiving keys after something else had
+// the focus.
+desktop::base::Task readInput(desktop::window::Window &window, StreamService &streams,
+                              ProviderImplementation &callers) {
+  std::vector<desktop::window::Event> events;
+
   for (;;) {
-    auto request = keyboard.readRequest();
-    request.setCount(64);
-    auto received = co_await request.send();
-    if (!received.ok()) {
-      desktop::base::logError("Reading keyboard/0 failed with %ld.",
-                              static_cast<long>(received.status()));
+    if (!co_await window.input(events)) {
       co_return;
     }
 
     callers.reap();
-    (void)co_await streams.keys(received.results().getEvents());
+    (void)co_await streams.keys(events);
   }
 }
 } // namespace
@@ -1121,27 +1103,6 @@ int main(int, char *argv[], char *[]) {
   if (!executor.valid()) {
     desktop::base::logWarning("No port to run on.");
     return 1;
-  }
-
-  desktop::ChannelHandle devices;
-  executor.spawn(openDevices(executor, bootstrap, devices));
-  executor.run();
-
-  if (!devices.isValid()) {
-    desktop::base::logError("Could not reach the device registry.");
-    return 1;
-  }
-
-  desktop::ChannelHandle keyboardDevice;
-
-  {
-    desktop::base::rpc::Client transport(executor, devices,
-                                         desktop::rpc::DeviceRegistry::kInterfaceId);
-    desktop::rpc::DeviceRegistry::Client registry(transport);
-    transport.start();
-    executor.spawn(attachKeyboard(executor, registry, keyboardDevice));
-    executor.run();
-    transport.stop();
   }
 
   // Held for as long as this program runs: every frame is committed through it, and the memory the
@@ -1172,21 +1133,7 @@ int main(int, char *argv[], char *[]) {
   server.start();
 
   executor.spawn(watchWindow(window, screen, streams));
-
-  // Optional by design: output remains useful on a machine with no keyboard, while a read stays
-  // pending until input exists. There is no hotplug path yet, so no retry loop belongs here.
-  std::unique_ptr<desktop::base::rpc::Client> keyboardTransport;
-  std::unique_ptr<desktop::rpc::Keyboard::Client> keyboard;
-  if (keyboardDevice.isValid()) {
-    keyboardTransport = std::make_unique<desktop::base::rpc::Client>(
-        executor, keyboardDevice, desktop::rpc::Keyboard::kInterfaceId);
-    keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*keyboardTransport);
-    keyboardTransport->start();
-    executor.spawn(readKeyboard(executor, *keyboard, streams, answering));
-  } else {
-    desktop::base::logWarning("No keyboard/0 is available; console input will remain pending.");
-  }
-
+  executor.spawn(readInput(window, streams, answering));
   executor.run();
 
   desktop::base::logError("The loop ended, which it should not have.");

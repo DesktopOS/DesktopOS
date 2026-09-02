@@ -7,6 +7,7 @@
  **********************************************************/
 #include "layout.h"
 #include "scene.h"
+#include "seat.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -19,12 +20,17 @@
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <cstdint>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
 #include <exception>
+#include <keyboard.capnp.h>
+#include <keyboard.rpc.h>
 #include <memory>
+#include <pointer.capnp.h>
+#include <pointer.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <utility>
@@ -57,9 +63,42 @@ constexpr uint32_t kOutputScale = DESKTOP_DISPLAY_SCALE;
 constexpr uint32_t kMaximumExtent = 8192;
 constexpr size_t kMaximumBuffers = 4;
 
+using desktop::compositor::Delivery;
 using desktop::compositor::Layout;
+using desktop::compositor::Placement;
 using desktop::compositor::Rectangle;
 using desktop::compositor::Scene;
+using desktop::compositor::Seat;
+
+// How many events a window that is not reading may fall behind by before the oldest are dropped.
+//
+// Dropped rather than the compositor waiting, which is the trade a log line makes and a frame does
+// not: a client that has stopped reading its input is a client that has stopped, and holding the
+// pointer still for it would stop everything else too.
+constexpr size_t kQueuedInput = 256;
+
+::InputKind kindOf(desktop::compositor::Input kind) {
+  switch (kind) {
+  case desktop::compositor::Input::kKey:
+    return ::InputKind::KEY;
+  case desktop::compositor::Input::kMotion:
+    return ::InputKind::MOTION;
+  case desktop::compositor::Input::kButton:
+    return ::InputKind::BUTTON;
+  case desktop::compositor::Input::kScroll:
+    return ::InputKind::SCROLL;
+  case desktop::compositor::Input::kEnter:
+    return ::InputKind::ENTER;
+  case desktop::compositor::Input::kLeave:
+    return ::InputKind::LEAVE;
+  case desktop::compositor::Input::kFocused:
+    return ::InputKind::FOCUSED;
+  case desktop::compositor::Input::kUnfocused:
+    return ::InputKind::UNFOCUSED;
+  }
+
+  return ::InputKind::MOTION;
+}
 
 // Memory a window draws into, and this reads out of.
 struct Buffer {
@@ -112,6 +151,15 @@ public:
   // Works out where every window goes, tells the ones whose answer changed, and marks what moved.
   void arrange();
 
+  // What the pointer device counts in, asked of it once at startup.
+  void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
+
+  // One report from each device. The cursor is moved here and nowhere else: a driver says what its
+  // device said, and where that puts the pointer on this screen is this program's arithmetic.
+  void pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
+               int32_t scrollVertical, int32_t scrollHorizontal);
+  void key(uint16_t code, uint8_t action);
+
   // Says there is something to put on the screen. One pass runs at a time and it goes round again
   // for whatever arrived while it was waiting, so a second call while one is running is nothing.
   void wake();
@@ -126,6 +174,10 @@ public:
 private:
   // Composites, puts the result on the screen, and answers the commits it carried.
   desktop::base::Task present();
+
+  // Hands each event to the window the seat addressed it to. A window that has gone is one whose
+  // events go nowhere, which is what the lookup is for.
+  void deliver(std::vector<Delivery> &deliveries);
 
   struct Entry {
     std::unique_ptr<WindowService> service;
@@ -146,6 +198,7 @@ private:
 
   Scene scene_;
   Layout layout_;
+  Seat seat_;
   std::vector<Entry> windows_;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
@@ -197,6 +250,26 @@ public:
     }
   }
 
+  // Queues one event, and answers a read that was waiting for one.
+  void post(const desktop::compositor::Event &event) {
+    if (input_.size() == kQueuedInput) {
+      input_.pop_front();
+    }
+
+    input_.push_back(event);
+
+    if (reading_.empty()) {
+      return;
+    }
+
+    auto waiting = std::move(reading_);
+    reading_.clear();
+
+    for (auto &context : waiting) {
+      answer(context);
+    }
+  }
+
   // Answers those, now that what they drew is on the screen.
   void presented() {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
@@ -214,6 +287,23 @@ public:
       pending->context.reply();
       pending = committing_.erase(pending);
     }
+  }
+
+  desktop::base::rpc::Handled input(InputContext context) override {
+    if (!context.params().getCount()) {
+      context.results().initEvents(0);
+      context.reply();
+      co_return;
+    }
+
+    if (input_.empty()) {
+      // Kept, which is what keeping the call pending is -- exactly as a console keeps a read.
+      reading_.push_back(std::move(context));
+      co_return;
+    }
+
+    answer(context);
+    co_return;
   }
 
   desktop::base::rpc::Handled configure(ConfigureContext context) override {
@@ -377,6 +467,37 @@ private:
     return nullptr;
   }
 
+  void answer(InputContext &context) {
+    auto wanted = context.params().getCount();
+    auto count = wanted < input_.size() ? wanted : static_cast<uint32_t>(input_.size());
+    auto events = context.results().initEvents(count);
+
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto &event = input_.front();
+      auto built = events[index];
+
+      built.setKind(kindOf(event.kind));
+      built.setX(event.x);
+      built.setY(event.y);
+      built.setScrollVertical(event.scrollVertical);
+      built.setScrollHorizontal(event.scrollHorizontal);
+
+      // The one place the seat's numbers become the device classes' enums again. Which of the two
+      // `code` holds is what the kind says.
+      if (event.kind == desktop::compositor::Input::kKey) {
+        built.setKey(static_cast<::Key>(event.code));
+        built.setKeyAction(static_cast<::KeyAction>(event.action));
+      } else if (event.kind == desktop::compositor::Input::kButton) {
+        built.setButton(static_cast<::Button>(event.code));
+        built.setButtonAction(static_cast<::ButtonAction>(event.action));
+      }
+
+      input_.pop_front();
+    }
+
+    context.reply();
+  }
+
   void answer(ConfigureContext &context) {
     context.results().setWidth(width_);
     context.results().setHeight(height_);
@@ -399,6 +520,9 @@ private:
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;
+
+  std::deque<desktop::compositor::Event> input_;
+  std::vector<InputContext> reading_;
 };
 
 Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
@@ -458,7 +582,37 @@ WindowService *Screen::windowFor(uint32_t identifier) {
   return nullptr;
 }
 
+void Screen::deliver(std::vector<Delivery> &deliveries) {
+  for (const auto &delivery : deliveries) {
+    if (auto *service = windowFor(delivery.window)) {
+      service->post(delivery.event);
+    }
+  }
+
+  deliveries.clear();
+}
+
+void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
+                     int32_t scrollVertical, int32_t scrollHorizontal) {
+  std::vector<Delivery> deliveries;
+  seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
+  deliver(deliveries);
+
+  if (seat_.placed()) {
+    scene_.placeCursor(seat_.x(), seat_.y());
+    wake();
+  }
+}
+
+void Screen::key(uint16_t code, uint8_t action) {
+  std::vector<Delivery> deliveries;
+  seat_.key(code, action, deliveries);
+  deliver(deliveries);
+}
+
 void Screen::arrange() {
+  std::vector<Placement> placements;
+
   for (auto &entry : windows_) {
     auto area = layout_.areaOf(entry.service->identifier());
 
@@ -471,7 +625,19 @@ void Screen::arrange() {
                   desktop::compositor::pixelsFor(area.height, scale_)});
 
     entry.service->reconfigure(area.width, area.height, scale_);
+    placements.push_back({entry.service->identifier(),
+                          {desktop::compositor::pixelsFor(area.x, scale_),
+                           desktop::compositor::pixelsFor(area.y, scale_),
+                           desktop::compositor::pixelsFor(area.width, scale_),
+                           desktop::compositor::pixelsFor(area.height, scale_)},
+                          scale_});
   }
+
+  // The seat is told last, because which window is being pointed at is a question about where the
+  // windows ended up.
+  std::vector<Delivery> deliveries;
+  seat_.place(std::move(placements), deliveries);
+  deliver(deliveries);
 }
 
 // The mode and the framebuffer, asked for once at startup. A free function because it is the only
@@ -544,6 +710,7 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   }
 
   scene_.attach({pixels_, width, height, stride, scale_});
+  seat_.attach(width, height);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));
   arrange();
@@ -693,16 +860,70 @@ desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::Chan
   executor.stop();
 }
 
-desktop::base::Task attachDisplay(desktop::base::Executor &executor,
-                                  desktop::rpc::DeviceRegistry::Client &devices,
-                                  desktop::ChannelHandle &found) {
+desktop::base::Task attachDevice(desktop::base::Executor &executor,
+                                 desktop::rpc::DeviceRegistry::Client &devices, const char *name,
+                                 desktop::ChannelHandle &found) {
   auto request = devices.openRequest();
-  request.setName("display/0");
+  request.setName(name);
   auto opened = co_await request.send();
   if (opened.ok()) {
     found = opened.handles.device;
   }
   executor.stop();
+}
+
+// Follows the pointer for as long as this runs, and moves the cursor.
+desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &screen) {
+  auto axes = co_await pointer.axesRequest().send();
+  if (!axes.ok()) {
+    desktop::base::logError("Asking pointer/0 what it reports in failed with %ld.",
+                            static_cast<long>(axes.status()));
+    co_return;
+  }
+
+  screen.axes(axes.results().getAbsolute(), axes.results().getWidth(), axes.results().getHeight());
+  desktop::base::logInfo("pointer/0 is %s in %ux%u.",
+                         axes.results().getAbsolute() ? "absolute" : "relative",
+                         axes.results().getWidth(), axes.results().getHeight());
+
+  for (;;) {
+    auto request = pointer.readRequest();
+    request.setCount(64);
+
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      desktop::base::logError("Reading pointer/0 failed with %ld.",
+                              static_cast<long>(received.status()));
+      co_return;
+    }
+
+    for (auto event : received.results().getEvents()) {
+      screen.pointer(static_cast<uint8_t>(event.getMotion()), event.getX(), event.getY(),
+                     static_cast<uint16_t>(event.getButton()),
+                     static_cast<uint8_t>(event.getAction()), event.getScrollVertical(),
+                     event.getScrollHorizontal());
+    }
+  }
+}
+
+// And the keyboard, which reaches whichever window is being typed at rather than the console
+// directly. There is one keyboard and the compositor is what decides who is listening to it.
+desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Screen &screen) {
+  for (;;) {
+    auto request = keyboard.readRequest();
+    request.setCount(64);
+
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      desktop::base::logError("Reading keyboard/0 failed with %ld.",
+                              static_cast<long>(received.status()));
+      co_return;
+    }
+
+    for (auto event : received.results().getEvents()) {
+      screen.key(static_cast<uint16_t>(event.getKey()), static_cast<uint8_t>(event.getAction()));
+    }
+  }
 }
 
 // Follows the display's mode for as long as this runs. A long-pending call and not a poll, exactly
@@ -765,13 +986,19 @@ int main(int, char *argv[], char *[]) {
   }
 
   desktop::ChannelHandle device;
+  desktop::ChannelHandle pointerDevice;
+  desktop::ChannelHandle keyboardDevice;
 
   {
     desktop::base::rpc::Client transport(executor, devices,
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
-    executor.spawn(attachDisplay(executor, registry, device));
+    executor.spawn(attachDevice(executor, registry, "display/0", device));
+    executor.run();
+    executor.spawn(attachDevice(executor, registry, "pointer/0", pointerDevice));
+    executor.run();
+    executor.spawn(attachDevice(executor, registry, "keyboard/0", keyboardDevice));
     executor.run();
     transport.stop();
   }
@@ -803,6 +1030,34 @@ int main(int, char *argv[], char *[]) {
   server.start();
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
+
+  // Both optional by design, and for the reason the console's keyboard already was: a screen with
+  // nothing to type at is still a screen. There is no hotplug path yet, so no retry loop belongs
+  // here.
+  std::unique_ptr<desktop::base::rpc::Client> pointerTransport;
+  std::unique_ptr<desktop::rpc::Pointer::Client> pointerClient;
+  if (pointerDevice.isValid()) {
+    pointerTransport = std::make_unique<desktop::base::rpc::Client>(
+        executor, pointerDevice, desktop::rpc::Pointer::kInterfaceId);
+    pointerClient = std::make_unique<desktop::rpc::Pointer::Client>(*pointerTransport);
+    pointerTransport->start();
+    executor.spawn(readPointer(*pointerClient, screen));
+  } else {
+    desktop::base::logWarning("No pointer/0 is available, so there is no cursor.");
+  }
+
+  std::unique_ptr<desktop::base::rpc::Client> keyboardTransport;
+  std::unique_ptr<desktop::rpc::Keyboard::Client> keyboardClient;
+  if (keyboardDevice.isValid()) {
+    keyboardTransport = std::make_unique<desktop::base::rpc::Client>(
+        executor, keyboardDevice, desktop::rpc::Keyboard::kInterfaceId);
+    keyboardClient = std::make_unique<desktop::rpc::Keyboard::Client>(*keyboardTransport);
+    keyboardTransport->start();
+    executor.spawn(readKeyboard(*keyboardClient, screen));
+  } else {
+    desktop::base::logWarning("No keyboard/0 is available; window input will remain pending.");
+  }
+
   executor.run();
 
   desktop::base::logError("The loop ended, which it should not have.");

@@ -23,6 +23,37 @@
 // speaks is generated per program, so it is compiled into each program that draws.
 namespace desktop::window {
 
+// What a window is told about the keyboard and the pointer. The same set
+// services/compositor/window.capnp carries, named again so that a program drawing into a window
+// does not have to have the generated schema -- the arrangement every other library here has.
+enum class Input {
+  kKey,
+  kMotion,
+  kButton,
+  kScroll,
+  kEnter,
+  kLeave,
+  kFocused,
+  kUnfocused,
+};
+
+// One of them, in this window's own logical units.
+//
+// `key` and `button` are the ordinals of the enums drivers/keyboard.capnp and drivers/pointer.capnp
+// declare, carried as numbers for the reason above. A program that already has those schemas casts
+// them back; one that does not can still tell a press from a release.
+struct Event {
+  Input kind = Input::kMotion;
+  int32_t x = 0;
+  int32_t y = 0;
+  uint16_t key = 0;
+  uint8_t keyAction = 0;
+  uint16_t button = 0;
+  uint8_t buttonAction = 0;
+  int32_t scrollVertical = 0;
+  int32_t scrollHorizontal = 0;
+};
+
 // What the compositor said this window is. Logical units and a scale, never pixels -- how big a
 // window is and how many pixels it is made of are two different questions.
 struct Configuration {
@@ -80,6 +111,10 @@ public:
   // Pending until the compositor says this window is a different size or density, and then takes a
   // buffer to match. False when the compositor has gone.
   base::Async<bool> reconfigured();
+
+  // What has happened to this window since it last asked. Pending while nothing has, so a caller
+  // loops on it rather than polling. `into` is cleared first, and is empty only on failure.
+  base::Async<bool> input(std::vector<Event> &into);
 
 private:
   // A buffer of the configuration's pixel size, and the old one on its way back.

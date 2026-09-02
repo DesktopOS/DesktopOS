@@ -790,8 +790,17 @@ if user_space_supported
   capnp_generated = {}
   capnp_rpc_generated = {}
 
-  # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
-  capnp_import_path = src_root / 'user-include'
+  # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle
+  # annotation, and where one reaches another's types. A device class defines what a key and a
+  # button are; the window system delivers both, and importing them is what keeps one definition of
+  # each rather than two that can drift.
+  capnp_import_paths = [src_root / 'user-include', src_root / 'drivers']
+  capnp_import_flags = []
+  capnp_rpc_import_flags = []
+  foreach path : capnp_import_paths
+    capnp_import_flags += '--import-path=' + path
+    capnp_rpc_import_flags += ['--import-path', path]
+  endforeach
 
   foreach name, schema : capnp_schemas
     capnp_generated += {
@@ -803,10 +812,8 @@ if user_space_supported
           capnp_tool,
           'compile',
           '-oc++:' + meson.current_build_dir(),
-          '--import-path=' + capnp_import_path,
           '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
-          '@INPUT@',
-        ],
+        ] + capnp_import_flags + ['@INPUT@'],
       ),
     }
 
@@ -826,12 +833,9 @@ if user_space_supported
           '@OUTPUT@',
           '--capnp',
           capnp_tool,
-          '--import-path',
-          capnp_import_path,
           '--schema-header',
           fs.name(schema) + '.h',
-          '@INPUT@',
-        ],
+        ] + capnp_rpc_import_flags + ['@INPUT@'],
       ),
     }
   endforeach

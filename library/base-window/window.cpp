@@ -211,6 +211,66 @@ base::Async<bool> Window::reconfigured() {
   co_return co_await take();
 }
 
+namespace {
+
+Input kindOf(::InputKind kind) {
+  switch (kind) {
+  case ::InputKind::KEY:
+    return Input::kKey;
+  case ::InputKind::MOTION:
+    return Input::kMotion;
+  case ::InputKind::BUTTON:
+    return Input::kButton;
+  case ::InputKind::SCROLL:
+    return Input::kScroll;
+  case ::InputKind::ENTER:
+    return Input::kEnter;
+  case ::InputKind::LEAVE:
+    return Input::kLeave;
+  case ::InputKind::FOCUSED:
+    return Input::kFocused;
+  case ::InputKind::UNFOCUSED:
+    return Input::kUnfocused;
+  }
+
+  return Input::kMotion;
+}
+} // namespace
+
+base::Async<bool> Window::input(std::vector<Event> &into) {
+  into.clear();
+
+  if (!state_) {
+    co_return false;
+  }
+
+  auto request = state_->window.inputRequest();
+  request.setCount(64);
+
+  auto received = co_await request.send();
+  if (!received.ok()) {
+    base::logWarning("Reading this window's input failed with %ld.",
+                     static_cast<long>(received.status()));
+    co_return false;
+  }
+
+  for (auto event : received.results().getEvents()) {
+    Event carried;
+    carried.kind = kindOf(event.getKind());
+    carried.x = event.getX();
+    carried.y = event.getY();
+    carried.key = static_cast<uint16_t>(event.getKey());
+    carried.keyAction = static_cast<uint8_t>(event.getKeyAction());
+    carried.button = static_cast<uint16_t>(event.getButton());
+    carried.buttonAction = static_cast<uint8_t>(event.getButtonAction());
+    carried.scrollVertical = event.getScrollVertical();
+    carried.scrollHorizontal = event.getScrollHorizontal();
+    into.push_back(carried);
+  }
+
+  co_return true;
+}
+
 base::Async<bool> Window::commit(const Rectangle *damage, size_t count) {
   if (!state_ || buffer_ == 0) {
     co_return false;

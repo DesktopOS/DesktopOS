@@ -172,15 +172,55 @@ it is why the policy can start as "one window fills the screen" without that bei
 has to be rescued from later. It is also the honest description of what a tiling system is: the
 windows do not negotiate, they are placed.
 
+## One pointer, one keyboard, two focuses
+
+A driver reports what its device reported and nothing more. Where that puts the pointer on this
+screen is the compositor's arithmetic, because turning a position in a tablet's own units -- or a
+mouse's bare "it moved" -- into a place on a screen needs to know how large the screen is, and a
+driver has no business knowing that. So the cursor lives in the `Seat`, and `drivers/pointer.capnp`
+carries both kinds of motion without deciding anything.
+
+**Two focuses, not one.** The keyboard's follows the layout; the pointer's follows the pointer. They
+are the same window whenever one window covers the screen, which is every arrangement there is
+today. They are still different questions, and a system with only one of them would have to grow the
+other rather than rename it.
+
+What a window is told arrives on `Window.input`, which is pending while nothing has happened -- the
+shape `Keyboard.read` and `Stream.read` already have. A window that stops reading loses its oldest
+events rather than stopping the pointer for everyone: input is like a log line in that respect and
+unlike a frame.
+
+**Coordinates are in the window's own logical units.** A client lays itself out in the units
+`configure` gave it, so that is what it hit-tests against. Damage is the other way round for the
+opposite reason -- it describes memory. Nothing below a logical unit is carried, so at a scale of
+2.0 two neighbouring pixels are one position; a fixed-point coordinate is what would fix that.
+
+**The cursor is drawn by the compositor, last and over everything.** Nothing is saved underneath it,
+because a composite is a redraw out of the window buffers rather than an edit of the screen -- the
+same property that makes uncovering a window free. It is a picture rather than a plane: virtio-gpu's
+cursor queue stays unused. And it is scaled like a glyph is, because a cursor is a physical size.
+
 ## What is not here
 
 Named so that their absence is a decision rather than an oversight.
 
-**Input.** There is no pointer device anywhere in this tree. `drivers/keyboard.capnp` is the only
-input interface there is, and `virtiokeyboard.cpp` explicitly declines a tablet so as not to
-publish one as a keyboard. A pointer is a device class, a driver, a QEMU device and a `Seat` in the
-compositor that owns focus and routes both devices to it, and it is phase 3. Until then the console
-keeps reading `keyboard/0` directly, exactly as it does today.
+**Choosing which window is typed at.** The keyboard follows the top of the layout, and nothing can
+be clicked to change that. It is the honest rule while every window covers the screen; a layout with
+two windows side by side is what makes it a decision, and that is phase 4.
+
+**Relative pointers.** `drivers/pointer.capnp` carries relative motion and `Seat` moves the cursor
+by it, but nothing produces it: both machines are given a tablet. A mouse is a driver that fills in
+the other half of the schema, and an acceleration curve nobody has had to choose yet.
+
+**Grabs, drags and touch.** A button held down does not lock the pointer to the window it went down
+in, so a drag that leaves a window stops being that window's. There is no touch device class.
+
+**Key repeat as a policy.** `KeyAction` carries `repeat` and it reaches the window, which is what a
+line editor needs. How fast a held key repeats is the device's decision here and not the
+compositor's.
+
+**A cursor a client can choose.** One arrow, drawn by the compositor. A window saying what the
+pointer should look like over it is a message this protocol does not have.
 
 **Direct scanout.** A window that covers the whole output at the output's own scale is still
 copied, once, into the framebuffer. Removing that copy means `Display` accepting a pageset instead
@@ -218,7 +258,7 @@ machine, and that assumption is load-bearing in `acquire`.
 | 0 | This document | done |
 | 1 | The protocol, the Compositor, `Scene` and `Layout` with their tests, the client library | done |
 | 2 | The Console draws into a window, and the font follows the scale | done |
-| 3 | A pointer driver, and a `Seat` that routes both devices to the focused window | |
+| 3 | A pointer driver, and a `Seat` that routes both devices to the focused window | done |
 | 4 | Tiling: more than one window, and a way to put a program in one | |
 
 Phase 1 has a client already -- the test suite, which opens a window and paints into it -- so it is
@@ -226,7 +266,8 @@ checkable before anything real depends on it. Phase 2 is the phase whose output 
 input: the same shell, the same glyphs, the same screen, reached a different way. That is what makes
 it exactly checkable, and it is why the console moves before anything else does.
 
-Phases 3 and 4 are each useless without the other in the way phases 3 and 4 of `services/terminal.md`
-were: a pointer with one window has nothing to point at, and a second window with no pointer has no
-way to be chosen. They are still separate, because a pointer that moves a cursor over one window is
-a thing that can be seen to work.
+Phases 3 and 4 lean on each other the way phases 3 and 4 of `services/terminal.md` did: a pointer
+with one window has little to point at, and a second window with no pointer has no way to be chosen.
+They are still separate, because a cursor moving over one window is a thing that can be seen to
+work -- and because the routing underneath it is a rule, which means it is a test rather than
+something only a person at a screen can check.

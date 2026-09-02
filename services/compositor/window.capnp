@@ -1,6 +1,8 @@
 @0x8dae1c1ad9403dd8;
 
 using Rpc = import "/base/rpc/desktop.capnp";
+using Keys = import "/keyboard.capnp";
+using Pointers = import "/pointer.capnp";
 
 # A rectangle of a buffer that changed, in that buffer's own pixels.
 #
@@ -15,6 +17,62 @@ struct Damage {
   y @1 :UInt32;
   width @2 :UInt32;
   height @3 :UInt32;
+}
+
+# What a window is told about the keyboard and the pointer.
+enum InputKind {
+  # A key went down, came up, or repeated. Sent to whichever window is being typed at.
+  key       @0;
+
+  # The pointer moved inside this window.
+  motion    @1;
+
+  # A pointer button went down or came up, where the pointer was when it did.
+  button    @2;
+
+  # The wheel turned.
+  scroll    @3;
+
+  # The pointer came into this window, or left it. A window is told where the pointer entered,
+  # because otherwise its first news of the position would be the first move after it.
+  enter     @4;
+  leave     @5;
+
+  # This window started or stopped being the one that is typed at. Which window that is, is the
+  # compositor's decision and not a thing a client asks for.
+  focused   @6;
+  unfocused @7;
+}
+
+# One of them.
+#
+# Flat rather than a union, exactly as PointerEvent is: what a caller does with one of these is
+# switch on the kind and read two fields, and a union would make that a longer way of writing the
+# same thing.
+struct InputEvent {
+  kind @0 :InputKind;
+
+  # Where the pointer is, in this window's own logical units. Logical rather than the buffer's
+  # pixels, because a client lays itself out in the units `configure` gave it and hit-testing is
+  # against that layout. Damage is the other way round for the opposite reason: it describes memory.
+  #
+  # Nothing below a logical unit is carried, so at a scale of 2.0 two neighbouring pixels are one
+  # position. A fixed-point coordinate is what would fix that, and nothing needs it yet.
+  x @1 :Int32;
+  y @2 :Int32;
+
+  # Meaningful for `key`. The enums are drivers/keyboard.capnp's own rather than a second spelling
+  # of them: a key is the same thing whether a driver reports it or a window receives it.
+  key @3 :Keys.Key;
+  keyAction @4 :Keys.KeyAction;
+
+  # And for `button`, from drivers/pointer.capnp for the same reason.
+  button @5 :Pointers.Button;
+  buttonAction @6 :Pointers.ButtonAction;
+
+  # And for `scroll`. Detents, positive away from the user and to the right.
+  scrollVertical @7 :Int32;
+  scrollHorizontal @8 :Int32;
 }
 
 # What owns the display and decides what the screen is made of. See services/windows.md.
@@ -89,4 +147,16 @@ interface Window {
   # last frame forward every time one character changed.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage))
       -> (released :List(UInt32));
+
+  # What has happened to this window since it last asked.
+  #
+  # Reads consume one queue in the order things happened and remain pending while it is empty, which
+  # is the shape Keyboard.read and Stream.read already have. A window that never asks is a window
+  # whose events are dropped once the queue is full rather than a compositor that stops: input is
+  # like a log line in that respect, and unlike a frame.
+  #
+  # There is no way to ask for only some of them. A window that wanted the pointer and not the
+  # keyboard would still have to know when it lost the focus, and a subscription that carried that
+  # much is the whole of this anyway.
+  input @4 (count :UInt32) -> (events :List(InputEvent));
 }

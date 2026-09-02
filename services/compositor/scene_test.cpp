@@ -330,6 +330,64 @@ int main() {
     check("a window placed where it is", !scene.dirty());
   }
 
+  // The cursor is drawn over everything, and moving it damages what it left as well as what it
+  // took. Nothing is saved underneath it: a composite is a redraw out of the window buffers, so
+  // putting it back is drawing it again rather than restoring anything.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(64, 32, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+    checkValue("no cursor before anything placed one", count(screen, 0x00000000), 0);
+
+    scene.placeCursor(10, 4);
+    check("placing it is a change", scene.dirty());
+    auto shown = scene.composite();
+    checkValue("one rectangle for it", shown.size(), 1);
+    checkRectangle("where it is", shown[0], scene.cursor());
+    checkValue("the tip of the arrow is its outline", screen.at(10, 4), 0x00000000);
+    check("and there is white in it", count(screen, 0x00ffffff) > 0);
+    check("and the window is still around it", screen.at(0, 0) == kRed);
+
+    scene.placeCursor(30, 10);
+    shown = scene.composite();
+    checkValue("moving it damages two places", shown.size(), 2);
+    checkValue("what it left is the window again", screen.at(10, 4), kRed);
+    checkValue("and it is drawn where it went", screen.at(30, 10), 0x00000000);
+
+    // A window redrawn under the arrow draws over it, so the arrow goes back inside that rectangle
+    // rather than only when it moved.
+    scene.damageWindow(1, Rectangle{28, 8, 8, 8});
+    (void)scene.composite();
+    checkValue("the arrow survives a redraw beneath it", screen.at(30, 10), 0x00000000);
+
+    scene.hideCursor();
+    shown = scene.composite();
+    checkValue("hiding it damages where it was", shown.size(), 1);
+    checkValue("and the window comes back", screen.at(30, 10), kRed);
+  }
+
+  // At a scale the arrow is bigger, because a cursor is a physical size the way a glyph is.
+  {
+    Picture screen(64, 32, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(240));
+    scene.placeCursor(0, 0);
+
+    auto large = scene.cursor();
+    Picture other(64, 32, kNothing);
+    Scene single;
+    single.attach(other.asOutput(kUnitScale));
+    single.placeCursor(0, 0);
+
+    check("2.0 draws a larger arrow than 1.0", large.width > single.cursor().width);
+    checkValue("twice as wide", large.width, single.cursor().width * 2);
+  }
+
   if (failures) {
     printf("%d composition(s) were wrong.\n", failures);
     return 1;

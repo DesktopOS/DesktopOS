@@ -81,6 +81,18 @@ public:
   // What shows through where no window covers.
   void setBackground(uint32_t color) { background_ = color; }
 
+  // Where the pointer is, in the output's pixels, with the tip of the arrow at that point.
+  //
+  // Drawn last and over everything, and drawn again inside whatever damage it falls in -- so there
+  // is nothing saved underneath it and nothing to put back. That is affordable only because a
+  // composite is a redraw out of the window buffers rather than an edit of the screen, which is the
+  // same property that makes uncovering a window free.
+  void placeCursor(int32_t x, int32_t y);
+  void hideCursor();
+
+  // How large the arrow is, which is how much of the screen it damages when it moves.
+  Rectangle cursor() const;
+
   size_t windows() const { return windows_.size(); }
 
 private:
@@ -96,6 +108,11 @@ private:
 
   void fill(const Rectangle &what, uint32_t color);
   void draw(const Window &window, const Rectangle &what);
+  void drawCursor(const Rectangle &what);
+
+  // How many pixels one pixel of the arrow becomes. A cursor is a physical size like a glyph is,
+  // so it follows the output's scale rather than being a fixed number of pixels.
+  uint32_t cursorFactor() const;
 
   uint32_t *rowAt(uint32_t y) {
     return reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(output_.pixels) +
@@ -114,5 +131,9 @@ private:
   std::vector<Window> windows_;
   std::vector<Rectangle> damage_;
   uint32_t background_ = 0x00101010;
+
+  int32_t cursorX_ = 0;
+  int32_t cursorY_ = 0;
+  bool cursorShown_ = false;
 };
 } // namespace desktop::compositor

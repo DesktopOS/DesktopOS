@@ -9,6 +9,38 @@
 #include <cstring>
 
 namespace desktop::compositor {
+namespace {
+
+// The arrow, kept as the picture it is rather than as two bitmaps somebody has to decode to read.
+// A space is what shows through, `o` is the outline and `X` is the fill -- an arrow drawn in one
+// colour on a screen that might be that colour is an arrow nobody can find.
+constexpr const char *kCursorArt[] = {
+    "o           ", //
+    "oo          ", //
+    "oXo         ", //
+    "oXXo        ", //
+    "oXXXo       ", //
+    "oXXXXo      ", //
+    "oXXXXXo     ", //
+    "oXXXXXXo    ", //
+    "oXXXXXXXo   ", //
+    "oXXXXXXXXo  ", //
+    "oXXXXXXXXXo ", //
+    "oXXXXXXoooo ", //
+    "oXXXoXXo    ", //
+    "oXo oXXo    ", //
+    "oo   oXXo   ", //
+    "o    oXXo   ", //
+    "      oXXo  ", //
+    "      oXXo  ", //
+    "       oo   ", //
+};
+
+constexpr uint32_t kCursorWidth = 12;
+constexpr uint32_t kCursorHeight = sizeof(kCursorArt) / sizeof(kCursorArt[0]);
+constexpr uint32_t kCursorOutline = 0x00000000;
+constexpr uint32_t kCursorFill = 0x00ffffff;
+} // namespace
 
 void Scene::attach(const Output &output) {
   output_ = output;
@@ -180,6 +212,73 @@ void Scene::draw(const Window &window, const Rectangle &what) {
   }
 }
 
+uint32_t Scene::cursorFactor() const {
+  auto factor = (output_.scale + kUnitScale / 2) / kUnitScale;
+  return factor ? factor : 1;
+}
+
+Rectangle Scene::cursor() const {
+  if (!cursorShown_) {
+    return {};
+  }
+
+  auto factor = cursorFactor();
+  auto left = cursorX_ < 0 ? 0 : static_cast<uint32_t>(cursorX_);
+  auto top = cursorY_ < 0 ? 0 : static_cast<uint32_t>(cursorY_);
+
+  return Rectangle{left, top, kCursorWidth * factor, kCursorHeight * factor}.meet(
+      {0, 0, output_.width, output_.height});
+}
+
+void Scene::placeCursor(int32_t x, int32_t y) {
+  if (cursorShown_ && cursorX_ == x && cursorY_ == y) {
+    return;
+  }
+
+  // Both, because the pixels it has left are as much of a change as the ones it has taken.
+  damage(cursor());
+  cursorX_ = x;
+  cursorY_ = y;
+  cursorShown_ = true;
+  damage(cursor());
+}
+
+void Scene::hideCursor() {
+  if (!cursorShown_) {
+    return;
+  }
+
+  damage(cursor());
+  cursorShown_ = false;
+}
+
+void Scene::drawCursor(const Rectangle &what) {
+  auto factor = cursorFactor();
+
+  for (auto y = what.y; y < what.bottom(); ++y) {
+    auto row = (y - static_cast<uint32_t>(cursorY_)) / factor;
+    if (row >= kCursorHeight) {
+      continue;
+    }
+
+    auto *pixels = rowAt(y);
+    const auto *art = kCursorArt[row];
+
+    for (auto x = what.x; x < what.right(); ++x) {
+      auto column = (x - static_cast<uint32_t>(cursorX_)) / factor;
+      if (column >= kCursorWidth) {
+        continue;
+      }
+
+      if (art[column] == 'o') {
+        pixels[x] = kCursorOutline;
+      } else if (art[column] == 'X') {
+        pixels[x] = kCursorFill;
+      }
+    }
+  }
+}
+
 std::vector<Rectangle> Scene::composite() {
   std::vector<Rectangle> shown;
   if (output_.pixels == nullptr) {
@@ -217,6 +316,16 @@ std::vector<Rectangle> Scene::composite() {
       auto part = window.where.meet(what);
       if (!part.empty()) {
         draw(window, part);
+      }
+    }
+
+    // Last, and over everything. A window that was redrawn under the arrow is a window that drew
+    // over it, so the arrow is put back inside every rectangle it falls in rather than only when it
+    // moved.
+    if (cursorShown_) {
+      auto part = cursor().meet(what);
+      if (!part.empty()) {
+        drawCursor(part);
       }
     }
 

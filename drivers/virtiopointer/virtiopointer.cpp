@@ -223,6 +223,7 @@ uint32_t axisRange(virtio::Transport &transport, uint16_t axis) {
 // have EV_REL" would call every tablet a mouse.
 bool supportsPointer(BoundDevice &device) {
   auto &transport = *device.transport;
+
   if (!reportsCode(transport, kEventKey, kButtonLeft)) {
     return false;
   }
