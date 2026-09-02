@@ -30,7 +30,7 @@ program_sources += {
   # it holds; font.h beside the console is what both of them agree on. Three of
   # them, because which one a cell is drawn with follows from the scale the
   # compositor gave the window.
-  'Console': files('console/console.cpp') + console_input_source + console_fonts + window_library_source,
+  'Console': files('console/console.cpp') + console_input_source + console_fonts,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(
@@ -79,6 +79,11 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source + device_table_source,
 }
+
+# The Console draws, so it links the client half of the window system. The
+# Compositor is the other side of that interface and does not: it answers the
+# schema rather than calling it.
+program_libraries += {'Console': ['window']}
 
 # Paths from the source root, because the schema's directory is also the
 # --src-prefix the capnp targets are given and those are built at the top level.

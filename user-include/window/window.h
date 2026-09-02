@@ -12,6 +12,7 @@
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 #include <memory>
 #include <vector>
 #include <window/geometry.h>
@@ -19,7 +20,8 @@
 // The client half of services/compositor/window.capnp: opening the compositor, making a window,
 // holding memory to draw into, and saying what changed in it.
 //
-// A source list rather than a library, still: it is compiled into each program that draws.
+// libwindow.so, which a program that draws links. The interface it speaks is inside that object, so
+// a client needs the generated schema only if it means to speak it directly.
 namespace desktop::window {
 
 // What a window is told about the keyboard and the pointer. The same set
@@ -88,7 +90,7 @@ struct Surface {
 // saves is copying the last frame forward every time one character changed. A program that wants
 // two buffers and no tearing speaks the schema directly -- commit's answer names what it may draw
 // into next, and that is the whole of what double buffering needs.
-class Window {
+class Export Window {
 public:
   explicit Window(base::Executor &executor);
   ~Window();

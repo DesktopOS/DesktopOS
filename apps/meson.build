@@ -186,13 +186,17 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + window_library_source,
+  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source,
   'Hello': files('hello/hello.cpp'),
   # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
   # exercises libc's read path without waiting for somebody at the keyboard.
   'Echo': files('echo/echo.cpp'),
   'zsh': zsh_sources,
 }
+
+# Test draws into a window of its own, which is what makes the compositor's own
+# work checkable: two clients rather than one.
+program_libraries += {'Test': ['window']}
 
 # Both sides of an interface name it: the test service answers testservice, the
 # Loader answers loader and service_registry, the Device Manager answers device,

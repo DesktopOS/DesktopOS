@@ -293,12 +293,6 @@ foreach font : [
   )
 endforeach
 
-# The client half of the window system: opening the compositor, holding the memory a window draws
-# into, and saying what changed in it. A source list for the reason the two above are -- the schema
-# it speaks is generated per program, so it is compiled into each program that draws. Its header is
-# in user-include/window, beside the base library's own.
-window_library_source = files('library/base-window/window.cpp')
-
 # The half of a file system that is the same in every format: reading the volume, caching the pages
 # of every open file, and answering the page faults on them. A source list rather than a library for
 # the reason the two above are: it is compiled into each program that speaks it, and the schema it
@@ -736,6 +730,12 @@ if user_space_supported
   # the build over a warning nobody here can fix.
   program_upstream_sources = {}
   program_schemas = {}
+  # The first-party libraries a program links, by the name library/ registers
+  # them under. Names rather than targets, because these are declared before
+  # library/ is read -- which is what lets a library name a generated schema.
+  # libbase, libc++ and libbase-cpp are not among them: every program links those
+  # three and saying so would be saying it eighteen times.
+  program_libraries = {}
   program_extra_flags = {}
   program_extra_c_flags = {}
   program_generated_headers = {}
@@ -861,6 +861,12 @@ if user_space_supported
     'console',
   ]
 
+  # Filled in by library/, keyed by the name a program uses in program_libraries:
+  # the shared object to link, and what interfaces it already carries so that a
+  # program naming one does not link a second copy.
+  user_libraries = {}
+  user_library_schemas = {}
+
   # The libraries, which link against the base library and against the interfaces
   # they speak. After the three subdirectories above rather than before them, and
   # after the schemas: what interfaces exist is declared in services/, drivers/
@@ -881,11 +887,21 @@ if user_space_supported
   program_bins = []
 
   foreach name, sources : program_sources
+    # What the shared objects this program links already carry. A program that
+    # named one of those interfaces resolves it there; a static program links
+    # nothing shared and so carries every interface it names.
+    program_library_objects = []
+    carried_schemas = static_programs.contains(name) ? [] : base_cpp_schemas
+    foreach library : program_libraries.get(name, [])
+      program_library_objects += user_libraries[library]
+      carried_schemas += user_library_schemas[library]
+    endforeach
+
     schema_archives = []
     schema_headers = []
     foreach schema : program_schemas.get(name, [])
       schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
-      if static_programs.contains(name) or not base_cpp_schemas.contains(schema)
+      if not carried_schemas.contains(schema)
         schema_archives += schema_libraries[schema]
       endif
     endforeach
@@ -971,8 +987,7 @@ if user_space_supported
       #
       # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
       # a program that reaches the encoding reaches it there.
-      link_libraries = schema_archives + [
-        base_dynamic_library,
+      link_libraries = schema_archives + [base_dynamic_library] + program_library_objects + [
         base_cpp_shared_library[0],
         cxx_shared_library[0],
         base_shared_library[0],
@@ -1103,6 +1118,19 @@ if user_space_supported
   boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
   boot_program_bins = []
 
+  # Every shared object, which is what the volume carries: a program is bound
+  # against the ones its DT_NEEDED entries name, and they are looked up by soname
+  # within /Desktop/Libraries.
+  system_libraries = {
+    'libbase.so': base_shared_library[0],
+    'libc++.so': cxx_shared_library[0],
+    'libbase-cpp.so': base_cpp_shared_library[0],
+    'libwindow.so': window_shared_library[0],
+  }
+
+  # And the ones the archive carries, which is the three every program links.
+  # Nothing that boots draws, so libwindow.so is read off the volume with the
+  # Console and the Compositor that need it.
   boot_libraries = {
     'libbase.so': base_shared_library[0],
     'libc++.so': cxx_shared_library[0],
@@ -1333,7 +1361,7 @@ if user_space_supported
     volume_inputs += program_bin_map[name]
   endforeach
 
-  foreach name, file : boot_libraries
+  foreach name, file : system_libraries
     volume_command += ['--entry', '/Libraries/' + name, file]
     volume_inputs += file
   endforeach

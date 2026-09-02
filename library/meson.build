@@ -9,9 +9,10 @@
 # base's shared object. capnp is written against libc++ and the C library, and
 # base-rpc reaches both the executor and the encoding.
 #
-# base-cpp is last because it is the link that gathers the others: its archive is
-# the executor alone, but libbase-cpp.so is that archive together with base-rpc,
-# capnp and kj, so both have to exist before it is read.
+# base-cpp gathers the others: libbase-cpp.so is its archive together with
+# base-rpc, capnp, kj and the interfaces its clients speak, so all of those have
+# to exist before it is read. What comes after it are the libraries built on top
+# of it, which link against that object.
 subdir('compiler-rt')
 subdir('cxxabi')
 subdir('base')
@@ -19,3 +20,7 @@ subdir('cxx')
 subdir('capnp')
 subdir('base-rpc')
 subdir('base-cpp')
+
+# And the libraries above the base system, which link against it and against the
+# interfaces they speak. A program names one of these in program_libraries.
+subdir('window')
