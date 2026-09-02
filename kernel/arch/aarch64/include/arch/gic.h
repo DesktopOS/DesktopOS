@@ -37,6 +37,13 @@ constexpr unsigned kSharedInterruptBase = 32;
 // of virtio-mmio slots, so this covers the whole of what that machine can raise.
 constexpr unsigned kInterruptCount = 96;
 
+// Message interrupts are LPIs at the controller and ordinary logical lines everywhere above it.
+// Keeping the two number spaces separate means no PCI or driver code needs to know an ITS exists.
+constexpr unsigned kMessageInterruptCount = 32;
+constexpr unsigned kMessageInterruptBase = kInterruptCount;
+constexpr unsigned kLogicalInterruptCount = kInterruptCount + kMessageInterruptCount;
+constexpr unsigned kLpiBase = 8192;
+
 // The GIC's own priority scale, from an Irql. Priorities run the other way round from interrupt
 // protection levels -- in the GIC a lower number is a more important interrupt -- and ICC_PMR_EL1
 // masks everything whose priority is numerically greater than or equal to it. So raising the
@@ -62,6 +69,12 @@ static_assert(priorityForIrql(Irql::kTimer) < priorityForIrql(Irql::kSync));
 void initializeInterruptProtection();
 
 void initializeInterruptController(physaddr_t distributor, physaddr_t redistributor);
+
+// Builds the ITS tables described by firmware and connects its LPIs to the logical message lines
+// above. False leaves message interrupts unavailable while wired interrupts continue to work.
+bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redistributors,
+                                          uint32_t requesterBase, uint32_t deviceBase,
+                                          uint32_t requesterCount, uint32_t requesterMask);
 
 // The half of the controller that belongs to one processor: its own redistributor, and its own CPU
 // interface. Called once by the processor the kernel booted on, from the function above, and once

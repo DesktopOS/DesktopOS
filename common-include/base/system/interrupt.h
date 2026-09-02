@@ -55,8 +55,9 @@ SystemCall SystemCallError interruptCreate(SystemHandle system, uint32_t number,
 // its number; a message line has no identity until one is handed out, which is what this does.
 //
 // kNotImplemented on a machine that has none. The system handle must carry kCreateInterrupt.
-SystemCall SystemCallError interruptCreateMessage(SystemHandle system, InterruptHandle *interrupt,
-                                                  uint64_t *address, uint32_t *data);
+SystemCall SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
+                                                  InterruptHandle *interrupt, uint64_t *address,
+                                                  uint32_t *data);
 
 SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
 } // namespace desktop::base

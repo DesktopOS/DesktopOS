@@ -47,8 +47,9 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
   return SystemCallError::kSuccess;
 }
 
-SystemCallError interruptCreateMessage(SystemHandle system, InterruptHandle *interrupt,
-                                       uint64_t *address, uint32_t *data) {
+SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
+                                       InterruptHandle *interrupt, uint64_t *address,
+                                       uint32_t *data) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -71,7 +72,7 @@ SystemCallError interruptCreateMessage(SystemHandle system, InterruptHandle *int
 
   // A machine with no message interrupts, and one that has run out of them, both throw and reach
   // user mode as an errno through the dispatcher.
-  auto created = Interrupt::createMessage(target, message);
+  auto created = Interrupt::createMessage(requester, target, message);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 
   space.copyIn(interrupt, &value, sizeof(value));

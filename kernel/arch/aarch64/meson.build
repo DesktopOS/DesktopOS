@@ -16,6 +16,7 @@ kernel_cpp_sources += files(
   'context.cpp',
   'exception.cpp',
   'gic.cpp',
+  'its.cpp',
   'init.cpp',
   'paging.cpp',
   'processor.cpp',

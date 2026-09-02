@@ -18,7 +18,7 @@ namespace {
 // More lines than either controller has: sixteen on the PC and ninety-six on the virt board. A
 // bound rather than the real count because everything below is a static table, and the real count
 // is not known until the controller has been found.
-constexpr unsigned kMaxLines = 256;
+constexpr unsigned kMaxLines = 384;
 
 // Who holds each line, or null. Raw pointers rather than references, because the registry is what
 // an object is found through and not what keeps it alive -- a reference here would be one nothing
@@ -80,23 +80,24 @@ void Interrupt::deliver(void *context) {
   notifications.flush();
 }
 
-InterruptRef Interrupt::createMessage(uint64_t &address, uint32_t &data) {
+InterruptRef Interrupt::createMessage(uint32_t requester, uint64_t &address, uint32_t &data) {
   unsigned number = 0;
-  if (!allocateMessageInterrupt(number)) {
+  if (!allocateMessageInterrupt(requester, number)) {
     throw NotImplementedException();
   }
 
-  if (!messageInterruptTarget(number, address, data)) {
-    releaseMessageInterrupt(number);
+  if (!messageInterruptTarget(requester, number, address, data)) {
+    releaseMessageInterrupt(requester, number);
     throw NotImplementedException();
   }
 
   try {
     auto object = create(number, 0);
     static_cast<Interrupt *>(object.get())->message_ = true;
+    static_cast<Interrupt *>(object.get())->messageRequester_ = requester;
     return object;
   } catch (...) {
-    releaseMessageInterrupt(number);
+    releaseMessageInterrupt(requester, number);
     throw;
   }
 }
@@ -178,7 +179,7 @@ Interrupt::~Interrupt() {
                          reinterpret_cast<void *>(uintptr_t{number_}));
 
   if (message_) {
-    releaseMessageInterrupt(number_);
+    releaseMessageInterrupt(messageRequester_, number_);
   }
 
   // A deferred call queued by one of those handlers may still be on its way. It reads the registry

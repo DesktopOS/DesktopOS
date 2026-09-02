@@ -507,6 +507,135 @@ size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsign
   return found;
 }
 
+// Finds an ITS wherever it is nested beneath the GIC and the PCI host bridge whose msi-map names
+// it. QEMU places the ITS one level below the interrupt controller, so the root-only register
+// helper above is deliberately not enough here. The map is retained as a range instead of expanded
+// into 65,536 entries: PCI requester IDs are translated only when a driver asks for a vector.
+bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description) {
+  constexpr unsigned kMaxDepth = 16;
+
+  struct Node {
+    uint32_t childAddressCells = 2;
+    uint32_t childSizeCells = 1;
+    uint32_t parentAddressCells = 2;
+    uint32_t parentSizeCells = 1;
+    const uint32_t *reg = nullptr;
+    uint32_t regLength = 0;
+    const uint32_t *msiMap = nullptr;
+    uint32_t msiMapLength = 0;
+    uint32_t msiMapMask = 0xffffffffu;
+    uint32_t phandle = 0;
+    bool its = false;
+  } nodes[kMaxDepth + 1];
+
+  uint32_t itsPhandle = 0;
+  MemoryRange itsRegisters;
+  bool foundIts = false;
+
+  // One PCI host is sufficient for the supported virt machine. Remember its map until the whole
+  // tree has been walked because the host and ITS may occur in either order.
+  const uint32_t *map = nullptr;
+  uint32_t mapLength = 0;
+  uint32_t mapMask = 0xffffffffu;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        nodes[depth] = Node();
+        if (depth > 1) {
+          nodes[depth].parentAddressCells = nodes[depth - 1].childAddressCells;
+          nodes[depth].parentSizeCells = nodes[depth - 1].childSizeCells;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        auto &node = nodes[depth];
+        if (!strcmp(name, "#address-cells") && (length >= sizeof(uint32_t))) {
+          node.childAddressCells = readBigEndian(*value);
+        } else if (!strcmp(name, "#size-cells") && (length >= sizeof(uint32_t))) {
+          node.childSizeCells = readBigEndian(*value);
+        } else if (!strcmp(name, "compatible")) {
+          auto entry = reinterpret_cast<const char *>(value);
+          auto end = entry + length;
+          while (entry < end) {
+            if (!strcmp(entry, "arm,gic-v3-its")) {
+              node.its = true;
+              break;
+            }
+            entry += strlen(entry) + 1;
+          }
+        } else if (!strcmp(name, "reg")) {
+          node.reg = value;
+          node.regLength = length;
+        } else if ((!strcmp(name, "phandle") || !strcmp(name, "linux,phandle")) &&
+                   (length >= sizeof(uint32_t))) {
+          node.phandle = readBigEndian(*value);
+        } else if (!strcmp(name, "msi-map")) {
+          node.msiMap = value;
+          node.msiMapLength = length;
+        } else if (!strcmp(name, "msi-map-mask") && (length >= sizeof(uint32_t))) {
+          node.msiMapMask = readBigEndian(*value);
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        auto &node = nodes[depth];
+        if (node.its && node.reg && node.phandle) {
+          auto stride = node.parentAddressCells + node.parentSizeCells;
+          if ((node.regLength / sizeof(uint32_t)) >= stride) {
+            auto cells = node.reg;
+            itsRegisters.start = readCells(cells, node.parentAddressCells);
+            itsRegisters.size = readCells(cells, node.parentSizeCells);
+            itsPhandle = node.phandle;
+            foundIts = true;
+          }
+        }
+
+        if (node.msiMap && node.msiMapLength) {
+          map = node.msiMap;
+          mapLength = node.msiMapLength;
+          mapMask = node.msiMapMask;
+        }
+      });
+
+  if (!foundIts || !map) {
+    return false;
+  }
+
+  // Each standard msi-map entry is requester base, controller phandle, controller specifier and
+  // length. Select the entry that points at the ITS found above.
+  auto cells = map;
+  auto end = map + mapLength / sizeof(uint32_t);
+  while (cells + 4 <= end) {
+    auto requesterBase = readBigEndian(cells[0]);
+    auto parent = readBigEndian(cells[1]);
+    auto deviceBase = readBigEndian(cells[2]);
+    auto count = readBigEndian(cells[3]);
+    cells += 4;
+
+    if ((parent == itsPhandle) && count) {
+      description.registers = itsRegisters;
+      description.requesterBase = requesterBase;
+      description.deviceBase = deviceBase;
+      description.requesterCount = count;
+      description.requesterMask = mapMask;
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // Every device the tree describes, as the device table means one.
 //
 // A node is a device when it has a compatible property. That is what the specification makes the

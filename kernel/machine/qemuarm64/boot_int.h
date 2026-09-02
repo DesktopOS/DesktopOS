@@ -81,6 +81,18 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
 size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
                             size_t capacity);
 
+// The GICv3 interrupt translation service and the PCI requester-ID translation that feeds it.
+// False means this board has no usable ITS/MSI description; wired interrupts remain available.
+struct MessageInterruptDescription {
+  MemoryRange registers;
+  uint32_t requesterBase = 0;
+  uint32_t deviceBase = 0;
+  uint32_t requesterCount = 0;
+  uint32_t requesterMask = 0xffffffffu;
+};
+
+bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
+
 // Every device the tree describes, added to the builder. Returns how many, which is how many nodes
 // carried a compatible property, were not disabled, and sit where their addresses are the
 // processor's. See the definition for what that last one leaves out.

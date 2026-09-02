@@ -134,7 +134,7 @@ void unmaskInterrupt(int irq) {
 }
 
 // One of the lines nothing is wired to, for a device that raises its interrupt by writing one.
-bool allocateMessageInterrupt(unsigned &line) {
+bool allocateMessageInterrupt(uint32_t, unsigned &line) {
   Spinlock::Region lock(MessageLineLock);
 
   for (int i = 0; i < kMessageLineCount; ++i) {
@@ -148,7 +148,7 @@ bool allocateMessageInterrupt(unsigned &line) {
   return false;
 }
 
-void releaseMessageInterrupt(unsigned line) {
+void releaseMessageInterrupt(uint32_t, unsigned line) {
   if (!isMessageLine(static_cast<int>(line))) {
     return;
   }
@@ -162,7 +162,7 @@ void releaseMessageInterrupt(unsigned line) {
 // The address names a processor and the data names a vector, which is the whole of what a message
 // signalled interrupt is on this architecture: there is no controller in between to be programmed,
 // no routing table to agree with, and nothing shared with any other device.
-bool messageInterruptTarget(unsigned line, uint64_t &address, uint32_t &data) {
+bool messageInterruptTarget(uint32_t, unsigned line, uint64_t &address, uint32_t &data) {
   if (!isMessageLine(static_cast<int>(line)) || (line >= countof(IsrList))) {
     return false;
   }

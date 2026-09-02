@@ -1,0 +1,161 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   PCI function helpers
+ *   Desktop Drivers
+ **********************************************************/
+#include "pci.h"
+
+namespace desktop::pci {
+namespace {
+constexpr size_t kCommand = 0x04;
+constexpr size_t kStatus = 0x06;
+constexpr size_t kCapabilityPointer = 0x34;
+constexpr uint16_t kCommandMemory = 1 << 1;
+constexpr uint16_t kCommandBusMaster = 1 << 2;
+constexpr uint16_t kStatusCapabilities = 1 << 4;
+
+constexpr size_t kCapabilityId = 0;
+constexpr size_t kCapabilityNext = 1;
+constexpr uint8_t kCapabilityMsi = 0x05;
+constexpr uint8_t kCapabilityMsix = 0x11;
+
+constexpr size_t kMsixControl = 0x02;
+constexpr size_t kMsixTable = 0x04;
+constexpr uint16_t kMsixEnable = 1 << 15;
+constexpr uint16_t kMsixFunctionMask = 1 << 14;
+constexpr uint32_t kMsixBarMask = 7;
+constexpr size_t kMsixAddressLow = 0x00;
+constexpr size_t kMsixAddressHigh = 0x04;
+constexpr size_t kMsixData = 0x08;
+constexpr size_t kMsixVectorControl = 0x0c;
+constexpr uint32_t kMsixMasked = 1;
+
+constexpr size_t kMsiControl = 0x02;
+constexpr size_t kMsiAddressLow = 0x04;
+constexpr size_t kMsiAddressHigh = 0x08;
+constexpr size_t kMsiData32 = 0x08;
+constexpr size_t kMsiData64 = 0x0c;
+constexpr size_t kMsiMask32 = 0x0c;
+constexpr size_t kMsiMask64 = 0x10;
+constexpr uint16_t kMsiEnable = 1 << 0;
+constexpr uint16_t kMsiMultipleEnableMask = 7 << 4;
+constexpr uint16_t kMsi64Bit = 1 << 7;
+constexpr uint16_t kMsiMaskable = 1 << 8;
+
+uint8_t read8(volatile const uint8_t *base, size_t offset) { return base[offset]; }
+
+uint16_t read16(volatile const uint8_t *base, size_t offset) {
+  return *reinterpret_cast<volatile const uint16_t *>(base + offset);
+}
+
+uint32_t read32(volatile const uint8_t *base, size_t offset) {
+  return *reinterpret_cast<volatile const uint32_t *>(base + offset);
+}
+
+void write16(volatile uint8_t *base, size_t offset, uint16_t value) {
+  *reinterpret_cast<volatile uint16_t *>(base + offset) = value;
+}
+
+void write32(volatile uint8_t *base, size_t offset, uint32_t value) {
+  *reinterpret_cast<volatile uint32_t *>(base + offset) = value;
+}
+} // namespace
+
+void Function::probe(volatile void *configuration) {
+  configuration_ = static_cast<volatile uint8_t *>(configuration);
+  msixCapability_ = 0;
+  msiCapability_ = 0;
+  needed_ = 0;
+  selected_ = Selection::kNone;
+
+  auto command = read16(configuration_, kCommand);
+  write16(configuration_, kCommand,
+          static_cast<uint16_t>(command | kCommandMemory | kCommandBusMaster));
+
+  if (!(read16(configuration_, kStatus) & kStatusCapabilities)) {
+    return;
+  }
+
+  auto at = read8(configuration_, kCapabilityPointer);
+  for (unsigned steps = 0; at && (steps < 64); ++steps) {
+    auto capability = configuration_ + at;
+    auto identifier = read8(capability, kCapabilityId);
+    if ((identifier == kCapabilityMsix) && !msixCapability_) {
+      auto table = read32(capability, kMsixTable);
+      msixCapability_ = at;
+      msixBar_ = static_cast<uint8_t>(table & kMsixBarMask);
+      msixOffset_ = table & ~kMsixBarMask;
+      needed_ |= 1u << msixBar_;
+    } else if ((identifier == kCapabilityMsi) && !msiCapability_) {
+      msiCapability_ = at;
+    }
+    at = read8(capability, kCapabilityNext);
+  }
+}
+
+bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address, uint32_t data,
+                                const char *&reason) {
+  reason = nullptr;
+  selected_ = Selection::kNone;
+
+  // Prefer MSI-X because its independently maskable table entry has no width restrictions and is
+  // also the form xHCI and modern virtio implementations normally provide.
+  if (msixCapability_) {
+    if (!bars || !bars[msixBar_]) {
+      reason = "the function's MSI-X table BAR was not mapped";
+      return false;
+    }
+
+    auto entry = bars[msixBar_] + msixOffset_;
+    write32(entry, kMsixVectorControl, kMsixMasked);
+    write32(entry, kMsixAddressLow, static_cast<uint32_t>(address));
+    write32(entry, kMsixAddressHigh, static_cast<uint32_t>(address >> 32));
+    write32(entry, kMsixData, data);
+    write32(entry, kMsixVectorControl, 0);
+
+    auto capability = configuration_ + msixCapability_;
+    auto control = read16(capability, kMsixControl);
+    control = static_cast<uint16_t>((control | kMsixEnable) & ~kMsixFunctionMask);
+    write16(capability, kMsixControl, control);
+    selected_ = Selection::kMsix;
+    return true;
+  }
+
+  if (msiCapability_) {
+    auto capability = configuration_ + msiCapability_;
+    auto control = read16(capability, kMsiControl);
+    auto is64Bit = (control & kMsi64Bit) != 0;
+    if (!is64Bit && (address >> 32)) {
+      reason = "the function has only 32-bit MSI but the interrupt target is above 4 GiB";
+      return false;
+    }
+
+    // Disable while changing the message and request exactly one vector regardless of how many the
+    // function says it can support.
+    write16(capability, kMsiControl,
+            static_cast<uint16_t>(control & ~(kMsiEnable | kMsiMultipleEnableMask)));
+    write32(capability, kMsiAddressLow, static_cast<uint32_t>(address));
+    if (is64Bit) {
+      write32(capability, kMsiAddressHigh, static_cast<uint32_t>(address >> 32));
+      write16(capability, kMsiData64, static_cast<uint16_t>(data));
+    } else {
+      write16(capability, kMsiData32, static_cast<uint16_t>(data));
+    }
+
+    if (control & kMsiMaskable) {
+      auto maskOffset = is64Bit ? kMsiMask64 : kMsiMask32;
+      write32(capability, maskOffset, read32(capability, maskOffset) & ~uint32_t{1});
+    }
+
+    control = static_cast<uint16_t>((control & ~kMsiMultipleEnableMask) | kMsiEnable);
+    write16(capability, kMsiControl, control);
+    selected_ = Selection::kMsi;
+    return true;
+  }
+
+  reason = "the function has neither MSI-X nor MSI capability";
+  return false;
+}
+} // namespace desktop::pci

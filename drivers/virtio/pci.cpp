@@ -13,18 +13,7 @@ namespace desktop::virtio {
 namespace {
 
 // Configuration space, as far as this reads it.
-constexpr size_t kCommandRegister = 0x04;
 constexpr size_t kStatusRegister = 0x06;
-
-// What a function is allowed to do. Firmware decodes and assigns, but it only turns on what it
-// needed itself -- so a device nothing booted from is one whose memory windows may be closed and
-// which certainly may not write to memory.
-//
-// Bus mastering is not only about the queues. A message signalled interrupt *is* a memory write, so
-// a function without it cannot raise one however carefully its MSI-X table is programmed: it falls
-// back to asserting a pin, which on a machine that routes none is an interrupt that never arrives.
-constexpr uint16_t kCommandMemorySpace = 1 << 1;
-constexpr uint16_t kCommandBusMaster = 1 << 2;
 constexpr size_t kCapabilityPointer = 0x34;
 constexpr uint16_t kStatusHasCapabilities = 1 << 4;
 
@@ -34,7 +23,6 @@ constexpr size_t kCapabilityId = 0x00;
 constexpr size_t kCapabilityNext = 0x01;
 
 constexpr uint8_t kCapabilityVendor = 0x09;
-constexpr uint8_t kCapabilityMsix = 0x11;
 
 // A virtio capability: which structure it describes, which base address register it is in, and
 // where in that register it begins.
@@ -43,20 +31,6 @@ constexpr size_t kVirtioBar = 0x04;
 constexpr size_t kVirtioOffset = 0x08;
 constexpr size_t kVirtioLength = 0x0c;
 constexpr size_t kVirtioNotifyMultiplier = 0x10;
-
-// MSI-X: how many vectors the table holds and whether it is on, then where the table is.
-constexpr size_t kMsixControl = 0x02;
-constexpr size_t kMsixTable = 0x04;
-constexpr uint16_t kMsixEnable = 1 << 15;
-constexpr uint16_t kMsixFunctionMask = 1 << 14;
-constexpr uint32_t kMsixBarMask = 7;
-
-// One table entry: where to write, what to write, and whether it is masked.
-constexpr size_t kMsixEntryAddressLow = 0x00;
-constexpr size_t kMsixEntryAddressHigh = 0x04;
-constexpr size_t kMsixEntryData = 0x08;
-constexpr size_t kMsixEntryControl = 0x0c;
-constexpr uint32_t kMsixEntryMasked = 1;
 
 // The common configuration structure, at the offsets the specification fixes.
 constexpr size_t kDeviceFeatureSelect = 0x00;
@@ -107,6 +81,7 @@ void write64(volatile uint8_t *base, size_t offset, uint64_t value) {
 bool PciTransport::probe(volatile void *configuration, const char *&reason) {
   configuration_ = static_cast<volatile uint8_t *>(configuration);
   reason = nullptr;
+  pci_.probe(configuration);
 
   if (!(read16(configuration_, kStatusRegister) & kStatusHasCapabilities)) {
     reason = "the function has no capabilities, so it is not a modern virtio device";
@@ -120,14 +95,7 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
     auto capability = configuration_ + at;
     auto identifier = read8(capability, kCapabilityId);
 
-    if (identifier == kCapabilityMsix) {
-      auto table = read32(capability, kMsixTable);
-      messageBar_ = static_cast<uint8_t>(table & kMsixBarMask);
-      messageOffset_ = table & ~kMsixBarMask;
-      messageCapability_ = at;
-      message_ = true;
-      needed_ |= 1u << messageBar_;
-    } else if (identifier == kCapabilityVendor) {
+    if (identifier == kCapabilityVendor) {
       Region region;
       region.present = true;
       region.bar = read8(capability, kVirtioBar);
@@ -166,10 +134,7 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
     return false;
   }
 
-  // Turned on before anything is read out of a base address register or written into memory.
-  auto command = read16(configuration_, kCommandRegister);
-  write16(configuration_, kCommandRegister,
-          static_cast<uint16_t>(command | kCommandMemorySpace | kCommandBusMaster));
+  needed_ |= pci_.neededRegisters();
 
   // What the function is, out of configuration space rather than out of any virtio structure.
   //
@@ -221,38 +186,7 @@ bool PciTransport::attach(volatile uint8_t *const *bars, const char *&reason) {
 
 bool PciTransport::useMessageInterrupt(volatile uint8_t *const *bars, uint64_t address,
                                        uint32_t data, const char *&reason) {
-  reason = nullptr;
-
-  if (!message_) {
-    reason =
-        "the function has no MSI-X capability, and a wire would need routing nothing publishes";
-    return false;
-  }
-
-  if (!bars[messageBar_]) {
-    reason = "the function's MSI-X table is in a register that was not mapped";
-    return false;
-  }
-
-  auto entry = bars[messageBar_] + messageOffset_;
-
-  // Masked while it is written, which is what the specification requires: an entry being changed is
-  // an entry the device must not be sending from.
-  write32(entry, kMsixEntryControl, kMsixEntryMasked);
-  write32(entry, kMsixEntryAddressLow, static_cast<uint32_t>(address));
-  write32(entry, kMsixEntryAddressHigh, static_cast<uint32_t>(address >> 32));
-  write32(entry, kMsixEntryData, data);
-  write32(entry, kMsixEntryControl, 0);
-
-  // And the capability itself, whose enable bit is what makes the function send messages rather
-  // than assert a pin. The function mask is cleared with it: leaving it set would be every vector
-  // masked however this entry reads.
-  auto control = read16(configuration_ + messageCapability_, kMsixControl);
-  control |= kMsixEnable;
-  control &= static_cast<uint16_t>(~kMsixFunctionMask);
-  write16(configuration_ + messageCapability_, kMsixControl, control);
-
-  return true;
+  return pci_.programOneVector(bars, address, data, reason);
 }
 
 void PciTransport::writeStatus(uint32_t bits) {
@@ -297,7 +231,7 @@ bool PciTransport::negotiate(uint64_t wanted, uint64_t &settled) {
 void PciTransport::finish() {
   // The configuration change vector, once there is somewhere for it to go. Written here rather than
   // with the queue's because a device may refuse it, and reading it back is the only way to know.
-  if (message_) {
+  if (pci_.usesMsix()) {
     write16(common_, kConfigMessageVector, kVector);
   }
 
@@ -319,7 +253,7 @@ void PciTransport::startQueue(uint16_t queue, uint16_t size, uint64_t descriptor
   write64(common_, kQueueDriver, driverRing);
   write64(common_, kQueueDevice, deviceRing);
 
-  if (message_) {
+  if (pci_.usesMsix()) {
     write16(common_, kQueueMessageVector, kVector);
   }
 

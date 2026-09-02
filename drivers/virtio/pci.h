@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../pci/pci.h"
 #include "transport.h"
 
 namespace desktop::virtio {
@@ -59,11 +60,8 @@ public:
   // and holds null for the ones that were not needed.
   bool attach(volatile uint8_t *const *bars, const char *&reason);
 
-  // Where the interrupt this device sends has to be written, and with what. Programmed into the
-  // function's MSI-X capability, which is the only way a PCI function can raise an interrupt here:
-  // a wire would have to be routed through tables neither firmware description publishes.
-  //
-  // False for a function with no MSI-X capability, or one whose table this cannot reach.
+  // Where the interrupt this device sends has to be written, and with what. MSI-X is preferred and
+  // MSI is the fallback; a legacy pin is not used.
   bool useMessageInterrupt(volatile uint8_t *const *bars, uint64_t address, uint32_t data,
                            const char *&reason);
 
@@ -99,11 +97,6 @@ private:
 
   uint32_t notifyMultiplier_ = 0;
   uint32_t needed_ = 0;
-
-  // The MSI-X table, where the address and data a device raises its interrupt with are written.
-  uint8_t messageBar_ = 0;
-  uint32_t messageOffset_ = 0;
-  uint16_t messageCapability_ = 0;
-  bool message_ = false;
+  desktop::pci::Function pci_;
 };
 } // namespace desktop::virtio

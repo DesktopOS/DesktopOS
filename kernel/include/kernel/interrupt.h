@@ -64,7 +64,7 @@ public:
   // that reached in to write them would need to know what kind of device it was.
   //
   // NotImplementedException on a machine with no message interrupts.
-  static InterruptRef createMessage(uint64_t &address, uint32_t &data);
+  static InterruptRef createMessage(uint32_t requester, uint64_t &address, uint32_t &data);
 
   // The driver saying it has dealt with everything the device has ready. Consumes the accumulated
   // arrivals before unmasking the line, so an asynchronous observer does not report the same work
@@ -96,6 +96,7 @@ private:
   // Whether the line came out of the message pool and has to go back to it. A wired line belongs to
   // the board and is claimed by its number; a message line has no number until one is handed out.
   bool message_ = false;
+  uint32_t messageRequester_ = 0xffffffffu;
 };
 
 #ifdef DBG

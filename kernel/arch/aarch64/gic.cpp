@@ -94,8 +94,8 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
 
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
 boost::intrusive::slist<Isr>
-    IsrList[kInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock IsrListLock[kInterruptCount];
+    IsrList[kLogicalInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
+Spinlock IsrListLock[kLogicalInterruptCount];
 
 // This processor's redistributor, found by matching the affinity its GICR_TYPER reports against
 // MPIDR_EL1 rather than by indexing the region with a processor number. Which frame belongs to
@@ -123,7 +123,7 @@ volatile uint8_t *thisRedistributor() {
 // keeps the *kernel* out of anything that runs below the level -- a lock taken at dispatch level by
 // an interrupt handler has to be seen as such, or the handler can take one the interrupted code was
 // already holding.
-Irql InterruptLevel[kInterruptCount];
+Irql InterruptLevel[kLogicalInterruptCount];
 } // namespace
 
 // The per-processor half of the controller, which is system registers and nothing else -- no
@@ -207,7 +207,7 @@ void initializeProcessorInterrupts() {
 }
 
 void enableInterrupt(unsigned interrupt, Irql irql) {
-  if (interrupt >= kInterruptCount) {
+  if (interrupt >= kLogicalInterruptCount) {
     throw InvalidParameterException();
   }
 
@@ -222,6 +222,12 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   // Safe to rebuild: nothing can be holding it, because the interrupt it belongs to has never been
   // delivered.
   new (&IsrListLock[interrupt]) Spinlock(irql);
+
+  // LPIs are enabled in their property table. There is no distributor enable bit for an
+  // individual message line, and the driver's acknowledgement consequently needs no unmask.
+  if (interrupt >= kMessageInterruptBase) {
+    return;
+  }
 
   if (interrupt < kSharedInterruptBase) {
     // Private to this processor, so it is this processor's redistributor that owns it -- and every
@@ -270,7 +276,7 @@ void sendSelfInterrupt(unsigned interrupt) { sendInterrupt(readAffinity(), inter
 // trigger to set, and a private interrupt belongs to a processor rather than to a device -- nothing
 // a driver can be handed is one.
 void configureInterrupt(int irq, bool level, bool, Irql irql) {
-  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount)) {
     throw InvalidParameterException();
   }
 
@@ -289,11 +295,14 @@ void configureInterrupt(int irq, bool level, bool, Irql irql) {
 }
 
 void maskInterrupt(int irq) {
-  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount)) {
     throw InvalidParameterException();
   }
 
   auto interrupt = static_cast<unsigned>(irq);
+  if (interrupt >= kMessageInterruptBase) {
+    return;
+  }
   if (interrupt < kSharedInterruptBase) {
     writeRegister(thisRedistributor(), kRedistributorClearEnable, 1u << interrupt);
     return;
@@ -304,11 +313,14 @@ void maskInterrupt(int irq) {
 }
 
 void unmaskInterrupt(int irq) {
-  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount)) {
     throw InvalidParameterException();
   }
 
   auto interrupt = static_cast<unsigned>(irq);
+  if (interrupt >= kMessageInterruptBase) {
+    return;
+  }
   if (interrupt < kSharedInterruptBase) {
     writeRegister(thisRedistributor(), kRedistributorSetEnable, 1u << interrupt);
     return;
@@ -318,17 +330,7 @@ void unmaskInterrupt(int irq) {
                 1u << (interrupt % 32));
 }
 
-unsigned interruptLineCount() { return kInterruptCount; }
-
-// None. A message signalled interrupt on this architecture goes through the interrupt translation
-// service, which is a device of its own with tables to build and a device identifier space to map;
-// the board this runs on publishes one -- its@8080000 is in the device table -- and nothing needs
-// it, because every device here is reached over a wire.
-bool allocateMessageInterrupt(unsigned &) { return false; }
-
-void releaseMessageInterrupt(unsigned) {}
-
-bool messageInterruptTarget(unsigned, uint64_t &, uint32_t &) { return false; }
+unsigned interruptLineCount() { return kLogicalInterruptCount; }
 
 // Raises a shared interrupt from software, which is the only way to deliver one on a board where
 // nothing is wired to that line. For the self test in kernel/object/interrupt_test.cpp and for
@@ -339,7 +341,7 @@ void setInterruptPending(unsigned interrupt) {
 }
 
 void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
-  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount)) {
     throw InvalidParameterException();
   }
 
@@ -361,7 +363,7 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
 }
 
 void installInterruptHandler(int irq, IsrFunction isr, void *context) {
-  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount) || !isr) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount) || !isr) {
     throw InvalidParameterException();
   }
 
@@ -384,9 +386,15 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
     uint64_t acknowledged;
     asm volatile("mrs %0, s3_0_c12_c12_0" : "=r"(acknowledged));
 
-    auto interrupt = static_cast<unsigned>(acknowledged & 0xffffff);
-    if (interrupt == kSpuriousInterrupt) {
+    auto hardwareInterrupt = static_cast<unsigned>(acknowledged & 0xffffff);
+    if (hardwareInterrupt == kSpuriousInterrupt) {
       return reschedule;
+    }
+
+    auto interrupt = hardwareInterrupt;
+    if ((hardwareInterrupt >= kLpiBase) &&
+        (hardwareInterrupt < kLpiBase + kMessageInterruptCount)) {
+      interrupt = kMessageInterruptBase + hardwareInterrupt - kLpiBase;
     }
 
     // The scheduler's own interrupt has no handler and cannot have one: what it asks for is a
@@ -402,7 +410,7 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       continue;
     }
 
-    if (interrupt < kInterruptCount) {
+    if (interrupt < kLogicalInterruptCount) {
       // The lock is what raises to the level this interrupt is serviced at, and the handler runs
       // inside it -- so a handler cannot take a lock the code it interrupted was already holding at
       // a lower level.

@@ -33,7 +33,8 @@ public:
   // A line for a device that raises its interrupt by writing a message. `address` and `data` come
   // back with what the device has to be programmed with; nothing else can write them, because those
   // registers are the device's own.
-  static Interrupt createMessage(SystemHandle system, uint64_t &address, uint32_t &data);
+  static Interrupt createMessage(SystemHandle system, uint32_t requester, uint64_t &address,
+                                 uint32_t &data);
 
   // Says the device has been dealt with, so the line may be raised again.
   //
@@ -51,10 +52,10 @@ inline Interrupt InterruptRef::create(SystemHandle system, uint32_t number, uint
   return Interrupt(InterruptRef(interrupt));
 }
 
-inline Interrupt InterruptRef::createMessage(SystemHandle system, uint64_t &address,
-                                             uint32_t &data) {
+inline Interrupt InterruptRef::createMessage(SystemHandle system, uint32_t requester,
+                                             uint64_t &address, uint32_t &data) {
   InterruptHandle interrupt;
-  check(interruptCreateMessage(system, &interrupt, &address, &data));
+  check(interruptCreateMessage(system, requester, &interrupt, &address, &data));
 
   return Interrupt(InterruptRef(interrupt));
 }

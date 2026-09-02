@@ -588,12 +588,14 @@ public:
   // to allocate a vector; the driver holds the registers to program with it, and neither can do the
   // other's half.
   desktop::base::rpc::Handled
-  messageInterruptFor(desktop::rpc::DeviceManager::MessageInterruptContext context) {
+  messageInterruptFor(const Pending &device,
+                      desktop::rpc::DeviceManager::MessageInterruptContext context) {
     uint64_t address = 0;
     uint32_t data = 0;
 
     try {
-      auto line = desktop::base::InterruptRef::createMessage(system_, address, data);
+      auto line = desktop::base::InterruptRef::createMessage(system_, device.messageRequester,
+                                                             address, data);
       context.results().setAddress(address);
       context.results().setData(data);
       context.handles.interrupt = line.release();
@@ -947,7 +949,7 @@ desktop::base::rpc::Handled DeviceChannel::region(RegionContext context) {
 }
 
 desktop::base::rpc::Handled DeviceChannel::messageInterrupt(MessageInterruptContext context) {
-  return manager_.messageInterruptFor(std::move(context));
+  return manager_.messageInterruptFor(device_, std::move(context));
 }
 
 desktop::base::rpc::Handled DeviceChannel::remove(RemoveContext context) {

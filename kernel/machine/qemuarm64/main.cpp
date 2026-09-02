@@ -162,6 +162,14 @@ static void initializeInterruptController() {
   }
 
   desktop::kernel::initializeInterruptController(windows[0].start, windows[1].start);
+
+  MessageInterruptDescription messages;
+  if (devicetreeMessageInterrupts(Devicetree, messages) &&
+      !desktop::kernel::initializeMessageInterruptController(
+          messages.registers.start, windows[1].start, messages.requesterBase, messages.deviceBase,
+          messages.requesterCount, messages.requesterMask)) {
+    DbgPrintf("The GICv3 ITS could not be initialized; PCI message interrupts are unavailable");
+  }
 }
 
 // The generic timer, on whichever interrupt the board wired it to. The devicetree lists four, in

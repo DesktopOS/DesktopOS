@@ -23,12 +23,14 @@ program_sources += {
     'virtioentropy/virtioentropy.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
+    'pci/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
   'VirtioBlock': files(
     'virtioblock/virtioblock.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
+    'pci/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
   # The command layout is a file of its own, so that what the device reads is one
@@ -38,12 +40,14 @@ program_sources += {
     'virtiogpu/virtiogpu.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
+    'pci/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
   'VirtioKeyboard': files(
     'virtiokeyboard/virtiokeyboard.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
+    'pci/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
   # A second driver for the same device id. Which of the two takes a virtio input
@@ -53,6 +57,7 @@ program_sources += {
     'virtiopointer/virtiopointer.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
+    'pci/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
 }
@@ -94,3 +99,16 @@ service_manifests += files(
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',
 )
+
+# Capability programming is pure memory/register layout and is cheaper and clearer to exercise on
+# the build machine than through a synthetic PCI function in every booted image.
+pci_test = executable(
+  'pci-test',
+  files('pci/pci_test.cpp', 'pci/pci.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'pci',
+  ] + first_party_warning_flags,
+)
+test('PCI message interrupts', pci_test)

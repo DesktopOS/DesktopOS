@@ -168,7 +168,7 @@ void interruptSelfTest() {
   // delivers -- which is the whole of what a PCI function needs.
   uint64_t address = 0;
   uint32_t data = 0;
-  auto message = Interrupt::createMessage(address, data);
+  auto message = Interrupt::createMessage(0xffffffffu, address, data);
 
   if (!address || !data) {
     panic("A message interrupt says nowhere to write");
