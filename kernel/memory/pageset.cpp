@@ -28,6 +28,14 @@ namespace {
 //
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 boost::intrusive::list<Pageset, boost::intrusive::base_hook<ReclaimHook>> Reclaimable;
+
+// How many pages the pagesets on that list are holding, which is the size of the file cache.
+//
+// An upper bound on what a sweep could actually recover rather than the exact figure: a page a
+// write has dirtied stays until the pager collects it, and this does not tell those apart. Counting
+// them separately would mean following the dirty bit through every place it is set and cleared, for
+// a number that is only ever a little too high and only while a write is outstanding.
+std::atomic<uint64_t> CachedPages;
 size_t ReclaimableCount = 0;
 Spinlock ReclaimLock;
 } // namespace
@@ -45,6 +53,8 @@ void reclaimableRemove(Pageset &pageset) {
     --ReclaimableCount;
   }
 }
+
+uint64_t cachedPageCount() { return CachedPages.load(std::memory_order_relaxed); }
 
 size_t reclaimableCopy(std::vector<PagesetRef> &into) {
   for (;;) {
@@ -95,13 +105,22 @@ Pageset::~Pageset() {
   case Ownership::kNothing:
     break;
 
-  case Ownership::kPages:
+  case Ownership::kPages: {
+    uint64_t held = 0;
     for (auto slot : slots_) {
       if (present(slot)) {
         freePage(frameOf(slot));
+        ++held;
       }
     }
+
+    // Counted in one go rather than through writeSlot, because the table is about to go with the
+    // object and there is nothing left for a slot to say.
+    if (source_ == Source::kPager) {
+      CachedPages.fetch_sub(held, std::memory_order_relaxed);
+    }
     break;
+  }
 
   case Ownership::kBlock:
     // One call for the whole block, whatever its order: the size was written where the address
@@ -289,7 +308,7 @@ void Pageset::allocate(size_t offset, size_t size) {
   Spinlock::Region lock(pagesLock_);
   for (auto slot = first; slot < first + count; ++slot) {
     if (slots_[slot] == kUnallocated) {
-      slots_[slot] = kAllocated;
+      writeSlot(slot, kAllocated);
     }
   }
 }
@@ -449,12 +468,12 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   if (command == PagerCommand::kWrite) {
     while ((claimed < run) && present(slots_[index + claimed]) &&
            !(slots_[index + claimed] & (kBacked | kWriting))) {
-      slots_[index + claimed] |= kWriting;
+      writeSlot(index + claimed, slots_[index + claimed] | kWriting);
       ++claimed;
     }
   } else {
     while ((claimed < run) && (slots_[index + claimed] == kAllocated)) {
-      slots_[index + claimed] = kPending;
+      writeSlot(index + claimed, kPending);
       ++claimed;
     }
   }
@@ -528,7 +547,7 @@ PagesetFault Pageset::produce(size_t index, bool write) {
 
       // Backed and about to be written, which is the moment it stops matching the volume.
       slot |= kDirty;
-      slots_[index] = slot;
+      writeSlot(index, slot);
     }
 
     return {PagesetFault::Kind::kReady, frameOf(slot), nullptr, SystemCallError::kSuccess,
@@ -544,7 +563,7 @@ PagesetFault Pageset::produce(size_t index, bool write) {
       // Zeroed, because this page has never been anywhere and the process about to see it has no
       // claim on whatever was in it. Under the lock, so that two processors faulting on the same
       // offset agree on which page it is rather than each producing one and one of them leaking.
-      slots_[index] = allocatePage(true);
+      writeSlot(index, allocatePage(true));
       return {PagesetFault::Kind::kReady, frameOf(slots_[index]), nullptr,
               SystemCallError::kSuccess, true};
     }
@@ -623,7 +642,7 @@ size_t Pageset::reclaimSome(size_t wanted) {
       // this need no waiting at all: a faulter arriving in between asks the pager and is given a
       // page of its own, and the revoke below cannot touch it because it names the frame this took.
       frame = frameOf(slots_[index]);
-      slots_[index] = kAllocated;
+      writeSlot(index, kAllocated);
     }
 
     revoke(index * kPageSize, frame);
@@ -634,13 +653,34 @@ size_t Pageset::reclaimSome(size_t wanted) {
   return freed;
 }
 
+// The one place a slot is written, so that what the file cache holds is counted once rather than at
+// each of the several places a page arrives or leaves. Called with pagesLock_ held.
+//
+// Only a pager's pages are counted, because only they can be given back: a zero-sourced page has
+// nowhere to come from a second time, and a fixed pageset's pages were never the kernel's.
+void Pageset::writeSlot(size_t index, physaddr_t value) {
+  if (source_ == Source::kPager) {
+    auto was = present(slots_[index]);
+    if (was != present(value)) {
+      if (was) {
+        CachedPages.fetch_sub(1, std::memory_order_relaxed);
+      } else {
+        CachedPages.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+
+  slots_[index] = value;
+}
+
 physaddr_t Pageset::takePage(size_t offset) {
   if ((offset % kPageSize) || (offset >= size_) || (source_ == Source::kFixed)) {
     return 0;
   }
 
   Spinlock::Region lock(pagesLock_);
-  auto &slot = slots_[offset / kPageSize];
+  auto index = offset / kPageSize;
+  auto slot = slots_[index];
   if (!present(slot)) {
     return 0;
   }
@@ -649,7 +689,7 @@ physaddr_t Pageset::takePage(size_t offset) {
 
   // Claimed and empty, which for a zero source is a page of zeroes next time and for a pager source
   // is a page to ask for again.
-  slot = kAllocated;
+  writeSlot(index, kAllocated);
   return frame;
 }
 
@@ -881,7 +921,7 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
       // dirties the page again. The backing goes with the dirt so that what the pager has granted
       // and not yet collected is exactly what may be dirty.
       frame = frameOf(slot);
-      slots_[first + i] = frame;
+      writeSlot(first + i, frame);
     }
 
     writeProtect((first + i) * kPageSize, frame);
@@ -925,7 +965,7 @@ void Pageset::discard(size_t offset, size_t size) {
       }
 
       frame = frameOf(slot);
-      slots_[first + i] = kAllocated;
+      writeSlot(first + i, kAllocated);
     }
 
     revoke((first + i) * kPageSize, frame);
@@ -983,7 +1023,7 @@ PagerRequestRef Pageset::settle(size_t index, physaddr_t slot, PagerCommand comm
   auto *request =
       awaiting(slots_[index], command) ? requestFor(index * kPageSize, command) : nullptr;
 
-  slots_[index] = slot;
+  writeSlot(index, slot);
 
   // The request goes when the last page it covers stops waiting on it, which for a request that
   // covers one page is now. Whoever asked is woken by the caller, outside the lock.

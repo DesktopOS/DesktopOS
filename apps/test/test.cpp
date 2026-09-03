@@ -397,8 +397,13 @@ static int reclaimUnderPressure() {
     return 1;
   }
 
+  // At rest, with the machine having read a great many files by now.
+  failures += before.pressure != desktop::MemoryPressure::kNormal;
+  failures += !before.cachedPages;
+
   auto limit = before.freePages + kOvershootPages;
   auto reclaims = before.faultReclaims;
+  auto highest = before.pressure;
   std::vector<void *> chunks;
   uint64_t taken = 0;
 
@@ -430,6 +435,9 @@ static int reclaimUnderPressure() {
       desktop::SystemMemoryInfo now = {};
       if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
         reclaims = now.faultReclaims;
+        if (now.pressure > highest) {
+          highest = now.pressure;
+        }
       }
 
       if (reclaims != before.faultReclaims) {
@@ -442,14 +450,40 @@ static int reclaimUnderPressure() {
     failures += munmap(chunk, kChunkPages * kPageSize) != 0;
   }
 
+  // Taking every page the machine had has to have been noticed.
+  if (highest == desktop::MemoryPressure::kNormal) {
+    desktop::base::logError("Taking %llu page(s) never raised the pressure level.",
+                            static_cast<unsigned long long>(taken));
+    ++failures;
+  }
+
+  // And giving it back has to be noticed too, which is the looser threshold a level is left at
+  // doing its job. The sweep is what looks, so this waits rather than asking once.
+  desktop::MemoryPressure settled = highest;
+  for (int attempt = 0; (attempt < 40) && (settled != desktop::MemoryPressure::kNormal);
+       ++attempt) {
+    timespec pause = {0, 50 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+      settled = now.pressure;
+    }
+  }
+
+  if (settled != desktop::MemoryPressure::kNormal) {
+    desktop::base::logError("Pressure stayed at %d after the memory was given back.",
+                            static_cast<int>(settled));
+    ++failures;
+  }
+
   desktop::SystemMemoryInfo after = {};
   desktop::base::systemMemoryInfo(&after);
   desktop::base::logInfo(
-      "Took %llu page(s) against %llu free, %llu fault reclaim(s), kernel %llu to %llu.",
+      "Took %llu page(s) against %llu free, %llu fault reclaim(s), cache %llu, peak pressure %d.",
       static_cast<unsigned long long>(taken), static_cast<unsigned long long>(before.freePages),
       static_cast<unsigned long long>(reclaims - before.faultReclaims),
-      static_cast<unsigned long long>(before.kernelPages),
-      static_cast<unsigned long long>(after.kernelPages));
+      static_cast<unsigned long long>(before.cachedPages), static_cast<int>(highest));
 
   if (reclaims == before.faultReclaims) {
     desktop::base::logError("Taking %llu page(s) against %llu free never made a fault reclaim.",

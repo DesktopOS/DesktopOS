@@ -457,6 +457,11 @@ private:
   // The first and last page of a range, checked to lie inside this pageset and to be page aligned.
   std::pair<size_t, size_t> pageRange(size_t offset, size_t size) const;
 
+  // The one place a slot is written, so that the size of the file cache is maintained in a single
+  // place rather than at each of the several sites a page arrives or leaves. Called with pagesLock_
+  // held, like everything else that touches the table.
+  void writeSlot(size_t index, physaddr_t value);
+
   // What a slot says, producing its page if this is the first time anything has asked for one and
   // the pageset is the kind that can. Called with pagesLock_ held.
   //

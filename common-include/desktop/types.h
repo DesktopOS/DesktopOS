@@ -107,6 +107,29 @@ enum class MemoryCache {
 
 enum class MemoryPermissions { kNoAccess, kRead, kReadWrite, kReadExecute, kReadWriteExecute };
 
+// How much room the machine has left, as a level rather than a number.
+//
+// Measured against free memory plus the file cache, because the cache is memory the system can have
+// back: a machine whose memory is all cache is not short of any. Here rather than beside the system
+// call that reports it, so that the kernel and the programs it tells can name the same thing.
+//
+// What a program should do about each is a matter for the program. The levels are named for what
+// they say about the machine and not for what to do, because a compositor holding scaled bitmaps
+// and a file system holding a block cache should not answer the same way.
+enum class MemoryPressure {
+  // Room to spare. Nothing is being asked of anybody.
+  kNormal,
+
+  // The machine is beginning to work out of its cache. Anything a program is holding only because
+  // it was cheaper to keep than to rebuild is worth giving back now, while giving it back is still
+  // cheap.
+  kWarning,
+
+  // What is left is what the cache can give, and a program that goes on growing will start taking
+  // memory from what everything else is running out of. Give back everything that can be rebuilt.
+  kCritical,
+};
+
 // How a failure is reported on either side of the system call boundary. The kernel throws these and
 // kernel/syscall/error.cpp turns whichever one escaped into the errno a call returns; user space
 // does the same in reverse, base::raise in <base/error.h> throwing the one that errno stands for.

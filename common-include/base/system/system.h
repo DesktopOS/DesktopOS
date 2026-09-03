@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/systemcall.h>
+#include <desktop/types.h>
 #include <stdint.h>
 
 namespace desktop {
@@ -35,6 +36,15 @@ struct SystemMemoryInfo {
   // every thread's kernel stack, every pageset's table of slots. Memory that is in use and that no
   // pressure can recover, so it is the part of the total that is never coming back.
   uint64_t kernelPages;
+
+  // How many pages the file cache is holding, which is what the system can still take back without
+  // asking anybody. An upper bound: a page a write has dirtied stays until the pager collects it,
+  // and this does not tell those apart.
+  uint64_t cachedPages;
+
+  // How much room the machine has left, measured against free memory plus the cache. What a program
+  // should do about each level is in the enumeration's own description.
+  MemoryPressure pressure;
 
   // How many page faults have had to give the file cache back before they could be answered, since
   // boot. A machine that never wants for memory leaves this at zero; one that is working out of its

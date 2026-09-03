@@ -23,6 +23,8 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .freePages = freePageCount(),
       .pageSize = kPageSize,
       .kernelPages = kernelPageCount(),
+      .cachedPages = cachedPageCount(),
+      .pressure = memoryPressure(),
       .faultReclaims = faultReclaimCount(),
   };
 

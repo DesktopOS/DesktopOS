@@ -53,9 +53,93 @@ uint64_t LowWater = 0;
 // are rescuing themselves from one that is comfortable.
 std::atomic<uint64_t> FaultReclaims;
 
+// Where the levels sit, as a divisor of the memory the machine has.
+//
+// Two thresholds each rather than one, because a level that is decided by a single number flaps: a
+// machine sitting exactly on the mark would announce a change every time the sweep looked, and a
+// program that answers by giving memory back would be told to do it again the moment it had. So a
+// level is entered at one point and left at a looser one, and the gap between them is what a
+// program's answer has room to land in.
+constexpr uint64_t kWarningEnter = 8;
+constexpr uint64_t kWarningLeave = 6;
+constexpr uint64_t kCriticalEnter = 32;
+constexpr uint64_t kCriticalLeave = 16;
+
+std::atomic<MemoryPressure> Pressure = MemoryPressure::kNormal;
+
+const char *pressureName(MemoryPressure level) {
+  switch (level) {
+  case MemoryPressure::kWarning:
+    return "warning";
+
+  case MemoryPressure::kCritical:
+    return "critical";
+
+  default:
+    return "normal";
+  }
+}
+
+// What the level would be, given where it already is.
+//
+// Free memory plus the cache, because the cache is memory the system can have back and a machine
+// whose memory is all cache is not short of any. It is an upper bound -- a dirty page is counted
+// and cannot be recovered until the pager collects it -- which is the same direction
+// cachedPageCount is wrong in and is why the thresholds are as early as they are. Rising is
+// immediate and falling has to clear the looser mark of the level being left, but a level that
+// clears both marks at once falls all the way. Memory comes back in the lump a program gives it
+// back in, and stepping down a level at a time would report a machine as short a quarter of a
+// second after it had stopped being short, and tell every watcher twice.
+MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t total) {
+  if (available < total / kCriticalEnter) {
+    return MemoryPressure::kCritical;
+  }
+
+  if ((current == MemoryPressure::kCritical) && (available <= total / kCriticalLeave)) {
+    return MemoryPressure::kCritical;
+  }
+
+  if (available < total / kWarningEnter) {
+    return MemoryPressure::kWarning;
+  }
+
+  if ((current != MemoryPressure::kNormal) && (available <= total / kWarningLeave)) {
+    return MemoryPressure::kWarning;
+  }
+
+  return MemoryPressure::kNormal;
+}
+
+// Moves the level if it has changed, and says so once rather than at every look.
+//
+// Called from the sweep and from a fault that had to reclaim, both of which hold nothing -- which
+// is what lets this read three counts and write one without ordering itself against anything.
+void evaluatePressure() {
+  auto total = totalPageCount();
+  if (!total) {
+    return;
+  }
+
+  auto available = freePageCount() + cachedPageCount();
+  auto current = Pressure.load(std::memory_order_relaxed);
+  auto next = levelFor(current, available, total);
+  if (next == current) {
+    return;
+  }
+
+  // Whoever wins the exchange is the one that reports it. A loser has been overtaken by a level
+  // worked out later, which is the one worth having.
+  if (Pressure.compare_exchange_strong(current, next, std::memory_order_relaxed)) {
+    DbgPrintf("Memory pressure is %s: %llu of %llu page(s) available", pressureName(next),
+              static_cast<unsigned long long>(available), static_cast<unsigned long long>(total));
+  }
+}
+
 int reclaimThread(void *) {
   for (;;) {
     sleep(kSweepInterval);
+
+    evaluatePressure();
 
     auto free = freePageCount();
     if (free >= LowWater) {
@@ -73,9 +157,18 @@ int reclaimThread(void *) {
 }
 } // namespace
 
-void countFaultReclaim() { FaultReclaims.fetch_add(1, std::memory_order_relaxed); }
+void countFaultReclaim() {
+  FaultReclaims.fetch_add(1, std::memory_order_relaxed);
+
+  // A fault that had to reclaim is the earliest and least ambiguous evidence there is that the
+  // machine is short, and it arrives with no lock held. Waiting for the sweep to notice would mean
+  // announcing a quarter of a second after the fact, which for a burst is after it is over.
+  evaluatePressure();
+}
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
+
+MemoryPressure memoryPressure() { return Pressure.load(std::memory_order_relaxed); }
 
 size_t reclaimPages(size_t wanted) {
   // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must

@@ -41,6 +41,10 @@ void createReclaimer();
 void countFaultReclaim();
 uint64_t faultReclaimCount();
 
+// How much room the machine has left, as a level. Worked out by the sweep and by any fault that had
+// to reclaim, against free memory plus the file cache.
+MemoryPressure memoryPressure();
+
 void unmapIoSpace(void *address);
 
 constexpr unsigned kPageSize = 0x1000;
@@ -255,6 +259,13 @@ physaddr_t allocatePage(bool zeroed);
 // lock; see the note where they are defined.
 uint64_t freePageCount();
 uint64_t totalPageCount();
+
+// How many pages the file cache is holding, which is what a sweep has to give back from.
+//
+// An upper bound on what it could actually recover: a page a write has dirtied stays until the
+// pager collects it, and this does not tell those apart. Wrong only by what is dirty, and only
+// while it is.
+uint64_t cachedPageCount();
 
 // How many pages the kernel holds behind its own address space, which is every page commitPages
 // ever put there: the slab allocator's growth, kernel stacks, pageset slot tables, the vectors
