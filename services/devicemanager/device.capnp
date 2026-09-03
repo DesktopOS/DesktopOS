@@ -51,6 +51,35 @@ struct Region {
   busAddress @2 :UInt64;
 }
 
+# One device, as somebody asking what this machine has is told about it.
+#
+# Not the Device struct above, which is what a *driver* is handed: that one comes with handles
+# beside it -- a pageset over the registers, an interrupt, a run of contiguous memory -- and having
+# it is authority over the device. This is the same facts with nothing sent alongside, so asking
+# what is on the machine does not hand out the machine.
+struct DeviceSummary {
+  # What the manager calls it, which is what DeviceRegistry.open takes: "block/0", "keyboard/0".
+  name @0 :Text;
+
+  # The class its driver's manifest declared, and what the firmware called the device. The first is
+  # what groups devices; the second means nothing to a match and is what a diagnostic says.
+  class @1 :Text;
+  firmwareName @2 :Text;
+
+  # Ordered most specific first, as the firmware gave them.
+  identifiers @3 :List(Text);
+
+  # The service name of the driver that took it.
+  driver @4 :Text;
+
+  # Where the firmware said its first register window is, and the line it raises. Zero for a device
+  # that has neither, which a device published by a bus rather than by firmware can be.
+  registerAddress @5 :UInt64;
+  registerSize @6 :UInt64;
+  interruptNumber @7 :UInt32;
+  hasInterrupt @8 :Bool;
+}
+
 # What a bus driver says back to the manager: here is something on my bus.
 #
 # This is the one thing a driver tells the manager rather than the other way round, and it exists
@@ -178,4 +207,11 @@ interface DeviceRegistry {
   # A lossless membership watch. Generation zero returns immediately; otherwise the call waits
   # until membership changes and returns a full snapshot, so a slow watcher cannot miss events.
   watch @3 (class :Text, generation :UInt64) -> (generation :UInt64, devices :List(Text));
+
+  # The same devices list() names, and what each of them is.
+  #
+  # A second method rather than fields on list(), because the two are asked for different reasons:
+  # a driver or a client looking for something to open wants names and nothing else, and a person
+  # asking what this machine has wants the rest. An empty class names all of them.
+  describe @4 (class :Text) -> (devices :List(DeviceSummary));
 }

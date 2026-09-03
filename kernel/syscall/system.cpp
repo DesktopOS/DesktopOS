@@ -7,6 +7,8 @@
  **********************************************************/
 #include "syscall_int.h"
 
+#include "../memory/memory_int.h"
+
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
 
@@ -75,6 +77,41 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   space.copyIn(entries, staged, written * sizeof(*staged));
   space.copyIn(upMicroseconds, &now, sizeof(now));
   space.copyIn(reported, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t count,
+                                 size_t *reported) {
+  if (!count || (count > desktop::kMaxRegionInfoCount)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+    return SystemCallError::kAccess;
+  }
+
+  // Staged on the kernel stack, which is what bounds the count: the region table is read without a
+  // lock -- it is written once during boot and never again -- but the copy out is still not
+  // something to do a page at a time through a user pointer.
+  desktop::SystemRegionInfo staged[desktop::kMaxRegionInfoCount];
+  auto written = regionInfo(staged, count);
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
+  space.copyIn(reported, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, info)) {
+    return SystemCallError::kAccess;
+  }
+
+  desktop::SystemPoolInfo answer;
+  poolInfo(answer);
+
+  space.copyIn(info, &answer, sizeof(answer));
   return SystemCallError::kSuccess;
 }
 

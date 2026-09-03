@@ -7,6 +7,8 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <base/system/system.h>
+
 #include <atomic>
 #include <cstdio>
 
@@ -508,9 +510,27 @@ void unmapIoSpace(void *address) {
   releaseReservation(pageAlign(address), Decommit::kUnmap);
 }
 
+static_assert(kPoolOrderCount == desktop::kPoolOrderCount);
+
+void poolInfo(desktop::SystemPoolInfo &into) {
+  into = {};
+  into.base = reinterpret_cast<uint64_t>(kPoolBase);
+  into.pages = kNumPages;
+  into.freePages = FreePages;
+  into.magazinePages = magazinePageCount();
+
+  for (unsigned order = 0; order < kPoolOrderCount; ++order) {
+    into.freeBlocks[order] = FreeBlocks[order];
+  }
+}
+
 void dumpPoolMemory() {
-  DbgPrintf("Kernel pool: %zu MB free of %zu MB at %p", FreePages * kPageSize / 0x100000,
-            kNumPages * kPageSize / 0x100000, kPoolBase);
+  // Out of the same reader the system call answers from, for the reason dumpPhysicalMemory is.
+  desktop::SystemPoolInfo described;
+  poolInfo(described);
+
+  DbgPrintf("Kernel pool: %zu MB free of %zu MB at %p", described.freePages * kPageSize / 0x100000,
+            described.pages * kPageSize / 0x100000, kPoolBase);
 
 #ifdef DBG
   // One line rather than one an order, because DbgPrintf puts a file and a line number in front of
@@ -518,12 +538,12 @@ void dumpPoolMemory() {
   char blocks[256];
   size_t offset = 0;
   for (unsigned order = 0; (order < kPoolOrderCount) && (offset < sizeof(blocks)); ++order) {
-    if (!FreeBlocks[order]) {
+    if (!described.freeBlocks[order]) {
       continue;
     }
 
-    auto written =
-        snprintf(blocks + offset, sizeof(blocks) - offset, " %u:%u", order, FreeBlocks[order]);
+    auto written = snprintf(blocks + offset, sizeof(blocks) - offset, " %u:%u", order,
+                            described.freeBlocks[order]);
     offset = std::min(offset + written, sizeof(blocks) - 1);
   }
 

@@ -145,6 +145,10 @@ struct Bound {
   uint64_t deviceId = 0;
   std::string name;
   std::string deviceClass;
+
+  // The service name of the driver that took it. Everything else about the device is still in the
+  // queue entry deviceId names, so this is the one fact binding produces that was nowhere else.
+  std::string driver;
   bool active = true;
   bool accepting = true;
   desktop::base::Channel provider;
@@ -478,6 +482,7 @@ public:
             auto bound = std::make_unique<Bound>();
             bound->deviceId = device.id;
             bound->deviceClass = driver.deviceClass;
+            bound->driver = driver.service;
             bound->name =
                 driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
             bound->provider =
@@ -723,6 +728,60 @@ public:
     auto names = context.results().initDevices(static_cast<unsigned>(matched.size()));
     for (unsigned i = 0; i < matched.size(); ++i) {
       names.set(i, matched[i]->name.c_str());
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled describe(DescribeContext context) override {
+    std::string wanted = context.params().getClass().cStr();
+
+    std::vector<const Bound *> matched;
+    for (const auto &device : bound_) {
+      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
+        matched.push_back(device.get());
+      }
+    }
+
+    auto listed = context.results().initDevices(static_cast<unsigned>(matched.size()));
+    for (unsigned i = 0; i < matched.size(); ++i) {
+      const auto &bound = *matched[i];
+      listed[i].setName(bound.name.c_str());
+      listed[i].setClass(bound.deviceClass.c_str());
+      listed[i].setDriver(bound.driver.c_str());
+
+      // The rest is still in the queue entry the binding came from, found by identity rather than
+      // copied onto the binding: the queue keeps removed entries, so an identity that was ever
+      // bound still resolves.
+      const Pending *found = nullptr;
+      for (const auto &pending : queue_) {
+        if (pending.id == bound.deviceId) {
+          found = &pending;
+          break;
+        }
+      }
+
+      if (!found) {
+        continue;
+      }
+
+      listed[i].setFirmwareName(found->name.c_str());
+      listed[i].setHasInterrupt(found->hasInterrupt);
+      listed[i].setInterruptNumber(found->interruptNumber);
+
+      auto identifiers =
+          listed[i].initIdentifiers(static_cast<unsigned>(found->identifiers.size()));
+      for (unsigned at = 0; at < found->identifiers.size(); ++at) {
+        identifiers.set(at, found->identifiers[at].c_str());
+      }
+
+      // The first window, which is the one a driver is handed. A device published by a bus rather
+      // than described by firmware may have none.
+      if (!found->registers.empty()) {
+        listed[i].setRegisterAddress(found->registers.front().address);
+        listed[i].setRegisterSize(found->registers.front().size);
+      }
     }
 
     context.reply();

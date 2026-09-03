@@ -136,6 +136,22 @@ constexpr Named kNames[] = {
     {"memory.reclaims", [](const Snapshot &from) { return decimal(from.memory.faultReclaims); }},
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
     {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
+    {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},
+    {"allocator.pagesize", [](const Snapshot &from) { return decimal(from.allocator.pageSize); }},
+    {"allocator.regions",
+     [](const Snapshot &from) { return decimal(from.allocator.regions.size()); }},
+    {"allocator.magazine",
+     [](const Snapshot &from) {
+       return decimal(from.allocator.magazinePages * from.allocator.pageSize);
+     }},
+    {"allocator.pool.total",
+     [](const Snapshot &from) {
+       return decimal(from.allocator.pool.pages * from.allocator.pageSize);
+     }},
+    {"allocator.pool.free",
+     [](const Snapshot &from) {
+       return decimal(from.allocator.pool.freePages * from.allocator.pageSize);
+     }},
 };
 
 // And one name within a list, which is the same table with the element passed in.
@@ -184,6 +200,71 @@ constexpr NamedMount kMountNames[] = {
     {"readonly", [](const Mount &of) { return std::string(of.readOnly ? "1" : "0"); }},
     {"label", [](const Mount &of) { return of.label; }},
     {"identifier", [](const Mount &of) { return of.identifier; }},
+};
+
+struct NamedDevice {
+  const char *name;
+  std::string (*read)(const Device &of);
+};
+
+constexpr NamedDevice kDeviceNames[] = {
+    {"name", [](const Device &of) { return of.name; }},
+    {"class", [](const Device &of) { return of.deviceClass; }},
+    {"firmware", [](const Device &of) { return of.firmwareName; }},
+    {"driver", [](const Device &of) { return of.driver; }},
+    {"interrupt",
+     [](const Device &of) { return of.hasInterrupt ? decimal(of.interruptNumber) : "-"; }},
+    {"registers", [](const Device &of) { return decimal(of.registerAddress); }},
+
+    // The identifiers, joined rather than indexed: a device has a handful, they are ordered most
+    // specific first, and a name per one would be a name whose count varies per device.
+    {"identifiers",
+     [](const Device &of) {
+       std::string joined;
+       for (const auto &identifier : of.identifiers) {
+         if (!joined.empty()) {
+           joined += ' ';
+         }
+         joined += identifier;
+       }
+       return joined;
+     }},
+};
+
+struct NamedRegion {
+  const char *name;
+  std::string (*read)(const Region &of, uint64_t pageSize);
+};
+
+constexpr NamedRegion kRegionNames[] = {
+    {"base", [](const Region &of, uint64_t) { return decimal(of.base); }},
+    {"total", [](const Region &of, uint64_t page) { return decimal(of.pages * page); }},
+    {"free", [](const Region &of, uint64_t page) { return decimal(of.freePages * page); }},
+    {"reserved", [](const Region &of, uint64_t page) { return decimal(of.reservedPages * page); }},
+
+    // The largest order that still has a block, which is the one number that says whether a large
+    // allocation would succeed. Minus one when the region has nothing at all.
+    {"largest",
+     [](const Region &of, uint64_t) {
+       auto largest = std::string("-1");
+       for (size_t order = 0; order < of.freeBlocks.size(); ++order) {
+         if (of.freeBlocks[order]) {
+           largest = decimal(order);
+         }
+       }
+       return largest;
+     }},
+    {"blocks",
+     [](const Region &of, uint64_t) {
+       std::string joined;
+       for (size_t order = 0; order < of.freeBlocks.size(); ++order) {
+         if (!joined.empty()) {
+           joined += ' ';
+         }
+         joined += decimal(of.freeBlocks[order]);
+       }
+       return joined;
+     }},
 };
 } // namespace
 
@@ -306,9 +387,19 @@ const char *lifecycleName(Lifecycle state) {
 Wanted wantedFor(const char *name) {
   // Every field named. Leaving one out would take its default, and the defaults are all true --
   // which would make "read nothing but the memory" read everything.
-  Wanted wanted = {.memory = false, .processors = false, .processes = false, .mounts = false};
+  Wanted wanted = {.memory = false,
+                   .processors = false,
+                   .processes = false,
+                   .mounts = false,
+                   .devices = false,
+                   .allocator = false};
   if (!name || !*name) {
-    return {.memory = true, .processors = true, .processes = true, .mounts = true};
+    return {.memory = true,
+            .processors = true,
+            .processes = true,
+            .mounts = true,
+            .devices = true,
+            .allocator = true};
   }
 
   auto group = firstComponent(name);
@@ -318,6 +409,10 @@ Wanted wantedFor(const char *name) {
     wanted.processes = true;
   } else if (group == "mount") {
     wanted.mounts = true;
+  } else if (group == "device") {
+    wanted.devices = true;
+  } else if (group == "allocator") {
+    wanted.allocator = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for the two, because the uptime comes back with the processors: asking what the
     // machine has been doing is asking them.
@@ -383,6 +478,36 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
         return true;
       }
     }
+
+    return false;
+  }
+
+  if (indexedName(name, "device", index, rest)) {
+    if (index >= from.devices.size()) {
+      return false;
+    }
+
+    for (const auto &named : kDeviceNames) {
+      if (rest == named.name) {
+        into = named.read(from.devices[index]);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  if (indexedName(name, "allocator.region", index, rest)) {
+    if (index >= from.allocator.regions.size()) {
+      return false;
+    }
+
+    for (const auto &named : kRegionNames) {
+      if (rest == named.name) {
+        into = named.read(from.allocator.regions[index], from.allocator.pageSize);
+        return true;
+      }
+    }
   }
 
   return false;
@@ -419,6 +544,24 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       auto name = "mount." + decimal(index) + "." + named.name;
       if (underPrefix(name, prefix)) {
         to(name, named.read(from.mounts[index]));
+      }
+    }
+  }
+
+  for (size_t index = 0; index < from.devices.size(); ++index) {
+    for (const auto &named : kDeviceNames) {
+      auto name = "device." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.devices[index]));
+      }
+    }
+  }
+
+  for (size_t index = 0; index < from.allocator.regions.size(); ++index) {
+    for (const auto &named : kRegionNames) {
+      auto name = "allocator.region." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.allocator.regions[index], from.allocator.pageSize));
       }
     }
   }

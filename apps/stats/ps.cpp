@@ -43,8 +43,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   desktop::stats::Snapshot snapshot;
-  if (!desktop::stats::read(
-          snapshot, {.memory = true, .processors = true, .processes = true, .mounts = false})) {
+  // Every field named, because they all default to true: leaving one out would read the mount
+  // table and the device list on the way to printing a process list.
+  if (!desktop::stats::read(snapshot, {.memory = true,
+                                       .processors = true,
+                                       .processes = true,
+                                       .mounts = false,
+                                       .devices = false,
+                                       .allocator = false})) {
     fprintf(stderr, "ps: could not read the process list.\n");
     return 1;
   }

@@ -7,6 +7,8 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <base/system/system.h>
+
 #include <cstdio>
 
 namespace desktop::kernel {
@@ -412,6 +414,41 @@ uint64_t totalPageCount() {
   return total;
 }
 
+static_assert(kOrderCount == desktop::kAllocatorOrderCount);
+
+size_t regionInfo(desktop::SystemRegionInfo *into, size_t count) {
+  size_t reported = 0;
+
+  for (size_t i = 0; (i < RegionCount) && (reported < count); ++i) {
+    auto &region = Regions[i];
+
+    into[reported] = {};
+    into[reported].base = region.base;
+    into[reported].pages = region.pages;
+    into[reported].freePages = region.freePages;
+    into[reported].reservedPages = region.reservedPages;
+
+    for (unsigned order = 0; order < kOrderCount; ++order) {
+      into[reported].freeBlocks[order] = region.freeBlocks[order];
+    }
+
+    ++reported;
+  }
+
+  return reported;
+}
+
+uint64_t magazinePageCount() {
+  uint64_t parked = 0;
+  for (uint_fast32_t number = 0; number < NumProcessors; ++number) {
+    if (auto *processor = pcb(static_cast<int>(number))) {
+      parked += processor->pageMagazineCount;
+    }
+  }
+
+  return parked;
+}
+
 void dumpPhysicalMemory() {
   uint64_t reserved = 0;
   for (size_t i = 0; i < RegionCount; ++i) {
@@ -426,8 +463,13 @@ void dumpPhysicalMemory() {
             total * kPageSize / 0x100000, RegionCount);
 
 #ifdef DBG
-  for (size_t i = 0; i < RegionCount; ++i) {
-    auto &region = Regions[i];
+  // Out of the same reader the system call answers from, so that the two cannot become two
+  // accounts of one thing.
+  desktop::SystemRegionInfo described[desktop::kMaxRegionInfoCount];
+  auto described_count = regionInfo(described, desktop::kMaxRegionInfoCount);
+
+  for (size_t i = 0; i < described_count; ++i) {
+    const auto &region = described[i];
 
     // Built into one line rather than printed an order at a time, because DbgPrintf puts a file
     // and a line number in front of every call and eleven of those would bury the numbers.
@@ -440,8 +482,8 @@ void dumpPhysicalMemory() {
     }
 
     DbgPrintf("  Region %zu %012lx-%012lx, %lu MB free, blocks%s", i, region.base,
-              region.base + uint64_t{region.pages} * kPageSize,
-              uint64_t{region.freePages} * kPageSize / 0x100000, blocks);
+              region.base + region.pages * kPageSize, region.freePages * kPageSize / 0x100000,
+              blocks);
   }
 #endif
 }

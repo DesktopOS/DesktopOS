@@ -52,6 +52,54 @@ struct SystemMemoryInfo {
   uint64_t faultReclaims;
 };
 
+// How many orders the page allocator has: one page at index zero, doubling, so the largest block it
+// will ever hand out is 2^(kAllocatorOrderCount - 1) pages. And the same for the kernel's own pool,
+// which is a buddy allocator over its address space rather than over physical memory.
+inline constexpr unsigned kAllocatorOrderCount = 11;
+inline constexpr unsigned kPoolOrderCount = 19;
+
+// How many regions one systemRegionInfo call may be asked for, which is the bound the entries are
+// staged against on the kernel stack.
+inline constexpr size_t kMaxRegionInfoCount = 16;
+
+// One region of physical memory, as the page allocator holds it.
+struct SystemRegionInfo {
+  uint64_t base;
+  uint64_t pages;
+  uint64_t freePages;
+
+  // Pages inside this region that were never the allocator's: what firmware claimed, and the page
+  // database's own metadata.
+  uint64_t reservedPages;
+
+  // How many free blocks there are of each order, index zero being one page.
+  //
+  // **This is what tells a machine that is short of memory from one that is merely fragmented.** A
+  // third of the pages free with nothing above order two is a machine whose next large allocation
+  // fails, and the free page count alone says nothing about it. The allocator has always kept these
+  // counts; only the printing of them was ever conditional on a debug build.
+  uint32_t freeBlocks[kAllocatorOrderCount];
+};
+
+// The kernel's own address space allocator.
+struct SystemPoolInfo {
+  uint64_t base;
+  uint64_t pages;
+  uint64_t freePages;
+  uint32_t freeBlocks[kPoolOrderCount];
+
+  // Pages parked in the processors' magazines: taken from the page allocator and not handed out.
+  //
+  // Reported so that the difference between the sum of the regions' free pages and what
+  // systemMemoryInfo says is explicable rather than nearly right. It is a property of the physical
+  // allocator rather than of the pool, and it is here because it is the other thing a caller adding
+  // up memory has to know about.
+  //
+  // The kernel heap's per-processor magazines need no such figure. They cache objects inside slabs
+  // whose pages are committed either way, so a parked object moves no page count at all.
+  uint64_t magazinePages;
+};
+
 // What a processor running nothing reports as the process it is running. Every real identity is
 // below it, the kernel being zero, so this cannot be mistaken for one.
 inline constexpr uint64_t kIdleProcessor = ~uint64_t{0};
@@ -119,6 +167,16 @@ SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressur
 // Unprivileged, for the reason systemMemoryInfo is.
 SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,
                                                uint64_t *upMicroseconds, size_t *reported);
+
+// The regions of physical memory and what is free in each. `reported` receives how many were
+// written; a `count` smaller than the machine has fills what it can and is not an error.
+//
+// Unprivileged, for the reason systemMemoryInfo is.
+SystemCall SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t count,
+                                            size_t *reported);
+
+// And the kernel's own pool. One answer rather than a list: there is one pool.
+SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

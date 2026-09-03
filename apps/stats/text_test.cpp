@@ -70,6 +70,33 @@ Snapshot sample() {
        .label = "Data",
        .identifier = "desktopfs:0002"},
   };
+  from.devices = {
+      {.name = "block/0",
+       .deviceClass = "block",
+       .firmwareName = "pci00:02.0",
+       .identifiers = {"pci:1af4:1001", "pci-class:01:00:00"},
+       .driver = "driver.virtio-block",
+       .registerAddress = 0xc000,
+       .registerSize = 0x1000,
+       .interruptNumber = 11,
+       .hasInterrupt = true},
+      {.name = "keyboard/0",
+       .deviceClass = "keyboard",
+       .firmwareName = "pci00:05.0",
+       .identifiers = {"pci:1af4:1052"},
+       .driver = "driver.virtio-keyboard"},
+  };
+  from.allocator = {
+      .pageSize = 4096,
+      .regions = {{.base = 0x100000,
+                   .pages = 1000,
+                   .freePages = 6,
+                   .reservedPages = 4,
+                   // Two single pages and one block of four, which is six.
+                   .freeBlocks = {2, 0, 1, 0}}},
+      .pool = {.base = 0x200000, .pages = 500, .freePages = 3, .freeBlocks = {3, 0}},
+      .magazinePages = 12,
+  };
   from.processes = {
       {.id = 0, .name = "Kernel", .system = true, .threads = 2, .processorMicroseconds = 500000},
       {.id = 3,
@@ -260,6 +287,51 @@ void checkEnumeration() {
   check("both mounts are enumerated", underMount == (2 * 8) + 1, true);
 }
 
+void checkDevicesAndAllocator() {
+  auto from = sample();
+  std::string value;
+
+  check("a device name", text::namedValue(from, "device.0.name", value), true);
+  check("device name value", value, "block/0");
+  check("a device driver", text::namedValue(from, "device.0.driver", value), true);
+  check("driver value", value, "driver.virtio-block");
+
+  // Identifiers are joined rather than indexed, because a device has a handful and a name per one
+  // would be a name whose count varies by device.
+  check("device identifiers", text::namedValue(from, "device.0.identifiers", value), true);
+  check("identifier value", value, "pci:1af4:1001 pci-class:01:00:00");
+
+  // A device with no interrupt says so rather than reporting line zero, which is a real line.
+  check("an interrupt", text::namedValue(from, "device.0.interrupt", value), true);
+  check("interrupt value", value, "11");
+  check("no interrupt", text::namedValue(from, "device.1.interrupt", value), true);
+  check("absent interrupt value", value, "-");
+
+  check("a device past the end", text::namedValue(from, "device.9.name", value), false);
+
+  // The allocator invariant, through the naming: two single pages and a block of four is six
+  // pages, and the region says six.
+  check("region free", text::namedValue(from, "allocator.region.0.free", value), true);
+  check("region free value", value, std::to_string(6ull * 4096));
+
+  // The largest order that still has a block is the one number that says whether a large
+  // allocation would succeed.
+  check("the largest block", text::namedValue(from, "allocator.region.0.largest", value), true);
+  check("largest value", value, "2");
+
+  check("region blocks", text::namedValue(from, "allocator.region.0.blocks", value), true);
+  check("blocks value", value, "2 0 1 0");
+
+  check("the pool", text::namedValue(from, "allocator.pool.free", value), true);
+  check("pool value", value, std::to_string(3ull * 4096));
+
+  // What the magazines hold, which is why the regions and the memory figure disagree.
+  check("the magazines", text::namedValue(from, "allocator.magazine", value), true);
+  check("magazine value", value, std::to_string(12ull * 4096));
+
+  check("a region past the end", text::namedValue(from, "allocator.region.9.free", value), false);
+}
+
 void checkMounts() {
   auto from = sample();
   std::string value;
@@ -295,13 +367,22 @@ void checkWanted() {
   check("no name wants memory", text::wantedFor("").memory, true);
   check("no name wants processes", text::wantedFor("").processes, true);
 
+  check("a device needs the device list", text::wantedFor("device.0.name").devices, true);
+  check("a device needs no processes", text::wantedFor("device.0.name").processes, false);
+  check("the allocator needs the allocator", text::wantedFor("allocator.pool.free").allocator,
+        true);
+  check("the allocator needs no devices", text::wantedFor("allocator.pool.free").devices, false);
+
   check("a mount needs the table", text::wantedFor("mount.0.target").mounts, true);
   check("a mount needs no processes", text::wantedFor("mount.0.target").processes, false);
 
   // Every field of Wanted defaults to true, so a reader that named only some of them would ask for
   // everything without saying so. This is what catches that.
   check("memory wants no mounts", text::wantedFor("memory.free").mounts, false);
+  check("memory wants no devices", text::wantedFor("memory.free").devices, false);
+  check("memory wants no allocator", text::wantedFor("memory.free").allocator, false);
   check("no name wants mounts", text::wantedFor("").mounts, true);
+  check("no name wants devices", text::wantedFor("").devices, true);
 
   // And nothing, for a name nothing answers to.
   check("an unknown group wants nothing", text::wantedFor("nonsense.thing").processes, false);
@@ -316,6 +397,7 @@ int main() {
   checkSummary();
   checkNames();
   checkMounts();
+  checkDevicesAndAllocator();
   checkEnumeration();
   checkWanted();
 

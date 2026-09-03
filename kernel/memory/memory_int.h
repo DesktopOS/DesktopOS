@@ -22,6 +22,11 @@
 #include <kernel/runtime.h>
 #include <kernel/spinlock.h>
 
+namespace desktop {
+struct SystemRegionInfo;
+struct SystemPoolInfo;
+} // namespace desktop
+
 namespace desktop::kernel {
 
 // The buddy allocator's largest block, four megabytes. Orders run from zero to this inclusive, so
@@ -141,6 +146,18 @@ PageInfo *getPageInfo(physaddr_t address);
 void publishFreePages();
 void dumpPhysicalMemory();
 
+// The regions, as the system call reports them, and how many were written.
+//
+// The one place the region state is read out, so that the debug print above and the system call
+// cannot become two accounts of it. Fills the shape the call reports rather than one of its own,
+// for the reason Process::list does: a second struct with the same fields would be a second place
+// to add the next one.
+size_t regionInfo(desktop::SystemRegionInfo *into, size_t count);
+
+// Pages parked in the processors' magazines: taken from the allocator and not handed out, so the
+// free count understates by them.
+uint64_t magazinePageCount();
+
 #ifdef DBG
 void physicalSelfTest();
 void poolSelfTest();
@@ -159,5 +176,8 @@ size_t poolFreePages();
 uint32_t poolFreeBlocks(unsigned order);
 
 void dumpPoolMemory();
+
+// The pool, as the system call reports it. Read out here for the reason regionInfo is.
+void poolInfo(desktop::SystemPoolInfo &into);
 void freePool(void *address);
 } // namespace desktop::kernel

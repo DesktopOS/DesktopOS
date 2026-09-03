@@ -162,9 +162,13 @@ after that lock is dropped, because `LiveLock` and a process's own lock must not
 
 **Interrupt time, and a user/kernel split.** Both are above.
 
-**Free space, devices and allocator detail.** The service is the place for them and they are not in
-it yet. `df` is the hard one, because what a copy-on-write volume has free is not what a caller can
-write -- see `services/storage.md`.
+**Free space.** The service is the place for it and it is not in it yet. It is the hard one: what a
+copy-on-write volume has free is not what a caller can write -- see `services/storage.md`.
+
+**A device nothing drives.** `lsdev` lists only what a driver claimed, because a device's name is
+its driver's class and a slot in it: `block/0` is the first thing that turned out to be a block
+device. Something the firmware described that nothing drives has no name to be listed under. That is
+a real gap in the Device Manager rather than in this.
 
 ## The mount table is the namespace's
 
@@ -183,6 +187,32 @@ serves rather than mounts. Both have no source, which is what says so.
 **And `mount` does not mount.** Volumes are probed and mounted as they appear, so there is nothing
 for a caller to ask for; the program takes no source and no target and only reports.
 
+## The allocator prints from what it reports
+
+`dumpPhysicalMemory` and `dumpPoolMemory` already walked exactly the state a caller wants -- the
+per-region free counts and the per-order block histogram -- and wrote it to the debug port, with the
+histogram behind `#ifdef DBG`. The counts themselves were never conditional; only the printing was.
+
+So the reader moved: `regionInfo` and `poolInfo` are the one place that state is read out, the
+system calls answer from them, **and the debug prints were rewritten to print from them too.** Two
+accounts of one thing is the failure this whole design is against, and it would have been an
+especially silly one to introduce inside the allocator.
+
+What that buys is an exact invariant a caller can check, which nothing else here has: for each
+region, the free blocks of each order add up -- weighted by the size of that order -- to exactly the
+pages that region has free. It is the relation the kernel's own self test compares, now reachable
+from user mode in a production build, and the test checks it both through the system call and
+through the service.
+
+**The magazines are why the regions and the memory figure disagree.** A page parked in a processor's
+magazine is spent as far as `freePageCount` is concerned and available in fact, so a caller adding
+the regions up gets a larger number. `magazinePages` is reported so that the difference is
+explicable rather than nearly right.
+
+The kernel *heap*'s per-processor magazines need no such figure, and this was worth checking rather
+than assuming: they cache objects inside slabs whose pages `commitPages` counted either way, so a
+parked object moves no page count at all.
+
 ## Phases
 
 | | | |
@@ -191,6 +221,6 @@ for a caller to ask for; the program takes no source and no target and only repo
 | 2 | Processor time, charged where a quantum ends | done |
 | 3 | The service, the client, and `ps` `free` `uptime` `sysctl` | done |
 | 4 | The mount table, and `mount` | done |
-| 5 | Allocator and device detail, and `lsdev` | |
+| 5 | Allocator and device detail, and `lsdev` | done |
 | 6 | `top`, and a thread listing | |
 | 7 | `statfs`, and `df` with its caveat | |

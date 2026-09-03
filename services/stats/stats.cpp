@@ -14,6 +14,8 @@
 #include <base/rpc/server.h>
 #include <base/system/process.h>
 #include <base/system/system.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
 #include <exception>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -232,7 +234,119 @@ public:
     co_return;
   }
 
+  base::rpc::Handled devices(DevicesContext context) override {
+    auto *registry = co_await reachDevices();
+    if (!registry) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = registry->describeRequest();
+    request.setClass(context.params().getClass());
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto listed = answer.results().getDevices();
+    auto into = context.results().initDevices(listed.size());
+    for (uint32_t index = 0; index < listed.size(); ++index) {
+      into[index].setName(listed[index].getName());
+      into[index].setClass(listed[index].getClass());
+      into[index].setFirmwareName(listed[index].getFirmwareName());
+      into[index].setDriver(listed[index].getDriver());
+      into[index].setRegisterAddress(listed[index].getRegisterAddress());
+      into[index].setRegisterSize(listed[index].getRegisterSize());
+      into[index].setInterruptNumber(listed[index].getInterruptNumber());
+      into[index].setHasInterrupt(listed[index].getHasInterrupt());
+
+      auto identifiers = listed[index].getIdentifiers();
+      auto copied = into[index].initIdentifiers(identifiers.size());
+      for (uint32_t at = 0; at < identifiers.size(); ++at) {
+        copied.set(at, identifiers[at]);
+      }
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled allocator(AllocatorContext context) override {
+    desktop::SystemRegionInfo regions[desktop::kMaxRegionInfoCount];
+    size_t count = 0;
+    if (auto error = base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount, &count);
+        error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    desktop::SystemPoolInfo pool = {};
+    if (auto error = base::systemPoolInfo(&pool); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    desktop::SystemMemoryInfo memory = {};
+    base::systemMemoryInfo(&memory);
+
+    auto answer = context.results().initAllocator();
+    answer.setPageSize(memory.pageSize);
+    answer.setMagazinePages(pool.magazinePages);
+
+    auto listed = answer.initRegions(static_cast<unsigned>(count));
+    for (uint32_t index = 0; index < count; ++index) {
+      listed[index].setBase(regions[index].base);
+      listed[index].setPages(regions[index].pages);
+      listed[index].setFreePages(regions[index].freePages);
+      listed[index].setReservedPages(regions[index].reservedPages);
+
+      auto blocks = listed[index].initFreeBlocks(desktop::kAllocatorOrderCount);
+      for (uint32_t order = 0; order < desktop::kAllocatorOrderCount; ++order) {
+        blocks.set(order, regions[index].freeBlocks[order]);
+      }
+    }
+
+    auto described = answer.initPool();
+    described.setBase(pool.base);
+    described.setPages(pool.pages);
+    described.setFreePages(pool.freePages);
+
+    auto blocks = described.initFreeBlocks(desktop::kPoolOrderCount);
+    for (uint32_t order = 0; order < desktop::kPoolOrderCount; ++order) {
+      blocks.set(order, pool.freeBlocks[order]);
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
+  // The Device Manager, opened and kept for the reason the namespace is.
+  base::Async<rpc::DeviceRegistry::Client *> reachDevices() {
+    if (devicesReached_) {
+      co_return devicesClient_.get();
+    }
+    devicesReached_ = true;
+
+    auto request = registry_.openRequest();
+    request.setName("devices");
+
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logError("Could not reach the Device Manager: %ld.",
+                     static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+
+    devicesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
+                                                            rpc::DeviceRegistry::kInterfaceId);
+    devicesClient_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
+    devicesTransport_->start();
+    co_return devicesClient_.get();
+  }
+
   // The namespace, opened on the first call that needs it and kept afterwards.
   //
   // Kept because a channel is a connection and reopening one per question would be a message to the
@@ -266,6 +380,10 @@ private:
   bool namespaceReached_ = false;
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
   std::unique_ptr<rpc::Vfs::Client> namespaceClient_;
+
+  bool devicesReached_ = false;
+  std::unique_ptr<base::rpc::Client> devicesTransport_;
+  std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

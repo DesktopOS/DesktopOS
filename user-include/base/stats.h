@@ -85,6 +85,54 @@ struct Mount {
   std::string identifier;
 };
 
+// One device the Device Manager has bound.
+struct Device {
+  // What the manager calls it, which is what opening one takes: "block/0", "keyboard/0".
+  std::string name;
+  std::string deviceClass;
+
+  // What the firmware called it, and what it answers to. The first means nothing to a match.
+  std::string firmwareName;
+  std::vector<std::string> identifiers;
+
+  // The service name of the driver that took it.
+  std::string driver;
+
+  uint64_t registerAddress = 0;
+  uint64_t registerSize = 0;
+  uint32_t interruptNumber = 0;
+  bool hasInterrupt = false;
+};
+
+// One region of physical memory as the page allocator holds it.
+struct Region {
+  uint64_t base = 0;
+  uint64_t pages = 0;
+  uint64_t freePages = 0;
+  uint64_t reservedPages = 0;
+
+  // Free blocks of each order, index zero being one page. What tells a machine short of memory from
+  // one merely short of contiguous memory.
+  std::vector<uint32_t> freeBlocks;
+};
+
+struct Pool {
+  uint64_t base = 0;
+  uint64_t pages = 0;
+  uint64_t freePages = 0;
+  std::vector<uint32_t> freeBlocks;
+};
+
+struct Allocator {
+  uint64_t pageSize = 0;
+  std::vector<Region> regions;
+  Pool pool;
+
+  // Pages parked in a processor's magazine, which is why the regions' free pages and what
+  // readMemory reports do not agree.
+  uint64_t magazinePages = 0;
+};
+
 // Everything one screen needs, taken as close together as separate calls allow.
 //
 // A struct rather than three calls at each site because most callers want more than one of them and
@@ -94,6 +142,8 @@ struct Snapshot {
   std::vector<Processor> processors;
   std::vector<Process> processes;
   std::vector<Mount> mounts;
+  std::vector<Device> devices;
+  Allocator allocator;
   uint64_t upMicroseconds = 0;
 };
 
@@ -105,6 +155,10 @@ Export bool readProcessors(std::vector<Processor> &into, uint64_t &upMicrosecond
 Export bool readProcesses(std::vector<Process> &into);
 Export bool readMounts(std::vector<Mount> &into);
 
+// Every device, or every device of one class. An empty class names all of them.
+Export bool readDevices(std::vector<Device> &into, const char *deviceClass = "");
+Export bool readAllocator(Allocator &into);
+
 // All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
 // a process list.
 struct Wanted {
@@ -112,6 +166,8 @@ struct Wanted {
   bool processors = true;
   bool processes = true;
   bool mounts = true;
+  bool devices = true;
+  bool allocator = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

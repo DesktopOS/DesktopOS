@@ -190,6 +190,83 @@ base::Task readMountsFrom(base::Executor &executor, rpc::Stats::Client &stats,
   executor.stop();
 }
 
+base::Task readDevicesFrom(base::Executor &executor, rpc::Stats::Client &stats,
+                           std::vector<Device> &into, std::string deviceClass, bool &ok) {
+  auto request = stats.devicesRequest();
+  request.setClass(deviceClass.c_str());
+
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logError("Reading the device list failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getDevices()) {
+    Device device{
+        .name = entry.getName().cStr(),
+        .deviceClass = entry.getClass().cStr(),
+        .firmwareName = entry.getFirmwareName().cStr(),
+        .identifiers = {},
+        .driver = entry.getDriver().cStr(),
+        .registerAddress = entry.getRegisterAddress(),
+        .registerSize = entry.getRegisterSize(),
+        .interruptNumber = entry.getInterruptNumber(),
+        .hasInterrupt = entry.getHasInterrupt(),
+    };
+
+    for (auto identifier : entry.getIdentifiers()) {
+      device.identifiers.push_back(identifier.cStr());
+    }
+
+    into.push_back(std::move(device));
+  }
+
+  ok = true;
+  executor.stop();
+}
+
+base::Task readAllocatorFrom(base::Executor &executor, rpc::Stats::Client &stats, Allocator &into,
+                             bool &ok) {
+  auto answer = co_await stats.allocatorRequest().send();
+  if (!answer.ok()) {
+    base::logError("Reading the allocator failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  auto described = answer.results().getAllocator();
+  into.pageSize = described.getPageSize();
+  into.magazinePages = described.getMagazinePages();
+
+  for (auto region : described.getRegions()) {
+    Region held{
+        .base = region.getBase(),
+        .pages = region.getPages(),
+        .freePages = region.getFreePages(),
+        .reservedPages = region.getReservedPages(),
+        .freeBlocks = {},
+    };
+
+    for (auto blocks : region.getFreeBlocks()) {
+      held.freeBlocks.push_back(blocks);
+    }
+
+    into.regions.push_back(std::move(held));
+  }
+
+  auto pool = described.getPool();
+  into.pool.base = pool.getBase();
+  into.pool.pages = pool.getPages();
+  into.pool.freePages = pool.getFreePages();
+  for (auto blocks : pool.getFreeBlocks()) {
+    into.pool.freeBlocks.push_back(blocks);
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 // The channel, opened once and kept.
 //
 // Built from an explicit call rather than a static constructor. A constructor here would open the
@@ -289,6 +366,32 @@ bool readMounts(std::vector<Mount> &into) {
   return ok;
 }
 
+bool readDevices(std::vector<Device> &into, const char *deviceClass) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readDevicesFrom(executor, *stats, into, deviceClass ? deviceClass : "", ok));
+  executor.run();
+  return ok;
+}
+
+bool readAllocator(Allocator &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readAllocatorFrom(executor, *stats, into, ok));
+  executor.run();
+  return ok;
+}
+
 bool read(Snapshot &into, const Wanted &wanted) {
   auto ok = true;
 
@@ -309,6 +412,14 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.mounts) {
     ok = readMounts(into.mounts) && ok;
+  }
+
+  if (wanted.devices) {
+    ok = readDevices(into.devices) && ok;
+  }
+
+  if (wanted.allocator) {
+    ok = readAllocator(into.allocator) && ok;
   }
 
   return ok;

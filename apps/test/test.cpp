@@ -1150,6 +1150,113 @@ static int useProcessorTime() {
   return failures;
 }
 
+// The page allocator's own accounting, which has an exact invariant nothing else here has.
+//
+// For each region, the free blocks of each order add up -- weighted by the size of that order -- to
+// exactly the pages that region has free. That is the same relation the kernel's own self test
+// compares, reachable from user mode and true in a production build.
+static int useAllocatorInfo() {
+  int failures = 0;
+
+  desktop::SystemRegionInfo regions[desktop::kMaxRegionInfoCount];
+  size_t count = 0;
+
+  if (auto error = desktop::base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount, &count);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemRegionInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  failures += !count;
+
+  uint64_t freeAcrossRegions = 0;
+  uint64_t totalAcrossRegions = 0;
+
+  for (size_t index = 0; index < count; ++index) {
+    const auto &region = regions[index];
+
+    failures += !region.pages;
+    failures += region.freePages > region.pages;
+    failures += region.reservedPages > region.pages;
+
+    // The invariant. A block of order N is 2^N pages, and every free page is in exactly one block.
+    uint64_t fromBlocks = 0;
+    for (unsigned order = 0; order < desktop::kAllocatorOrderCount; ++order) {
+      fromBlocks += uint64_t{region.freeBlocks[order]} << order;
+    }
+
+    if (fromBlocks != region.freePages) {
+      desktop::base::logError("Region %zu says %llu page(s) free but its blocks add up to %llu.",
+                              index, static_cast<unsigned long long>(region.freePages),
+                              static_cast<unsigned long long>(fromBlocks));
+      ++failures;
+    }
+
+    freeAcrossRegions += region.freePages;
+    totalAcrossRegions += region.pages;
+  }
+
+  // Ascending and non-overlapping, which is what makes findRegion's arithmetic sound.
+  for (size_t index = 1; index < count; ++index) {
+    failures += regions[index].base <= regions[index - 1].base;
+    failures += regions[index - 1].base + (regions[index - 1].pages * 0x1000) > regions[index].base;
+  }
+
+  desktop::SystemMemoryInfo memory = {};
+  desktop::base::systemMemoryInfo(&memory);
+
+  // The regions are the page database, so their total is the machine's total exactly.
+  failures += totalAcrossRegions != memory.totalPages;
+
+  desktop::SystemPoolInfo pool = {};
+  if (auto error = desktop::base::systemPoolInfo(&pool);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemPoolInfo failed with %d.\n", static_cast<int>(error));
+    return failures + 1;
+  }
+
+  failures += !pool.pages;
+  failures += pool.freePages > pool.pages;
+  failures += !pool.base;
+
+  uint64_t fromPoolBlocks = 0;
+  for (unsigned order = 0; order < desktop::kPoolOrderCount; ++order) {
+    fromPoolBlocks += uint64_t{pool.freeBlocks[order]} << order;
+  }
+  failures += fromPoolBlocks != pool.freePages;
+
+  // The free count and the sum over regions differ by exactly what the processors have parked.
+  //
+  // Both are read a moment apart on a running machine, so this is checked as a bound rather than
+  // an equality -- but it is the bound that says the magazine figure means what it claims: without
+  // it, the two numbers would differ by an amount nothing accounts for.
+  auto parked = pool.magazinePages;
+  auto spread = (freeAcrossRegions > memory.freePages) ? (freeAcrossRegions - memory.freePages)
+                                                       : (memory.freePages - freeAcrossRegions);
+  constexpr uint64_t kSlack = 4096;
+  failures += spread > (parked + kSlack);
+
+  if (failures) {
+    desktop::base::logError("Regions hold %llu free of %llu, memory says %llu free, %llu parked.",
+                            static_cast<unsigned long long>(freeAcrossRegions),
+                            static_cast<unsigned long long>(totalAcrossRegions),
+                            static_cast<unsigned long long>(memory.freePages),
+                            static_cast<unsigned long long>(parked));
+  }
+
+  // What the calls refuse.
+  size_t reported = 1;
+  failures +=
+      desktop::base::systemRegionInfo(regions, 0, &reported) != desktop::SystemCallError::kInvalid;
+  failures += desktop::base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount + 1,
+                                              &reported) != desktop::SystemCallError::kInvalid;
+  failures +=
+      desktop::base::systemRegionInfo(nullptr, 1, &reported) != desktop::SystemCallError::kAccess;
+  failures += desktop::base::systemPoolInfo(nullptr) != desktop::SystemCallError::kAccess;
+
+  return failures;
+}
+
 static int mapAnonymousMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -5232,6 +5339,19 @@ static int useStatsUtilities() {
   expect({"mount", "-v"}, 0, {"identity ", "read by filesystem.desktopfs"});
   expect({"sysctl", "mount.0.target"}, 0, {"mount.0.target = /"});
 
+  // Devices, and the allocator detail that was previously only ever printed to the debug port.
+  expect({"lsdev"}, 0, {"NAME", "CLASS", "DRIVER", "block/0", "driver."});
+  expect({"lsdev", "-v"}, 0, {"pci:", "virtio"});
+  expect({"lsdev", "block"}, 0, {"block/0"});
+
+  // A class nothing is bound under fails rather than printing an empty table, which is what a
+  // script checking its exit status depends on.
+  expect({"lsdev", "nonsense"}, 1, {});
+
+  expect({"sysctl", "allocator"}, 0,
+         {"allocator.pagesize = 4096",
+          "allocator.region.0.free = ", "allocator.region.0.largest = ", "allocator.pool.free = "});
+
   return failures;
 }
 
@@ -7888,9 +8008,55 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     failures += (target == "/Home") || (target == "/Volumes");
   }
 
+  // The devices and the allocator, which this service relays from two more places.
+  auto describedDevices = co_await stats.devicesRequest().send();
+  if (!describedDevices.ok()) {
+    debugf("  devices failed with %ld.\n", static_cast<long>(describedDevices.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto listedDevices = describedDevices.results().getDevices();
+  failures += !listedDevices.size();
+  for (auto device : listedDevices) {
+    // Every bound device has a name, a class and a driver that took it. The rest may legitimately
+    // be absent: a device a bus published rather than firmware described has no register window.
+    failures += !device.getName().size();
+    failures += !device.getClass().size();
+    failures += !device.getDriver().size();
+  }
+
+  auto describedAllocator = co_await stats.allocatorRequest().send();
+  if (!describedAllocator.ok()) {
+    debugf("  allocator failed with %ld.\n", static_cast<long>(describedAllocator.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto allocator = describedAllocator.results().getAllocator();
+  failures += !allocator.getRegions().size();
+  failures += allocator.getPageSize() != direct.pageSize;
+
+  // The same invariant the system call side checks, through the service: what the service reports
+  // has to still add up, which is what says it relayed rather than rebuilt.
+  for (auto region : allocator.getRegions()) {
+    uint64_t fromBlocks = 0;
+    unsigned order = 0;
+    for (auto blocks : region.getFreeBlocks()) {
+      fromBlocks += uint64_t{blocks} << order;
+      ++order;
+    }
+
+    failures += order != desktop::kAllocatorOrderCount;
+    failures += fromBlocks != region.getFreePages();
+  }
+
   desktop::base::logInfo("Statistics: %zu process(es), %u processor(s), %u mount(s), "
-                         "%llu page(s) free of %llu.",
+                         "%u device(s), %llu page(s) free of %llu.",
                          identities.size(), listedProcessors.size(), listedMounts.size(),
+                         listedDevices.size(),
                          static_cast<unsigned long long>(reported.getFreePages()),
                          static_cast<unsigned long long>(reported.getTotalPages()));
   executor.stop();
@@ -12260,6 +12426,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("statistics", useStats)) {
+    return result;
+  }
+
+  if (auto result = runTest("allocator information", useAllocatorInfo)) {
     return result;
   }
 

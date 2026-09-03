@@ -40,6 +40,12 @@ interface Stats {
   # Every mount the namespace has made, in the order it made them. Relayed from Vfs, which is where
   # the table is.
   mounts @3 () -> (mounts :List(MountInfo));
+
+  # Every device the Device Manager has bound, and what each is. An empty class names all of them.
+  devices @4 (class :Text) -> (devices :List(DeviceInfo));
+
+  # Where the page allocator's and the kernel pool's memory has gone.
+  allocator @5 () -> (allocator :AllocatorInfo);
 }
 
 # How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
@@ -138,4 +144,66 @@ struct MountInfo {
   readOnly @5 :Bool;
   label @6 :Text;
   identifier @7 :Text;
+}
+
+# One device, as the Device Manager describes it.
+struct DeviceInfo {
+  # What the manager calls it, which is what opening one takes: "block/0", "keyboard/0".
+  name @0 :Text;
+  class @1 :Text;
+
+  # What the firmware called it, which means nothing to a match and is what a diagnostic says.
+  firmwareName @2 :Text;
+  identifiers @3 :List(Text);
+
+  # The service name of the driver that took it.
+  driver @4 :Text;
+
+  registerAddress @5 :UInt64;
+  registerSize @6 :UInt64;
+  interruptNumber @7 :UInt32;
+  hasInterrupt @8 :Bool;
+}
+
+# Where memory has gone, at the two levels that have an allocator.
+struct AllocatorInfo {
+  pageSize @0 :UInt64;
+
+  # Physical memory, a region at a time.
+  regions @1 :List(RegionInfo);
+
+  # The kernel's own address space, which is a buddy allocator over addresses rather than over
+  # memory: a block of it is a range nothing has reserved, and committing one is what takes pages.
+  pool @2 :PoolInfo;
+
+  # Pages taken from the page allocator and parked in a processor's magazine.
+  #
+  # **This is why the regions' free pages and what memory() reports do not agree.** A parked page is
+  # spent as far as the free count is concerned and available in fact, so a caller adding the
+  # regions up needs this to explain the difference rather than to be nearly right.
+  magazinePages @3 :UInt64;
+}
+
+struct RegionInfo {
+  base @0 :UInt64;
+  pages @1 :UInt64;
+  freePages @2 :UInt64;
+
+  # Pages inside this region that were never the allocator's: what firmware claimed, and the page
+  # database's own metadata.
+  reservedPages @3 :UInt64;
+
+  # Free blocks of each order, index zero being one page.
+  #
+  # What tells a machine that is short of memory from one that is merely fragmented. A third of the
+  # pages free with nothing above order two is a machine whose next large allocation fails, and the
+  # free page count alone says nothing about it.
+  freeBlocks @4 :List(UInt32);
+}
+
+struct PoolInfo {
+  base @0 :UInt64;
+  pages @1 :UInt64;
+  freePages @2 :UInt64;
+  freeBlocks @3 :List(UInt32);
 }
