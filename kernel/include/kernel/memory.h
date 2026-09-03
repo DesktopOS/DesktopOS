@@ -133,17 +133,35 @@ constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 // happened to put lowest.
 constexpr uintptr_t kUserArenaStart = 0x10000;
 
+// What a change to an address space's tables did to the pages it accounts for.
+//
+// Both are counts and neither is signed: which way they move an address space's totals is the
+// caller's to know from what it called. Tables are reported separately from the memory they reach
+// because they are never given back until the address space is -- a mapping that goes leaves the
+// tables that carried it behind for the next one in the same two megabytes.
+struct PageTableChange {
+  uint64_t pages;
+  uint64_t tables;
+};
+
 physaddr_t createUserAddressSpace();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
 
 // Backs [address, address + size) in `root` with freshly zeroed pages, rounded out to whole pages.
 // Pages that are already mapped are left as they are, so segments that share one do not collide.
-void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions);
+//
+// Answers with what it actually added, which is not what it was asked for whenever a page of the
+// range was already there.
+PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
+                                  MemoryPermissions permissions);
 
 // The reverse. Releases every page backing [address, address + size) and shoots the range down.
 // Pages in the range that are not mapped are skipped rather than being an error.
-void freeUserPages(physaddr_t root, void *address, size_t size);
+//
+// Answers with how many entries it took down, which is what the skipping makes worth reporting. No
+// table goes with them; see PageTableChange.
+uint64_t freeUserPages(physaddr_t root, void *address, size_t size);
 
 // Takes one page out of an address space, but only if the entry there still names that frame.
 //
@@ -164,12 +182,12 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 // The same, for pages this address space did not produce and does not own: the entries go and the
 // memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
 // elsewhere as well, and gives it back itself when nothing maps it any more.
-void unmapUserPages(physaddr_t root, void *address, size_t size);
+uint64_t unmapUserPages(physaddr_t root, void *address, size_t size);
 
 // The same again, for a range where the two are mixed. A copy-on-write range holds pages copied
 // into it and pages still shown from the pageset behind it, and a software bit in the entry says
 // which independently of its current protection.
-void freeCopiedUserPages(physaddr_t root, void *address, size_t size);
+uint64_t freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
 // Writes into an address space without loading it, by reaching each destination page through the
 // direct map. This is how an image is placed into a process that is not running yet.
@@ -187,8 +205,11 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
 // Loads an address space, if it is not the one already loaded. Every page the kernel cares about is
 // global, so this costs the user half's translations and nothing else.
 void switchAddressSpace(physaddr_t pageDirectory);
-void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
-                 MemoryCache cache);
+// Puts one page into an address space, building whatever tables are missing above it. The entry
+// must not already be present, so this always adds exactly one page; what it answers is the tables
+// it had to build, which no caller can work out for itself.
+PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                            MemoryPermissions permissions, MemoryCache cache);
 
 // Points an entry that is already there at a private copy of its former page, marks the copy as
 // belonging to this address space, and shoots down the translation it replaces. The ownership bit
@@ -235,6 +256,11 @@ physaddr_t allocatePage(bool zeroed);
 uint64_t freePageCount();
 uint64_t totalPageCount();
 
+// How many pages the kernel holds behind its own address space, which is every page commitPages
+// ever put there: the slab allocator's growth, kernel stacks, pageset slot tables, the vectors
+// behind the range allocators.
+uint64_t kernelPageCount();
+
 // Whether an address names memory the page database knows about, which is what says the direct map
 // reaches it. The map deliberately does not distinguish RAM from the holes inside it, so this is
 // the question to ask before turning a physical address that did not come from the allocator into a
@@ -265,7 +291,9 @@ physaddr_t detachPage(void *address);
 // The same for a run of pages, with one shootdown for the run instead of one for each. Pages of the
 // run that are reserved rather than mapped are skipped, which is what lets a reservation be given
 // back without the caller knowing which parts of it were ever committed.
-void unmapPageRange(void *address, size_t pages, bool freePages);
+// Answers how many pages it actually took down, which is not how many it was given: a reservation
+// may have been committed in part or not at all, and only the mapped ones cost anything.
+size_t unmapPageRange(void *address, size_t pages, bool freePages);
 
 // Removes a translation, or every translation if no address is given, from every processor. It is
 // an interprocessor interrupt that busy-waits for all of them to answer, so it is not cheap and the

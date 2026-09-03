@@ -36,8 +36,21 @@ AddressSpace::~AddressSpace() {
   destroyUserAddressSpace(root_);
 }
 
+void AddressSpace::addPages(const PageTableChange &change) {
+  resident_.fetch_add(change.pages, std::memory_order_relaxed);
+  tables_.fetch_add(change.tables, std::memory_order_relaxed);
+}
+
+void AddressSpace::removePages(uint64_t pages) {
+  resident_.fetch_sub(pages, std::memory_order_relaxed);
+}
+
+uint64_t AddressSpace::residentPages() const { return resident_.load(std::memory_order_relaxed); }
+
+uint64_t AddressSpace::tablePages() const { return tables_.load(std::memory_order_relaxed); }
+
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
-  allocateUserPages(root_, address, size, permissions);
+  addPages(allocateUserPages(root_, address, size, permissions));
 }
 
 uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
@@ -166,7 +179,9 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   }
 }
 
-void AddressSpace::free(void *address, size_t size) { freeUserPages(root_, address, size); }
+void AddressSpace::free(void *address, size_t size) {
+  removePages(freeUserPages(root_, address, size));
+}
 
 bool AddressSpace::isSystem() const { return !owned_; }
 

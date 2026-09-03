@@ -229,11 +229,12 @@ Pte *findUserPte(physaddr_t root, void *address) {
   return &table[tableIndex(address, 1)];
 }
 
-void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
-                 MemoryCache cache) {
+PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                            MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
+  uint64_t tables = 0;
   auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
 
   // Walk down to the level 1 table, creating any table that does not exist yet. Intermediate
@@ -246,6 +247,7 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPerm
       entry->update(
           Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
               .user(true));
+      ++tables;
     }
 
     assert(entry->user());
@@ -255,6 +257,7 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPerm
   auto pte = &table[tableIndex(address, 1)];
   assert(!pte->present());
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+  return {1, tables};
 }
 
 void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
@@ -320,9 +323,11 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
   invalidateTlbRange(reinterpret_cast<void *>(start), (end - start) / kPageSize);
 }
 
-void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
+PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
+                                  MemoryPermissions permissions) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  PageTableChange change = {};
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
@@ -333,8 +338,12 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
       continue;
     }
 
-    mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
+    auto mapped = mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
+    change.pages += mapped.pages;
+    change.tables += mapped.tables;
   }
+
+  return change;
 }
 
 // Which of the pages behind a range this address space owns and has to give back.
@@ -348,7 +357,7 @@ enum class Ownership {
 // The three callers below are the same walk and differ in that one question, which is asked beside
 // the entry that decides it -- once per page, because a copy-on-write range is the case where two
 // pages of one range can answer it differently.
-static void releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
+static uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -362,6 +371,7 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, Owners
   // whoever is still translating through the stale entry it left behind. In the batched case that
   // means holding the addresses until the one invalidation at the end has run.
   std::vector<physaddr_t> pending;
+  uint64_t released = 0;
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
@@ -378,6 +388,7 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, Owners
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
+    ++released;
 
     // The tables above the leaf are left in place. They cost one page each and will be reused by
     // the next mapping in the same 2 MB, and destroyUserAddressSpace releases them either way.
@@ -401,10 +412,12 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, Owners
       freePage(physical);
     }
   }
+
+  return released;
 }
 
-void freeUserPages(physaddr_t root, void *address, size_t size) {
-  releaseUserPages(root, address, size, Ownership::kAll);
+uint64_t freeUserPages(physaddr_t root, void *address, size_t size) {
+  return releaseUserPages(root, address, size, Ownership::kAll);
 }
 
 // Takes one page out of an address space, but only if the entry there still names that frame.
@@ -448,12 +461,12 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
-void unmapUserPages(physaddr_t root, void *address, size_t size) {
-  releaseUserPages(root, address, size, Ownership::kNone);
+uint64_t unmapUserPages(physaddr_t root, void *address, size_t size) {
+  return releaseUserPages(root, address, size, Ownership::kNone);
 }
 
-void freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
-  releaseUserPages(root, address, size, Ownership::kCopied);
+uint64_t freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
+  return releaseUserPages(root, address, size, Ownership::kCopied);
 }
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,

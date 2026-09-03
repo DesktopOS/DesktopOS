@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <atomic>
 #include <cstdio>
 
 namespace desktop::kernel {
@@ -27,6 +28,10 @@ namespace desktop::kernel {
 // space and nowhere else, because committing is a separate step -- the pages of a block past the
 // ones asked for are reserved rather than mapped. The pool occupies one gigabyte of a slot that is
 // five hundred and twelve of them.
+
+// How many pages the kernel has behind its own address space, maintained by the two calls at the
+// bottom of this file. Relaxed, because nothing orders anything against a total.
+static std::atomic<uint64_t> KernelPages;
 
 static constexpr size_t kNumPages = 0x40000;
 static void *const kPoolBase = reinterpret_cast<void *>(0xfffffe8000000000);
@@ -307,13 +312,18 @@ static void checkCommittable(size_t index, size_t pages) {
 // A run that gives nothing back never fills it, and so costs one invalidation however long it is.
 static constexpr size_t kUnmapBatch = 64;
 
-void unmapPageRange(void *address, size_t pages, bool freePages) {
+size_t unmapPageRange(void *address, size_t pages, bool freePages) {
   physaddr_t pending[kUnmapBatch];
   size_t held = 0;
   size_t start = 0;
+  size_t detached = 0;
 
   for (size_t i = 0; i < pages; ++i) {
     auto physical = detachPage(addPtr(address, i * kPageSize));
+    if (physical) {
+      ++detached;
+    }
+
     if (physical && freePages) {
       pending[held++] = physical;
     }
@@ -331,6 +341,8 @@ void unmapPageRange(void *address, size_t pages, bool freePages) {
     held = 0;
     start = i + 1;
   }
+
+  return detached;
 }
 
 // What becomes of the pages behind a reservation when it goes back.
@@ -351,7 +363,13 @@ static void releaseReservation(void *address, Decommit decommit) {
   auto pages = size_t{1} << order;
 
   if (decommit != Decommit::kNone) {
-    unmapPageRange(address, pages, decommit == Decommit::kFree);
+    auto taken = unmapPageRange(address, pages, decommit == Decommit::kFree);
+
+    // Only the pages commitPages counted. A reservation being unmapped rather than freed is io
+    // space, whose pages are a device's registers and were never the kernel's to hold.
+    if (decommit == Decommit::kFree) {
+      KernelPages.fetch_sub(taken, std::memory_order_relaxed);
+    }
   }
 
   // Every page of the block, including the ones past the request that were never committed. Those
@@ -444,6 +462,15 @@ void commitPages(void *start, size_t size, MemoryPermissions permissions) {
     DbgPrintf("Out of physical memory (%zu pages requested)", pages);
     throw;
   }
+
+  // Counted here because this is the one place the kernel takes a page of memory for itself.
+  // Everything the kernel grows reaches it: the slab allocator, a thread's kernel stack, a
+  // pageset's slot table, the vector behind a range allocator. Counting the callers instead would
+  // be a list to keep up to date, and one that fell behind silently.
+  //
+  // The matching subtractions are wherever those pages go back, which is not only decommitPages:
+  // freePool takes a whole block down through releaseReservation without passing through it.
+  KernelPages.fetch_add(pages, std::memory_order_relaxed);
 }
 
 // Rounded the same way commitPages rounds. The two disagreed -- one counted the pages a span
@@ -452,8 +479,10 @@ void commitPages(void *start, size_t size, MemoryPermissions permissions) {
 void decommitPages(void *address, size_t size) {
   auto pages = pagesInSpan(address, size);
   checkCommittable(pageIndex(address), pages);
-  unmapPageRange(pageAlign(address), pages, true);
+  KernelPages.fetch_sub(unmapPageRange(pageAlign(address), pages, true), std::memory_order_relaxed);
 }
+
+uint64_t kernelPageCount() { return KernelPages.load(std::memory_order_relaxed); }
 
 void freeReservation(void *address) { releaseReservation(address, Decommit::kNone); }
 

@@ -16,12 +16,13 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
     return SystemCallError::kAccess;
   }
 
-  // Built here and copied out in one piece, so that the three numbers a caller reads were true at
-  // the same instant. Read one at a time through the pointer they would not be.
+  // Built here and copied out in one piece, so that the numbers a caller reads were all true at the
+  // same instant. Read one at a time through the pointer they would not be.
   desktop::SystemMemoryInfo answer = {
       .totalPages = totalPageCount(),
       .freePages = freePageCount(),
       .pageSize = kPageSize,
+      .kernelPages = kernelPageCount(),
       .faultReclaims = faultReclaimCount(),
   };
 

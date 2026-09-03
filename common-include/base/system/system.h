@@ -31,6 +31,11 @@ struct SystemMemoryInfo {
   // been told the page size separately.
   uint64_t pageSize;
 
+  // How many pages the kernel holds behind its own address space: the slab allocator's growth,
+  // every thread's kernel stack, every pageset's table of slots. Memory that is in use and that no
+  // pressure can recover, so it is the part of the total that is never coming back.
+  uint64_t kernelPages;
+
   // How many page faults have had to give the file cache back before they could be answered, since
   // boot. A machine that never wants for memory leaves this at zero; one that is working out of its
   // cache raises it steadily, which is the difference between comfortable and coping.

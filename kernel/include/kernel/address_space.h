@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <atomic>
 #include <base/system/handle.h>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
@@ -49,6 +50,21 @@ public:
   physaddr_t root() const;
 
   bool isSystem() const;
+
+  // What this address space has: the pages its entries map, and the table pages that reach them.
+  //
+  // Counted here rather than on Process because a reservation's pages are resident in the address
+  // space it reserves from by construction. A Vmar handle can be duplicated into another process
+  // and a pageset can be mapped by several at once, so a count kept per process could be given back
+  // by one that never took it; this one cannot be. Process reads these.
+  //
+  // A shared page counts in every address space that maps it, which is what a resident set means
+  // everywhere and the only definition the fault path can keep without a lock. It answers what this
+  // process is using, and deliberately not what killing it would give back -- for that, the pages
+  // it owns outright have to be told from the ones it is only looking at, which is the copied bit
+  // remapCopiedUserPage already sets.
+  uint64_t residentPages() const;
+  uint64_t tablePages() const;
 
   // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
   // outside the reservation system; a process built through processCreate gets the whole of the
@@ -117,6 +133,15 @@ private:
 
   AddressSpace(physaddr_t root, bool owned);
 
+  // Applied by whatever changed the tables, which is always this class or a reservation of it --
+  // every caller of the page granular operations is one or the other, and that is what makes these
+  // counts exhaustive rather than approximate.
+  //
+  // Relaxed, because several threads of one process fault at once and nothing orders anything
+  // against a total. Not under regionLock_ either: a count read a moment ago is what a count is.
+  void addPages(const PageTableChange &change);
+  void removePages(uint64_t pages);
+
   // Releases a reservation: its pages, and then its addresses. Called only by ~Vmar.
   void unreserve(Vmar &vmar);
 
@@ -133,6 +158,9 @@ private:
   Spinlock regionLock_;
 
   physaddr_t root_;
+
+  std::atomic<uint64_t> resident_ = 0;
+  std::atomic<uint64_t> tables_ = 0;
 
   // Whether the destructor releases the tables. The system address space is the one boot built and
   // is only wrapped, never owned.

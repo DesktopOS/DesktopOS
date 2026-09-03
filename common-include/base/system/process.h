@@ -11,6 +11,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace desktop {
+
+// What one process's address space has in it.
+//
+// Resident pages are what its tables map, counted once per page per address space -- a page shared
+// with another process counts in both, which is what a resident set means and is the answer to what
+// this process is using rather than to what killing it would give back.
+struct ProcessMemoryInfo {
+  uint64_t residentPages;
+
+  // The tables that reach them, which are the address space's own and are never given back until it
+  // is: a mapping that goes leaves the tables that carried it for the next one near it.
+  uint64_t tablePages;
+};
+} // namespace desktop
+
 namespace desktop::base {
 
 // The auxiliary-vector entry carrying the System handle a process was created holding. Kept with
@@ -83,6 +99,12 @@ SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitC
 // reserved current-process handle makes this the primitive behind getpid() and getppid(); a real
 // process handle permits the same inspection of a child.
 SystemCall SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId);
+
+// Reads how much memory a process has. Requires kObserve on the handle, which watching a process is
+// what that right is for; the reserved handle a process names itself with carries every right, so
+// asking about oneself never needs one to be granted.
+SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
+                                             desktop::ProcessMemoryInfo *info);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

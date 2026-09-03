@@ -222,6 +222,38 @@ SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryInfo *info) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, info)) {
+    return SystemCallError::kAccess;
+  }
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Watching a process is what kObserve is for, and how much memory it is using is a thing to
+  // watch. The reserved handle a process names itself with carries every right, so this never
+  // stands between a process and its own numbers.
+  if (!hasRights(rights, ProcessRights::kObserve)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Read together and reported together, so that the two numbers describe one moment.
+  auto &targetSpace = target->addressSpace();
+  desktop::ProcessMemoryInfo answer = {
+      .residentPages = targetSpace.residentPages(),
+      .tablePages = targetSpace.tablePages(),
+  };
+
+  space.copyIn(info, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();

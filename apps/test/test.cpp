@@ -341,16 +341,22 @@ static int useMemoryInfo() {
     return 1;
   }
 
-  desktop::base::logInfo("Memory: %llu of %llu pages free, %llu byte pages, %llu fault reclaim(s).",
-                         static_cast<unsigned long long>(info.freePages),
-                         static_cast<unsigned long long>(info.totalPages),
-                         static_cast<unsigned long long>(info.pageSize),
-                         static_cast<unsigned long long>(info.faultReclaims));
+  desktop::base::logInfo(
+      "Memory: %llu of %llu pages free, %llu in the kernel, %llu fault reclaim(s).",
+      static_cast<unsigned long long>(info.freePages),
+      static_cast<unsigned long long>(info.totalPages),
+      static_cast<unsigned long long>(info.kernelPages),
+      static_cast<unsigned long long>(info.faultReclaims));
 
   failures += info.pageSize != 0x1000;
   failures += !info.totalPages;
   failures += !info.freePages;
   failures += info.freePages > info.totalPages;
+
+  // The kernel has an address space of its own and never gives all of it back, so this is never
+  // zero and never more than there is.
+  failures += !info.kernelPages;
+  failures += info.kernelPages > info.totalPages;
 
   // The out pointer is proved writable before anything is reported through it, so a bad one is
   // refused rather than half written.
@@ -378,6 +384,10 @@ static int reclaimUnderPressure() {
   // how this test would take the system down instead of measuring it.
   constexpr uint64_t kOvershootPages = 2048;
 
+  // How often to ask whether the answer has arrived. Small, because everything taken after the
+  // first fault that reclaimed is cache stripped from the rest of the system for nothing.
+  constexpr size_t kPollPages = 8;
+
   int failures = 0;
 
   desktop::SystemMemoryInfo before = {};
@@ -402,16 +412,29 @@ static int reclaimUnderPressure() {
 
     // Every page of it, because a page nothing touches is never faulted on and never costs
     // anything, which is the whole of what makes this system overcommit.
+    //
+    // Asked after every few pages rather than after every chunk, and that is the difference between
+    // measuring the machine and breaking it. Past the point where free memory runs out, each fault
+    // takes another handful of pages out of the file cache -- so a test that looked only once a
+    // chunk would strip tens of megabytes of cache after the answer it came for, and the processes
+    // whose code was in it would need a pager that is itself out of memory to get it back.
     auto bytes = static_cast<volatile char *>(chunk);
     for (size_t page = 0; page < kChunkPages; ++page) {
       bytes[page * kPageSize] = 1;
-    }
+      ++taken;
 
-    taken += kChunkPages;
+      if (page % kPollPages) {
+        continue;
+      }
 
-    desktop::SystemMemoryInfo now = {};
-    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
-      reclaims = now.faultReclaims;
+      desktop::SystemMemoryInfo now = {};
+      if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+        reclaims = now.faultReclaims;
+      }
+
+      if (reclaims != before.faultReclaims) {
+        break;
+      }
     }
   }
 
@@ -419,10 +442,14 @@ static int reclaimUnderPressure() {
     failures += munmap(chunk, kChunkPages * kPageSize) != 0;
   }
 
-  desktop::base::logInfo("Took %llu page(s) against %llu free, and %llu fault reclaim(s) followed.",
-                         static_cast<unsigned long long>(taken),
-                         static_cast<unsigned long long>(before.freePages),
-                         static_cast<unsigned long long>(reclaims - before.faultReclaims));
+  desktop::SystemMemoryInfo after = {};
+  desktop::base::systemMemoryInfo(&after);
+  desktop::base::logInfo(
+      "Took %llu page(s) against %llu free, %llu fault reclaim(s), kernel %llu to %llu.",
+      static_cast<unsigned long long>(taken), static_cast<unsigned long long>(before.freePages),
+      static_cast<unsigned long long>(reclaims - before.faultReclaims),
+      static_cast<unsigned long long>(before.kernelPages),
+      static_cast<unsigned long long>(after.kernelPages));
 
   if (reclaims == before.faultReclaims) {
     desktop::base::logError("Taking %llu page(s) against %llu free never made a fault reclaim.",
@@ -430,6 +457,143 @@ static int reclaimUnderPressure() {
                             static_cast<unsigned long long>(before.freePages));
     ++failures;
   }
+
+  return failures;
+}
+
+// What a process is using, counted as its tables are built and taken down.
+//
+// The count is the address space's rather than the process's, so it follows the pages themselves:
+// touching a page adds one, giving the range back takes it away again, and a copy-on-write page
+// that replaces a shared one with a private copy moves nothing, because one went out as the other
+// came in.
+static int useProcessMemoryInfo() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 64;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+  int failures = 0;
+
+  desktop::ProcessMemoryInfo before = {};
+  if (auto error = desktop::base::processMemoryInfo(desktop::kCurrentProcess, &before);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("processMemoryInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  // A running process has memory and the tables to reach it, so neither can be zero.
+  failures += !before.residentPages;
+  failures += !before.tablePages;
+
+  auto region = mmap(nullptr, kPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+  if (region == MAP_FAILED) {
+    debugf("Mapping %zu pages failed with %d.\n", kPages, errno);
+    return 1;
+  }
+
+  // Nothing yet. The mapping claims the addresses and produces no page until one is touched, which
+  // is the whole of what makes this system overcommit.
+  desktop::ProcessMemoryInfo mapped = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mapped);
+  failures += mapped.residentPages != before.residentPages;
+
+  auto bytes = static_cast<volatile char *>(region);
+  for (size_t page = 0; page < kPages; ++page) {
+    bytes[page * kPageSize] = 1;
+  }
+
+  desktop::ProcessMemoryInfo touched = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &touched);
+  failures += touched.residentPages != before.residentPages + kPages;
+  failures += touched.tablePages < before.tablePages;
+
+  failures += munmap(region, kPages * kPageSize) != 0;
+
+  // And exactly back. The tables stay: they are the address space's own and are given back only
+  // when it is, so that the next mapping near these addresses reuses them.
+  desktop::ProcessMemoryInfo released = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
+  failures += released.residentPages != before.residentPages;
+  failures += released.tablePages != touched.tablePages;
+
+  if (failures) {
+    desktop::base::logError("Resident pages ran %llu, %llu, %llu, %llu across %zu page(s).",
+                            static_cast<unsigned long long>(before.residentPages),
+                            static_cast<unsigned long long>(mapped.residentPages),
+                            static_cast<unsigned long long>(touched.residentPages),
+                            static_cast<unsigned long long>(released.residentPages), kPages);
+  }
+
+  // Copy-on-write, where a private copy replaces a page the mapping was only looking at. Both are
+  // resident in this address space, so the count must not move when one becomes the other.
+  desktop::PagesetHandle pageset;
+  desktop::VmarHandle vmar;
+  uintptr_t reserved = 0;
+
+  auto prepared = desktop::base::pagesetCreate(kPages * kPageSize, &pageset);
+  if (prepared == desktop::SystemCallError::kSuccess) {
+    prepared = desktop::base::pagesetAlloc(pageset, 0, kPages * kPageSize);
+  }
+  if (prepared == desktop::SystemCallError::kSuccess) {
+    prepared = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kPages * kPageSize,
+                                          &reserved, &vmar);
+  }
+  if (prepared != desktop::SystemCallError::kSuccess) {
+    debugf("Preparing a copy-on-write mapping failed with %ld.\n", static_cast<long>(prepared));
+    return failures + 1;
+  }
+
+  // Read-only, because that is what vmarAlloc turns copy-on-write; a writable window would be
+  // refused rather than copied.
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = kPages * kPageSize;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pageset;
+
+  uintptr_t window = 0;
+  failures += desktop::base::vmarMap(&request, &window) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::vmarAlloc(vmar, window, kPages * kPageSize,
+                                       static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                       &window) != desktop::SystemCallError::kSuccess;
+
+  // Reading shows the pageset's own pages, one resident page each.
+  auto shown = reinterpret_cast<volatile char *>(window);
+  for (size_t page = 0; page < kPages; ++page) {
+    (void)shown[page * kPageSize];
+  }
+
+  desktop::ProcessMemoryInfo showing = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &showing);
+  failures += showing.residentPages != released.residentPages + kPages;
+
+  // Writing takes the copy. One page goes in as the other comes out, so nothing moves.
+  for (size_t page = 0; page < kPages; ++page) {
+    shown[page * kPageSize] = 2;
+  }
+
+  desktop::ProcessMemoryInfo copied = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &copied);
+  if (copied.residentPages != showing.residentPages) {
+    desktop::base::logError("Copying %zu page(s) moved resident pages from %llu to %llu.", kPages,
+                            static_cast<unsigned long long>(showing.residentPages),
+                            static_cast<unsigned long long>(copied.residentPages));
+    ++failures;
+  }
+
+  failures += desktop::base::vmarFree(vmar, window, kPages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pageset) != desktop::SystemCallError::kSuccess;
+
+  desktop::ProcessMemoryInfo done = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &done);
+  failures += done.residentPages != released.residentPages;
+
+  // A handle has to carry kObserve to be asked, and a bad out pointer is refused before anything is
+  // resolved through it.
+  failures += desktop::base::processMemoryInfo(desktop::kCurrentProcess, nullptr) !=
+              desktop::SystemCallError::kAccess;
 
   return failures;
 }
@@ -11103,6 +11267,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("memory information", useMemoryInfo)) {
+    return result;
+  }
+
+  if (auto result = runTest("process memory information", useProcessMemoryInfo)) {
     return result;
   }
 

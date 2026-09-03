@@ -237,12 +237,14 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       // pageset's, and every other mapping of it is looking at the same memory.
       protectUserPages(space_->root(), address, kPageSize, permissions, record.cache, false);
     } else if (present) {
+      // The copy replaces a page that was already there, so nothing about how many pages this
+      // address space has changes -- one went out as the other came in.
       remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
     } else {
       // No shootdown. Neither a missing leaf nor a missing table above it is cached, so no
       // processor holds a translation for this address that the new entry contradicts. Replacing
       // one is the other story, and remapCopiedUserPage tells it.
-      mapUserPage(space_->root(), address, physical, permissions, record.cache);
+      space_->addPages(mapUserPage(space_->root(), address, physical, permissions, record.cache));
     }
   } catch (...) {
     // Only a page this produced. One that came from a pageset is the pageset's, which has already
@@ -288,7 +290,8 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
     auto permissions = backing.writable ? record.permissions : readOnly(record.permissions);
 
     try {
-      mapUserPage(space_->root(), address, backing.physical, permissions, record.cache);
+      space_->addPages(
+          mapUserPage(space_->root(), address, backing.physical, permissions, record.cache));
     } catch (...) {
       // Nothing was owed. This is work brought forward, and a table that could not be built is a
       // fault the program takes when it reaches that page, which is where it would have taken it.
@@ -332,7 +335,9 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
       continue;
     }
 
-    unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame);
+    if (unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame)) {
+      space_->removePages(1);
+    }
   }
 }
 
@@ -583,21 +588,21 @@ void Vmar::unmap(const Mapping &mapping, uintptr_t start, size_t size) {
 
   switch (mapping.kind) {
   case Kind::kAnonymous:
-    freeUserPages(space_->root(), address, size);
+    space_->removePages(freeUserPages(space_->root(), address, size));
     break;
 
   case Kind::kPageset:
     // A pageset's pages are not this address space's to give back. They are the pageset's, it may
     // have them mapped elsewhere as well, and it frees them itself once nothing names it any more
     // -- which the reference in the record is part of deciding.
-    unmapUserPages(space_->root(), address, size);
+    space_->removePages(unmapUserPages(space_->root(), address, size));
     break;
 
   case Kind::kCopyOnWrite:
     // Both at once, and not decidable from here: a span like this holds the pages it has copied
     // and the pages it is still showing from the pageset, in whatever order they were written in.
     // The entry is what knows, so the entry is what is asked.
-    freeCopiedUserPages(space_->root(), address, size);
+    space_->removePages(freeCopiedUserPages(space_->root(), address, size));
     break;
   }
 }
