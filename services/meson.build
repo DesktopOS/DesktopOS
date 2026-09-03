@@ -78,6 +78,10 @@ program_sources += {
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source + device_table_source,
+  # What the machine says about itself: one place that knows where each answer lives, so that a
+  # program printing one screen is written against one schema rather than four. See
+  # services/stats.md.
+  'Stats': files('stats/stats.cpp'),
 }
 
 # The Console draws, so it links the client half of the window system. The
@@ -109,6 +113,7 @@ capnp_schemas += {
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem.capnp',
   'vfs': 'services/vfs/vfs.capnp',
+  'stats': 'services/stats/stats.capnp',
 }
 
 # Every program that logs over a channel names the logger schema, which is what
@@ -129,6 +134,7 @@ program_schemas += {
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
+  'Stats': ['stats', 'service_registry', 'logger'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json
@@ -174,6 +180,7 @@ service_programs += [
   'DesktopFs',
   'ArchiveFs',
   'Vfs',
+  'Stats',
 ]
 
 # The manifests, which declare what each service program provides. They are read
@@ -190,6 +197,7 @@ service_manifests += files(
   'desktopfs/desktopfs.json',
   'archivefs/archivefs.json',
   'vfs/vfs.json',
+  'stats/stats.json',
 )
 
 # Manifest policy is ordinary JSON and can be exercised on the build machine without booting an

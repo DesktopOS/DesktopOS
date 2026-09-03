@@ -1,0 +1,116 @@
+@0xa4efce7c847355c6;
+
+# What the machine says about itself.
+#
+# Every answer here already exists somewhere -- in the kernel, in the namespace, in the Device
+# Manager, in a file system -- and this is the one place that knows where. Without it, each of those
+# would grow a method meaning nearly the same thing as one of these, and a program printing one
+# screen would be written against four schemas.
+#
+# **It is typed rather than textual, and that is the whole of why there is no /System to read.** A
+# mounted tree of generated files is an unversioned interface: the first script to take the third
+# column becomes the reason the third column cannot move. Here the fields are the interface, capnp's
+# ordinals are the compatibility rule, and text is one program's rendering of them rather than the
+# thing being served. A file would also have to say how long it is before anything reads it, so
+# listing such a directory would mean generating every file in it.
+#
+# **Nothing here is cached.** The service holds its channels to the services below it open, which is
+# connection reuse, but it holds no answers: a cached answer has an age nobody asked about, and the
+# calls a cache would most distort are the expensive ones a caller most wants to be current.
+#
+# **And there is deliberately no watch.** Nothing here is edge-triggered -- a process's time changes
+# continuously, so a watch on it would be a timer with a round trip added -- so a program that
+# refreshes holds the timer itself. Membership is the exception, and both DeviceRegistry and
+# VolumeRegistry already publish that shape; a mount watch belongs beside those and would be relayed
+# through here rather than invented here.
+interface Stats {
+  # What the machine has and what is left of it.
+  memory @0 () -> (memory :MemoryInfo);
+
+  # What each processor has done with the time since boot, and how long that is.
+  processors @1 () -> (upMicroseconds :UInt64, processors :List(ProcessorInfo));
+
+  # Every process on the machine, oldest first.
+  #
+  # A batch at a time, the way a directory is listed: the list is larger than one message should be,
+  # and a caller that wanted a consistent whole could not have one -- processes start and end while
+  # it reads. `cursor` is zero to begin and afterwards whatever the last answer's `next` was.
+  processes @2 (cursor :UInt64) -> (processes :List(ProcessInfo), next :UInt64, more :Bool);
+}
+
+# How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
+struct MemoryInfo {
+  totalPages @0 :UInt64;
+
+  # A moment and not a promise. The system overcommits, so this is what is left rather than what is
+  # unclaimed, and it can be lower a moment later without anything having gone wrong.
+  freePages @1 :UInt64;
+
+  # What the file cache is holding, which is what the machine can take back without asking anybody.
+  cachedPages @2 :UInt64;
+
+  # What the kernel holds behind its own address space, which no pressure can recover.
+  kernelPages @3 :UInt64;
+  pageSize @4 :UInt64;
+  pressure @5 :PressureLevel;
+
+  # Page faults that had to give the cache back before they could be answered, since boot. A machine
+  # that never wants for memory leaves this at zero; one working out of its cache raises it steadily,
+  # which is the difference between comfortable and coping.
+  faultReclaims @6 :UInt64;
+}
+
+enum PressureLevel {
+  normal @0;
+  warning @1;
+  critical @2;
+}
+
+struct ProcessInfo {
+  id @0 :UInt64;
+  parentId @1 :UInt64;
+  name @2 :Text;
+  state @3 :Lifecycle;
+
+  # As the kernel numbers them: idle is zero and critical is eight.
+  priority @4 :UInt8;
+
+  # Whether this is the kernel, which is identity zero.
+  system @5 :Bool;
+  threads @6 :UInt32;
+
+  # Microseconds this process's threads have had a processor, threads that have since ended
+  # included, and **corrected for the quantum it is in the middle of**. The kernel charges a thread
+  # where it gives a processor up, so a program alone on a machine with nothing to preempt it is
+  # charged nothing however long it runs; this service adds what the processors say is in flight, so
+  # that a caller does not have to know that.
+  processorMicroseconds @7 :UInt64;
+
+  # As processMemoryInfo reports them, and zero for a process far enough through exiting to have
+  # given its address space back.
+  residentPages @8 :UInt64;
+  privatePages @9 :UInt64;
+  tablePages @10 :UInt64;
+
+  enum Lifecycle {
+    running @0;
+    exiting @1;
+    exited @2;
+  }
+}
+
+# What one processor has done with the time since boot.
+struct ProcessorInfo {
+  number @0 :UInt32;
+
+  # Microseconds spent in the idle thread, corrected for the quantum in flight when this processor
+  # is idle now. What is left of the uptime is what it did instead, so utilisation is a
+  # subtraction rather than a second counter.
+  idleMicroseconds @1 :UInt64;
+
+  # The process whose thread it is running. Zero is the kernel's own identity and is what a
+  # processor running a kernel thread reports; `idle` is what separates that from a processor
+  # running nothing.
+  runningProcessId @2 :UInt64;
+  idle @3 :Bool;
+}

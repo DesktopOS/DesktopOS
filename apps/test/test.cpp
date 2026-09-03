@@ -71,6 +71,8 @@
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <stats.capnp.h>
+#include <stats.rpc.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
@@ -5075,11 +5077,10 @@ static int useZle() {
 // The image is named by argv[0], which is what a shell does and what makes both ways of reaching a
 // command the same launch: "toybox" is the multicall binary and the command is argv[1], and every
 // other name in /Desktop/Apps is a link to that binary which reads the name back out of argv[0].
-static desktop::base::Task toyboxLauncher(desktop::base::Executor &executor,
-                                          desktop::rpc::Loader::Client &loader,
-                                          desktop::ChannelHandle output,
-                                          const std::vector<std::string> &command, long &code,
-                                          int &failures) {
+static desktop::base::Task
+toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+               desktop::ChannelHandle output, desktop::ChannelHandle errors,
+               const std::vector<std::string> &command, long &code, int &failures) {
   auto request = loader.launchRequest();
   request.setName(command.front().c_str());
 
@@ -5093,15 +5094,7 @@ static desktop::base::Task toyboxLauncher(desktop::base::Executor &executor,
   environment.set(1, "TERM=dumb");
   environment.set(2, "TMPDIR=/Volumes/Data/toys");
   request.handles.standardOut = desktop::base::ChannelRef(output);
-
-  // The same stream for both, because a command that fails prints why on stderr and a capture of
-  // stdout alone would show an empty failure. Duplicated rather than shared: a handle moves when
-  // it is sent, so the request needs one of its own for each.
-  desktop::ChannelHandle errors;
-  if (desktop::base::handleDuplicate(output, desktop::ChannelRights::kAll, &errors) ==
-      desktop::SystemCallError::kSuccess) {
-    request.handles.standardError = desktop::base::ChannelRef(errors);
-  }
+  request.handles.standardError = desktop::base::ChannelRef(errors);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -5139,19 +5132,102 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
     return {};
   }
 
-  auto pair = desktop::base::Channel::create();
+  // A channel each for the two streams, and one capture behind both. A command that fails prints
+  // why on stderr, and a capture of stdout alone would show an empty failure.
+  //
+  // **Two channels and not one handle duplicated.** The descriptor table builds a client per
+  // standard stream, each with a transaction space of its own, so two of them on one endpoint hand
+  // out colliding identifiers -- and a reply matched by the wrong client leaves the right one
+  // waiting for one that will never come. It only shows when a child writes to both.
+  auto out = desktop::base::Channel::create();
+  auto error = desktop::base::Channel::create();
+
   CapturedStream captured;
-  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
-  server.start();
+  desktop::rpc::Stream::Server outServer(executor, out.first.handle(), captured);
+  desktop::rpc::Stream::Server errorServer(executor, error.first.handle(), captured);
+  outServer.start();
+  errorServer.start();
 
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(toyboxLauncher(executor, loader, pair.second.release(), command, code, failures));
+  executor.spawn(toyboxLauncher(executor, loader, out.second.release(), error.second.release(),
+                                command, code, failures));
   executor.run();
   desktop::base::handleClose(channel);
 
   return captured.captured();
+}
+
+// The statistics utilities, run as a shell would run them.
+//
+// runToybox launches whatever argv[0] names out of /Desktop/Apps, so it launches these as readily
+// as it launches a toybox command. What this proves is the half the host test cannot: that a
+// program links, starts, reaches the service and prints something a person asked for. What it
+// prints is not compared exactly -- these are figures from a running machine -- so the checks are
+// for the parts that do not vary.
+static int useStatsUtilities() {
+  int failures = 0;
+  long code = 0;
+
+  auto contains = [](const std::string &output, const char *what) {
+    return output.find(what) != std::string::npos;
+  };
+
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    std::initializer_list<const char *> parts) {
+    code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != wanted) {
+      debugf("  %s exited %ld, wanted %ld.\n", command.front().c_str(), code, wanted);
+      ++failures;
+    }
+
+    for (const auto *part : parts) {
+      if (!contains(output, part)) {
+        debugf("  %s printed no \"%s\": %s\n", command.front().c_str(), part, output.c_str());
+        ++failures;
+      }
+    }
+
+    return output;
+  };
+
+  expect({"free"}, 0, {"total", "used", "free", "cached", "memory:", "pressure:"});
+  expect({"uptime"}, 0, {"up ", "processor", "cpu "});
+
+  // The Test process is running this, so ps has to be able to see it -- and Vfs is running because
+  // the program was loaded off a volume.
+  expect({"ps"}, 0, {"PID", "PPID", "STATE", "NAME", "Test", "Vfs"});
+
+  // The kernel is left out by default and -a is what shows it.
+  auto plain = expect({"ps"}, 0, {});
+  auto all = expect({"ps", "-a"}, 0, {"Kernel"});
+  failures += contains(plain, "Kernel");
+  failures += all.size() <= plain.size();
+
+  // One value, named, and the same value bare. The bare form is what a script reads, so it has to
+  // be the number and nothing else.
+  auto named = expect({"sysctl", "memory.pagesize"}, 0, {"memory.pagesize = 4096"});
+  failures += named != "memory.pagesize = 4096\n";
+
+  auto bare = expect({"sysctl", "-n", "memory.pagesize"}, 0, {});
+  failures += bare != "4096\n";
+
+  // A prefix prints its subtree and nothing above it.
+  auto subtree = expect({"sysctl", "memory"}, 0, {"memory.total = ", "memory.free = "});
+  failures += contains(subtree, "machine.");
+  failures += contains(subtree, "process.");
+
+  // And everything, which has to reach all three groups.
+  expect({"sysctl"}, 0,
+         {"memory.total = ", "machine.uptime = ", "cpu.0.idle = ", "process.0.name = "});
+
+  // A name nothing answers to fails rather than printing nothing and succeeding, which is what a
+  // script checking its exit status depends on.
+  expect({"sysctl", "nonsense.thing"}, 1, {});
+
+  return failures;
 }
 
 // Runs a Toybox command with a terminal on both sides. The same service backs the two channels,
@@ -7614,6 +7690,180 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   desktop::base::handleClose(opened.handles.volume);
   executor.stop();
   co_return;
+}
+
+// The statistics service, checked against the system calls it relays.
+//
+// That comparison is the point of the suite. The claim the service makes is that it is the one
+// place each answer lives -- so what it says has to be what the kernel says, and a service that had
+// quietly become a second answer would show up here and nowhere else.
+static desktop::base::Task statsCaller(desktop::base::Executor &executor,
+                                       desktop::rpc::Stats::Client &stats, int &failures) {
+  auto memory = co_await stats.memoryRequest().send();
+  if (!memory.ok()) {
+    debugf("  memory failed with %ld.\n", static_cast<long>(memory.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::SystemMemoryInfo direct = {};
+  desktop::base::systemMemoryInfo(&direct);
+
+  auto reported = memory.results().getMemory();
+  failures += reported.getTotalPages() != direct.totalPages;
+  failures += reported.getPageSize() != direct.pageSize;
+  failures += !reported.getPageSize();
+
+  // The free and cached counts move between the two readings, so they are compared loosely. The
+  // total and the page size cannot move at all, which is what makes those exact.
+  constexpr uint64_t kSlack = 4096;
+  auto near = [](uint64_t left, uint64_t right, uint64_t slack) {
+    return (left > right) ? ((left - right) <= slack) : ((right - left) <= slack);
+  };
+  failures += !near(reported.getFreePages(), direct.freePages, kSlack);
+  failures += !near(reported.getCachedPages(), direct.cachedPages, kSlack);
+
+  auto processors = co_await stats.processorsRequest().send();
+  if (!processors.ok()) {
+    debugf("  processors failed with %ld.\n", static_cast<long>(processors.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::SystemProcessorInfo directProcessors[desktop::kMaxProcessorInfoCount];
+  uint64_t upMicroseconds = 0;
+  size_t processorCount = 0;
+  desktop::base::systemProcessorInfo(directProcessors, desktop::kMaxProcessorInfoCount,
+                                     &upMicroseconds, &processorCount);
+
+  auto listedProcessors = processors.results().getProcessors();
+  failures += listedProcessors.size() != processorCount;
+  failures += !processors.results().getUpMicroseconds();
+
+  for (auto processor : listedProcessors) {
+    // Idle time is corrected for the quantum in flight, so it can exceed what the raw counter says
+    // -- but never the uptime it is measured against.
+    failures += processor.getIdleMicroseconds() > processors.results().getUpMicroseconds();
+  }
+
+  // Every process, in batches, the way a caller does it.
+  std::vector<uint64_t> identities;
+  std::vector<uint64_t> times;
+  uint64_t cursor = 0;
+  auto sawKernel = false;
+  auto named = 0;
+
+  for (;;) {
+    auto request = stats.processesRequest();
+    request.setCursor(cursor);
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      debugf("  processes failed with %ld.\n", static_cast<long>(answer.status()));
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    for (auto process : answer.results().getProcesses()) {
+      identities.push_back(process.getId());
+      times.push_back(process.getProcessorMicroseconds());
+
+      if (process.getSystem()) {
+        sawKernel = !process.getId();
+      }
+
+      std::string name = process.getName().cStr();
+      if ((name == "Loader") || (name == "Vfs") || (name == "Logger")) {
+        ++named;
+      }
+    }
+
+    if (!answer.results().getMore()) {
+      break;
+    }
+
+    cursor = answer.results().getNext();
+  }
+
+  // The kernel is there, the services this suite is running alongside are there, and the walk came
+  // back in ascending order with nothing repeated.
+  failures += !sawKernel;
+  failures += named != 3;
+  failures += identities.size() < 4;
+  for (size_t index = 1; index < identities.size(); ++index) {
+    failures += identities[index] <= identities[index - 1];
+  }
+
+  // Nothing can have had more processor time than the machine has had processors to give.
+  auto ceiling = processors.results().getUpMicroseconds() * listedProcessors.size();
+  for (auto time : times) {
+    failures += time > ceiling;
+  }
+
+  // And the identities are the ones the system call reports. Compared as a set rather than for
+  // equality: a process can start or end between the two walks, and what is being checked is that
+  // the service relays the list rather than inventing one.
+  uint64_t after = 0;
+  auto matched = 0;
+  for (;;) {
+    desktop::ProcessListEntry entries[desktop::kMaxProcessListBatch];
+    size_t got = 0;
+    if (desktop::base::processList(after, entries, desktop::kMaxProcessListBatch, &got) !=
+        desktop::SystemCallError::kSuccess) {
+      ++failures;
+      break;
+    }
+
+    for (size_t index = 0; index < got; ++index) {
+      if (std::find(identities.begin(), identities.end(), entries[index].id) != identities.end()) {
+        ++matched;
+      }
+    }
+
+    if (got < desktop::kMaxProcessListBatch) {
+      break;
+    }
+
+    after = entries[got - 1].id + 1;
+  }
+
+  // Most of them, not all: the two walks are a moment apart.
+  failures += matched < static_cast<int>(identities.size() - 2);
+
+  desktop::base::logInfo("Statistics: %zu process(es), %u processor(s), %llu page(s) free of %llu.",
+                         identities.size(), listedProcessors.size(),
+                         static_cast<unsigned long long>(reported.getFreePages()),
+                         static_cast<unsigned long long>(reported.getTotalPages()));
+  executor.stop();
+}
+
+static int useStats() {
+  debugf("Asking what the machine says about itself:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("stats", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"stats\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Stats::kInterfaceId);
+  desktop::rpc::Stats::Client stats(transport);
+
+  transport.start();
+  executor.spawn(statsCaller(executor, stats, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
 }
 
 static int useVolumes() {
@@ -11953,6 +12203,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("statistics", useStats)) {
+    return result;
+  }
+
   timespec now;
   if (clock_gettime(CLOCK_REALTIME, &now)) {
     desktop::base::logError("clock_gettime failed with errno %d.", errno);
@@ -12118,6 +12372,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useToybox", useToybox)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStatsUtilities", useStatsUtilities)) {
     return result;
   }
 

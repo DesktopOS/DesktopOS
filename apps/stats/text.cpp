@@ -1,0 +1,381 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Rendering what the machine says
+ *   Desktop Statistics Utilities
+ **********************************************************/
+#include "text.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace desktop::stats::text {
+namespace {
+
+constexpr uint64_t kMicrosecondsPerSecond = 1000000;
+
+// A value scaled by a divisor, as a whole part and a tenth.
+//
+// Integers throughout. Rounding a scaled figure in floating point would make what this prints
+// depend on the rounding mode, which is not something a memory figure should depend on. The
+// remainder is taken before the multiply, so nothing here can overflow whatever the divisor is.
+struct Scaled {
+  uint64_t whole;
+  uint64_t tenths;
+};
+
+Scaled scale(uint64_t value, uint64_t divisor) {
+  Scaled result = {value / divisor, ((value % divisor) * 10 + (divisor / 2)) / divisor};
+  if (result.tenths > 9) {
+    ++result.whole;
+    result.tenths = 0;
+  }
+
+  return result;
+}
+
+std::string scaled(uint64_t value, uint64_t divisor, const char *unit) {
+  auto amount = scale(value, divisor);
+
+  char buffer[64];
+  if (amount.whole < 100) {
+    snprintf(buffer, sizeof(buffer), "%llu.%llu %s", static_cast<unsigned long long>(amount.whole),
+             static_cast<unsigned long long>(amount.tenths), unit);
+  } else {
+    snprintf(buffer, sizeof(buffer), "%llu %s", static_cast<unsigned long long>(amount.whole),
+             unit);
+  }
+
+  return buffer;
+}
+
+std::string decimal(uint64_t value) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "%llu", static_cast<unsigned long long>(value));
+  return buffer;
+}
+
+// Whether `name` begins with `prefix` at a component boundary, so that "cpu" reaches "cpu.0.idle"
+// and does not reach "cpuset".
+bool underPrefix(const std::string &name, const char *prefix) {
+  if (!prefix || !*prefix) {
+    return true;
+  }
+
+  auto length = strlen(prefix);
+  if (name.compare(0, length, prefix) != 0) {
+    return false;
+  }
+
+  return (name.size() == length) || (name[length] == '.');
+}
+
+// The first component of a name, which is what decides what has to be read to answer it.
+std::string firstComponent(const char *name) {
+  if (!name) {
+    return {};
+  }
+
+  const auto *dot = strchr(name, '.');
+  return dot ? std::string(name, static_cast<size_t>(dot - name)) : std::string(name);
+}
+
+// The index in a name like "cpu.1.idle", and what is left after it. False for a component that is
+// not a number.
+bool indexedName(const char *name, const char *group, size_t &index, std::string &rest) {
+  auto length = strlen(group);
+  if ((strncmp(name, group, length) != 0) || (name[length] != '.')) {
+    return false;
+  }
+
+  const auto *digits = name + length + 1;
+  if (!*digits) {
+    return false;
+  }
+
+  char *end = nullptr;
+  auto value = strtoull(digits, &end, 10);
+  if ((end == digits) || (*end != '.')) {
+    return false;
+  }
+
+  index = static_cast<size_t>(value);
+  rest = end + 1;
+  return true;
+}
+
+// How much of a processor's time was not idle.
+uint64_t busyMicroseconds(const Processor &processor, uint64_t upMicroseconds) {
+  return (upMicroseconds > processor.idleMicroseconds)
+             ? (upMicroseconds - processor.idleMicroseconds)
+             : 0;
+}
+
+// One name that is not part of a list.
+struct Named {
+  const char *name;
+  std::string (*read)(const Snapshot &from);
+};
+
+const Named kNames[] = {
+    {"machine.uptime", [](const Snapshot &from) { return decimal(from.upMicroseconds); }},
+    {"machine.processors", [](const Snapshot &from) { return decimal(from.processors.size()); }},
+    {"memory.total",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).totalBytes); }},
+    {"memory.used", [](const Snapshot &from) { return decimal(summarise(from.memory).usedBytes); }},
+    {"memory.free", [](const Snapshot &from) { return decimal(summarise(from.memory).freeBytes); }},
+    {"memory.cached",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).cachedBytes); }},
+    {"memory.kernel",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).kernelBytes); }},
+    {"memory.pagesize", [](const Snapshot &from) { return decimal(from.memory.pageSize); }},
+    {"memory.pressure",
+     [](const Snapshot &from) { return std::string(pressureName(from.memory.pressure)); }},
+    {"memory.reclaims", [](const Snapshot &from) { return decimal(from.memory.faultReclaims); }},
+    {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
+};
+
+// And one name within a list, which is the same table with the element passed in.
+struct NamedProcessor {
+  const char *name;
+  std::string (*read)(const Processor &of, uint64_t upMicroseconds);
+};
+
+const NamedProcessor kProcessorNames[] = {
+    {"number", [](const Processor &of, uint64_t) { return decimal(of.number); }},
+    {"idle", [](const Processor &of, uint64_t) { return decimal(of.idleMicroseconds); }},
+    {"busy", [](const Processor &of, uint64_t up) { return decimal(busyMicroseconds(of, up)); }},
+    {"running",
+     [](const Processor &of, uint64_t) { return decimal(of.idle ? 0 : of.runningProcessId); }},
+};
+
+struct NamedProcess {
+  const char *name;
+  std::string (*read)(const Process &of, uint64_t pageSize);
+};
+
+const NamedProcess kProcessNames[] = {
+    {"id", [](const Process &of, uint64_t) { return decimal(of.id); }},
+    {"parent", [](const Process &of, uint64_t) { return decimal(of.parentId); }},
+    {"name", [](const Process &of, uint64_t) { return of.name; }},
+    {"state", [](const Process &of, uint64_t) { return std::string(lifecycleName(of.state)); }},
+    {"priority", [](const Process &of, uint64_t) { return decimal(of.priority); }},
+    {"threads", [](const Process &of, uint64_t) { return decimal(of.threads); }},
+    {"time", [](const Process &of, uint64_t) { return decimal(of.processorMicroseconds); }},
+    {"resident", [](const Process &of, uint64_t page) { return decimal(of.residentPages * page); }},
+    {"private", [](const Process &of, uint64_t page) { return decimal(of.privatePages * page); }},
+    {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
+};
+} // namespace
+
+std::string formatBytes(uint64_t bytes) {
+  struct Unit {
+    uint64_t divisor;
+    const char *name;
+  };
+
+  static constexpr Unit kUnits[] = {
+      {1ull, "B"}, {1ull << 10, "KB"}, {1ull << 20, "MB"}, {1ull << 30, "GB"}, {1ull << 40, "TB"},
+  };
+  constexpr size_t kLargest = (sizeof(kUnits) / sizeof(*kUnits)) - 1;
+
+  size_t unit = 0;
+  while ((unit < kLargest) && (bytes >= kUnits[unit + 1].divisor)) {
+    ++unit;
+  }
+
+  // Rounding can carry past the unit it was rounded in -- a byte short of a megabyte rounds to
+  // 1024.0 KB -- and when it does, the unit has to move with it rather than print a figure nobody
+  // writes.
+  if ((unit < kLargest) && (scale(bytes, kUnits[unit].divisor).whole >= 1024)) {
+    ++unit;
+  }
+
+  return unit ? scaled(bytes, kUnits[unit].divisor, kUnits[unit].name) : (decimal(bytes) + " B");
+}
+
+std::string formatDuration(uint64_t microseconds) {
+  auto seconds = microseconds / kMicrosecondsPerSecond;
+  char buffer[64];
+
+  if (seconds < 60) {
+    auto hundredths = (microseconds % kMicrosecondsPerSecond) / (kMicrosecondsPerSecond / 100);
+    snprintf(buffer, sizeof(buffer), "%llu.%02llus", static_cast<unsigned long long>(seconds),
+             static_cast<unsigned long long>(hundredths));
+    return buffer;
+  }
+
+  auto minutes = (seconds / 60) % 60;
+  auto hours = (seconds / 3600) % 24;
+  auto days = seconds / 86400;
+  seconds %= 60;
+
+  if (days) {
+    snprintf(buffer, sizeof(buffer), "%llud %llu:%02llu:%02llu",
+             static_cast<unsigned long long>(days), static_cast<unsigned long long>(hours),
+             static_cast<unsigned long long>(minutes), static_cast<unsigned long long>(seconds));
+  } else if (hours) {
+    snprintf(buffer, sizeof(buffer), "%llu:%02llu:%02llu", static_cast<unsigned long long>(hours),
+             static_cast<unsigned long long>(minutes), static_cast<unsigned long long>(seconds));
+  } else {
+    snprintf(buffer, sizeof(buffer), "%llu:%02llu", static_cast<unsigned long long>(minutes),
+             static_cast<unsigned long long>(seconds));
+  }
+
+  return buffer;
+}
+
+std::string formatPercent(uint64_t part, uint64_t whole) {
+  if (!whole) {
+    return "0.0%";
+  }
+
+  auto tenths = (part * 1000 + (whole / 2)) / whole;
+  if (tenths > 1000) {
+    tenths = 1000;
+  }
+
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "%llu.%llu%%", static_cast<unsigned long long>(tenths / 10),
+           static_cast<unsigned long long>(tenths % 10));
+  return buffer;
+}
+
+MemorySummary summarise(const Memory &memory) {
+  MemorySummary summary;
+  summary.totalBytes = memory.totalPages * memory.pageSize;
+  summary.freeBytes = memory.freePages * memory.pageSize;
+  summary.cachedBytes = memory.cachedPages * memory.pageSize;
+  summary.kernelBytes = memory.kernelPages * memory.pageSize;
+
+  // What is neither free nor waiting to be taken back. Clamped rather than allowed to wrap: the
+  // three counters are read together but the cache can be given back between the kernel building
+  // the answer and anything adding it up, and a used figure of eighteen exabytes is worse than a
+  // zero.
+  auto spare = summary.freeBytes + summary.cachedBytes;
+  summary.usedBytes = (summary.totalBytes > spare) ? (summary.totalBytes - spare) : 0;
+  return summary;
+}
+
+const char *pressureName(Pressure pressure) {
+  switch (pressure) {
+  case Pressure::kNormal:
+    return "normal";
+  case Pressure::kWarning:
+    return "warning";
+  case Pressure::kCritical:
+    return "critical";
+  }
+
+  return "unknown";
+}
+
+const char *lifecycleName(Lifecycle state) {
+  switch (state) {
+  case Lifecycle::kRunning:
+    return "running";
+  case Lifecycle::kExiting:
+    return "exiting";
+  case Lifecycle::kExited:
+    return "exited";
+  }
+
+  return "unknown";
+}
+
+Wanted wantedFor(const char *name) {
+  Wanted wanted = {false, false, false};
+  if (!name || !*name) {
+    return {true, true, true};
+  }
+
+  auto group = firstComponent(name);
+  if (group == "memory") {
+    wanted.memory = true;
+  } else if (group == "cpu") {
+    wanted.processors = true;
+  } else if (group == "process") {
+    wanted.processes = true;
+  } else if (group == "machine") {
+    // The uptime comes back with the processors, so asking about the machine is asking about them.
+    wanted.processors = true;
+  }
+
+  return wanted;
+}
+
+bool namedValue(const Snapshot &from, const char *name, std::string &into) {
+  if (!name) {
+    return false;
+  }
+
+  for (const auto &named : kNames) {
+    if (strcmp(named.name, name) == 0) {
+      into = named.read(from);
+      return true;
+    }
+  }
+
+  size_t index = 0;
+  std::string rest;
+
+  if (indexedName(name, "cpu", index, rest)) {
+    if (index >= from.processors.size()) {
+      return false;
+    }
+
+    for (const auto &named : kProcessorNames) {
+      if (rest == named.name) {
+        into = named.read(from.processors[index], from.upMicroseconds);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  if (indexedName(name, "process", index, rest)) {
+    if (index >= from.processes.size()) {
+      return false;
+    }
+
+    for (const auto &named : kProcessNames) {
+      if (rest == named.name) {
+        into = named.read(from.processes[index], from.memory.pageSize);
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+void eachNamedValue(const Snapshot &from, const char *prefix,
+                    const std::function<void(const std::string &, const std::string &)> &to) {
+  for (const auto &named : kNames) {
+    if (underPrefix(named.name, prefix)) {
+      to(named.name, named.read(from));
+    }
+  }
+
+  for (size_t index = 0; index < from.processors.size(); ++index) {
+    for (const auto &named : kProcessorNames) {
+      auto name = "cpu." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.processors[index], from.upMicroseconds));
+      }
+    }
+  }
+
+  for (size_t index = 0; index < from.processes.size(); ++index) {
+    for (const auto &named : kProcessNames) {
+      auto name = "process." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.processes[index], from.memory.pageSize));
+      }
+    }
+  }
+}
+} // namespace desktop::stats::text

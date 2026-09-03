@@ -1,0 +1,96 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Statistics client
+ *   Desktop C++ Base Library
+ **********************************************************/
+#pragma once
+#include <desktop/export.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+// What the machine says about itself, decoded into plain structures.
+//
+// A namespace of its own under desktop rather than desktop::base, the way the namespace walk in
+// this library is desktop::vfs: what these answer about is the machine, not the C library.
+//
+// Everything below is synchronous and holds an executor of its own, for the reason the descriptor
+// table in this library holds one -- a program asking what the machine is doing should not have to
+// run a coroutine to find out, and running the caller's executor to answer would run the caller's
+// other work inside the answer.
+//
+// **These structures are the interface and the text is not.** A program rendering them is one
+// program's rendering; see services/stats.md for why there is no tree of generated files to read
+// instead.
+namespace desktop::stats {
+
+enum class Pressure : uint8_t { kNormal, kWarning, kCritical };
+enum class Lifecycle : uint8_t { kRunning, kExiting, kExited };
+
+struct Memory {
+  uint64_t totalPages = 0;
+  uint64_t freePages = 0;
+  uint64_t cachedPages = 0;
+  uint64_t kernelPages = 0;
+  uint64_t pageSize = 0;
+  uint64_t faultReclaims = 0;
+  Pressure pressure = Pressure::kNormal;
+};
+
+struct Processor {
+  uint32_t number = 0;
+  uint64_t idleMicroseconds = 0;
+
+  // The process whose thread it is running, meaningful only when it is not idle.
+  uint64_t runningProcessId = 0;
+  bool idle = true;
+};
+
+struct Process {
+  uint64_t id = 0;
+  uint64_t parentId = 0;
+  std::string name;
+  Lifecycle state = Lifecycle::kRunning;
+  uint8_t priority = 0;
+  bool system = false;
+  uint32_t threads = 0;
+
+  // Already corrected for the quantum this process is in the middle of. The service does that, so
+  // that every caller does not have to know the kernel charges a thread only when it gives a
+  // processor up.
+  uint64_t processorMicroseconds = 0;
+  uint64_t residentPages = 0;
+  uint64_t privatePages = 0;
+  uint64_t tablePages = 0;
+};
+
+// Everything one screen needs, taken as close together as separate calls allow.
+//
+// A struct rather than three calls at each site because most callers want more than one of them and
+// all of them want the uptime: every ratio worth printing is taken against it.
+struct Snapshot {
+  Memory memory;
+  std::vector<Processor> processors;
+  std::vector<Process> processes;
+  uint64_t upMicroseconds = 0;
+};
+
+// Each of these answers false when the service could not be reached or refused, having said why
+// through the log. There is no error code, because there is nothing a caller could do differently:
+// what it wanted to print is not available.
+Export bool readMemory(Memory &into);
+Export bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds);
+Export bool readProcesses(std::vector<Process> &into);
+
+// All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
+// a process list.
+struct Wanted {
+  bool memory = true;
+  bool processors = true;
+  bool processes = true;
+};
+
+Export bool read(Snapshot &into, const Wanted &wanted = {});
+} // namespace desktop::stats

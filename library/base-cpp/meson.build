@@ -56,6 +56,7 @@ base_cpp_library = static_library(
     'executor.cpp',
     'files.cpp',
     'log.cpp',
+    'stats.cpp',
     'vfs.cpp',
   ),
   # The interface headers end with the generated calls.h, so it has to be

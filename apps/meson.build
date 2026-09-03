@@ -220,6 +220,7 @@ program_schemas += {
     'keyboard',
     'pointer',
     'window',
+    'stats',
   ],
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
@@ -253,6 +254,42 @@ program_extra_flags += {
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
 app_programs += ['Test', 'Hello', 'Echo', 'zsh']
+
+#############################################################
+#   The statistics utilities
+#
+#   One program per command, sharing the rendering in text.cpp rather than
+#   sharing an argv[0] dispatch: what these have in common is how a figure is
+#   printed, not how they are started. Lowercase names, because what the shell
+#   resolves is /Desktop/Apps/ps.
+#############################################################
+
+stats_text_source = files('stats/text.cpp')
+stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
+stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'console', 'logger']
+
+foreach name : ['ps', 'free', 'uptime', 'sysctl']
+  program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
+  program_schemas += {name: stats_schemas}
+  program_extra_flags += {name: stats_include_flags}
+  app_programs += [name]
+endforeach
+
+# What these decide before they print anything: how a figure is rendered, what
+# "used" means, and which name reaches which value. None of it touches a service
+# or a system call, so it runs on the build machine the way mount point naming
+# does.
+stats_text_test = executable(
+  'stats-text-test',
+  files('stats/text_test.cpp') + stats_text_source,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + stats_include_flags + first_party_warning_flags,
+)
+test('statistics rendering', stats_text_test)
 
 #############################################################
 #   toybox

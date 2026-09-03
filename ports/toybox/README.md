@@ -42,7 +42,8 @@ So these are left out of the build rather than built and left to fail:
 | `ln` | hard links, which FAT does not have |
 | `xargs` `timeout` `nohup` `time` `find -exec` | `fork`/`exec`/`wait`, over `Loader.launch` |
 | `kill` `killall` `trap` | signal delivery, which the kernel has none of |
-| `ps` `top` `free` `mount` `df` `uptime` `w` | `/proc`, `statfs`, and a process list |
+| `ps` `free` `uptime` | nothing -- these are first party, in `apps/stats`. See `services/stats.md` |
+| `top` `mount` `df` `w` | later phases of `services/stats.md`; `df` also wants `statfs` |
 | `ln -s` | creating one, which no file system message does yet |
 | `watch` | launching and waiting for a command repeatedly still needs fork/exec/wait, pipes, signals and polling beyond regular files and process streams |
 | `less` | Toybox 0.8.14 has no `less` source to enable |

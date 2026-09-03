@@ -848,6 +848,7 @@ if user_space_supported
     'vfs',
     'filesystem',
     'console',
+    'stats',
   ]
 
   # Filled in by library/, keyed by the name a program uses in program_libraries:

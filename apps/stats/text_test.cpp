@@ -1,0 +1,265 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Rendering what the machine says, checked
+ *   Desktop Statistics Utilities
+ **********************************************************/
+#include "text.h"
+
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+
+// What the statistics utilities decide before they print anything, exercised on the build machine.
+//
+// None of it reaches a service or makes a system call, so none of it needs a machine to boot. This
+// is the arrangement services/vfs/naming_test.cpp already uses for mount point naming.
+namespace {
+
+using namespace desktop::stats;
+
+int failures = 0;
+
+void check(const char *what, const std::string &got, const std::string &wanted) {
+  if (got != wanted) {
+    printf("%s: expected \"%s\", got \"%s\"\n", what, wanted.c_str(), got.c_str());
+    ++failures;
+  }
+}
+
+void check(const char *what, bool got, bool wanted) {
+  if (got != wanted) {
+    printf("%s: expected %s\n", what, wanted ? "true" : "false");
+    ++failures;
+  }
+}
+
+Snapshot sample() {
+  Snapshot from;
+  from.memory = {
+      .totalPages = 1000,
+      .freePages = 400,
+      .cachedPages = 100,
+      .kernelPages = 50,
+      .pageSize = 4096,
+      .faultReclaims = 7,
+      .pressure = Pressure::kWarning,
+  };
+  from.upMicroseconds = 10000000;
+  from.processors = {
+      {.number = 0, .idleMicroseconds = 4000000, .runningProcessId = 3, .idle = false},
+      {.number = 1, .idleMicroseconds = 10000000, .runningProcessId = 0, .idle = true},
+  };
+  from.processes = {
+      {.id = 0, .name = "Kernel", .system = true, .threads = 2, .processorMicroseconds = 500000},
+      {.id = 3,
+       .parentId = 1,
+       .name = "Vfs",
+       .state = Lifecycle::kRunning,
+       .priority = 4,
+       .threads = 1,
+       .processorMicroseconds = 1500000,
+       .residentPages = 200,
+       .privatePages = 120,
+       .tablePages = 8},
+  };
+
+  return from;
+}
+
+void checkBytes() {
+  check("zero bytes", text::formatBytes(0), "0 B");
+  check("a byte", text::formatBytes(1), "1 B");
+
+  // Right up to the boundary and over it, which is where a unit change is either right or off by
+  // one in a way nothing else would show.
+  check("just under a kilobyte", text::formatBytes(1023), "1023 B");
+  check("a kilobyte", text::formatBytes(1024), "1.0 KB");
+  check("one and a half kilobytes", text::formatBytes(1536), "1.5 KB");
+  check("a megabyte", text::formatBytes(1024 * 1024), "1.0 MB");
+
+  // Above a hundred of a unit the tenth is dropped, because the third digit of a memory figure is
+  // noise.
+  check("a hundred megabytes", text::formatBytes(100ull * 1024 * 1024), "100 MB");
+  check("ninety-nine megabytes", text::formatBytes(99ull * 1024 * 1024), "99.0 MB");
+  check("a gigabyte", text::formatBytes(1024ull * 1024 * 1024), "1.0 GB");
+  check("a terabyte", text::formatBytes(1024ull * 1024 * 1024 * 1024), "1.0 TB");
+
+  // Rounding that carries into the next unit has to move the unit with it rather than print 1024.
+  check("all but a hair of a megabyte", text::formatBytes((1024 * 1024) - 1), "1.0 MB");
+}
+
+void checkDuration() {
+  check("nothing at all", text::formatDuration(0), "0.00s");
+  check("a hundredth", text::formatDuration(10000), "0.01s");
+  check("a second and a quarter", text::formatDuration(1250000), "1.25s");
+  check("just under a minute", text::formatDuration(59990000), "59.99s");
+  check("a minute", text::formatDuration(60000000), "1:00");
+  check("four minutes five seconds", text::formatDuration(245000000), "4:05");
+  check("an hour", text::formatDuration(3600000000ull), "1:00:00");
+  check("an hour four minutes five", text::formatDuration(3845000000ull), "1:04:05");
+  check("a day", text::formatDuration(86400000000ull), "1d 0:00:00");
+  check("two days and change", text::formatDuration(183845000000ull), "2d 3:04:05");
+}
+
+void checkPercent() {
+  check("nothing of nothing", text::formatPercent(0, 0), "0.0%");
+  check("nothing of something", text::formatPercent(0, 100), "0.0%");
+  check("half", text::formatPercent(50, 100), "50.0%");
+  check("all of it", text::formatPercent(100, 100), "100.0%");
+  check("a third", text::formatPercent(1, 3), "33.3%");
+
+  // Two counters read a moment apart can cross, and a utilisation above a hundred per cent is a
+  // report about arithmetic rather than about the machine.
+  check("more than all of it", text::formatPercent(120, 100), "100.0%");
+}
+
+void checkSummary() {
+  auto from = sample();
+  auto summary = text::summarise(from.memory);
+
+  check("total", std::to_string(summary.totalBytes), std::to_string(1000ull * 4096));
+  check("free", std::to_string(summary.freeBytes), std::to_string(400ull * 4096));
+  check("cached", std::to_string(summary.cachedBytes), std::to_string(100ull * 4096));
+
+  // The cache is not counted as used, because the machine can have it back for the asking.
+  check("used", std::to_string(summary.usedBytes), std::to_string(500ull * 4096));
+
+  // A cache larger than the machine cannot happen, but a reader that wrapped rather than clamped
+  // would report eighteen exabytes rather than nothing when it did.
+  Memory crossed = {.totalPages = 10, .freePages = 8, .cachedPages = 8, .pageSize = 4096};
+  check("more spare than there is", std::to_string(text::summarise(crossed).usedBytes), "0");
+}
+
+void checkNames() {
+  auto from = sample();
+  std::string value;
+
+  check("a plain name resolves", text::namedValue(from, "memory.free", value), true);
+  check("and reads the right thing", value, std::to_string(400ull * 4096));
+
+  check("the uptime", text::namedValue(from, "machine.uptime", value), true);
+  check("uptime value", value, "10000000");
+
+  check("an enumeration reads as its word", text::namedValue(from, "memory.pressure", value), true);
+  check("pressure value", value, "warning");
+
+  check("an indexed name", text::namedValue(from, "cpu.1.idle", value), true);
+  check("indexed value", value, "10000000");
+
+  // Busy is the uptime less the idle time, so a processor that has been idle throughout is busy
+  // for none of it.
+  check("a derived indexed name", text::namedValue(from, "cpu.1.busy", value), true);
+  check("derived value", value, "0");
+  check("the other processor", text::namedValue(from, "cpu.0.busy", value), true);
+  check("its busy time", value, "6000000");
+
+  check("a process name", text::namedValue(from, "process.1.name", value), true);
+  check("process name value", value, "Vfs");
+  check("pages become bytes", text::namedValue(from, "process.1.resident", value), true);
+  check("resident value", value, std::to_string(200ull * 4096));
+
+  // What does not resolve. A name nothing answers to, an index past the end of the list, a group
+  // that exists with a leaf that does not, and a prefix on its own.
+  check("an unknown name", text::namedValue(from, "memory.nonsense", value), false);
+  check("an unknown group", text::namedValue(from, "nonsense.free", value), false);
+  check("a processor past the end", text::namedValue(from, "cpu.9.idle", value), false);
+  check("a process past the end", text::namedValue(from, "process.9.name", value), false);
+  check("an unknown leaf", text::namedValue(from, "cpu.0.nonsense", value), false);
+  check("a group on its own", text::namedValue(from, "memory", value), false);
+  check("a null name", text::namedValue(from, nullptr, value), false);
+
+  // A name that is a prefix of a real one must not resolve as it, in either direction.
+  check("a truncated name", text::namedValue(from, "memory.fre", value), false);
+  check("an extended name", text::namedValue(from, "memory.frees", value), false);
+}
+
+void checkEnumeration() {
+  auto from = sample();
+
+  std::vector<std::string> names;
+  std::set<std::string> seen;
+  text::eachNamedValue(from, "", [&](const std::string &name, const std::string &) {
+    names.push_back(name);
+    seen.insert(name);
+  });
+
+  check("something was enumerated", !names.empty(), true);
+
+  // No two entries share a name. This is the assertion that gives the table its teeth: a duplicate
+  // would mean one of the two is unreachable and nothing else would say so.
+  check("every name is distinct", seen.size() == names.size(), true);
+
+  // And every name enumerated resolves by itself, which is what says the two paths through the
+  // table agree.
+  for (const auto &name : names) {
+    std::string value;
+    if (!text::namedValue(from, name.c_str(), value)) {
+      printf("enumerated \"%s\" does not resolve\n", name.c_str());
+      ++failures;
+    }
+  }
+
+  // A prefix reaches its own subtree and nothing else, matching whole components.
+  size_t underMemory = 0;
+  text::eachNamedValue(from, "memory", [&](const std::string &name, const std::string &) {
+    ++underMemory;
+    if (name.compare(0, 7, "memory.") != 0) {
+      printf("\"%s\" is not under memory\n", name.c_str());
+      ++failures;
+    }
+  });
+  check("the memory subtree has entries", underMemory > 0, true);
+  check("and is smaller than everything", underMemory < names.size(), true);
+
+  size_t underProcessor = 0;
+  text::eachNamedValue(from, "cpu",
+                       [&](const std::string &, const std::string &) { ++underProcessor; });
+  check("both processors are enumerated", underProcessor == 2 * 4, true);
+
+  // "process" must not reach "processors", which is a component of "machine" -- but it is the kind
+  // of near-collision a substring match would get wrong.
+  size_t underProcess = 0;
+  text::eachNamedValue(from, "process", [&](const std::string &name, const std::string &) {
+    ++underProcess;
+    if (name.compare(0, 8, "process.") != 0) {
+      printf("\"%s\" is not under process\n", name.c_str());
+      ++failures;
+    }
+  });
+  check("both processes are enumerated", underProcess == (2 * 10) + 1, true);
+}
+
+void checkWanted() {
+  // Reading one value should not cost a process list.
+  check("memory needs memory", text::wantedFor("memory.free").memory, true);
+  check("memory needs no processes", text::wantedFor("memory.free").processes, false);
+  check("a process needs the list", text::wantedFor("process.0.name").processes, true);
+  check("a process needs no memory", text::wantedFor("process.0.name").memory, false);
+  check("a processor needs processors", text::wantedFor("cpu.0.idle").processors, true);
+
+  // The uptime comes back with the processors, so asking about the machine is asking about them.
+  check("the machine needs processors", text::wantedFor("machine.uptime").processors, true);
+
+  // Everything, for a caller that named nothing.
+  check("no name wants memory", text::wantedFor("").memory, true);
+  check("no name wants processes", text::wantedFor("").processes, true);
+
+  // And nothing, for a name nothing answers to.
+  check("an unknown group wants nothing", text::wantedFor("nonsense.thing").processes, false);
+}
+} // namespace
+
+int main() {
+  checkBytes();
+  checkDuration();
+  checkPercent();
+  checkSummary();
+  checkNames();
+  checkEnumeration();
+  checkWanted();
+
+  return failures;
+}

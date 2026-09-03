@@ -59,6 +59,12 @@ files, one for logging and one for entropy and can fill none of them, because fi
 Cap'n Proto client on an executor and both are above the C library. So the descriptor table, the
 namespace walk it is built on, the Logger client and the entropy client are here.
 
+The statistics client is here for the same reason rather than in a library of its own: a program
+asking what the machine is doing wants it synchronously, from ordinary straight-line code, and the C
+library will want it too -- `statfs`, `sysinfo` and `sysconf(_SC_NPROCESSORS_ONLN)` all end here. A
+shared object of its own would mean a soname, an entry in the system libraries, and a NEEDED in
+every small utility, to carry a few hundred lines.
+
 The two share the `<base/...>` header prefix and the `desktop::base` namespace, so which of them
 carries a given function is a build question rather than something a caller spells differently.
 
@@ -91,7 +97,7 @@ objects for 16 schemas, `service_registry` twenty-five times.
 
 A library may absorb the interfaces it speaks, taking the archive whole into its shared object and
 registering what it took in `user_library_schemas`. A program that names one of those interfaces
-then resolves it there instead of linking a second copy. `libbase-cpp.so` carries seven, being the
+then resolves it there instead of linking a second copy. `libbase-cpp.so` carries eight, being the
 object every program loads; `libfilesystem.so` carries the two it is alone in speaking.
 
 The schema archives are the one thing here compiled **without** `-fvisibility=hidden`, for the
