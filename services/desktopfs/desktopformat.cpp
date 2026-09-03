@@ -1390,8 +1390,8 @@ base::Async<bool> DesktopFormat::writeSnapshots(Reader &reader,
     desktopfs::writeSnapshot(image.data() + index * desktopfs::kSnapshotRecordSize, from[index]);
   }
 
-  auto old = std::move(object->blocks);
-  object->blocks.clear();
+  std::vector<desktopfs::Pointer> written;
+  written.reserve(blocks);
 
   for (size_t index = 0; index < blocks; ++index) {
     auto where = take();
@@ -1399,24 +1399,26 @@ base::Async<bool> DesktopFormat::writeSnapshots(Reader &reader,
       co_return false;
     }
 
-    desktopfs::Pointer written;
+    desktopfs::Pointer pointer;
     if (!co_await writeBlock(reader, where, image.data() + index * desktopfs::kBlockSize,
-                             written)) {
+                             pointer)) {
       co_return false;
     }
 
-    object->blocks.push_back(written);
+    written.push_back(pointer);
   }
 
-  // Given back by hand rather than through give(), because give() refuses while a snapshot exists
-  // and these are the table's own old blocks -- which no snapshot references, the table not being
-  // part of any root's tree.
-  for (const auto &pointer : old) {
+  // Put in place only now that the whole table is down, so that a failure above leaves the
+  // snapshots as they were. The old blocks are given back by hand rather than through give(),
+  // because give() refuses while a snapshot exists and these are the table's own -- which no
+  // snapshot references, the table not being part of any root's tree.
+  for (const auto &pointer : object->blocks) {
     if (pointer.block) {
       pendingFree_.push_back(pointer.block);
     }
   }
 
+  object->blocks = std::move(written);
   object->header.size = size;
   object->loaded = true;
   object->dirty = true;
