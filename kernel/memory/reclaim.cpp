@@ -19,7 +19,8 @@
 // The only memory that can be given back is the file cache: a page a pager filled can be asked for
 // again, which is the whole of what makes dropping it safe. Anonymous memory has nowhere to come
 // from a second time -- that is what swap would be, and there is none -- and a fixed pageset's
-// pages were never the kernel's. See services/files.md.
+// pages were never the kernel's. What order they go back in, and what the levels below mean, is in
+// kernel/memory/memory.md. See also services/files.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header: the list they work on is pageset.cpp's, and nothing but

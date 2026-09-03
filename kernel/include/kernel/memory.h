@@ -21,7 +21,10 @@ typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
                  MemoryCache cache = MemoryCache::kWriteBack);
 
-// Gives back up to `wanted` pages of the file cache, and answers how many it gave.
+// Gives back up to `wanted` pages of what the system may reclaim, and answers how many it gave.
+//
+// See kernel/memory/memory.md for what this system does instead of refusing an allocation, and for
+// why offered memory is spent before the file cache is.
 //
 // The cache is every pageset a pager fills, and a page of one can be dropped because it can be
 // asked for again -- which is what makes it the only memory in the system that can be reclaimed at

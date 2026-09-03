@@ -16,7 +16,7 @@ class Pressure;
 using PressureRef = boost::intrusive_ptr<Pressure>;
 
 // How much room the machine has left, as something a program can be told about rather than have to
-// ask for.
+// ask for. See kernel/memory/memory.md.
 //
 // One object for the whole system, because there is one machine and one answer. Every process that
 // asks is given a handle to the same one, which is what makes a level change one signal rather than
