@@ -79,8 +79,13 @@ interface FileSystem {
   # it again -- which is what lets the namespace answer a second opening of a mount point without
   # having to give away the handle it holds. A second mount asking for different access keeps what
   # the first one established, for the same reason: it is the same volume.
+  # `format` is what the format calls itself -- "FAT32", "desktopfs", "archive". It is a display
+  # name and not a match key: nothing chooses a format by it, and probe below explains why there is
+  # nothing to choose by. It is here because the alternative is printing the service name, which is
+  # a second name for the same thing and the wrong one to show a person.
   mount @0 (source :Text, readOnly :Bool) ->
-      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool);
+      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool,
+       format :Text);
 
   # Keeps `source` as it is now, under a name.
   #
@@ -113,7 +118,7 @@ interface FileSystem {
   #
   # Probing is mounting, so a source recognised here is one the mount above then answers out of what
   # it read. A source nothing recognises costs one read of its first block per format.
-  probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text);
+  probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text);
 
   # Surprise-removes a nonessential source. Cached pages are revoked rather than written back and
   # existing handles fail with kCanceled. kNotFound means this format never mounted the source.

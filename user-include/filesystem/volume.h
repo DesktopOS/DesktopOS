@@ -58,6 +58,11 @@ public:
   const std::string &label() const;
   const std::string &identifier() const;
 
+  // What the format calls itself, which is what `mount` prints. The format's own claim rather than
+  // the name the service was started under: those agree today, and one of them is the answer while
+  // the other is a string for a log.
+  const char *format() const;
+
   // A channel speaking Directory, rooted at the volume's root. A fresh one per caller, for the
   // reason every provider in this system gives: a channel end is one endpoint.
   ChannelHandle serveRoot();

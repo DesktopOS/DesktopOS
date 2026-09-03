@@ -52,6 +52,24 @@ Snapshot sample() {
       {.number = 0, .idleMicroseconds = 4000000, .runningProcessId = 3, .idle = false},
       {.number = 1, .idleMicroseconds = 10000000, .runningProcessId = 0, .idle = true},
   };
+  from.mounts = {
+      {.target = "/Desktop",
+       .source = "volume/0",
+       .format = "desktopfs",
+       .service = "filesystem.desktopfs",
+       .device = 2,
+       .readOnly = true,
+       .label = "DesktopOS",
+       .identifier = "desktopfs:0001"},
+      {.target = "/Volumes/Data",
+       .source = "volume/1",
+       .format = "desktopfs",
+       .service = "filesystem.desktopfs",
+       .device = 3,
+       .readOnly = false,
+       .label = "Data",
+       .identifier = "desktopfs:0002"},
+  };
   from.processes = {
       {.id = 0, .name = "Kernel", .system = true, .threads = 2, .processorMicroseconds = 500000},
       {.id = 3,
@@ -230,6 +248,36 @@ void checkEnumeration() {
     }
   });
   check("both processes are enumerated", underProcess == (2 * 10) + 1, true);
+
+  size_t underMount = 0;
+  text::eachNamedValue(from, "mount", [&](const std::string &name, const std::string &) {
+    ++underMount;
+    if (name.compare(0, 6, "mount.") != 0) {
+      printf("\"%s\" is not under mount\n", name.c_str());
+      ++failures;
+    }
+  });
+  check("both mounts are enumerated", underMount == (2 * 8) + 1, true);
+}
+
+void checkMounts() {
+  auto from = sample();
+  std::string value;
+
+  check("a mount target", text::namedValue(from, "mount.0.target", value), true);
+  check("target value", value, "/Desktop");
+  check("a mount format", text::namedValue(from, "mount.1.format", value), true);
+  check("format value", value, "desktopfs");
+
+  // A boolean reads as a digit rather than a word, because this is what a script tests.
+  check("a read-only mount", text::namedValue(from, "mount.0.readonly", value), true);
+  check("read-only value", value, "1");
+  check("a writable mount", text::namedValue(from, "mount.1.readonly", value), true);
+  check("writable value", value, "0");
+
+  check("a mount past the end", text::namedValue(from, "mount.9.target", value), false);
+  check("the mount count", text::namedValue(from, "mount.count", value), true);
+  check("mount count value", value, "2");
 }
 
 void checkWanted() {
@@ -247,8 +295,17 @@ void checkWanted() {
   check("no name wants memory", text::wantedFor("").memory, true);
   check("no name wants processes", text::wantedFor("").processes, true);
 
+  check("a mount needs the table", text::wantedFor("mount.0.target").mounts, true);
+  check("a mount needs no processes", text::wantedFor("mount.0.target").processes, false);
+
+  // Every field of Wanted defaults to true, so a reader that named only some of them would ask for
+  // everything without saying so. This is what catches that.
+  check("memory wants no mounts", text::wantedFor("memory.free").mounts, false);
+  check("no name wants mounts", text::wantedFor("").mounts, true);
+
   // And nothing, for a name nothing answers to.
   check("an unknown group wants nothing", text::wantedFor("nonsense.thing").processes, false);
+  check("an unknown group wants no mounts", text::wantedFor("nonsense.thing").mounts, false);
 }
 } // namespace
 
@@ -258,6 +315,7 @@ int main() {
   checkPercent();
   checkSummary();
   checkNames();
+  checkMounts();
   checkEnumeration();
   checkWanted();
 

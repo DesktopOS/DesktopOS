@@ -19,4 +19,50 @@ interface Vfs {
   # The device is the identity of the namespace's own synthetic directories. A walk begins with it
   # and replaces it whenever Directory.openDirectory says it crossed a mount.
   root @0 () -> (root :UInt32 $Rpc.handle(channel), device :UInt64);
+
+  # Every mount this namespace has made, in the order it made them.
+  #
+  # The one place the mount table is. It is a private list in this service and nothing else has ever
+  # seen it, which is why `mount` and `df` could not be written.
+  #
+  # Reading it grants nothing root() does not. A mount point is a name here rather than a directory
+  # somebody has to be able to reach, so this says where the tree was assembled from without handing
+  # out any part of it -- which is the same distinction the note above draws about resolve(path).
+  #
+  # Cheap, and free of anything that has to be read off a disk. How much room a volume has is a
+  # separate question for that reason: answering it costs a scan on some formats, and a mount table
+  # should not.
+  mounts @1 () -> (mounts :List(Mount));
+}
+
+# One mount, as the namespace made it.
+struct Mount {
+  # Where in the tree it is, as an absolute path: "/Desktop", "/Volumes/Work". A link such as /Home
+  # is not a mount and is not here -- it is a second name for a place, not a second mount of it.
+  target @0 :Text;
+
+  # What was mounted, as the partition layer names it in services/volumes/volume.capnp, or the
+  # literal "archive".
+  source @1 :Text;
+
+  # What the format calls itself, and the service name that answered for it. The first is what a
+  # person is shown; the second is what something meaning to ask that format again would open.
+  format @2 :Text;
+  service @3 :Text;
+
+  # The identity a path walk carries, which is the st_dev half of the pair stat() reports.
+  device @4 :UInt64;
+
+  # Whether nothing may change it. The namespace's decision rather than the volume's: /Desktop is
+  # the install this machine is running out of, and a system that can overwrite the binary it is
+  # executing is one bad program away from not booting.
+  readOnly @5 :Bool;
+
+  # What the volume calls itself, which is what the mount point was named after -- not always the
+  # same, because a second volume with the same label gets a numbered name and keeps its label.
+  label @6 :Text;
+
+  # The stable identity the boot configuration names volumes by. Not a display name, and it does not
+  # change when the label does.
+  identifier @7 :Text;
 }

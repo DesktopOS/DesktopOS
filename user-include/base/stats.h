@@ -66,6 +66,25 @@ struct Process {
   uint64_t tablePages = 0;
 };
 
+// One mount, as the namespace made it.
+struct Mount {
+  // An absolute path: "/Desktop", "/Volumes/Work".
+  std::string target;
+
+  // The volume, as the partition layer names it, or the literal "archive".
+  std::string source;
+
+  // What the format calls itself, and the service that answered for it.
+  std::string format;
+  std::string service;
+
+  // The st_dev half of the pair stat() reports.
+  uint64_t device = 0;
+  bool readOnly = false;
+  std::string label;
+  std::string identifier;
+};
+
 // Everything one screen needs, taken as close together as separate calls allow.
 //
 // A struct rather than three calls at each site because most callers want more than one of them and
@@ -74,6 +93,7 @@ struct Snapshot {
   Memory memory;
   std::vector<Processor> processors;
   std::vector<Process> processes;
+  std::vector<Mount> mounts;
   uint64_t upMicroseconds = 0;
 };
 
@@ -83,6 +103,7 @@ struct Snapshot {
 Export bool readMemory(Memory &into);
 Export bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds);
 Export bool readProcesses(std::vector<Process> &into);
+Export bool readMounts(std::vector<Mount> &into);
 
 // All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
 // a process list.
@@ -90,6 +111,7 @@ struct Wanted {
   bool memory = true;
   bool processors = true;
   bool processes = true;
+  bool mounts = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

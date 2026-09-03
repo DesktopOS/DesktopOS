@@ -164,6 +164,32 @@ base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats
   executor.stop();
 }
 
+base::Task readMountsFrom(base::Executor &executor, rpc::Stats::Client &stats,
+                          std::vector<Mount> &into, bool &ok) {
+  auto answer = co_await stats.mountsRequest().send();
+  if (!answer.ok()) {
+    base::logError("Reading the mount table failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getMounts()) {
+    into.push_back({
+        .target = entry.getTarget().cStr(),
+        .source = entry.getSource().cStr(),
+        .format = entry.getFormat().cStr(),
+        .service = entry.getService().cStr(),
+        .device = entry.getDevice(),
+        .readOnly = entry.getReadOnly(),
+        .label = entry.getLabel().cStr(),
+        .identifier = entry.getIdentifier().cStr(),
+    });
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 // The channel, opened once and kept.
 //
 // Built from an explicit call rather than a static constructor. A constructor here would open the
@@ -250,6 +276,19 @@ bool readProcesses(std::vector<Process> &into) {
   return ok;
 }
 
+bool readMounts(std::vector<Mount> &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readMountsFrom(executor, *stats, into, ok));
+  executor.run();
+  return ok;
+}
+
 bool read(Snapshot &into, const Wanted &wanted) {
   auto ok = true;
 
@@ -266,6 +305,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.processes) {
     ok = readProcesses(into.processes) && ok;
+  }
+
+  if (wanted.mounts) {
+    ok = readMounts(into.mounts) && ok;
   }
 
   return ok;

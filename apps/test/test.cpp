@@ -5227,6 +5227,11 @@ static int useStatsUtilities() {
   // script checking its exit status depends on.
   expect({"sysctl", "nonsense.thing"}, 1, {});
 
+  // The mount table, which is a namespace answer relayed rather than a kernel one.
+  expect({"mount"}, 0, {"/Desktop", "type desktopfs", "(ro)"});
+  expect({"mount", "-v"}, 0, {"identity ", "read by filesystem.desktopfs"});
+  expect({"sysctl", "mount.0.target"}, 0, {"mount.0.target = /"});
+
   return failures;
 }
 
@@ -7833,8 +7838,59 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   // Most of them, not all: the two walks are a moment apart.
   failures += matched < static_cast<int>(identities.size() - 2);
 
-  desktop::base::logInfo("Statistics: %zu process(es), %u processor(s), %llu page(s) free of %llu.",
-                         identities.size(), listedProcessors.size(),
+  // The mount table, which the namespace has held privately until now.
+  auto mounted = co_await stats.mountsRequest().send();
+  if (!mounted.ok()) {
+    debugf("  mounts failed with %ld.\n", static_cast<long>(mounted.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto listedMounts = mounted.results().getMounts();
+  failures += !listedMounts.size();
+
+  auto sawSystem = false;
+  std::vector<uint64_t> devices;
+  for (auto mount : listedMounts) {
+    std::string target = mount.getTarget().cStr();
+
+    // Every target is an absolute path, every mount came from somewhere, and every one of them
+    // knows which format read it.
+    failures += target.empty() || (target.front() != '/');
+    failures += !mount.getSource().size();
+    failures += !mount.getFormat().size();
+    failures += !mount.getService().size();
+
+    // The device is the st_dev half of the pair stat() reports, so it cannot be zero -- zero means
+    // "still on the current mount" in a Directory reply -- and no two mounts may share one.
+    failures += !mount.getDevice();
+    failures += std::find(devices.begin(), devices.end(), mount.getDevice()) != devices.end();
+    devices.push_back(mount.getDevice());
+
+    if (target == "/Desktop") {
+      sawSystem = true;
+
+      // The install this machine is running out of, and it is mounted so that nothing can change
+      // it. See the note on Point::readOnly in the namespace.
+      failures += !mount.getReadOnly();
+      failures += std::string(mount.getFormat().cStr()) != "desktopfs";
+    }
+  }
+
+  failures += !sawSystem;
+
+  // A link is not a mount. /Home is a second name for a place on a volume that is already mounted
+  // under /Volumes, so it must not appear here as a mount of its own -- and neither may /Volumes,
+  // which the namespace serves itself.
+  for (auto mount : listedMounts) {
+    std::string target = mount.getTarget().cStr();
+    failures += (target == "/Home") || (target == "/Volumes");
+  }
+
+  desktop::base::logInfo("Statistics: %zu process(es), %u processor(s), %u mount(s), "
+                         "%llu page(s) free of %llu.",
+                         identities.size(), listedProcessors.size(), listedMounts.size(),
                          static_cast<unsigned long long>(reported.getFreePages()),
                          static_cast<unsigned long long>(reported.getTotalPages()));
   executor.stop();

@@ -134,7 +134,7 @@ program_schemas += {
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
-  'Stats': ['stats', 'service_registry', 'logger'],
+  'Stats': ['stats', 'vfs', 'service_registry', 'logger'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json

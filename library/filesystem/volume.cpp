@@ -1246,6 +1246,8 @@ const std::string &Volume::label() const { return state_->format->label(); }
 
 const std::string &Volume::identifier() const { return state_->format->identifier(); }
 
+const char *Volume::format() const { return state_->format->name(); }
+
 bool Volume::readOnly() const { return state_->readOnly; }
 
 void Volume::restrict() { state_->readOnly = true; }

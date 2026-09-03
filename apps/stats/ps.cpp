@@ -43,7 +43,8 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   desktop::stats::Snapshot snapshot;
-  if (!desktop::stats::read(snapshot, {.memory = true, .processors = true, .processes = true})) {
+  if (!desktop::stats::read(
+          snapshot, {.memory = true, .processors = true, .processes = true, .mounts = false})) {
     fprintf(stderr, "ps: could not read the process list.\n");
     return 1;
   }

@@ -119,7 +119,7 @@ struct Named {
   std::string (*read)(const Snapshot &from);
 };
 
-const Named kNames[] = {
+constexpr Named kNames[] = {
     {"machine.uptime", [](const Snapshot &from) { return decimal(from.upMicroseconds); }},
     {"machine.processors", [](const Snapshot &from) { return decimal(from.processors.size()); }},
     {"memory.total",
@@ -135,6 +135,7 @@ const Named kNames[] = {
      [](const Snapshot &from) { return std::string(pressureName(from.memory.pressure)); }},
     {"memory.reclaims", [](const Snapshot &from) { return decimal(from.memory.faultReclaims); }},
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
+    {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
 };
 
 // And one name within a list, which is the same table with the element passed in.
@@ -143,7 +144,7 @@ struct NamedProcessor {
   std::string (*read)(const Processor &of, uint64_t upMicroseconds);
 };
 
-const NamedProcessor kProcessorNames[] = {
+constexpr NamedProcessor kProcessorNames[] = {
     {"number", [](const Processor &of, uint64_t) { return decimal(of.number); }},
     {"idle", [](const Processor &of, uint64_t) { return decimal(of.idleMicroseconds); }},
     {"busy", [](const Processor &of, uint64_t up) { return decimal(busyMicroseconds(of, up)); }},
@@ -156,7 +157,7 @@ struct NamedProcess {
   std::string (*read)(const Process &of, uint64_t pageSize);
 };
 
-const NamedProcess kProcessNames[] = {
+constexpr NamedProcess kProcessNames[] = {
     {"id", [](const Process &of, uint64_t) { return decimal(of.id); }},
     {"parent", [](const Process &of, uint64_t) { return decimal(of.parentId); }},
     {"name", [](const Process &of, uint64_t) { return of.name; }},
@@ -168,6 +169,22 @@ const NamedProcess kProcessNames[] = {
     {"private", [](const Process &of, uint64_t page) { return decimal(of.privatePages * page); }},
     {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
 };
+
+struct NamedMount {
+  const char *name;
+  std::string (*read)(const Mount &of);
+};
+
+constexpr NamedMount kMountNames[] = {
+    {"target", [](const Mount &of) { return of.target; }},
+    {"source", [](const Mount &of) { return of.source; }},
+    {"format", [](const Mount &of) { return of.format; }},
+    {"service", [](const Mount &of) { return of.service; }},
+    {"device", [](const Mount &of) { return decimal(of.device); }},
+    {"readonly", [](const Mount &of) { return std::string(of.readOnly ? "1" : "0"); }},
+    {"label", [](const Mount &of) { return of.label; }},
+    {"identifier", [](const Mount &of) { return of.identifier; }},
+};
 } // namespace
 
 std::string formatBytes(uint64_t bytes) {
@@ -177,7 +194,8 @@ std::string formatBytes(uint64_t bytes) {
   };
 
   static constexpr Unit kUnits[] = {
-      {1ull, "B"}, {1ull << 10, "KB"}, {1ull << 20, "MB"}, {1ull << 30, "GB"}, {1ull << 40, "TB"},
+      {1ull, "B"},         {1ull << 10u, "KB"}, {1ull << 20u, "MB"},
+      {1ull << 30u, "GB"}, {1ull << 40u, "TB"},
   };
   constexpr size_t kLargest = (sizeof(kUnits) / sizeof(*kUnits)) - 1;
 
@@ -286,20 +304,23 @@ const char *lifecycleName(Lifecycle state) {
 }
 
 Wanted wantedFor(const char *name) {
-  Wanted wanted = {false, false, false};
+  // Every field named. Leaving one out would take its default, and the defaults are all true --
+  // which would make "read nothing but the memory" read everything.
+  Wanted wanted = {.memory = false, .processors = false, .processes = false, .mounts = false};
   if (!name || !*name) {
-    return {true, true, true};
+    return {.memory = true, .processors = true, .processes = true, .mounts = true};
   }
 
   auto group = firstComponent(name);
   if (group == "memory") {
     wanted.memory = true;
-  } else if (group == "cpu") {
-    wanted.processors = true;
   } else if (group == "process") {
     wanted.processes = true;
-  } else if (group == "machine") {
-    // The uptime comes back with the processors, so asking about the machine is asking about them.
+  } else if (group == "mount") {
+    wanted.mounts = true;
+  } else if ((group == "cpu") || (group == "machine")) {
+    // One branch for the two, because the uptime comes back with the processors: asking what the
+    // machine has been doing is asking them.
     wanted.processors = true;
   }
 
@@ -347,6 +368,21 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
         return true;
       }
     }
+
+    return false;
+  }
+
+  if (indexedName(name, "mount", index, rest)) {
+    if (index >= from.mounts.size()) {
+      return false;
+    }
+
+    for (const auto &named : kMountNames) {
+      if (rest == named.name) {
+        into = named.read(from.mounts[index]);
+        return true;
+      }
+    }
   }
 
   return false;
@@ -374,6 +410,15 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       auto name = "process." + decimal(index) + "." + named.name;
       if (underPrefix(name, prefix)) {
         to(name, named.read(from.processes[index], from.memory.pageSize));
+      }
+    }
+  }
+
+  for (size_t index = 0; index < from.mounts.size(); ++index) {
+    for (const auto &named : kMountNames) {
+      auto name = "mount." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.mounts[index]));
       }
     }
   }

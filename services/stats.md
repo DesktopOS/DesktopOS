@@ -162,10 +162,26 @@ after that lock is dropped, because `LiveLock` and a process's own lock must not
 
 **Interrupt time, and a user/kernel split.** Both are above.
 
-**Mounts, free space, devices and allocator detail.** The service is the place for them and they are
-not in it yet. `mount` and `df` need a method on `Vfs` and a `Format` virtual respectively; `df` is
-the hard one, because what a copy-on-write volume has free is not what a caller can write -- see
-`services/storage.md`.
+**Free space, devices and allocator detail.** The service is the place for them and they are not in
+it yet. `df` is the hard one, because what a copy-on-write volume has free is not what a caller can
+write -- see `services/storage.md`.
+
+## The mount table is the namespace's
+
+`Vfs.mounts` reports it, and this service relays. The fan-out is not here because the table is not
+here: the namespace is what assembled the tree and what knows the path each mount sits at, and a
+copy of that here would be a second one to keep right.
+
+Reading it grants nothing `root()` does not. A mount point is a name in the namespace's own
+directory rather than a directory somebody has to be able to reach, so the table says where the tree
+came from without handing out any part of it.
+
+**A link is not a mount.** `/Home` is a second name for a place on a volume already mounted under
+`/Volumes`, so it is not in the table -- and neither is `/Volumes` itself, which the namespace
+serves rather than mounts. Both have no source, which is what says so.
+
+**And `mount` does not mount.** Volumes are probed and mounted as they appear, so there is nothing
+for a caller to ask for; the program takes no source and no target and only reports.
 
 ## Phases
 
@@ -174,7 +190,7 @@ the hard one, because what a copy-on-write volume has free is not what a caller 
 | 1 | `processList`: what is running | done |
 | 2 | Processor time, charged where a quantum ends | done |
 | 3 | The service, the client, and `ps` `free` `uptime` `sysctl` | done |
-| 4 | The mount table, and `mount` | |
+| 4 | The mount table, and `mount` | done |
 | 5 | Allocator and device detail, and `lsdev` | |
 | 6 | `top`, and a thread listing | |
 | 7 | `statfs`, and `df` with its caveat | |

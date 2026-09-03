@@ -133,6 +133,12 @@ public:
     // points can now disappear while their old handles remain alive.
     uint64_t inode = 0;
     bool active = true;
+
+    // What the volume said about itself when it was recognised, kept so that the mount table can be
+    // answered without mounting anything again. Empty for a directory the namespace serves itself.
+    std::string formatName;
+    std::string label;
+    std::string identifier;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -228,6 +234,10 @@ public:
   }
 
   void add(Point point) { points_.push_back(std::move(point)); }
+
+  // What is here, including the withdrawn: a caller building a mount table filters, and a caller
+  // asking whether a name is taken has usedNames() below.
+  const std::vector<Point> &points() const { return points_; }
 
   const Point *bySource(const std::string &source) const {
     for (const auto &point : points_) {
@@ -344,6 +354,9 @@ public:
       if (found.identifier == systemVolume_) {
         // Read-only, always. See the note on Point::readOnly.
         system = {kSystemMount, name, found.format, nextDevice_++, true};
+        system.formatName = found.formatName;
+        system.label = found.label;
+        system.identifier = found.identifier;
         systemSource_ = name;
         ++systemMatches;
         continue;
@@ -368,6 +381,9 @@ public:
       }
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, readOnly});
+      volumes.back().formatName = found.formatName;
+      volumes.back().label = found.label;
+      volumes.back().identifier = found.identifier;
     }
 
     if (systemMatches != 1) {
@@ -425,6 +441,58 @@ public:
     return pair.first.release();
   }
 
+  // The mount table. Built from what recognition already found rather than by asking anything
+  // again: a mount table should cost nothing, and a volume that had to be re-probed to be listed
+  // would be a volume read twice to answer a question about names.
+  base::rpc::Handled mounts(MountsContext context) override {
+    if (!root_ || !volumes_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::vector<const Mounts::Point *> listed;
+    for (const auto &point : root_->points()) {
+      // A link is not a mount, and neither is /Volumes: the first is a second name for a place and
+      // the second is a directory this service serves itself. Both have no source, which is what
+      // says so.
+      if (point.active && !point.source.empty()) {
+        listed.push_back(&point);
+      }
+    }
+
+    auto rootCount = listed.size();
+    for (const auto &point : volumes_->points()) {
+      if (point.active && !point.source.empty()) {
+        listed.push_back(&point);
+      }
+    }
+
+    auto answer = context.results().initMounts(static_cast<unsigned>(listed.size()));
+    for (uint32_t index = 0; index < listed.size(); ++index) {
+      const auto &point = *listed[index];
+
+      // The path is built here because this is where it is known: a point carries the name it was
+      // given and the directory that holds it is whichever of the two lists it came from.
+      auto target = (index < rootCount) ? ("/" + point.name)
+                                        : (std::string("/") + kVolumesMount + "/" + point.name);
+
+      answer[index].setTarget(target.c_str());
+      answer[index].setSource(point.source.c_str());
+      answer[index].setFormat(point.formatName.c_str());
+      answer[index].setDevice(point.device);
+      answer[index].setReadOnly(point.readOnly);
+      answer[index].setLabel(point.label.c_str());
+      answer[index].setIdentifier(point.identifier.c_str());
+
+      if (point.format < formats_.size()) {
+        answer[index].setService(formats_[point.format]->service.c_str());
+      }
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled root(RootContext context) override {
     if (!root_) {
       context.fail(SystemCallError::kNotFound);
@@ -463,6 +531,9 @@ private:
     auto readOnly = !bootVolume_.empty() && (found.identifier == bootVolume_);
     Mounts::Point point{pointName, source, found.format, nextDevice_++, readOnly};
     point.inode = nextInode_++;
+    point.formatName = found.formatName;
+    point.label = found.label;
+    point.identifier = found.identifier;
     volumes_->add(std::move(point));
 
     desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, pointName.c_str(),
@@ -644,6 +715,11 @@ private:
     size_t format = kNoFormat;
     std::string label;
     std::string identifier;
+
+    // What the format calls itself, which is what `mount` prints. Kept beside the index into
+    // formats_ rather than derived from it: that index names the service that answered, and the
+    // service name is a second name for the same thing and the wrong one to show a person.
+    std::string formatName;
   };
 
   // Every program whose manifest declares a file system, opened by the first service name it
@@ -755,6 +831,7 @@ private:
       found.format = index;
       found.label = probed.results().getLabel().cStr();
       found.identifier = probed.results().getIdentifier().cStr();
+      found.formatName = probed.results().getFormat().cStr();
       break;
     }
 

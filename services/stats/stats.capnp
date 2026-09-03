@@ -36,6 +36,10 @@ interface Stats {
   # and a caller that wanted a consistent whole could not have one -- processes start and end while
   # it reads. `cursor` is zero to begin and afterwards whatever the last answer's `next` was.
   processes @2 (cursor :UInt64) -> (processes :List(ProcessInfo), next :UInt64, more :Bool);
+
+  # Every mount the namespace has made, in the order it made them. Relayed from Vfs, which is where
+  # the table is.
+  mounts @3 () -> (mounts :List(MountInfo));
 }
 
 # How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
@@ -113,4 +117,25 @@ struct ProcessorInfo {
   # running nothing.
   runningProcessId @2 :UInt64;
   idle @3 :Bool;
+}
+
+# One mount, as services/vfs/vfs.capnp reports it. Said again here rather than shared, because a
+# caller of this service should not have to name the namespace's schema to read the one answer it
+# relays -- and because what a mount is called here is this interface's business.
+struct MountInfo {
+  # An absolute path: "/Desktop", "/Volumes/Work".
+  target @0 :Text;
+
+  # The volume, as the partition layer names it, or the literal "archive".
+  source @1 :Text;
+
+  # What the format calls itself, and the service that answered for it.
+  format @2 :Text;
+  service @3 :Text;
+
+  # The st_dev half of the pair stat() reports.
+  device @4 :UInt64;
+  readOnly @5 :Bool;
+  label @6 :Text;
+  identifier @7 :Text;
 }

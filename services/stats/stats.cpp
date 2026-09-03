@@ -5,18 +5,24 @@
  *   Statistics
  *   Desktop Core Program
  **********************************************************/
+#include <base/async.h>
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/process.h>
 #include <base/system/system.h>
 #include <exception>
 #include <memory>
+#include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
 #include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 
 // What the machine says about itself.
 //
@@ -95,6 +101,13 @@ uint64_t uncharged(const Processors &processors, uint64_t id) {
 
 class StatsImplementation : public rpc::Stats::Service {
 public:
+  StatsImplementation(base::Executor &executor, ChannelHandle bootstrap)
+      : executor_(executor),
+        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+        registry_(registryTransport_) {
+    registryTransport_.start();
+  }
+
   base::rpc::Handled memory(MemoryContext context) override {
     desktop::SystemMemoryInfo info = {};
     if (auto error = base::systemMemoryInfo(&info); error != SystemCallError::kSuccess) {
@@ -188,6 +201,71 @@ public:
     context.reply();
     co_return;
   }
+
+  base::rpc::Handled mounts(MountsContext context) override {
+    auto *namespaceTree = co_await reachNamespace();
+    if (!namespaceTree) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto answer = co_await namespaceTree->mountsRequest().send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto listed = answer.results().getMounts();
+    auto into = context.results().initMounts(listed.size());
+    for (uint32_t index = 0; index < listed.size(); ++index) {
+      into[index].setTarget(listed[index].getTarget());
+      into[index].setSource(listed[index].getSource());
+      into[index].setFormat(listed[index].getFormat());
+      into[index].setService(listed[index].getService());
+      into[index].setDevice(listed[index].getDevice());
+      into[index].setReadOnly(listed[index].getReadOnly());
+      into[index].setLabel(listed[index].getLabel());
+      into[index].setIdentifier(listed[index].getIdentifier());
+    }
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  // The namespace, opened on the first call that needs it and kept afterwards.
+  //
+  // Kept because a channel is a connection and reopening one per question would be a message to the
+  // Loader per question. What is *not* kept is the answer: see the note at the top of the schema.
+  base::Async<rpc::Vfs::Client *> reachNamespace() {
+    if (namespaceReached_) {
+      co_return namespaceClient_.get();
+    }
+    namespaceReached_ = true;
+
+    auto request = registry_.openRequest();
+    request.setName("vfs");
+
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logError("Could not reach the namespace: %ld.", static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+
+    namespaceTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
+                                                              rpc::Vfs::kInterfaceId);
+    namespaceClient_ = std::make_unique<rpc::Vfs::Client>(*namespaceTransport_);
+    namespaceTransport_->start();
+    co_return namespaceClient_.get();
+  }
+
+  base::Executor &executor_;
+  base::rpc::Client registryTransport_;
+  rpc::ServiceRegistry::Client registry_;
+
+  bool namespaceReached_ = false;
+  std::unique_ptr<base::rpc::Client> namespaceTransport_;
+  std::unique_ptr<rpc::Vfs::Client> namespaceClient_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -215,7 +293,9 @@ private:
 
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
-  if (!provider.isValid()) {
+  auto bootstrap = desktop::base::bootstrapChannel();
+
+  if (!provider.isValid() || !bootstrap.isValid()) {
     desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
@@ -227,7 +307,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   try {
-    desktop::stats::StatsImplementation service;
+    desktop::stats::StatsImplementation service(executor, bootstrap);
     desktop::stats::ProviderImplementation provided(executor, service);
     desktop::rpc::Provider::Server server(executor, provider, provided);
     server.start();
