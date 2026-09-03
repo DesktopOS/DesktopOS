@@ -30,6 +30,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/times.h>
 #include <sys/uio.h>
@@ -846,6 +847,55 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_blksize = 0x1000;
   statbuf->st_blocks = static_cast<blkcnt_t>((information.size + 511) / 512);
   return 0;
+}
+
+// How much room the volume holding a name has, which is what df reads.
+//
+// mlibc declares these and falls through to ENOSYS without them, so this is the whole of what
+// statvfs() needed. The file library answers, because which volume a path is on is a question only
+// the mount table answers and reaching it means an RPC client -- see the note on FileOperations.
+//
+// f_bavail equals f_bfree: there is no reserve here, so what is free and what an unprivileged
+// caller may use are the same number. f_ffree is zero rather than invented -- no format here has a
+// fixed number of objects to have any left.
+static int fillStatvfs(const desktop::base::FileSpace &from, struct statvfs *out) {
+  *out = {};
+  out->f_bsize = from.blockSize;
+  out->f_frsize = from.blockSize;
+  out->f_blocks = from.totalBlocks;
+  out->f_bfree = from.freeBlocks;
+  out->f_bavail = from.freeBlocks;
+  out->f_files = from.files;
+  out->f_namemax = 255;
+  return 0;
+}
+
+int Sysdeps<Statvfs>::operator()(const char *path, struct statvfs *out) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->space) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileSpace space;
+  if (auto error = files->space(-1, path, &space)) {
+    return error;
+  }
+
+  return fillStatvfs(space, out);
+}
+
+int Sysdeps<Fstatvfs>::operator()(int fd, struct statvfs *out) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->space) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileSpace space;
+  if (auto error = files->space(fd, nullptr, &space)) {
+    return error;
+  }
+
+  return fillStatvfs(space, out);
 }
 
 int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t capacity,

@@ -65,6 +65,27 @@ struct Entry {
 // A format whose bytes are not laid out on a volume at all -- a compressed one, a network one --
 // would need a second entry point that produces bytes rather than locations, and that is a real
 // extension rather than something to design in now.
+// How much room a volume has, in the format's own blocks.
+//
+// **Free blocks is not bytes a caller can write, and on some formats it is not close.** A
+// copy-on-write volume spends new blocks for the data, for every pointer node on the path down to
+// it, and for a page of the object table -- so writing one byte of an existing file costs more than
+// one block. A block a snapshot still points at is not free after the file that used it is deleted,
+// either. See services/storage.md.
+//
+// A number that is right about the wrong question is still worth reporting, because "how full is
+// this volume" is a real question and this is the honest answer to it. What it is not is a promise
+// about the next write.
+struct Space {
+  // The format's own block, which is not always the device's.
+  uint64_t blockSize = 0;
+  uint64_t totalBlocks = 0;
+  uint64_t freeBlocks = 0;
+
+  // Objects in use, and zero for a format that does not count them.
+  uint64_t files = 0;
+};
+
 struct Extent {
   // The device block holding the byte that was asked about, and how many bytes from it are
   // consecutive on the device. Zero length is a hole or the end of the file.
@@ -372,6 +393,16 @@ public:
   // a format that writes as it goes has nothing to do here. One that does not, because it never
   // overwrites and so has to publish a whole new tree at once, does all of its writing here. See
   // services/storage.md.
+  // How much room the volume has. False is a format that cannot say, which is a real answer rather
+  // than a failure: an archive already in memory has no free space and no way to have any.
+  //
+  // Asked rather than kept, because on some formats it costs a scan -- which is why mounting does
+  // not ask and only df does.
+  virtual base::Async<bool> space(Reader &reader, Space &into) {
+    (void)reader, (void)into;
+    co_return false;
+  }
+
   virtual base::Async<bool> commit(Reader &reader) {
     (void)reader;
     co_return true;

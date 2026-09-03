@@ -300,6 +300,31 @@ public:
     co_return;
   }
 
+  base::rpc::Handled space(SpaceContext context) override {
+    auto *namespaceTree = co_await reachNamespace();
+    if (!namespaceTree) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = namespaceTree->spaceRequest();
+    request.setTarget(context.params().getTarget());
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto into = context.results().initSpace();
+    into.setBlockSize(answer.results().getBlockSize());
+    into.setTotalBlocks(answer.results().getTotalBlocks());
+    into.setFreeBlocks(answer.results().getFreeBlocks());
+    into.setFiles(answer.results().getFiles());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled devices(DevicesContext context) override {
     auto *registry = co_await reachDevices();
     if (!registry) {

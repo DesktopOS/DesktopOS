@@ -37,6 +37,7 @@ public:
   Inode root() const override { return geometry_.rootCluster; }
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
+  base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
 
   base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
@@ -82,6 +83,15 @@ private:
   // change to every copy of the table, because a volume carries more than one so that a torn write
   // can be recovered from and that only works if every write reaches all of them.
   base::Async<bool> setEntry(Reader &reader, uint32_t cluster, uint32_t value);
+
+  // How many clusters the table says are free, counted once and kept.
+  //
+  // Scanned lazily rather than at mount, because df is the only caller and a mount that never gets
+  // asked should not pay for it. Kept afterwards and maintained as clusters move, so the scan
+  // happens once per mount at most.
+  base::Async<bool> countFree(Reader &reader);
+  uint64_t freeClusters_ = 0;
+  bool countedFree_ = false;
 
   // A cluster nothing is using, taken and marked as the end of a chain. Zero when the volume is
   // full.

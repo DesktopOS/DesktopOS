@@ -1248,6 +1248,10 @@ const std::string &Volume::identifier() const { return state_->format->identifie
 
 const char *Volume::format() const { return state_->format->name(); }
 
+base::Async<bool> Volume::space(Space &into) {
+  co_return co_await state_->format->space(*state_->reader, into);
+}
+
 bool Volume::readOnly() const { return state_->readOnly; }
 
 void Volume::restrict() { state_->readOnly = true; }

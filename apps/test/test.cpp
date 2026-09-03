@@ -5372,6 +5372,13 @@ static int useStatsUtilities() {
 
   expect({"top", "-n", "1"}, 0, {"PID"});
 
+  // Free space, which is the one figure here that is right about a question nobody asked -- see
+  // services/storage.md and the note in df itself.
+  expect({"df"}, 0, {"MOUNTED ON", "SIZE", "USED", "FREE", "USE%", "/Desktop"});
+  expect({"df", "-v"}, 0, {"not bytes you can"});
+  expect({"df", "/Desktop"}, 0, {"/Desktop"});
+  expect({"df", "/nowhere"}, 1, {});
+
   return failures;
 }
 
@@ -8079,6 +8086,36 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   missingRequest.setProcess(999999);
   auto missing = co_await missingRequest.send();
   failures += missing.ok() || (missing.status() != desktop::SystemCallError::kNotFound);
+
+  // Free space, for the mount every machine here has. desktopfs answers exactly, because it holds
+  // the free map whole and this is a popcount of it.
+  auto spaceRequest = stats.spaceRequest();
+  spaceRequest.setTarget("/Desktop");
+  auto room = co_await spaceRequest.send();
+  if (!room.ok()) {
+    debugf("  space failed with %ld.\n", static_cast<long>(room.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto reportedSpace = room.results().getSpace();
+  failures += reportedSpace.getBlockSize() != 4096;
+  failures += !reportedSpace.getTotalBlocks();
+  failures += reportedSpace.getFreeBlocks() > reportedSpace.getTotalBlocks();
+
+  // The system volume is sealed and full, so it has very little free -- but "very little" is a
+  // property of this image rather than of the code, so what is checked is that the numbers are
+  // consistent rather than what they are.
+  failures += !reportedSpace.getFiles();
+
+  // A target nothing is mounted at is kNotFound, and so is a path inside a mount: what a caller
+  // has is a mount point, and answering for the nearest one above an arbitrary path would be
+  // guessing which of two nested mounts was meant.
+  auto nowhereRequest = stats.spaceRequest();
+  nowhereRequest.setTarget("/nowhere");
+  auto nowhere = co_await nowhereRequest.send();
+  failures += nowhere.ok();
 
   // The devices and the allocator, which this service relays from two more places.
   auto describedDevices = co_await stats.devicesRequest().send();

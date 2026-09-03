@@ -26,8 +26,10 @@
 // included there under #ifdef __linux__. So the type has to come from here or those are three
 // uses of an incomplete type.
 //
-// Nothing fills one in. There is no statfs(), a volume's free space is not a question the file
-// system services answer yet, and ports/toybox/portability.c says so where fs_type_name() is.
+// ports/toybox/compat.c fills one in now, out of statvfs() -- so this and the first-party df read
+// the same numbers rather than two. f_type stays zero: it is the Linux spelling's format code, and
+// a volume's format here is the service that claimed it rather than a number somebody keeps a table
+// of.
 struct statfs {
   unsigned long f_type;
   unsigned long f_bsize;
@@ -38,7 +40,8 @@ struct statfs {
   } f_fsid;
 };
 
-// Neither is implemented by the C library. ports/toybox/compat.c answers both, and says why.
+// Neither is a name the C library carries; statvfs() underneath them is. ports/toybox/compat.c
+// answers both in terms of it.
 int statfs(const char *__path, struct statfs *__buf);
 int fstatfs(int __fd, struct statfs *__buf);
 

@@ -66,7 +66,9 @@ public:
     }
 
     auto raw = saved_;
-    raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
+    // Each cast separately: the constants are signed, so combining them first is a bitwise
+    // operation on signed operands.
+    raw.c_lflag &= ~(static_cast<tcflag_t>(ICANON) | static_cast<tcflag_t>(ECHO));
     raw.c_cc[VMIN] = 0;
     raw.c_cc[VTIME] = 0;
 

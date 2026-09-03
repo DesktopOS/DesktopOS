@@ -177,6 +177,28 @@ public:
     co_return;
   }
 
+  base::rpc::Handled space(SpaceContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Space room;
+    if (!co_await known->volume->space(room)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    context.results().setBlockSize(room.blockSize);
+    context.results().setTotalBlocks(room.totalBlocks);
+    context.results().setFreeBlocks(room.freeBlocks);
+    context.results().setFiles(room.files);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled unmount(UnmountContext context) override {
     std::string wanted = context.params().getSource().cStr();
     for (auto &mounted : mounted_) {

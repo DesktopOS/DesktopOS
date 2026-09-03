@@ -158,9 +158,6 @@ be relayed through here rather than invented here.
 
 **Interrupt time, and a user/kernel split.** Both are above.
 
-**Free space.** The service is the place for it and it is not in it yet. It is the hard one: what a
-copy-on-write volume has free is not what a caller can write -- see `services/storage.md`.
-
 **A device nothing drives.** `lsdev` lists only what a driver claimed, because a device's name is
 its driver's class and a slot in it: `block/0` is the first thing that turned out to be a block
 device. Something the firmware described that nothing drives has no name to be listed under. That is
@@ -246,6 +243,38 @@ A share is of the **machine**, so a hundred per cent is every processor busy. Th
 a reader adding up a column expects to reach a hundred; the per-core figure a traditional `top`
 prints has no such property and needs a footnote about numbers above a hundred.
 
+## Free space is right about the wrong question
+
+Everything else here is either exactly right or wrong in a stated direction. `df` is the exception:
+the number it prints is exact, and it answers a question nobody asked.
+
+What a volume has free is the blocks nothing reachable points at. What a caller wants to know is how
+much it can write, and on a copy-on-write format those are not close -- writing a byte of an
+existing file spends blocks for the data, for every pointer node above it, and for the object table,
+and a block a snapshot still holds is not given back by deleting the file that used it.
+`services/storage.md` sets out all three.
+
+It is reported anyway, because "how full is this volume" is a real question and this is the honest
+answer to it. `df -v` says what it does not promise.
+
+What each format can say:
+
+- **desktopfs** answers exactly and reads nothing: a popcount of the free map it already holds
+  whole. It lags by at most one commit, in the direction of reporting less room than there is.
+- **FAT** has an exact answer only in the table itself. The FSInfo hint is a cache and not an
+  authority, so the table is scanned -- **lazily, on the first question**, because `df` is the only
+  caller and a mount that is never asked should not pay for it. The count is kept afterwards and
+  maintained as clusters move. A hint that disagrees with the scan is logged, which is free
+  information about a volume something else left dirty.
+- **the archive** answers total and none free, which is what a read-only image already in memory is.
+  That is an answer, not a refusal; a format that genuinely cannot say answers `kNoCall` and `df`
+  prints a row of dashes rather than leaving the volume out.
+
+`statvfs` is answered by the same path, through a `space` slot on the file operations table -- so
+`statfs` in the toybox port is built on it and cannot come to a different number than `df` does.
+Which volume a path is on is a question only the mount table answers, so the file library walks it
+and takes the longest mount point that covers the path, on whole components.
+
 ## Phases
 
 | | | |
@@ -256,4 +285,4 @@ prints has no such property and needs a footnote about numbers above a hundred.
 | 4 | The mount table, and `mount` | done |
 | 5 | Allocator and device detail, and `lsdev` | done |
 | 6 | `top`, and a thread listing | done |
-| 7 | `statfs`, and `df` with its caveat | |
+| 7 | `statfs`, and `df` with its caveat | done |

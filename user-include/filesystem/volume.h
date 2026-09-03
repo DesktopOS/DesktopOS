@@ -63,6 +63,9 @@ public:
   // the other is a string for a log.
   const char *format() const;
 
+  // How much room it has. False for a format that cannot say.
+  base::Async<bool> space(Space &into);
+
   // A channel speaking Directory, rooted at the volume's root. A fresh one per caller, for the
   // reason every provider in this system gives: a channel end is one endpoint.
   ChannelHandle serveRoot();

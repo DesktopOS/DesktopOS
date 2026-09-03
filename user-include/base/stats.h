@@ -102,6 +102,23 @@ struct Mount {
   std::string identifier;
 };
 
+// How much room a volume has, in the format's own blocks.
+struct Space {
+  // The format's own block, not the device's: a FAT volume reports clusters.
+  uint64_t blockSize = 0;
+  uint64_t totalBlocks = 0;
+
+  // **Not how many bytes can be written**, and on a copy-on-write volume not close: writing a byte
+  // of an existing file spends blocks for the data, for every pointer node above it and for the
+  // object table, and a block a snapshot still holds is not free after the file that used it is
+  // gone. It answers "how full is this volume" and promises nothing about the next write. See
+  // services/storage.md.
+  uint64_t freeBlocks = 0;
+
+  // Objects in use, and zero for a format that does not count them.
+  uint64_t files = 0;
+};
+
 // One device the Device Manager has bound.
 struct Device {
   // What the manager calls it, which is what opening one takes: "block/0", "keyboard/0".
@@ -179,6 +196,10 @@ Export bool readAllocator(Allocator &into);
 // The threads of one process. False for an identity no live process has, which includes one that
 // ended since it was listed.
 Export bool readThreads(uint64_t process, std::vector<Thread> &into);
+
+// How much room the volume mounted at `target` has. False for a target nothing is mounted at, and
+// for a format that cannot say.
+Export bool readSpace(const char *target, Space &into);
 
 // All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
 // a process list.

@@ -493,6 +493,56 @@ public:
     co_return;
   }
 
+  base::rpc::Handled space(SpaceContext context) override {
+    std::string wanted = context.params().getTarget().cStr();
+    if (!root_ || !volumes_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // The mount whose target this is, found the way mounts() builds them. A path deeper than a
+    // mount point is not accepted: what a caller has is a mount, and answering for the nearest one
+    // above an arbitrary path would be guessing at which of two nested mounts was meant.
+    std::string source;
+    size_t format = kNoFormat;
+
+    for (const auto &point : root_->points()) {
+      if (point.active && !point.source.empty() && (wanted == ("/" + point.name))) {
+        source = point.source;
+        format = point.format;
+      }
+    }
+
+    for (const auto &point : volumes_->points()) {
+      auto target = std::string("/") + kVolumesMount + "/" + point.name;
+      if (point.active && !point.source.empty() && (wanted == target)) {
+        source = point.source;
+        format = point.format;
+      }
+    }
+
+    if (source.empty() || (format >= formats_.size())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->spaceRequest();
+    request.setSource(source.c_str());
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.results().setBlockSize(answer.results().getBlockSize());
+    context.results().setTotalBlocks(answer.results().getTotalBlocks());
+    context.results().setFreeBlocks(answer.results().getFreeBlocks());
+    context.results().setFiles(answer.results().getFiles());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled root(RootContext context) override {
     if (!root_) {
       context.fail(SystemCallError::kNotFound);

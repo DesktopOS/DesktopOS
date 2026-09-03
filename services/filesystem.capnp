@@ -120,6 +120,22 @@ interface FileSystem {
   # it read. A source nothing recognises costs one read of its first block per format.
   probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text);
 
+  # How much room `source` has, in the format's own blocks.
+  #
+  # kNotFound is a source nothing answers to and kNoCall a format that cannot say -- which is a real
+  # answer rather than a failure, an archive already in memory having no free space and no way to
+  # have any.
+  #
+  # **What `freeBlocks` is not is how much a caller can write.** A copy-on-write format spends
+  # blocks for the data, for every pointer node above it and for the object table, so one byte
+  # written to an existing file costs more than one block; and a block a snapshot still points at
+  # stays spent after the file that used it is gone. See services/storage.md.
+  #
+  # Asked rather than reported by mount, because on some formats it costs a scan of the whole
+  # allocation table -- and a mount should not pay for a question only df asks.
+  space @6 (source :Text) ->
+      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64);
+
   # Surprise-removes a nonessential source. Cached pages are revoked rather than written back and
   # existing handles fail with kCanceled. kNotFound means this format never mounted the source.
   unmount @5 (source :Text) -> ();

@@ -19,6 +19,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/signal.h>
+#include <base/stats.h>
 #include <base/system/debug.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
@@ -210,6 +211,7 @@ public:
   int streamIndex(int descriptor, int *stream);
   int claimTerminalForeground(int descriptor, ChannelHandle controller);
   int releaseTerminalForeground(int descriptor);
+  int space(int descriptor, const char *path, base::FileSpace *into);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -2458,6 +2460,87 @@ int duplicateFile(int descriptor, int minimum, int *copy) {
 }
 int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
 int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
+// The mount a path is on, which is the longest mount point that covers it.
+//
+// Whole components, so "/Volumes/DataOther" is not taken to be under "/Volumes/Data". The root is
+// not a special case and needs none: no mount point is "/", the namespace's own directories being
+// served rather than mounted, so a path under none of them finds nothing.
+static std::string mountOf(const std::string &path, const std::vector<stats::Mount> &mounts) {
+  std::string best;
+
+  for (const auto &mount : mounts) {
+    const auto &target = mount.target;
+    if (path.compare(0, target.size(), target) != 0) {
+      continue;
+    }
+
+    if ((path.size() != target.size()) && (path[target.size()] != '/')) {
+      continue;
+    }
+
+    if (target.size() > best.size()) {
+      best = target;
+    }
+  }
+
+  return best;
+}
+
+int Files::space(int descriptor, const char *path, base::FileSpace *into) {
+  if (!into) {
+    return EFAULT;
+  }
+
+  std::string resolved;
+  if (descriptor >= 0) {
+    // A descriptor remembers the path it was opened as, which is what makes fstatvfs answerable
+    // without the file having to know which volume it came from.
+    const auto *entry = find(descriptor);
+    if (!entry) {
+      return EBADF;
+    }
+
+    resolved = entry->path;
+  } else if (!path) {
+    return EFAULT;
+  } else if (auto error = resolveAt(AT_FDCWD, path, resolved)) {
+    return error;
+  }
+
+  // A descriptor with no path is one of the three a process was given, which is a stream and not on
+  // any volume.
+  if (resolved.empty()) {
+    return ENOSYS;
+  }
+
+  // Which volume a path is on is a question only the mount table answers, so this walks it rather
+  // than asking the file.
+  std::vector<stats::Mount> mounts;
+  if (!stats::readMounts(mounts)) {
+    return ENOSYS;
+  }
+
+  auto target = mountOf(resolved, mounts);
+  if (target.empty()) {
+    return ENOENT;
+  }
+
+  stats::Space room;
+  if (!stats::readSpace(target.c_str(), room)) {
+    return ENOSYS;
+  }
+
+  into->blockSize = room.blockSize;
+  into->totalBlocks = room.totalBlocks;
+  into->freeBlocks = room.freeBlocks;
+  into->files = room.files;
+  return 0;
+}
+
+int fileSpace(int descriptor, const char *path, base::FileSpace *into) {
+  return files().space(descriptor, path, into);
+}
+
 int fileStreamIndex(int descriptor, int *stream) { return files().streamIndex(descriptor, stream); }
 int terminalMode(int descriptor, base::TerminalSettings *mode) {
   return files().terminalMode(descriptor, mode);
@@ -2513,7 +2596,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .streamIndex = fileStreamIndex,
                                               .claimTerminalForeground = claimTerminalForeground,
                                               .releaseTerminalForeground =
-                                                  releaseTerminalForeground};
+                                                  releaseTerminalForeground,
+                                              .space = fileSpace};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

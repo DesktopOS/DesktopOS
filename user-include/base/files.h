@@ -66,6 +66,19 @@ struct FileInformation {
   uint64_t inode = 0;
 };
 
+// How much room the volume holding a file has, as statvfs() reports it.
+//
+// Separate from FileInformation because the two answer about different things: one is about a name
+// and the other about the volume that name is on. The comments on desktop::stats::Space say what
+// free blocks does and does not promise, and the short version is that it is not bytes a caller can
+// write.
+struct FileSpace {
+  uint64_t blockSize = 0;
+  uint64_t totalBlocks = 0;
+  uint64_t freeBlocks = 0;
+  uint64_t files = 0;
+};
+
 // How the terminal behind a descriptor is reading, which is the part of termios this system
 // implements. It is services/console/console.capnp's TerminalMode said again here, because the C
 // library's system dependencies are below the RPC stack and cannot see that one.
@@ -205,6 +218,18 @@ struct FileOperations {
   // the operation succeeds or fails. ENOTTY when `descriptor` is not a terminal.
   int (*claimTerminalForeground)(int descriptor, ChannelHandle controller);
   int (*releaseTerminalForeground)(int descriptor);
+
+  // How much room the volume holding a path has, or the one behind a descriptor. Exactly one of the
+  // two is given; `descriptor` is negative when the path is what to look at. This is statvfs().
+  //
+  // Which volume a path is on is a question only the mount table answers, so this walks it rather
+  // than asking the file: a path is matched against every mount point and the longest one that
+  // covers it wins, which is what makes /Volumes/Data/x report the Data volume rather than the
+  // system one.
+  //
+  // Appended, like everything above it since this table was first written, for the reason the note
+  // in the middle of it gives.
+  int (*space)(int descriptor, const char *path, FileSpace *into);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

@@ -444,6 +444,30 @@ machine started from, which is the argument `/Desktop` is mounted read only for,
 The boot configuration names it the way it names the system volume: what a mount may do is the
 machine's decision and not a disk's.
 
+## What free space means
+
+`df` reports the blocks nothing currently reachable points at, which is a popcount of the free map
+this format already holds whole. It is exact, it reads nothing, and **it is not how many bytes can
+be written.** Three things it cannot say, all of them consequences of copy-on-write rather than gaps
+in the counting:
+
+**How much a caller can write.** Writing one byte of an existing file spends a new block for the
+data, a new block for every pointer node on the path down to it, and a new block for a page of the
+object table. A hundred megabytes free followed by a write of a hundred megabytes failing is the
+ordinary case, not a bug -- it is the standard copy-on-write complaint and it is true here.
+
+**What deleting will give back.** A block a snapshot still points at stays marked after the file
+that used it is removed, because the snapshot is what "keeping it as it is now" means. So `df` after
+`rm` may not move at all until `forget`.
+
+**Where it is this instant.** The map is the committed one, so blocks this transaction has claimed
+are already gone from it and blocks it has freed are not yet back -- the previous checkpoint still
+points at those. It lags by at most one commit, and in the direction of reporting less room than
+there is.
+
+It is reported anyway, because "how full is this volume" is a real question and this is the honest
+answer to it. What it is not is a promise about the next write, and `df -v` says so.
+
 ## What is not here
 
 Named so that their absence is a decision rather than an oversight.

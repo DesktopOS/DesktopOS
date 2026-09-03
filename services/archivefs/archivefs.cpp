@@ -139,6 +139,9 @@ public:
     built_ = tree_.build(reader_, root);
   }
 
+  // How large the archive is, which is the whole of what there is to say about its space.
+  uint64_t extent() const { return mapping_.size; }
+
   bool built() const { return built_; }
   const archive::Tree &tree() const { return tree_; }
   const Mapping &mapping() const { return mapping_; }
@@ -309,6 +312,23 @@ public:
     // before anything ran, and the handle to it carries no write right at all -- so this is what is
     // true rather than a policy this service has.
     context.results().setReadOnly(true);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled space(SpaceContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    if ((wanted != kArchiveSource) || !mountArchive()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Every byte of it is in use and none of it can ever be given back, which is what a read-only
+    // image already in memory is. Answering rather than refusing, because "none free" is the true
+    // answer here and kNoCall would mean this format cannot say.
+    context.results().setBlockSize(1);
+    context.results().setTotalBlocks(archive_->extent());
+    context.results().setFreeBlocks(0);
     context.reply();
     co_return;
   }

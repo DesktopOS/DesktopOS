@@ -57,6 +57,15 @@ interface Stats {
   # listed it -- so a caller walking a process list has to expect it.
   threads @6 (process :UInt64, cursor :UInt64) ->
       (threads :List(ThreadInfo), next :UInt64, more :Bool);
+
+  # How much room the volume mounted at `target` has.
+  #
+  # A call of its own rather than a field of MountInfo, because on some formats it costs a scan of
+  # the whole allocation table -- and listing the mounts should not pay for a question only df asks.
+  #
+  # **Read the note on SpaceInfo before printing a percentage.** kNotFound is a target nothing is
+  # mounted at, kNoCall a format that cannot say.
+  space @7 (target :Text) -> (space :SpaceInfo);
 }
 
 # How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
@@ -246,4 +255,28 @@ enum ThreadState {
   running @2;
   waiting @3;
   ending @4;
+}
+
+# How much room a volume has, in the format's own blocks.
+struct SpaceInfo {
+  # The format's own block, which is not the device's: a FAT volume reports clusters.
+  blockSize @0 :UInt64;
+  totalBlocks @1 :UInt64;
+
+  # Blocks nothing currently reachable points at.
+  #
+  # **This is not how many bytes can be written, and on a copy-on-write volume it is not close.**
+  # Writing one byte of an existing file spends a new block for the data, one for every pointer node
+  # on the path down to it, and one for a page of the object table -- so a df reporting a hundred
+  # megabytes free followed by a write of a hundred megabytes failing is the ordinary case rather
+  # than a bug. A block a snapshot still points at is not free after the file that used it is
+  # deleted, either.
+  #
+  # It is reported anyway because "how full is this volume" is a real question and this is the
+  # honest answer to it. What it is not is a promise about the next write. See services/storage.md.
+  freeBlocks @2 :UInt64;
+
+  # Objects in use, and zero for a format that does not count them. FAT counts nothing: a directory
+  # is a chain of records like any other file, so counting would mean walking the whole tree.
+  files @3 :UInt64;
 }

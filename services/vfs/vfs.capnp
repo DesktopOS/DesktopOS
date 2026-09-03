@@ -33,6 +33,17 @@ interface Vfs {
   # separate question for that reason: answering it costs a scan on some formats, and a mount table
   # should not.
   mounts @1 () -> (mounts :List(Mount));
+
+  # How much room the volume mounted at `target` has, in the format's own blocks.
+  #
+  # Here rather than asked of the file system directly, because the caller has a path and only this
+  # service knows which source a path is a mount of. kNotFound is a target nothing is mounted at and
+  # kNoCall a format that cannot say.
+  #
+  # **Free blocks is not bytes a caller can write** -- see the note on FileSystem.space and
+  # services/storage.md.
+  space @2 (target :Text) ->
+      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64);
 }
 
 # One mount, as the namespace made it.

@@ -1645,6 +1645,27 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   co_return (co_await commit(reader)) && (co_await sweep(reader)) && (co_await commit(reader));
 }
 
+base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
+  (void)reader;
+
+  // A popcount of the map this format already holds whole, so this reads nothing and costs a walk
+  // of two kilobytes for a sixty-four megabyte volume.
+  uint64_t used = 0;
+  for (auto byte : freeMap_) {
+    used += static_cast<uint64_t>(__builtin_popcount(byte));
+  }
+
+  into.blockSize = desktopfs::kBlockSize;
+  into.totalBlocks = superblock_.blockCount;
+  into.files = objects_.size();
+
+  // The committed map, so blocks this transaction has claimed are already gone from it and blocks
+  // it has freed are not yet back -- the previous checkpoint still points at those. It lags by at
+  // most one commit, in the direction of reporting less room than there is.
+  into.freeBlocks = (into.totalBlocks > used) ? (into.totalBlocks - used) : 0;
+  co_return true;
+}
+
 base::Async<bool> DesktopFormat::commit(Reader &reader) {
   if (!dirty_) {
     co_return true;

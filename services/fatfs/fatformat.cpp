@@ -319,6 +319,72 @@ base::Async<bool> FatFormat::editRecords(Reader &reader, Chain chain, uint32_t f
   co_return true;
 }
 
+base::Async<bool> FatFormat::countFree(Reader &reader) {
+  if (countedFree_) {
+    co_return true;
+  }
+
+  // The table itself, a block at a time, and not the FSInfo hint. The hint is documented in fat.h
+  // as a cache and not an authority -- what is really free is what the table says -- so a volume
+  // something else left with a stale hint would otherwise have this reporting that staleness.
+  std::vector<uint8_t> table(geometry_.bytesPerBlock);
+  uint64_t free = 0;
+  uint64_t cached = 0;
+  auto anyCached = false;
+
+  for (uint32_t cluster = fat::kFirstCluster; cluster < fat::kFirstCluster + geometry_.clusterCount;
+       ++cluster) {
+    uint64_t block = 0;
+    uint32_t offset = 0;
+    fat::fatEntry(geometry_, cluster, block, offset);
+
+    if (!anyCached || (block != cached)) {
+      auto held = co_await reader.read(block, 1);
+      if (!held) {
+        co_return false;
+      }
+
+      memcpy(table.data(), held.data(), table.size());
+      cached = block;
+      anyCached = true;
+    }
+
+    if (fat::readEntry(table.data(), offset) == fat::kFreeCluster) {
+      ++free;
+    }
+  }
+
+  // Worth saying when the volume disagreed with itself, because it is free information about a
+  // volume something else left dirty and nothing else here would ever look.
+  if (hints_.freeCount && (hints_.freeCount != fat::kUnknownHint) && (hints_.freeCount != free)) {
+    base::logWarning("The volume's free-cluster hint says %llu and the table says %llu.",
+                     static_cast<unsigned long long>(hints_.freeCount),
+                     static_cast<unsigned long long>(free));
+  }
+
+  freeClusters_ = free;
+  countedFree_ = true;
+  co_return true;
+}
+
+base::Async<bool> FatFormat::space(Reader &reader, Space &into) {
+  if (!co_await countFree(reader)) {
+    co_return false;
+  }
+
+  // The format's block is the cluster, not the device's sector: a caller multiplying blocks by
+  // block size has to get bytes, and a volume with eight sectors to a cluster would be off by that
+  // factor if this reported sectors.
+  into.blockSize = geometry_.bytesPerCluster();
+  into.totalBlocks = geometry_.clusterCount;
+  into.freeBlocks = freeClusters_;
+
+  // FAT counts nothing. There is no table of files to have a length -- a directory is a chain of
+  // records like any other file -- so counting them would mean walking the whole tree.
+  into.files = 0;
+  co_return true;
+}
+
 base::Async<bool> FatFormat::setEntry(Reader &reader, uint32_t cluster, uint32_t value) {
   uint64_t block = 0;
   uint32_t offset = 0;
@@ -406,6 +472,12 @@ base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
     }
 
     hints_.nextFree = (cluster + 1 < limit) ? cluster + 1 : fat::kFirstCluster;
+    // Kept up with the hint, but only once something has counted: before that there is no number
+    // to decrement, and the scan when it comes will read the table as it is by then.
+    if (countedFree_ && freeClusters_) {
+      --freeClusters_;
+    }
+
     if (hints_.freeCount && (hints_.freeCount != fat::kUnknownHint)) {
       --hints_.freeCount;
     }
@@ -447,6 +519,10 @@ base::Async<bool> FatFormat::freeChain(Reader &reader, uint32_t from) {
 
     // The block just cached is one this has now changed, so what it holds is out of date.
     anyCached = false;
+
+    if (countedFree_) {
+      ++freeClusters_;
+    }
 
     if (hints_.freeCount != fat::kUnknownHint) {
       ++hints_.freeCount;

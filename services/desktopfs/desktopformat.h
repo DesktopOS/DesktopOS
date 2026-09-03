@@ -62,6 +62,7 @@ public:
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                           uint64_t length) override;
   base::Async<bool> commit(Reader &reader) override;
+  base::Async<bool> space(Reader &reader, Space &into) override;
 
   base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) override;
   base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;

@@ -328,6 +328,34 @@ base::Task readThreadsFrom(base::Executor &executor, rpc::Stats::Client &stats, 
   executor.stop();
 }
 
+base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, std::string target,
+                         Space &into, bool &ok) {
+  auto request = stats.spaceRequest();
+  request.setTarget(target.c_str());
+
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    // A format that cannot say is an ordinary answer rather than a failure, so it is not logged as
+    // one: the caller is told false and decides what to print.
+    if ((answer.status() != SystemCallError::kNoCall) &&
+        (answer.status() != SystemCallError::kNotFound)) {
+      base::logError("Reading free space failed with %ld.", static_cast<long>(answer.status()));
+    }
+
+    executor.stop();
+    co_return;
+  }
+
+  auto space = answer.results().getSpace();
+  into.blockSize = space.getBlockSize();
+  into.totalBlocks = space.getTotalBlocks();
+  into.freeBlocks = space.getFreeBlocks();
+  into.files = space.getFiles();
+
+  ok = true;
+  executor.stop();
+}
+
 // The channel, opened once and kept.
 //
 // Built from an explicit call rather than a static constructor. A constructor here would open the
@@ -462,6 +490,19 @@ bool readThreads(uint64_t process, std::vector<Thread> &into) {
   auto ok = false;
   auto &executor = connection().executor();
   executor.spawn(readThreadsFrom(executor, *stats, process, into, ok));
+  executor.run();
+  return ok;
+}
+
+bool readSpace(const char *target, Space &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readSpaceFrom(executor, *stats, target ? target : "", into, ok));
   executor.run();
   return ok;
 }
