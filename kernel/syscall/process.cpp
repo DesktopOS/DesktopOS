@@ -255,6 +255,32 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, size_t count,
+                            size_t *reported) {
+  if (!count || (count > desktop::kMaxProcessListBatch)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = currentProcess()->addressSpace();
+
+  // Both proved writable before the walk, and so before any lock is taken: isWritable takes a lock
+  // of its own and produces a page a reservation has only promised, and neither may happen with the
+  // live list held. A caller whose buffer is short is refused here, having had nothing written.
+  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+    return SystemCallError::kAccess;
+  }
+
+  // Staged on the kernel stack and copied out afterwards, so that the copy is not one more thing
+  // done with the live list held. kMaxProcessListBatch is what keeps this inside the four pages a
+  // thread's kernel stack has.
+  desktop::ProcessListEntry staged[desktop::kMaxProcessListBatch];
+  auto written = Process::list(after, staged, count);
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
+  space.copyIn(reported, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();

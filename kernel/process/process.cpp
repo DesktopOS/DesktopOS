@@ -32,7 +32,8 @@ Process::Process(unsigned id, unsigned parentId, const std::string &name,
 // object outlives the process, for as long as a handle names it.
 namespace {
 
-// Every process that still has an address space. Walked by largest() and by nothing else.
+// Every process that still has an address space. Walked by largest() and by list(), and by
+// nothing else.
 boost::intrusive::list<Process, boost::intrusive::base_hook<ProcessHook>> Live;
 Spinlock LiveLock;
 
@@ -77,6 +78,74 @@ ProcessRef Process::largest() {
   }
 
   return victim;
+}
+
+// The two enumerations are written out separately -- one is the kernel's and one is the system
+// call's -- so the cast below is only correct while they agree. Saying so here is what makes
+// adding a state to either one a compile error rather than a process reported as the wrong thing.
+static_assert(static_cast<uint32_t>(Process::State::kRunning) ==
+              static_cast<uint32_t>(desktop::ProcessListState::kRunning));
+static_assert(static_cast<uint32_t>(Process::State::kExiting) ==
+              static_cast<uint32_t>(desktop::ProcessListState::kExiting));
+static_assert(static_cast<uint32_t>(Process::State::kExited) ==
+              static_cast<uint32_t>(desktop::ProcessListState::kExited));
+
+void Process::describe(Process &process, desktop::ProcessListEntry &into) {
+  into = {};
+  into.id = process.id_;
+  into.parentId = process.parentId_;
+
+  // Read through the member rather than through addressSpace(), which throws once teardown has
+  // released it. A process is taken off the live list after its address space is dropped and not
+  // before, so a walk can find one in between and has to report it as what it is: still here, and
+  // holding nothing.
+  if (auto space = process.addressSpace_) {
+    into.residentPages = space->residentPages();
+    into.privatePages = space->privatePages();
+    into.tablePages = space->tablePages();
+  }
+
+  into.threadCount = process.getThreadCount();
+  into.state = static_cast<desktop::ProcessListState>(process.state_);
+  into.priority = static_cast<uint8_t>(process.priority_);
+  into.system = !process.id_;
+
+  // Truncated rather than refused. The name is a diagnostic and the bound here is the one
+  // processCreate accepts, so this only ever shortens a name the kernel itself made.
+  auto length = std::min(process.imageName_.size(), desktop::kMaxProcessNameLength);
+  into.nameLength = static_cast<uint8_t>(length);
+  memcpy(into.name, process.imageName_.data(), length);
+}
+
+size_t Process::list(uint64_t after, desktop::ProcessListEntry *into, size_t count) {
+  size_t reported = 0;
+
+  // The kernel first, and not from the live list: createSystemProcess never joins it, so a walk
+  // alone would report no kernel at all. It is identity zero and every other identity is above it,
+  // so putting it first is also what keeps the answer ascending.
+  if (!after && count) {
+    describe(*system(), into[reported++]);
+  }
+
+  Spinlock::Region lock(LiveLock);
+  for (auto &process : Live) {
+    if (reported == count) {
+      break;
+    }
+
+    // Ascending, because creation is a push_back and identities come off one counter -- which is
+    // what makes an identity a position rather than a search key. A process that ended since the
+    // last call is simply not here any more, which is what enumerating a live system means.
+    if (process.id_ < after) {
+      continue;
+    }
+
+    // Everything describe() reads is either immutable or a relaxed atomic load, which is what lets
+    // it run with this lock held. Nothing here allocates and nothing here takes a second lock.
+    describe(process, into[reported++]);
+  }
+
+  return reported;
 }
 
 ProcessRef Process::create(const std::string &name, unsigned parentId) {
@@ -141,11 +210,13 @@ void Process::addThread(Thread *thread) {
   }
 
   threads_.push_back(thread);
+  threadCount_.store(threads_.size(), std::memory_order_relaxed);
 }
 
 void Process::removeThread(Thread *thread) {
   Spinlock::Region lock(lock_);
   threads_.remove(thread);
+  threadCount_.store(threads_.size(), std::memory_order_relaxed);
 }
 
 std::vector<ThreadRef> Process::threads() {

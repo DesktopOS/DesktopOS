@@ -7,7 +7,9 @@
  **********************************************************/
 #pragma once
 #include <arch/context.h>
+#include <atomic>
 #include <base/system/handle.h>
+#include <base/system/process.h>
 #include <boost/intrusive/list.hpp>
 #include <kernel/memory.h>
 #include <kernel/object.h>
@@ -83,6 +85,18 @@ public:
   // ending one of them returns none of it.
   static ProcessRef largest();
 
+  // Every process, oldest first, beginning at identity `after` and stopping when `count` entries
+  // have been written. Answers how many that was.
+  //
+  // The kernel is first and comes from system() rather than from the live list, which it never
+  // joins. Everything else is the list in the order it was built, which is ascending identity
+  // because creation is a push_back and identities come off one counter -- so `after` is a position
+  // rather than a search key, and a caller resumes with one past the last it was told about.
+  //
+  // It fills the shape the system call reports rather than one of its own. The fields would be the
+  // same either way, and a second struct would be a second place to add the next one.
+  static size_t list(uint64_t after, desktop::ProcessListEntry *into, size_t count);
+
   // The memory this process runs in. Every process has one from the moment it is created, including
   // the system process, whose address space is the one boot built. Throws once teardown has
   // released it, which is reachable only through a handle to a process that has already exited.
@@ -120,6 +134,13 @@ public:
   bool isSystem();
   void setPriority(Priority priority);
 
+  // How many threads this process has. Kept as a count of its own rather than read off threads_,
+  // because that list is guarded by this object's lock and the walk that wants the number is
+  // holding the live list's -- and nesting the two to get one integer would be a new ordering rule
+  // the rest of the kernel does not have. Maintained under the lock addThread and removeThread
+  // already take.
+  uint32_t getThreadCount() const { return threadCount_.load(std::memory_order_relaxed); }
+
 private:
   friend class Thread;
 
@@ -149,6 +170,10 @@ private:
   // that no processor is executing in the address space being released.
   void teardown();
 
+  // Fills one entry from a process. Static because the kernel's own entry is built from system(),
+  // which is not on the live list at all.
+  static void describe(Process &process, desktop::ProcessListEntry &into);
+
   AddressSpaceRef addressSpace_;
   long exitCode_;
   std::unique_ptr<HandleTable> handles_;
@@ -158,6 +183,7 @@ private:
   Priority priority_;
   State state_;
   std::list<Thread *> threads_;
+  std::atomic<uint32_t> threadCount_ = 0;
 };
 
 class Thread : public Object {

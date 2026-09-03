@@ -823,6 +823,170 @@ static int useProcessMemoryInfo() {
   return failures;
 }
 
+// Reads every process on the machine, in batches, and cross-checks what it says about this one.
+//
+// The claim under test is that this and processMemoryInfo are two ways of reaching one set of
+// counters rather than two answers. So the interesting assertions are the ones that compare the
+// two, and the ones that check the walk resumes where it said it would.
+static int useProcessList() {
+  constexpr size_t kBatch = desktop::kMaxProcessListBatch;
+  int failures = 0;
+
+  std::vector<desktop::ProcessListEntry> all;
+  uint64_t after = 0;
+  for (;;) {
+    desktop::ProcessListEntry entries[kBatch];
+    size_t reported = 0;
+
+    if (auto error = desktop::base::processList(after, entries, kBatch, &reported);
+        error != desktop::SystemCallError::kSuccess) {
+      debugf("processList failed with %d.\n", static_cast<int>(error));
+      return 1;
+    }
+
+    for (size_t index = 0; index < reported; ++index) {
+      all.push_back(entries[index]);
+    }
+
+    if (reported < kBatch) {
+      break;
+    }
+
+    after = entries[reported - 1].id + 1;
+  }
+
+  // A machine running this test has a kernel, a Loader, a namespace and a good deal else.
+  failures += all.size() < 4;
+
+  // Ascending, each identity once. This is what makes resuming from one of them well defined.
+  for (size_t index = 1; index < all.size(); ++index) {
+    failures += all[index].id <= all[index - 1].id;
+  }
+
+  // The kernel is first and is identity zero, and it is not on the live list -- so its being here
+  // at all is what says the walk does not simply report that list.
+  failures += all.empty() || all.front().id || !all.front().system;
+
+  uint64_t id = 0;
+  uint64_t parentId = 0;
+  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+
+  const desktop::ProcessListEntry *self = nullptr;
+  size_t named = 0;
+  for (const auto &entry : all) {
+    if (entry.id == id) {
+      self = &entry;
+    }
+
+    std::string name(entry.name, entry.nameLength);
+    if ((name == "Loader") || (name == "Vfs") || (name == "Logger")) {
+      ++named;
+    }
+  }
+
+  if (!self) {
+    desktop::base::logError("This process, %llu, is not in its own process list.",
+                            static_cast<unsigned long long>(id));
+    return failures + 1;
+  }
+
+  failures += self->parentId != parentId;
+  failures += !self->threadCount;
+  failures += self->state != desktop::ProcessListState::kRunning;
+  failures += self->system;
+  failures += !self->nameLength;
+  failures += named != 3;
+
+  // The same counters through the other call. They are read a moment apart and this process is
+  // running in between, so the comparison is loose in the one direction it has to be: the tables
+  // never shrink, and the resident set moves only by what this thread does between the two.
+  desktop::ProcessMemoryInfo mine = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine);
+
+  constexpr uint64_t kSlack = 16;
+  auto near = [](uint64_t left, uint64_t right, uint64_t slack) {
+    return (left > right) ? ((left - right) <= slack) : ((right - left) <= slack);
+  };
+
+  failures += !near(self->residentPages, mine.residentPages, kSlack);
+  failures += !near(self->privatePages, mine.privatePages, kSlack);
+  failures += !near(self->tablePages, mine.tablePages, kSlack);
+
+  if (failures) {
+    desktop::base::logError(
+        "Listing said %llu resident, %llu private, %llu table; asking said %llu, %llu, %llu.",
+        static_cast<unsigned long long>(self->residentPages),
+        static_cast<unsigned long long>(self->privatePages),
+        static_cast<unsigned long long>(self->tablePages),
+        static_cast<unsigned long long>(mine.residentPages),
+        static_cast<unsigned long long>(mine.privatePages),
+        static_cast<unsigned long long>(mine.tablePages));
+  }
+
+  // One at a time reaches the same set. A process could start or end while this runs, so the
+  // identities it finds are compared as a subset rather than for equality -- what is being tested
+  // is that the cursor advances and repeats nothing, not that the machine held still.
+  std::vector<uint64_t> paged;
+  after = 0;
+  for (;;) {
+    desktop::ProcessListEntry one = {};
+    size_t reported = 0;
+
+    if (desktop::base::processList(after, &one, 1, &reported) !=
+        desktop::SystemCallError::kSuccess) {
+      ++failures;
+      break;
+    }
+
+    if (!reported) {
+      break;
+    }
+
+    paged.push_back(one.id);
+    after = one.id + 1;
+  }
+
+  failures += paged.empty() || paged.front();
+  for (size_t index = 1; index < paged.size(); ++index) {
+    failures += paged[index] <= paged[index - 1];
+  }
+
+  // Every process the batched walk found and that is still running has to have been found by the
+  // single-entry walk as well.
+  for (const auto &entry : all) {
+    if (entry.state != desktop::ProcessListState::kRunning) {
+      continue;
+    }
+
+    if (std::find(paged.begin(), paged.end(), entry.id) == paged.end()) {
+      failures += (entry.id == id);
+    }
+  }
+
+  // What the call refuses. A batch of nothing and a batch past the bound are both kInvalid, and a
+  // buffer the caller does not own is kAccess -- checked before anything is walked, so a refused
+  // call has written nothing.
+  desktop::ProcessListEntry scratch[kBatch];
+  size_t reported = 1;
+  failures +=
+      desktop::base::processList(0, scratch, 0, &reported) != desktop::SystemCallError::kInvalid;
+  failures += desktop::base::processList(0, scratch, kBatch + 1, &reported) !=
+              desktop::SystemCallError::kInvalid;
+  failures +=
+      desktop::base::processList(0, nullptr, 1, &reported) != desktop::SystemCallError::kAccess;
+  failures +=
+      desktop::base::processList(0, scratch, 1, nullptr) != desktop::SystemCallError::kAccess;
+
+  // An identity past everything on the machine is an empty answer rather than a failure, which is
+  // what a caller resuming from the end of the list gets.
+  reported = 1;
+  failures += desktop::base::processList(all.back().id + 1000, scratch, kBatch, &reported) !=
+              desktop::SystemCallError::kSuccess;
+  failures += reported != 0;
+
+  return failures;
+}
+
 static int mapAnonymousMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -11617,6 +11781,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("process memory information", useProcessMemoryInfo)) {
+    return result;
+  }
+
+  if (auto result = runTest("process list", useProcessList)) {
     return result;
   }
 

@@ -6,6 +6,8 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <algorithm>
+#include <cstring>
 #include <deque>
 #include <kernel/address_space.h>
 #include <kernel/boot.h>
