@@ -680,6 +680,11 @@ removes it again and reinserts it. The test verifies publication through `/Volum
 flush, cancellation of old handles, revocation of pager mappings, fresh identities, and both x86-64
 and aarch64 interrupt delivery.
 
+Plugging a stick in by hand is `tools/run.py <mode> <arch> --usb`, which adds the test image as an
+unattached block node and puts the QEMU monitor on a loopback port -- there is no user interface for
+attaching a USB device, in QEMU or anywhere else, so the monitor is the only way in. The flag prints
+the port and the `device_add` and `device_del` lines to type at it.
+
 ## What is not here
 
 Named so that their absence is a decision rather than an oversight.

@@ -15,6 +15,11 @@ meson.build decided and not a second copy of them kept here.
 --headless is what makes this runnable by something that is not a person: no window, the debug
 console captured, and an exit code that says whether the system came up -- a plain run opens a
 window and never ends, because that is what a computer does.
+
+--usb is for plugging a USB device in by hand while the system is running. QEMU has no user
+interface for that: the monitor is the only way in, and it has to be a socket, because the debug
+console is already on stdio. So the flag adds a drive that is not plugged into anything, and the
+monitor to plug it with.
 """
 
 from __future__ import annotations
@@ -47,6 +52,15 @@ SUCCESS = {
 # And what says it did not, in either build: a suite that failed, a program the loader could not
 # start, and the panic screen, which is what a panic prints when DBG is not defined to print more.
 FAILURE = re.compile(r"failed with \d+ failed check|could not be started|has encountered a problem")
+
+# Where --usb puts the monitor. One port per build directory, because the lock lets the two modes
+# and the two architectures run at once, and each of them would otherwise want the same one.
+MONITOR_PORTS = {
+    ("test", "x86_64"): 4444,
+    ("production", "x86_64"): 4445,
+    ("test", "aarch64"): 4446,
+    ("production", "aarch64"): 4447,
+}
 
 HOTPLUG_MARKERS = (
     "USB-HOTPLUG remove-root",
@@ -157,6 +171,39 @@ def hotplug(qmp: Qmp, marker: str) -> None:
                 "port": "2.1",
             },
         )
+
+
+def usb_arguments(directory: str, port: int) -> list[str]:
+    """The drive a person plugs in, and the monitor they plug it with.
+
+    The image is a pair of block nodes and not a -drive, which would be shorter: a -drive is
+    released along with the device that was using it, so the second time the same stick is plugged
+    in there is no longer a drive of that name to plug. A node stays whether anything holds it.
+    """
+    return [
+        "-blockdev",
+        "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
+        "-blockdev",
+        "driver=raw,node-name=usbstick,file=usbfile",
+        "-monitor",
+        "tcp:127.0.0.1:" + str(port) + ",server=on,wait=off",
+    ]
+
+
+def announce(port: int) -> None:
+    """Say where the monitor is and what to type at it, since neither is discoverable."""
+    print(
+        "The QEMU monitor is on 127.0.0.1:" + str(port) + ", which `nc 127.0.0.1 " + str(port) + "` opens.\n"
+        "\n"
+        "    device_add usb-storage,id=stick,bus=xhci.0,port=1,drive=usbstick\n"
+        "    device_del stick\n"
+        "\n"
+        "put the drive on the first root port and take it off again. The shell gains /Volumes/USBTEST\n"
+        "and loses it, under a fresh name each time it goes back in, since a stick that has been out\n"
+        "is a different volume. `info usb` says what is attached. To go behind a hub, device_add\n"
+        "usb-hub,id=hub,bus=xhci.0,port=2 first, and port=2.1 is then the port behind it.",
+        file=sys.stderr,
+    )
 
 
 def build_directory(mode: str, architecture: str) -> str:
@@ -358,9 +405,20 @@ def main() -> int:
         help="no window: capture the debug console, and exit non-zero unless the system comes up",
     )
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
+    parser.add_argument(
+        "--usb",
+        action="store_true",
+        help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
+    )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     arguments = parser.parse_args()
+
+    if arguments.usb and arguments.headless:
+        raise SystemExit(
+            "--usb is for plugging a device in by hand, and --headless stops the machine as soon as it"
+            " comes up. The headless test build plugs its own in, over QMP."
+        )
 
     directory = build_directory(arguments.mode, arguments.architecture)
     prepare(directory, arguments.mode, arguments.architecture)
@@ -372,6 +430,10 @@ def main() -> int:
         command += ["-display", "none"]
     if arguments.debug:
         command += ["-s", "-S"]
+    if arguments.usb:
+        monitor_port = MONITOR_PORTS[arguments.mode, arguments.architecture]
+        command += usb_arguments(directory, monitor_port)
+        announce(monitor_port)
 
     lock = claim(directory)
     try:
