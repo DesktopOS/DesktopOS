@@ -342,6 +342,15 @@ std::string formatPercent(uint64_t part, uint64_t whole) {
   return buffer;
 }
 
+std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds,
+                        size_t processors) {
+  if ((after <= before) || !elapsedMicroseconds || !processors) {
+    return "0.0%";
+  }
+
+  return formatPercent(after - before, elapsedMicroseconds * processors);
+}
+
 MemorySummary summarise(const Memory &memory) {
   MemorySummary summary;
   summary.totalBytes = memory.totalPages * memory.pageSize;

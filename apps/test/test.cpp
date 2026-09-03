@@ -5352,6 +5352,26 @@ static int useStatsUtilities() {
          {"allocator.pagesize = 4096",
           "allocator.region.0.free = ", "allocator.region.0.largest = ", "allocator.pool.free = "});
 
+  // The threads of this very process, which is the one identity the suite can name for certain.
+  uint64_t id = 0;
+  uint64_t parentId = 0;
+  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+
+  auto self = std::to_string(id);
+  // "waiting" and not "running": the thread ps asks about is the one blocked on the answer.
+  expect({"ps", "-t", self}, 0, {"TID", "STATE", "PAGER", "waiting"});
+
+  // An identity nothing has, and a word that is not one at all.
+  expect({"ps", "-t", "999999"}, 1, {});
+  expect({"ps", "-t", "notanumber"}, 1, {});
+
+  // top into a pipe is one plain screen: a redraw loop into something that is not a screen would
+  // be a file full of escapes. The escape has to be absent, which is the assertion that says so.
+  auto screen = expect({"top"}, 0, {"up ", "cpu ", "memory ", "PID", "CPU", "NAME"});
+  failures += contains(screen, "\033[");
+
+  expect({"top", "-n", "1"}, 0, {"PID"});
+
   return failures;
 }
 
@@ -8008,6 +8028,58 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     failures += (target == "/Home") || (target == "/Volumes");
   }
 
+  // The threads of one of the processes just listed. This process is the safe one to ask about:
+  // anything else could have ended between the listing and the question, which is an ordinary
+  // answer rather than a failure.
+  uint64_t ownId = 0;
+  uint64_t ownParent = 0;
+  desktop::base::processGetIds(desktop::kCurrentProcess, &ownId, &ownParent);
+
+  auto threadRequest = stats.threadsRequest();
+  threadRequest.setProcess(ownId);
+  auto threaded = co_await threadRequest.send();
+  if (!threaded.ok()) {
+    debugf("  threads failed with %ld.\n", static_cast<long>(threaded.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto listedThreads = threaded.results().getThreads();
+  failures += !listedThreads.size();
+
+  // **None of them is running, and that is the right answer.** A process asking about its own
+  // threads over RPC is a process whose asking thread is blocked waiting for the reply -- so the
+  // one thread that could be running is exactly the one that cannot be. Anything asking this of
+  // itself sees the same, and a caller expecting to find itself running would be waiting for a
+  // state that is only ever true while nobody is looking.
+  auto running = 0;
+  auto waiting = 0;
+  for (auto thread : listedThreads) {
+    failures += !thread.getId();
+
+    if (thread.getState() == ::ThreadState::RUNNING) {
+      ++running;
+    } else if (thread.getState() == ::ThreadState::WAITING) {
+      ++waiting;
+    }
+  }
+
+  failures += running != 0;
+  failures += !waiting;
+
+  // Identities come off the counter processes draw from, so no thread shares one with its process.
+  for (auto thread : listedThreads) {
+    failures += thread.getId() == ownId;
+  }
+
+  // An identity nothing has is kNotFound rather than an empty list, so that a caller can tell a
+  // process with no threads from one that has gone.
+  auto missingRequest = stats.threadsRequest();
+  missingRequest.setProcess(999999);
+  auto missing = co_await missingRequest.send();
+  failures += missing.ok() || (missing.status() != desktop::SystemCallError::kNotFound);
+
   // The devices and the allocator, which this service relays from two more places.
   auto describedDevices = co_await stats.devicesRequest().send();
   if (!describedDevices.ok()) {
@@ -8054,9 +8126,9 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   }
 
   desktop::base::logInfo("Statistics: %zu process(es), %u processor(s), %u mount(s), "
-                         "%u device(s), %llu page(s) free of %llu.",
+                         "%u device(s), %u thread(s) of its own, %llu page(s) free of %llu.",
                          identities.size(), listedProcessors.size(), listedMounts.size(),
-                         listedDevices.size(),
+                         listedDevices.size(), listedThreads.size(),
                          static_cast<unsigned long long>(reported.getFreePages()),
                          static_cast<unsigned long long>(reported.getTotalPages()));
   executor.stop();

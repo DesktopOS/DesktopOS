@@ -29,6 +29,23 @@ namespace desktop::stats {
 enum class Pressure : uint8_t { kNormal, kWarning, kCritical };
 enum class Lifecycle : uint8_t { kRunning, kExiting, kExited };
 
+// Collapsed from the scheduler's own ten; see services/stats/stats.capnp.
+enum class ThreadState : uint8_t { kStarting, kReady, kRunning, kWaiting, kEnding };
+
+struct Thread {
+  uint64_t id = 0;
+  uint64_t processorMicroseconds = 0;
+  ThreadState state = ThreadState::kWaiting;
+
+  // As the kernel numbers them, which is signed: idle is -8 and critical is 8. The absolute one is
+  // what the scheduler runs it at, being this adjusted by its process's.
+  int32_t priority = 0;
+  uint8_t absolutePriority = 0;
+
+  // Whether it is answering a pager request, which is the one thing a thread must not wait for.
+  bool servicingPager = false;
+};
+
 struct Memory {
   uint64_t totalPages = 0;
   uint64_t freePages = 0;
@@ -158,6 +175,10 @@ Export bool readMounts(std::vector<Mount> &into);
 // Every device, or every device of one class. An empty class names all of them.
 Export bool readDevices(std::vector<Device> &into, const char *deviceClass = "");
 Export bool readAllocator(Allocator &into);
+
+// The threads of one process. False for an identity no live process has, which includes one that
+// ended since it was listed.
+Export bool readThreads(uint64_t process, std::vector<Thread> &into);
 
 // All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
 // a process list.

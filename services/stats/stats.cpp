@@ -101,6 +101,23 @@ uint64_t uncharged(const Processors &processors, uint64_t id) {
   return ::ProcessInfo::Lifecycle::EXITED;
 }
 
+::ThreadState threadStateOf(ThreadListState state) {
+  switch (state) {
+  case ThreadListState::kStarting:
+    return ::ThreadState::STARTING;
+  case ThreadListState::kReady:
+    return ::ThreadState::READY;
+  case ThreadListState::kRunning:
+    return ::ThreadState::RUNNING;
+  case ThreadListState::kWaiting:
+    return ::ThreadState::WAITING;
+  case ThreadListState::kEnding:
+    return ::ThreadState::ENDING;
+  }
+
+  return ::ThreadState::WAITING;
+}
+
 class StatsImplementation : public rpc::Stats::Service {
 public:
   StatsImplementation(base::Executor &executor, ChannelHandle bootstrap)
@@ -230,6 +247,55 @@ public:
       into[index].setIdentifier(listed[index].getIdentifier());
     }
 
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled threads(ThreadsContext context) override {
+    auto id = context.params().getProcess();
+
+    desktop::ThreadListEntry entries[desktop::kMaxProcessListBatch];
+    size_t reported = 0;
+
+    auto error = base::threadList(id, context.params().getCursor(), entries,
+                                  desktop::kMaxProcessListBatch, &reported);
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    // The same correction a process gets, and the same reason for it: a thread nothing preempts is
+    // never charged. A processor's identity names the process, so what is in flight there belongs
+    // to whichever of its threads is the one running -- which is the thread the processor's
+    // quantum is for, and there is exactly one per processor.
+    Processors read;
+    if (!readProcessors(read)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto inFlightForProcess = uncharged(read, id);
+
+    auto listed = context.results().initThreads(static_cast<unsigned>(reported));
+    for (size_t index = 0; index < reported; ++index) {
+      const auto &entry = entries[index];
+
+      listed[index].setId(entry.id);
+      listed[index].setPriority(entry.priority);
+      listed[index].setAbsolutePriority(entry.absolutePriority);
+      listed[index].setServicingPager(entry.servicingPager);
+      listed[index].setState(threadStateOf(entry.state));
+
+      // Charged to the running thread and to no other. A process may have several threads and only
+      // the running one is in the middle of a quantum; giving every thread the process's in-flight
+      // time would report the same microseconds several times over.
+      auto running = entry.state == desktop::ThreadListState::kRunning;
+      listed[index].setProcessorMicroseconds(entry.processorMicroseconds +
+                                             (running ? inFlightForProcess : 0));
+    }
+
+    context.results().setNext(reported ? (entries[reported - 1].id + 1) : 0);
+    context.results().setMore(reported == desktop::kMaxProcessListBatch);
     context.reply();
     co_return;
   }

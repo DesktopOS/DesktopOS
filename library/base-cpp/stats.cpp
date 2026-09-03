@@ -267,6 +267,67 @@ base::Task readAllocatorFrom(base::Executor &executor, rpc::Stats::Client &stats
   executor.stop();
 }
 
+ThreadState threadStateOf(::ThreadState state) {
+  switch (state) {
+  case ::ThreadState::STARTING:
+    return ThreadState::kStarting;
+  case ::ThreadState::READY:
+    return ThreadState::kReady;
+  case ::ThreadState::RUNNING:
+    return ThreadState::kRunning;
+  case ::ThreadState::WAITING:
+    return ThreadState::kWaiting;
+  case ::ThreadState::ENDING:
+    return ThreadState::kEnding;
+  }
+
+  return ThreadState::kWaiting;
+}
+
+base::Task readThreadsFrom(base::Executor &executor, rpc::Stats::Client &stats, uint64_t process,
+                           std::vector<Thread> &into, bool &ok) {
+  uint64_t cursor = 0;
+
+  for (;;) {
+    auto request = stats.threadsRequest();
+    request.setProcess(process);
+    request.setCursor(cursor);
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      // A process that ended since it was listed is the ordinary case rather than a failure, so it
+      // is not logged as one; the caller is told false and decides.
+      if (answer.status() != SystemCallError::kNotFound) {
+        base::logError("Reading the thread list failed with %ld.",
+                       static_cast<long>(answer.status()));
+      }
+
+      executor.stop();
+      co_return;
+    }
+
+    for (auto entry : answer.results().getThreads()) {
+      into.push_back({
+          .id = entry.getId(),
+          .processorMicroseconds = entry.getProcessorMicroseconds(),
+          .state = threadStateOf(entry.getState()),
+          .priority = entry.getPriority(),
+          .absolutePriority = entry.getAbsolutePriority(),
+          .servicingPager = entry.getServicingPager(),
+      });
+    }
+
+    if (!answer.results().getMore()) {
+      break;
+    }
+
+    cursor = answer.results().getNext();
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 // The channel, opened once and kept.
 //
 // Built from an explicit call rather than a static constructor. A constructor here would open the
@@ -388,6 +449,19 @@ bool readAllocator(Allocator &into) {
   auto ok = false;
   auto &executor = connection().executor();
   executor.spawn(readAllocatorFrom(executor, *stats, into, ok));
+  executor.run();
+  return ok;
+}
+
+bool readThreads(uint64_t process, std::vector<Thread> &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readThreadsFrom(executor, *stats, process, into, ok));
   executor.run();
   return ok;
 }

@@ -10,6 +10,7 @@
 #include <base/process.h>
 #include <base/stats.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -21,8 +22,51 @@
 namespace {
 
 void usage() {
-  printf("usage: ps [-a]\n");
-  printf("  -a  include the kernel and processes on their way out\n");
+  printf("usage: ps [-a] [-t pid]\n");
+  printf("  -a      include the kernel and processes on their way out\n");
+  printf("  -t pid  list that process's threads instead\n");
+}
+
+const char *threadStateName(desktop::stats::ThreadState state) {
+  switch (state) {
+  case desktop::stats::ThreadState::kStarting:
+    return "starting";
+  case desktop::stats::ThreadState::kReady:
+    return "ready";
+  case desktop::stats::ThreadState::kRunning:
+    return "running";
+  case desktop::stats::ThreadState::kWaiting:
+    return "waiting";
+  case desktop::stats::ThreadState::kEnding:
+    return "ending";
+  }
+
+  return "unknown";
+}
+
+int listThreads(const char *text) {
+  char *end = nullptr;
+  auto id = strtoull(text, &end, 10);
+  if ((end == text) || *end) {
+    fprintf(stderr, "ps: \"%s\" is not a process identity.\n", text);
+    return 1;
+  }
+
+  std::vector<desktop::stats::Thread> threads;
+  if (!desktop::stats::readThreads(id, threads)) {
+    fprintf(stderr, "ps: no process %llu.\n", static_cast<unsigned long long>(id));
+    return 1;
+  }
+
+  printf("%8s %-9s %5s %5s %10s  %s\n", "TID", "STATE", "PRI", "ABS", "TIME", "PAGER");
+  for (const auto &thread : threads) {
+    printf("%8llu %-9s %5d %5u %10s  %s\n", static_cast<unsigned long long>(thread.id),
+           threadStateName(thread.state), thread.priority, thread.absolutePriority,
+           desktop::stats::text::formatDuration(thread.processorMicroseconds).c_str(),
+           thread.servicingPager ? "yes" : "no");
+  }
+
+  return 0;
 }
 } // namespace
 
@@ -32,6 +76,13 @@ int main(int argc, char *argv[], char *[]) {
   for (int argument = 1; argument < argc; ++argument) {
     if (!strcmp(argv[argument], "-a")) {
       all = true;
+    } else if (!strcmp(argv[argument], "-t")) {
+      if (++argument == argc) {
+        fprintf(stderr, "ps: -t wants a process identity.\n");
+        return 1;
+      }
+
+      return listThreads(argv[argument]);
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
       usage();
       return 0;

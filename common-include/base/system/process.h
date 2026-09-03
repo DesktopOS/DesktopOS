@@ -43,6 +43,43 @@ inline constexpr size_t kMaxProcessNameLength = 64;
 // bounds the handles it takes. A caller wanting more asks again from where it left off.
 inline constexpr size_t kMaxProcessListBatch = 32;
 
+// What a thread is doing, collapsed from the scheduler's own states.
+//
+// Collapsed rather than reported verbatim, because the scheduler has ten and the differences
+// between most of them are its own business: whether a wait has been committed, whether it was
+// aborted, and whether it is being processed are three ways of being about to stop running. What a
+// caller can act on is the five below, and a state added to the scheduler that meant something new
+// here would be a deliberate addition rather than a leak.
+enum class ThreadListState : uint32_t {
+  kStarting,
+  kReady,
+  kRunning,
+  kWaiting,
+  kEnding,
+};
+
+// One thread of one process.
+struct ThreadListEntry {
+  // The identity, which comes off the same counter process identities do -- so a thread identity
+  // and a process identity are never the same number.
+  uint64_t id;
+
+  // Microseconds this thread has had a processor. It excludes the quantum it is in the middle of,
+  // which is charged when it gives the processor up; see ProcessListEntry::processorMicroseconds.
+  uint64_t processorMicroseconds;
+
+  ThreadListState state;
+
+  // As Thread::Priority numbers them, which is signed: idle is -8 and critical is 8.
+  int32_t priority;
+
+  // What the scheduler actually runs it at, which is the priority above adjusted by its process's.
+  uint8_t absolutePriority;
+
+  // Whether it is answering a pager request, which is the one thing a thread must not wait for.
+  bool servicingPager;
+};
+
 // What one process looks like from outside it.
 //
 // A block rather than out parameters, for the reason SystemMemoryInfo is one: the accounting has
@@ -200,6 +237,18 @@ SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
 // kernel does not know what a container is.
 SystemCall SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries,
                                        size_t count, size_t *reported);
+
+// The threads of one process, oldest first, beginning at identity `after`.
+//
+// Batched and cursored exactly as processList is, and for the same reasons. kNotFound is an
+// identity no live process has -- which includes one that ended between a listing and this call, so
+// a caller walking a process list has to expect it rather than treat it as a failure.
+//
+// Unprivileged, for the reasons processList is. It reports and grants nothing: a thread identity
+// cannot be turned into a handle any more than a process identity can.
+SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
+                                      desktop::ThreadListEntry *entries, size_t count,
+                                      size_t *reported);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

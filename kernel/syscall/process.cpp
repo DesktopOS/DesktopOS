@@ -281,6 +281,28 @@ SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, 
   return SystemCallError::kSuccess;
 }
 
+SystemCallError threadList(uint64_t process, uint64_t after, desktop::ThreadListEntry *entries,
+                           size_t count, size_t *reported) {
+  if (!count || (count > desktop::kMaxProcessListBatch)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+    return SystemCallError::kAccess;
+  }
+
+  desktop::ThreadListEntry staged[desktop::kMaxProcessListBatch];
+  size_t written = 0;
+  if (!Process::listThreads(process, after, staged, count, written)) {
+    return SystemCallError::kNotFound;
+  }
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
+  space.copyIn(reported, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();

@@ -97,6 +97,16 @@ public:
   // same either way, and a second struct would be a second place to add the next one.
   static size_t list(uint64_t after, desktop::ProcessListEntry *into, size_t count);
 
+  // The threads of the process `id` names, in the order they were created. False for an identity no
+  // live process has.
+  //
+  // Two steps rather than one, and the split is the point: the process is found under the live
+  // list's lock and a reference taken, and it is asked for its threads only once that lock is
+  // dropped. A thread list is guarded by the process's own lock, and taking that one inside the
+  // live list's would be a new ordering rule the rest of the kernel does not have.
+  static bool listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry *into, size_t count,
+                          size_t &reported);
+
   // The memory this process runs in. Every process has one from the moment it is created, including
   // the system process, whose address space is the one boot built. Throws once teardown has
   // released it, which is reachable only through a handle to a process that has already exited.
@@ -180,6 +190,7 @@ private:
   // Fills one entry from a process. Static because the kernel's own entry is built from system(),
   // which is not on the live list at all.
   static void describe(Process &process, desktop::ProcessListEntry &into);
+  static void describe(Thread &thread, desktop::ThreadListEntry &into);
 
   AddressSpaceRef addressSpace_;
   long exitCode_;

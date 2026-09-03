@@ -156,10 +156,6 @@ Membership is the exception -- a mount appearing, a device appearing -- and `Dev
 and `VolumeRegistry.watch` already publish that shape. A mount watch belongs beside those and would
 be relayed through here rather than invented here.
 
-**A thread listing.** The process entry carries a count, which is the column `ps` prints. Listing
-them means taking a process reference under the live list's lock and asking it for its threads only
-after that lock is dropped, because `LiveLock` and a process's own lock must not nest.
-
 **Interrupt time, and a user/kernel split.** Both are above.
 
 **Free space.** The service is the place for it and it is not in it yet. It is the hard one: what a
@@ -213,6 +209,43 @@ The kernel *heap*'s per-processor magazines need no such figure, and this was wo
 than assuming: they cache objects inside slabs whose pages `commitPages` counted either way, so a
 parked object moves no page count at all.
 
+## Threads, and a thing worth knowing about them
+
+`threadList` is two steps and the split is the point: the process is found under the live list's
+lock and a reference taken, and it is asked for its threads only once that lock is dropped. A thread
+list is guarded by the process's own lock, and taking that inside the live list's would be a new
+ordering rule the rest of the kernel does not have.
+
+The scheduler's ten states collapse to five. Whether a wait has been committed, whether it was
+aborted, and whether it is being processed are three ways of being about to stop running, and the
+differences are the scheduler's own business; a state added there that meant something new here
+would be a deliberate addition rather than a leak.
+
+**A process asking about its own threads never finds one running.** Asking goes over RPC, so the
+thread that asked is blocked waiting for the reply -- the one thread that could be running is
+exactly the one that cannot be. `ps -t $$` shows every thread waiting, and that is correct rather
+than a bug in the accounting. It was written into the test as an assertion, because the obvious
+expectation is the wrong one and somebody will write it again.
+
+## `top` redraws, and every share is a delta
+
+There is no terminfo here, and none is needed: the console understands enough of CSI that clearing
+the screen and going home is two escapes. So `top` is a redraw loop over the same client everything
+else uses.
+
+**Into a pipe it prints one plain screen.** A redraw loop into something that is not a screen is a
+file full of escape sequences nobody asked for, so `isatty` decides, and the test asserts that no
+escape reaches a captured stream.
+
+The service holds no state, so what it reports is a total since boot. A share of the machine is the
+difference between two of those over the interval between them, and the client is the only place
+that has both -- which is why `formatShare` is in `apps/stats/text.cpp` beside the other arithmetic,
+and why the first screen shows nothing: there is no interval yet, and it sorts by total instead.
+
+A share is of the **machine**, so a hundred per cent is every processor busy. That is a denominator
+a reader adding up a column expects to reach a hundred; the per-core figure a traditional `top`
+prints has no such property and needs a footnote about numbers above a hundred.
+
 ## Phases
 
 | | | |
@@ -222,5 +255,5 @@ parked object moves no page count at all.
 | 3 | The service, the client, and `ps` `free` `uptime` `sysctl` | done |
 | 4 | The mount table, and `mount` | done |
 | 5 | Allocator and device detail, and `lsdev` | done |
-| 6 | `top`, and a thread listing | |
+| 6 | `top`, and a thread listing | done |
 | 7 | `statfs`, and `df` with its caveat | |

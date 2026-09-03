@@ -149,6 +149,79 @@ size_t Process::list(uint64_t after, desktop::ProcessListEntry *into, size_t cou
   return reported;
 }
 
+void Process::describe(Thread &thread, desktop::ThreadListEntry &into) {
+  into = {};
+  into.id = thread.getId();
+  into.processorMicroseconds = thread.getProcessorMicroseconds();
+  into.priority = static_cast<int32_t>(thread.getPriority());
+  into.absolutePriority = thread.getAbsolutePriority();
+  into.servicingPager = thread.servicingPager();
+
+  switch (thread.getState()) {
+  case Thread::kCreating:
+    into.state = desktop::ThreadListState::kStarting;
+    break;
+
+  case Thread::kReady:
+    into.state = desktop::ThreadListState::kReady;
+    break;
+
+  case Thread::kRunning:
+    into.state = desktop::ThreadListState::kRunning;
+    break;
+
+  case Thread::kTerminating:
+  case Thread::kTerminated:
+    into.state = desktop::ThreadListState::kEnding;
+    break;
+
+  // Everything else is a way of being about to stop running, and the differences between them are
+  // the scheduler's own business. See the note on ThreadListState.
+  default:
+    into.state = desktop::ThreadListState::kWaiting;
+    break;
+  }
+}
+
+bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry *into, size_t count,
+                          size_t &reported) {
+  reported = 0;
+
+  // The kernel is not on the live list, so it is found the way list() finds it.
+  ProcessRef found;
+  if (!id) {
+    found = ProcessRef(system());
+  } else {
+    Spinlock::Region lock(LiveLock);
+    for (auto &process : Live) {
+      if (process.id_ == id) {
+        found = ProcessRef(&process);
+        break;
+      }
+    }
+  }
+
+  if (!found) {
+    return false;
+  }
+
+  // Asked only now, with the live list let go. threads() takes the process's own lock and
+  // allocates a vector, and neither may happen inside the live list's spinlock.
+  for (const auto &thread : found->threads()) {
+    if (reported == count) {
+      break;
+    }
+
+    if (thread->getId() < after) {
+      continue;
+    }
+
+    describe(*thread, into[reported++]);
+  }
+
+  return true;
+}
+
 ProcessRef Process::create(const std::string &name, unsigned parentId) {
   if (name.empty()) {
     throw InvalidParameterException();

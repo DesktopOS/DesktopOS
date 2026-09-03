@@ -268,7 +268,7 @@ stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
 stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'console', 'logger']
 
-foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev']
+foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
   program_extra_flags += {name: stats_include_flags}

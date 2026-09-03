@@ -40,6 +40,19 @@ std::string formatDuration(uint64_t microseconds);
 // utilisation of 100.4% is a bug report about arithmetic rather than about the machine.
 std::string formatPercent(uint64_t part, uint64_t whole);
 
+// How much of the machine the movement of a counter between two readings represents, to one
+// decimal.
+//
+// Of the *machine*, so a hundred per cent is every processor busy: an unambiguous denominator, and
+// the one a reader adding up a column expects to come to a hundred. The per-core reading a
+// traditional top prints has no such property and needs a footnote about numbers above a hundred.
+//
+// Zero for a pair that did not move forward. A counter read twice can go backwards here -- the two
+// samples are a moment apart and a position in a list can hold a different process in the second --
+// and a negative share is a bug report about arithmetic rather than about the machine.
+std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds,
+                        size_t processors);
+
 // What the memory figures come to, worked out once.
 //
 // `used` is what is neither free nor reclaimable. The cache is counted apart from it because a

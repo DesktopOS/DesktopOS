@@ -161,6 +161,22 @@ void checkPercent() {
   check("more than all of it", text::formatPercent(120, 100), "100.0%");
 }
 
+void checkShare() {
+  // Half of one processor over a second, on a machine with two: a quarter of the machine.
+  check("a quarter of the machine", text::formatShare(0, 500000, 1000000, 2), "25.0%");
+  check("all of one of two", text::formatShare(0, 1000000, 1000000, 2), "50.0%");
+  check("all of the machine", text::formatShare(0, 2000000, 1000000, 2), "100.0%");
+
+  // A counter that did not move, and one that moved backwards. The second happens: two samples are
+  // a moment apart and a position in a list can hold a different process in the second.
+  check("nothing happened", text::formatShare(1000, 1000, 1000000, 2), "0.0%");
+  check("time ran backwards", text::formatShare(2000, 1000, 1000000, 2), "0.0%");
+
+  // No time between the samples, and a machine with no processors: neither is a division to do.
+  check("no time passed", text::formatShare(0, 1000, 0, 2), "0.0%");
+  check("no processors", text::formatShare(0, 1000, 1000000, 0), "0.0%");
+}
+
 void checkSummary() {
   auto from = sample();
   auto summary = text::summarise(from.memory);
@@ -394,6 +410,7 @@ int main() {
   checkBytes();
   checkDuration();
   checkPercent();
+  checkShare();
   checkSummary();
   checkNames();
   checkMounts();

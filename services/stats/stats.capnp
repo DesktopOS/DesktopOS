@@ -46,6 +46,17 @@ interface Stats {
 
   # Where the page allocator's and the kernel pool's memory has gone.
   allocator @5 () -> (allocator :AllocatorInfo);
+
+  # The threads of one process, oldest first.
+  #
+  # A call of its own rather than a field of ProcessInfo, because a process list is a screen and a
+  # thread list is a detail somebody asked for: a listing that carried every thread of every process
+  # would be one message per screen either way and most of it thrown away.
+  #
+  # kNotFound is an identity no live process has, which includes one that ended since the caller
+  # listed it -- so a caller walking a process list has to expect it.
+  threads @6 (process :UInt64, cursor :UInt64) ->
+      (threads :List(ThreadInfo), next :UInt64, more :Bool);
 }
 
 # How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
@@ -206,4 +217,33 @@ struct PoolInfo {
   pages @1 :UInt64;
   freePages @2 :UInt64;
   freeBlocks @3 :List(UInt32);
+}
+
+# One thread of one process.
+struct ThreadInfo {
+  # Comes off the same counter process identities do, so a thread and a process never share one.
+  id @0 :UInt64;
+
+  # Microseconds it has had a processor, corrected for the quantum in flight the way a process's is.
+  processorMicroseconds @1 :UInt64;
+
+  state @2 :ThreadState;
+
+  # As the kernel numbers them, which is signed: idle is -8 and critical is 8. `absolutePriority` is
+  # what the scheduler actually runs it at, being this adjusted by its process's.
+  priority @3 :Int32;
+  absolutePriority @4 :UInt8;
+
+  # Whether it is answering a pager request, which is the one thing a thread must not wait for.
+  servicingPager @5 :Bool;
+}
+
+# Collapsed from the scheduler's ten, because the differences between most of them are its own
+# business: three of them are ways of being about to stop running.
+enum ThreadState {
+  starting @0;
+  ready @1;
+  running @2;
+  waiting @3;
+  ending @4;
 }
