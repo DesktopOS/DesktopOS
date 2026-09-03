@@ -35,6 +35,12 @@ size_t reclaimPages(size_t wanted);
 // Starts the thread that watches how much memory is left. Called once, where the reaper is.
 void createReclaimer();
 
+// Says a fault could not be answered until the file cache gave something back, and how often that
+// has happened. What makes that path visible: a fault that reclaims and carries on is otherwise
+// indistinguishable from one that never wanted for memory.
+void countFaultReclaim();
+uint64_t faultReclaimCount();
+
 void unmapIoSpace(void *address);
 
 constexpr unsigned kPageSize = 0x1000;
@@ -223,6 +229,11 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
+
+// What the allocator has left, and what the page database describes. Neither takes the allocator's
+// lock; see the note where they are defined.
+uint64_t freePageCount();
+uint64_t totalPageCount();
 
 // Whether an address names memory the page database knows about, which is what says the direct map
 // reaches it. The map deliberately does not distinguish RAM from the holes inside it, so this is

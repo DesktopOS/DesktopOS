@@ -128,6 +128,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + files(
   'syscall/port.cpp',
   'syscall/process.cpp',
   'syscall/resolve.cpp',
+  'syscall/system.cpp',
   'syscall/thread.cpp',
   'syscall/timer.cpp',
   'syscall/time.cpp',

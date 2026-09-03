@@ -9,6 +9,7 @@
 
 #include <kernel/pager.h>
 #include <kernel/vmar.h>
+#include <new>
 #include <utility>
 
 namespace desktop::kernel {
@@ -81,9 +82,34 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     return {false, SystemCallError::kAccess};
   }
 
+  // What one shortage gives back. Long enough to cover this fault's run and the ones immediately
+  // behind it, so that a burst of them sweeps once rather than once a page.
+  constexpr size_t kFaultReclaim = 64;
+
+  // One sweep and one retry. A fault still short after the cache has given what it can is short of
+  // memory that does not exist, and asking again would only spin.
+  auto swept = false;
+
+  // Gives the file cache back, and says whether it gave anything. Called from inside the handlers
+  // below rather than around them: reclaimPages reaches into address spaces and so must not run
+  // under regionLock_, which unwinding has released by the time a handler runs.
+  auto sweep = [&swept]() {
+    if (swept) {
+      return false;
+    }
+
+    swept = true;
+    if (!reclaimPages(kFaultReclaim)) {
+      return false;
+    }
+
+    countFaultReclaim();
+    return true;
+  };
+
   for (;;) {
     Vmar::FaultAnswer answer{Vmar::FaultAnswer::Kind::kRejected};
-    {
+    try {
       Spinlock::Region lock(regionLock_);
       auto region = regions_.find(page);
       if (!region) {
@@ -91,6 +117,23 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
       }
 
       answer = region->payload->fault(page, write, fetch, allowPager);
+    } catch (const OutOfMemoryException &) {
+      // A page the machine does not have this instant is not a page it cannot produce. The file
+      // cache holds pages that can be fetched again, and giving some of them back is what this
+      // fault is owed before anything is told no. Rethrown when there is nothing to take, so that a
+      // real shortage reads exactly as it did before.
+      if (!sweep()) {
+        throw;
+      }
+
+      continue;
+    } catch (const std::bad_alloc &) {
+      // The same shortage reached through the kernel heap, which grows out of the same pages.
+      if (!sweep()) {
+        throw;
+      }
+
+      continue;
     }
 
     if (answer.kind == Vmar::FaultAnswer::Kind::kResolved) {

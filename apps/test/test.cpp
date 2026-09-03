@@ -18,6 +18,7 @@
 #include <base/port.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
+#include <base/system/system.h>
 #include <base/system/timer.h>
 #include <base/thread.h>
 #include <base/timer.h>
@@ -329,6 +330,110 @@ static int useMemory() {
 // Exercises the C library's anonymous mmap path. Its protection is carried all the way into the
 // VMAR mapping rather than being advisory, and MAP_FIXED replaces an inaccessible reservation
 // instead of being swallowed by vmarAlloc's preserve-existing rule.
+// What the system says about its own memory.
+static int useMemoryInfo() {
+  int failures = 0;
+
+  desktop::SystemMemoryInfo info = {};
+  if (auto error = desktop::base::systemMemoryInfo(&info);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  desktop::base::logInfo("Memory: %llu of %llu pages free, %llu byte pages, %llu fault reclaim(s).",
+                         static_cast<unsigned long long>(info.freePages),
+                         static_cast<unsigned long long>(info.totalPages),
+                         static_cast<unsigned long long>(info.pageSize),
+                         static_cast<unsigned long long>(info.faultReclaims));
+
+  failures += info.pageSize != 0x1000;
+  failures += !info.totalPages;
+  failures += !info.freePages;
+  failures += info.freePages > info.totalPages;
+
+  // The out pointer is proved writable before anything is reported through it, so a bad one is
+  // refused rather than half written.
+  failures += desktop::base::systemMemoryInfo(nullptr) != desktop::SystemCallError::kAccess;
+
+  return failures;
+}
+
+// A fault that cannot get a page gives the file cache back rather than killing the process.
+//
+// The cache is the only memory in the system that can be reclaimed, and a process that faulted
+// while the allocator was empty used to be destroyed at the faulting instruction with megabytes of
+// droppable pages sitting there. Allocating past what is free is what makes a fault ask for them.
+//
+// It stops at the first fault that had to reclaim rather than going on to exhaustion. That fault is
+// the whole of what this is testing, and everything past it would only be memory taken from the
+// rest of the system to prove the same point again.
+static int reclaimUnderPressure() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kChunkPages = 512;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+
+  // How far past what is free to go before giving up on producing the condition. Small, because
+  // every page of it has to come out of the cache: overshooting by more than the cache holds is
+  // how this test would take the system down instead of measuring it.
+  constexpr uint64_t kOvershootPages = 2048;
+
+  int failures = 0;
+
+  desktop::SystemMemoryInfo before = {};
+  if (auto error = desktop::base::systemMemoryInfo(&before);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  auto limit = before.freePages + kOvershootPages;
+  auto reclaims = before.faultReclaims;
+  std::vector<void *> chunks;
+  uint64_t taken = 0;
+
+  while ((taken < limit) && (reclaims == before.faultReclaims)) {
+    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+    if (chunk == MAP_FAILED) {
+      break;
+    }
+
+    chunks.push_back(chunk);
+
+    // Every page of it, because a page nothing touches is never faulted on and never costs
+    // anything, which is the whole of what makes this system overcommit.
+    auto bytes = static_cast<volatile char *>(chunk);
+    for (size_t page = 0; page < kChunkPages; ++page) {
+      bytes[page * kPageSize] = 1;
+    }
+
+    taken += kChunkPages;
+
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+      reclaims = now.faultReclaims;
+    }
+  }
+
+  for (auto chunk : chunks) {
+    failures += munmap(chunk, kChunkPages * kPageSize) != 0;
+  }
+
+  desktop::base::logInfo("Took %llu page(s) against %llu free, and %llu fault reclaim(s) followed.",
+                         static_cast<unsigned long long>(taken),
+                         static_cast<unsigned long long>(before.freePages),
+                         static_cast<unsigned long long>(reclaims - before.faultReclaims));
+
+  if (reclaims == before.faultReclaims) {
+    desktop::base::logError("Taking %llu page(s) against %llu free never made a fault reclaim.",
+                            static_cast<unsigned long long>(taken),
+                            static_cast<unsigned long long>(before.freePages));
+    ++failures;
+  }
+
+  return failures;
+}
+
 static int mapAnonymousMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -10997,6 +11102,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("memory information", useMemoryInfo)) {
+    return result;
+  }
+
   timespec now;
   if (clock_gettime(CLOCK_REALTIME, &now)) {
     desktop::base::logError("clock_gettime failed with errno %d.", errno);
@@ -11234,6 +11343,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUsbHotplug", useUsbHotplug)) {
+    return result;
+  }
+
+  // Last, because it is the only test that deliberately takes the machine's memory away from
+  // everything else running on it, and nothing after it should have to allow for that.
+  if (auto result = runTest("reclaimUnderPressure", reclaimUnderPressure)) {
     return result;
   }
 

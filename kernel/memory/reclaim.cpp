@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <atomic>
 #include <kernel/pageset.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -39,24 +40,24 @@ constexpr uint64_t kSweepInterval = 250000;
 // a system with memory to spare never pays for the cache being large.
 constexpr uint64_t kLowWaterFraction = 16;
 
-// And how much one sweep gives back once it decides to: half of what is missing, so that the cache
-// shrinks towards the mark rather than being emptied the first time anything is short.
+// The mark itself, in pages. What one sweep asks for is the whole of the shortfall below it: the
+// cache is given back only as far as the mark, so a system that is barely under pays barely
+// anything, and there is no second policy hiding in how much of the gap to close.
 uint64_t LowWater = 0;
 
-uint64_t freePages() {
-  uint64_t total = 0;
-  for (size_t i = 0; i < RegionCount; ++i) {
-    total += Regions[i].freePages;
-  }
-
-  return total;
-}
+// How many faults have had to give the file cache back before they could be answered.
+//
+// Kept because it is the only way to see that path run. A fault that reclaims and carries on looks
+// exactly like one that never wanted for memory, and the sweep below would have freed the same
+// pages a quarter second later -- so without a count there is nothing to tell a system whose faults
+// are rescuing themselves from one that is comfortable.
+std::atomic<uint64_t> FaultReclaims;
 
 int reclaimThread(void *) {
   for (;;) {
     sleep(kSweepInterval);
 
-    auto free = freePages();
+    auto free = freePageCount();
     if (free >= LowWater) {
       continue;
     }
@@ -64,13 +65,17 @@ int reclaimThread(void *) {
     auto wanted = static_cast<size_t>(LowWater - free);
     auto freed = reclaimPages(wanted);
     if (freed) {
-      DbgPrintf("Reclaimed %llu page(s) of the file cache, %llu free of %llu wanted",
+      DbgPrintf("Reclaimed %llu page(s) of the file cache; %llu were free against a mark of %llu",
                 static_cast<unsigned long long>(freed), static_cast<unsigned long long>(free),
                 static_cast<unsigned long long>(LowWater));
     }
   }
 }
 } // namespace
+
+void countFaultReclaim() { FaultReclaims.fetch_add(1, std::memory_order_relaxed); }
+
+uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
 
 size_t reclaimPages(size_t wanted) {
   // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must
@@ -92,7 +97,7 @@ size_t reclaimPages(size_t wanted) {
 }
 
 void createReclaimer() {
-  LowWater = freePages() / kLowWaterFraction;
+  LowWater = freePageCount() / kLowWaterFraction;
 
   auto sweep = Thread::create(reclaimThread);
 

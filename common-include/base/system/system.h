@@ -1,0 +1,52 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   System information system calls
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <base/system/systemcall.h>
+#include <stdint.h>
+
+namespace desktop {
+
+// What the machine has and what is left of it.
+//
+// A block rather than out parameters because the accounting has more to say as it grows, and a
+// call whose arguments are its answer has to be renumbered to add a field.
+struct SystemMemoryInfo {
+  // Every page the page database describes, which is what the firmware called available less the
+  // parts of it the kernel withheld at boot.
+  uint64_t totalPages;
+
+  // What the page allocator has this instant.
+  //
+  // A moment and not a promise. The system overcommits, so this is what is left rather than what is
+  // unclaimed, and it can be lower a moment later without anything having gone wrong. It also
+  // understates: a page parked in a processor's magazine is spent as far as this is concerned.
+  uint64_t freePages;
+
+  // What the two counts above are counting, so that a program reading them does not have to have
+  // been told the page size separately.
+  uint64_t pageSize;
+
+  // How many page faults have had to give the file cache back before they could be answered, since
+  // boot. A machine that never wants for memory leaves this at zero; one that is working out of its
+  // cache raises it steadily, which is the difference between comfortable and coping.
+  uint64_t faultReclaims;
+};
+} // namespace desktop
+
+namespace desktop::base {
+
+// Reads what the machine has and what is left of it.
+//
+// Unprivileged, deliberately. How much memory a machine has is not a secret, and a program sizing
+// itself against the machine it is running on has no other way to ask.
+SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
+} // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>

@@ -387,16 +387,39 @@ void freePage(physaddr_t address) {
   releaseBlock(*region, static_cast<uint32_t>(address / kPageSize - region->basePfn));
 }
 
-void dumpPhysicalMemory() {
+// Summed without regionLock, which is what every caller of these wants: a total is a number that
+// was true a moment ago however it is read, and taking the allocator's lock to answer one would
+// order a report against every allocation in the system.
+//
+// Pages parked in a processor's magazine count as allocated, because takeBlock spent them when it
+// refilled. So free is understated by up to the magazine capacity per processor, which is the
+// direction a shortage test wants to be wrong in.
+uint64_t freePageCount() {
   uint64_t free = 0;
-  uint64_t reserved = 0;
-  uint64_t total = 0;
-
   for (size_t i = 0; i < RegionCount; ++i) {
     free += Regions[i].freePages;
-    reserved += Regions[i].reservedPages;
+  }
+
+  return free;
+}
+
+uint64_t totalPageCount() {
+  uint64_t total = 0;
+  for (size_t i = 0; i < RegionCount; ++i) {
     total += Regions[i].pages;
   }
+
+  return total;
+}
+
+void dumpPhysicalMemory() {
+  uint64_t reserved = 0;
+  for (size_t i = 0; i < RegionCount; ++i) {
+    reserved += Regions[i].reservedPages;
+  }
+
+  auto free = freePageCount();
+  auto total = totalPageCount();
 
   DbgPrintf("Physical memory: %lu MB free, %lu MB reserved, %lu MB total in %zu regions",
             free * kPageSize / 0x100000, reserved * kPageSize / 0x100000,
