@@ -69,6 +69,8 @@ class Qmp:
                     raise TimeoutError("QMP did not create its control socket") from None
                 time.sleep(0.01)
         self.stream = self.socket.makefile("rwb", buffering=0)
+        self.deadline = deadline
+        self.events: list[dict] = []
         self.receive()
         self.serial = 0
         self.execute("qmp_capabilities")
@@ -91,16 +93,42 @@ class Qmp:
         self.stream.write(json.dumps(message).encode("utf-8") + b"\n")
         while True:
             response = self.receive()
+            if "event" in response:
+                # Kept rather than dropped. Unplugging is asynchronous, and the event saying it
+                # finished can arrive while any later command is waiting for its own reply.
+                self.events.append(response)
+                continue
             if response.get("id") != self.serial:
                 continue
             if "error" in response:
                 raise RuntimeError("QMP " + command + " failed: " + response["error"]["desc"])
             return
 
+    def unplug(self, identifier: str) -> None:
+        """Removes a device and waits for QEMU to finish letting go of it.
+
+        device_del only asks. The device is unrealized later, and its drive stays claimed until it
+        is -- so plugging the same drive into a new device without waiting fails with a permission
+        conflict, which is what made this test flaky.
+        """
+        self.execute("device_del", {"id": identifier})
+        while True:
+            for index, event in enumerate(self.events):
+                if event.get("event") == "DEVICE_DELETED" and (event.get("data", {}).get("device") == identifier):
+                    del self.events[index]
+                    return
+
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError("QEMU did not finish removing " + identifier)
+
+            response = self.receive()
+            if "event" in response:
+                self.events.append(response)
+
 
 def hotplug(qmp: Qmp, marker: str) -> None:
     if marker == HOTPLUG_MARKERS[0]:
-        qmp.execute("device_del", {"id": "usb-root"})
+        qmp.unplug("usb-root")
     elif marker == HOTPLUG_MARKERS[1]:
         qmp.execute(
             "device_add",
@@ -117,7 +145,7 @@ def hotplug(qmp: Qmp, marker: str) -> None:
             },
         )
     elif marker == HOTPLUG_MARKERS[2]:
-        qmp.execute("device_del", {"id": "usb-hot"})
+        qmp.unplug("usb-hot")
     elif marker == HOTPLUG_MARKERS[3]:
         qmp.execute(
             "device_add",
