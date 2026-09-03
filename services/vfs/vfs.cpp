@@ -248,11 +248,17 @@ public:
     return false;
   }
 
+  // What is mounted now, and not what has ever been mounted. A withdrawn point stays in the vector
+  // so that handles opened before it went keep answering, but its name is not spoken for: nothing
+  // reaches an inactive point by name, so a volume arriving afterwards takes the plain name rather
+  // than a numbered one. Numbering is for volumes that are mounted at the same time.
   std::vector<std::string> usedNames() const {
     std::vector<std::string> names;
     names.reserve(points_.size());
     for (const auto &point : points_) {
-      names.push_back(point.name);
+      if (point.active) {
+        names.push_back(point.name);
+      }
     }
     return names;
   }

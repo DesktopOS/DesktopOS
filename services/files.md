@@ -534,9 +534,11 @@ any of the above, so it waits until something is slow because of it.
 sparse file's holes are pages the format says are zero rather than a state the pageset knows
 about.
 
-**Hot-plug.** Volumes are enumerated once. The partition layer's own note about mount point names
-being stable only while labels are unique is the first thing that has to be fixed when they are
-not.
+**Hot-plug beyond USB.** Volumes on a USB bus appear and disappear, and a mount point is withdrawn
+with its volume and free for the next one to take by name. Every other bus is still a boot snapshot:
+the firmware device table is not re-read and PCI is not rescanned. The partition layer's own note
+about mount point names being stable only while labels are unique is the first thing that has to be
+fixed when they are not.
 
 ## Phases
 

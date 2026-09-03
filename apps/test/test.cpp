@@ -11463,10 +11463,14 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   auto afterVolumeAddition = copyNames(volumeAdded.results().getVolumes());
   auto addedDevices = difference(afterDeviceAddition, afterDeviceRemoval);
   auto addedVolumes = difference(afterVolumeAddition, afterVolumeRemoval);
+  // The mount point is the same path as before and the volume behind it is not: a name is only
+  // spoken for while something is mounted under it, so a stick that has been out and comes back is
+  // at /Volumes/USBTEST again -- while its device, its mount point inode and its registry names are
+  // all new, because it is a different volume that happens to be labelled the same.
   if ((addedDevices.size() != 1) || (addedVolumes.size() != 1) || removedDevices.empty() ||
       removedVolumes.empty() || (addedDevices[0] == removedDevices[0]) ||
       (addedVolumes[0] == removedVolumes[0]) || (secondIdentity.st_dev == firstIdentity.st_dev) ||
-      (secondMountInode == firstMountInode) || (secondMount == firstMount)) {
+      (secondMountInode == firstMountInode) || (secondMount != firstMount)) {
     ++failures;
   }
 
@@ -11514,7 +11518,7 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
     if ((readdedDevices.size() != 1) || (readdedVolumes.size() != 1) || addedDevices.empty() ||
         addedVolumes.empty() || (readdedDevices[0] == addedDevices[0]) ||
         (readdedVolumes[0] == addedVolumes[0]) || (thirdIdentity.st_dev == secondIdentity.st_dev) ||
-        (thirdMountInode == secondMountInode) || (thirdMount == secondMount)) {
+        (thirdMountInode == secondMountInode) || (thirdMount != secondMount)) {
       ++failures;
     }
   }
