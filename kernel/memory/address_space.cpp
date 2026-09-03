@@ -36,21 +36,31 @@ AddressSpace::~AddressSpace() {
   destroyUserAddressSpace(root_);
 }
 
-void AddressSpace::addPages(const PageTableChange &change) {
+void AddressSpace::addPages(const PageTableChange &change, bool owned) {
   resident_.fetch_add(change.pages, std::memory_order_relaxed);
   tables_.fetch_add(change.tables, std::memory_order_relaxed);
+  if (owned) {
+    private_.fetch_add(change.pages, std::memory_order_relaxed);
+  }
 }
 
-void AddressSpace::removePages(uint64_t pages) {
-  resident_.fetch_sub(pages, std::memory_order_relaxed);
+void AddressSpace::removePages(const PageRelease &release) {
+  resident_.fetch_sub(release.pages, std::memory_order_relaxed);
+  private_.fetch_sub(release.owned, std::memory_order_relaxed);
 }
+
+void AddressSpace::adoptPage() { private_.fetch_add(1, std::memory_order_relaxed); }
 
 uint64_t AddressSpace::residentPages() const { return resident_.load(std::memory_order_relaxed); }
+
+uint64_t AddressSpace::privatePages() const { return private_.load(std::memory_order_relaxed); }
 
 uint64_t AddressSpace::tablePages() const { return tables_.load(std::memory_order_relaxed); }
 
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
-  addPages(allocateUserPages(root_, address, size, permissions));
+  // Every page of these is produced here and belongs to this address space, which is what the
+  // kernel's own loader places an image and a stack with.
+  addPages(allocateUserPages(root_, address, size, permissions), true);
 }
 
 uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
@@ -99,25 +109,32 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   // behind it, so that a burst of them sweeps once rather than once a page.
   constexpr size_t kFaultReclaim = 64;
 
-  // One sweep and one retry. A fault still short after the cache has given what it can is short of
-  // memory that does not exist, and asking again would only spin.
+  // One sweep and one killing, each tried once. A fault still short after everything reclaimable
+  // has been given back and the largest process has been ended is short of memory that does not
+  // exist, and asking again would only spin.
   auto swept = false;
+  auto killed = false;
 
   // Gives the file cache back, and says whether it gave anything. Called from inside the handlers
   // below rather than around them: reclaimPages reaches into address spaces and so must not run
   // under regionLock_, which unwinding has released by the time a handler runs.
-  auto sweep = [&swept]() {
-    if (swept) {
+  auto sweep = [&swept, &killed]() {
+    if (!swept) {
+      swept = true;
+      if (reclaimPages(kFaultReclaim)) {
+        countFaultReclaim();
+        return true;
+      }
+    }
+
+    // Nothing left to give back, so something has to go. Last, and only once: if the machine is
+    // still short after this, it is short of memory that is not there to be had.
+    if (killed) {
       return false;
     }
 
-    swept = true;
-    if (!reclaimPages(kFaultReclaim)) {
-      return false;
-    }
-
-    countFaultReclaim();
-    return true;
+    killed = true;
+    return killLargestProcess();
   };
 
   for (;;) {

@@ -30,7 +30,54 @@ Process::Process(unsigned id, unsigned parentId, const std::string &name,
 // releasing whatever teardown did not: the handle table of a process that never had a thread, and
 // the address space of one that was never torn down at all. What is left is the record of it -- the
 // object outlives the process, for as long as a handle names it.
-Process::~Process() { assert(threads_.empty()); }
+namespace {
+
+// Every process that still has an address space. Walked by largest() and by nothing else.
+boost::intrusive::list<Process, boost::intrusive::base_hook<ProcessHook>> Live;
+Spinlock LiveLock;
+
+void leaveLive(Process &process) {
+  Spinlock::Region lock(LiveLock);
+  if (process.ProcessHook::is_linked()) {
+    Live.erase(Live.iterator_to(process));
+  }
+}
+} // namespace
+
+Process::~Process() {
+  assert(threads_.empty());
+
+  // Here as well as in teardown, because a process that never got a thread never reaches teardown:
+  // processCreate makes an empty one and nothing says a caller has to put a thread in it before
+  // dropping the last handle. Leaving it on the list would be a walk over freed memory.
+  leaveLive(*this);
+}
+
+ProcessRef Process::largest() {
+  ProcessRef victim;
+  uint64_t most = 0;
+
+  Spinlock::Region lock(LiveLock);
+  for (auto &process : Live) {
+    // Already dying, so its memory is on its way back without anybody asking again.
+    if (process.state_ != State::kRunning) {
+      continue;
+    }
+
+    auto space = process.addressSpace_;
+    if (!space || space->isSystem()) {
+      continue;
+    }
+
+    auto held = space->privatePages();
+    if (held > most) {
+      most = held;
+      victim = ProcessRef(&process);
+    }
+  }
+
+  return victim;
+}
 
 ProcessRef Process::create(const std::string &name, unsigned parentId) {
   if (name.empty()) {
@@ -41,8 +88,15 @@ ProcessRef Process::create(const std::string &name, unsigned parentId) {
   auto space = AddressSpace::create();
   auto handles = std::make_unique<HandleTable>();
 
-  return (new Process(NextId++, parentId, name, std::move(space), std::move(handles)))
-      ->makeShared<Process>();
+  auto created = (new Process(NextId++, parentId, name, std::move(space), std::move(handles)))
+                     ->makeShared<Process>();
+
+  {
+    Spinlock::Region lock(LiveLock);
+    Live.push_back(*created);
+  }
+
+  return created;
 }
 
 ProcessRef Process::createSystemProcess() {
@@ -154,6 +208,10 @@ void Process::teardown() {
     state_ = State::kExited;
     released.swap(addressSpace_);
   }
+
+  // Off the list before anything is released, so that nothing looking for something to end can pick
+  // one whose memory is already going back.
+  leaveLive(*this);
 
   // Every handle first, and the address space after. A handle can name a reservation in this very
   // address space, and releasing the reservation is what takes its pages down; the other order

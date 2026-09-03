@@ -357,7 +357,8 @@ enum class Ownership {
 // The three callers below are the same walk and differ in that one question, which is asked beside
 // the entry that decides it -- once per page, because a copy-on-write range is the case where two
 // pages of one range can answer it differently.
-static uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
+static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
+                                    Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -371,7 +372,7 @@ static uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ow
   // whoever is still translating through the stale entry it left behind. In the batched case that
   // means holding the addresses until the one invalidation at the end has run.
   std::vector<physaddr_t> pending;
-  uint64_t released = 0;
+  PageRelease released = {};
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
@@ -385,10 +386,11 @@ static uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ow
 
     auto owned =
         (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->copied());
+    released.owned += owned ? 1 : 0;
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
-    ++released;
+    ++released.pages;
 
     // The tables above the leaf are left in place. They cost one page each and will be reused by
     // the next mapping in the same 2 MB, and destroyUserAddressSpace releases them either way.
@@ -416,7 +418,7 @@ static uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ow
   return released;
 }
 
-uint64_t freeUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease freeUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kAll);
 }
 
@@ -461,11 +463,11 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
-uint64_t unmapUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease unmapUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kNone);
 }
 
-uint64_t freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kCopied);
 }
 

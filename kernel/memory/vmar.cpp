@@ -237,14 +237,17 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       // pageset's, and every other mapping of it is looking at the same memory.
       protectUserPages(space_->root(), address, kPageSize, permissions, record.cache, false);
     } else if (present) {
-      // The copy replaces a page that was already there, so nothing about how many pages this
-      // address space has changes -- one went out as the other came in.
+      // The copy replaces a page that was already there, so how many pages this address space has
+      // does not change -- one went out as the other came in. What changes is that this one is its
+      // own, where the page it replaced belonged to the pageset.
       remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
+      space_->adoptPage();
     } else {
       // No shootdown. Neither a missing leaf nor a missing table above it is cached, so no
       // processor holds a translation for this address that the new entry contradicts. Replacing
       // one is the other story, and remapCopiedUserPage tells it.
-      space_->addPages(mapUserPage(space_->root(), address, physical, permissions, record.cache));
+      space_->addPages(mapUserPage(space_->root(), address, physical, permissions, record.cache),
+                       owned);
     }
   } catch (...) {
     // Only a page this produced. One that came from a pageset is the pageset's, which has already
@@ -290,8 +293,9 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
     auto permissions = backing.writable ? record.permissions : readOnly(record.permissions);
 
     try {
+      // Never this address space's own: mapAhead only ever shows pages a pageset already has.
       space_->addPages(
-          mapUserPage(space_->root(), address, backing.physical, permissions, record.cache));
+          mapUserPage(space_->root(), address, backing.physical, permissions, record.cache), false);
     } catch (...) {
       // Nothing was owed. This is work brought forward, and a table that could not be built is a
       // fault the program takes when it reaches that page, which is where it would have taken it.
@@ -335,8 +339,9 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
       continue;
     }
 
+    // A pageset's page and never this address space's own, which is what revoke is for.
     if (unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame)) {
-      space_->removePages(1);
+      space_->removePages({1, 0});
     }
   }
 }

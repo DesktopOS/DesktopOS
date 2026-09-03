@@ -21,6 +21,11 @@ namespace desktop {
 struct ProcessMemoryInfo {
   uint64_t residentPages;
 
+  // Of those, the ones this process owns outright: memory it produced and the copies it took,
+  // rather than a pageset's pages it is only looking at. What ending it would actually give the
+  // machine back, which is the question the resident count cannot answer.
+  uint64_t privatePages;
+
   // The tables that reach them, which are the address space's own and are never given back until it
   // is: a mapping that goes leaves the tables that carried it for the next one near it.
   uint64_t tablePages;

@@ -29,6 +29,11 @@ those pieces is, and what is deliberately still missing.
                               ▼                                             ▼
                      offered first, cache behind it,               a program that gives
                      what was taken moves to the back              something back
+                              │
+                              │ nothing left to give
+                              ▼
+                     end the process holding the most
+                     private pages, and wait for it
 ```
 
 ## Why not strict commit
@@ -61,20 +66,24 @@ from, and it chose overcommit with pressure levels. That is the closest prior ar
 
 ## What is counted
 
+**Private pages are counted alongside resident ones.** A shared page counts in every address space
+that maps it, so a resident count says what a process is using and not what ending it would give
+back. The private count is the pages the address space owns outright — memory it produced and the
+copies it took — and it is what the killer ranks by.
+
+```cpp
+uint64_t residentPages() const;
+uint64_t privatePages() const;
+```
+
+The two diverge exactly where it matters. Showing a pageset's pages raises resident and not private;
+the write that takes a copy-on-write copy raises private and leaves resident alone, because one page
+went out as the other came in.
+
 **Resident pages are counted on `AddressSpace`, not on `Process`.** A reservation's pages are
 resident in the address space it reserves from by construction. A `Vmar` handle can be duplicated
 into another process and a pageset can be mapped by several at once, so a count kept per process
 could be given back by one that never took it; this one cannot be.
-
-```cpp
-uint64_t residentPages() const;
-uint64_t tablePages() const;
-```
-
-A shared page counts in every address space that maps it, which is what a resident set means
-everywhere. It answers what a process is using and deliberately not what killing it would give back
-— for that, the pages it owns outright have to be told from the ones it is only looking at, and the
-bit that says which is the one `remapCopiedUserPage` already sets.
 
 The page granular operations report what they did, because a range call skips pages that are already
 there or already gone:
@@ -84,9 +93,17 @@ struct PageTableChange {
   uint64_t pages;
   uint64_t tables;
 };
+
+struct PageRelease {
+  uint64_t pages;
+  uint64_t owned;
+};
 ```
 
-That is what makes the counts exact rather than approximate. Every caller of those operations is
+`owned` is what a release actually returned to the machine, which a range cannot be asked for as a
+whole: a copy-on-write span is mixed once some of its pages have been written, and the bit that says
+which is the one `remapCopiedUserPage` already sets. That is what makes the counts exact rather than
+approximate. Every caller of those operations is
 `AddressSpace` or a `Vmar` of one, and there is nowhere else for a page to enter an address space.
 
 **Kernel pages are counted at `commitPages`**, the one place the kernel takes a page of memory for
@@ -161,14 +178,15 @@ ask, so a machine whose programs never watch pressure never builds it and never 
 
 Named so that their absence is a decision rather than an oversight.
 
-**The last-resort killer.** When reclaim and pressure are not enough, something has to die, and today
-that is whoever faults next. A killer needs a priority policy — which process, in what order — and
-that is its own decision. What this leaves ready for it is the accounting: a killer wants to rank by
-what it would actually recover, which is a process's private pages rather than its resident ones,
-and a private count is a second counter at the sites that already keep the resident one.
+**A priority policy for the killer.** What there is ends whoever holds the most memory of its own.
+That is one line of policy and a deliberately poor one: it knows nothing of what a process is for,
+so a large and important program is a better victim than a small and useless one. What it replaces
+is worse — the process that faulted next, which is to say whichever one happened to touch memory
+first — but a real policy would rank by what a process is worth as well as by what it holds, and
+that needs something on `Process` that says so.
 
 **A per-process cap.** Likely on resident pages rather than on promises, which makes it a fault-time
-question and folds it into the killer's design rather than this one.
+question and belongs with the priority policy above.
 
 **Swap.** Only pages that can be fetched again can be dropped, so anonymous memory stays.
 `services/files.md` describes what adding it would mean: a fourth pageset source whose fetch goes to
@@ -188,10 +206,11 @@ It is wrong only by what is dirty, and only while it is.
 | 2 | Resident, table and kernel pages counted and reported | done |
 | 3 | A pressure level, and a program can be told when it moves | done |
 | 4 | A program can offer memory it can rebuild | done |
-| 5 | The killer, and what a process is allowed to hold | |
+| 5 | Ending the process that holds the most of its own | done |
+| 6 | A priority policy, and what a process is allowed to hold | |
 
 Phase 1 is first because it is the only one that fixes a bug rather than adding a number, and
 because everything after it is easier to trust on a system that stopped killing processes over
-memory it could have had back. Phase 5 is deliberately last and deliberately separate: it is the
-only piece that decides who loses, and the four before it are what make that decision an informed
-one.
+memory it could have had back. Phase 5 is deliberately last, because it is the piece that decides
+who loses and the four before it are what make that decision an informed one — the killer ranks by a
+number phase 2 built.

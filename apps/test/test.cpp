@@ -678,9 +678,13 @@ static int useProcessMemoryInfo() {
     return 1;
   }
 
-  // A running process has memory and the tables to reach it, so neither can be zero.
+  // A running process has memory and the tables to reach it, so neither can be zero. Some of what
+  // it has is its own and some is the image it is shown, so the private count is neither zero nor
+  // all of it.
   failures += !before.residentPages;
   failures += !before.tablePages;
+  failures += !before.privatePages;
+  failures += before.privatePages > before.residentPages;
 
   auto region = mmap(nullptr, kPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
   if (region == MAP_FAILED) {
@@ -704,6 +708,9 @@ static int useProcessMemoryInfo() {
   failures += touched.residentPages != before.residentPages + kPages;
   failures += touched.tablePages < before.tablePages;
 
+  // Memory this process produced, so every page of it is its own.
+  failures += touched.privatePages != before.privatePages + kPages;
+
   failures += munmap(region, kPages * kPageSize) != 0;
 
   // And exactly back. The tables stay: they are the address space's own and are given back only
@@ -712,6 +719,7 @@ static int useProcessMemoryInfo() {
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
   failures += released.residentPages != before.residentPages;
   failures += released.tablePages != touched.tablePages;
+  failures += released.privatePages != before.privatePages;
 
   if (failures) {
     desktop::base::logError("Resident pages ran %llu, %llu, %llu, %llu across %zu page(s).",
@@ -765,6 +773,15 @@ static int useProcessMemoryInfo() {
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &showing);
   failures += showing.residentPages != released.residentPages + kPages;
 
+  // Resident here and not this process's own: they are the pageset's pages, and ending this process
+  // would give the machine back none of them. This is the whole of why the two counts are separate.
+  if (showing.privatePages != released.privatePages) {
+    desktop::base::logError("Showing %zu pageset page(s) moved private pages from %llu to %llu.",
+                            kPages, static_cast<unsigned long long>(released.privatePages),
+                            static_cast<unsigned long long>(showing.privatePages));
+    ++failures;
+  }
+
   // Writing takes the copy. One page goes in as the other comes out, so nothing moves.
   for (size_t page = 0; page < kPages; ++page) {
     shown[page * kPageSize] = 2;
@@ -779,6 +796,15 @@ static int useProcessMemoryInfo() {
     ++failures;
   }
 
+  // And now they are this process's own, which is the other half of the same point: the copy is
+  // memory ending this process would give back, where the page it replaced was not.
+  if (copied.privatePages != showing.privatePages + kPages) {
+    desktop::base::logError("Copying %zu page(s) moved private pages from %llu to %llu.", kPages,
+                            static_cast<unsigned long long>(showing.privatePages),
+                            static_cast<unsigned long long>(copied.privatePages));
+    ++failures;
+  }
+
   failures += desktop::base::vmarFree(vmar, window, kPages * kPageSize) !=
               desktop::SystemCallError::kSuccess;
   failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
@@ -787,6 +813,7 @@ static int useProcessMemoryInfo() {
   desktop::ProcessMemoryInfo done = {};
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &done);
   failures += done.residentPages != released.residentPages;
+  failures += done.privatePages != released.privatePages;
 
   // A handle has to carry kObserve to be asked, and a bad out pointer is refused before anything is
   // resolved through it.
@@ -10976,6 +11003,120 @@ static void startShell() {
   desktop::base::handleClose(channel);
 }
 
+// A program that asks for memory and never gives any back, which is what the killer is for.
+//
+// Reaching the end of this is the failure: it runs until the system ends it, and a return means the
+// machine let one program take everything it had.
+static int exhaustMemoryChild() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kChunkPages = 512;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+
+  for (;;) {
+    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+    if (chunk == MAP_FAILED) {
+      // Address space is not what runs out here, and a refusal means the mapping call itself failed
+      // for some other reason.
+      return 3;
+    }
+
+    // Touched, because a page nothing touches costs nothing and this is trying to cost something.
+    auto bytes = static_cast<volatile char *>(chunk);
+    for (size_t page = 0; page < kChunkPages; ++page) {
+      bytes[page * kPageSize] = 1;
+    }
+  }
+}
+
+// What happens when reclaim and pressure were not enough.
+//
+// The child takes everything, so it is the process holding the most of its own, so it is the one
+// that goes. What this asserts is that it went and that everything else did not: before this, the
+// process destroyed by running out of memory was whichever one faulted next.
+static desktop::base::Task killerClient(desktop::base::Executor &executor,
+                                        desktop::rpc::Loader::Client &loader, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("Test");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "Test");
+  arguments.set(1, "--exhaust-memory");
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    desktop::base::logError("Launching the runaway child failed with %ld.",
+                            static_cast<long>(response.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto started = response.handles.process;
+  if (auto status = co_await desktop::base::Awaitable(executor, started);
+      status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Waiting for the runaway child failed with %ld.",
+                            static_cast<long>(status));
+    ++failures;
+    desktop::base::handleClose(started);
+    executor.stop();
+    co_return;
+  }
+
+  // Ended rather than finished. The loop it runs has no way out, so any exit code at all means
+  // something stopped it, and zero would mean it returned from a function that cannot return.
+  long code = 0;
+  desktop::base::processGetExitCode(started, &code);
+  if (!code) {
+    desktop::base::logError("The runaway child exited cleanly, which its loop cannot do.");
+    ++failures;
+  }
+
+  desktop::base::handleClose(started);
+
+  // And the machine is still here. Memory the child was holding came back with it, so this asks for
+  // some and expects to get it.
+  desktop::SystemMemoryInfo after = {};
+  if (desktop::base::systemMemoryInfo(&after) != desktop::SystemCallError::kSuccess) {
+    ++failures;
+  }
+
+  constexpr size_t kProof = 64 * 0x1000;
+  auto proof = mmap(nullptr, kProof, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (proof == MAP_FAILED) {
+    desktop::base::logError("Nothing could be allocated after the runaway child was ended.");
+    ++failures;
+  } else {
+    static_cast<volatile char *>(proof)[0] = 1;
+    munmap(proof, kProof);
+  }
+
+  desktop::base::logInfo("The runaway child was ended with %ld; %llu page(s) free afterwards.",
+                         code, static_cast<unsigned long long>(after.freePages));
+  executor.stop();
+}
+
+static int endsTheLargest() {
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+
+  transport.start();
+  executor.spawn(killerClient(executor, loader, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int runTest(const char *name, int (*test)()) {
   auto result = test();
   if (result) {
@@ -11442,6 +11583,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--usb-stale-map")) {
     return usbStaleMappingChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--exhaust-memory")) {
+    return exhaustMemoryChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -11712,9 +11856,13 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Last, because it is the only test that deliberately takes the machine's memory away from
-  // everything else running on it, and nothing after it should have to allow for that.
+  // Last, because these are the only tests that deliberately take the machine's memory away from
+  // everything else running on it, and nothing after them should have to allow for that.
   if (auto result = runTest("reclaimUnderPressure", reclaimUnderPressure)) {
+    return result;
+  }
+
+  if (auto result = runTest("endsTheLargest", endsTheLargest)) {
     return result;
   }
 

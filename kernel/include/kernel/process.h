@@ -8,6 +8,7 @@
 #pragma once
 #include <arch/context.h>
 #include <base/system/handle.h>
+#include <boost/intrusive/list.hpp>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/semaphore.h>
@@ -32,7 +33,14 @@ typedef boost::intrusive_ptr<Thread> ThreadRef;
 // of the kernel's own interface is, in internal/kernel.h.
 [[noreturn]] void terminateCurrentThread();
 
-class Process : public Object {
+// The list of live processes, which is how something looking for one to end finds them. Intrusive,
+// so that joining and leaving it cannot fail for want of memory at exactly the moment there is
+// none. Its own lock, taken by nothing else, and never held while a process is acted on: a walk
+// takes a reference and lets go of the lock before doing anything with it.
+struct ProcessLiveTag;
+using ProcessHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ProcessLiveTag>>;
+
+class Process : public Object, public ProcessHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a process can only check a process's rights.
@@ -65,6 +73,15 @@ public:
   // this is a bare pointer: it is what a processor falls back to when the process it was running is
   // taken apart underneath it.
   static Process *system();
+
+  // The live process holding the most memory of its own, or null when there is nothing worth
+  // killing. Skips the system process, which has no address space of its own and cannot be exited,
+  // and anything already on its way out.
+  //
+  // Ranked by private pages rather than resident ones, because what a killer wants to know is what
+  // it would actually get back: a shared page counts in every address space that maps it, and
+  // ending one of them returns none of it.
+  static ProcessRef largest();
 
   // The memory this process runs in. Every process has one from the moment it is created, including
   // the system process, whose address space is the one boot built. Throws once teardown has

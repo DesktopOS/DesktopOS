@@ -35,6 +35,19 @@ void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
 // take pages out of their tables, which is the outer of the two locks a fault takes.
 size_t reclaimPages(size_t wanted);
 
+// Ends the process holding the most memory of its own, and waits for it to be gone.
+//
+// The last resort, and it reads as one: it is reached only by a fault that could not be answered
+// even after everything reclaimable had been given back, which on a machine with no swap means the
+// memory does not exist. False when there was nothing worth ending, or when the process that
+// faulted was itself the one chosen -- in which case the caller has nothing to wait for and the
+// fault fails the way it always did.
+//
+// Whoever holds the most of its own is a policy of one line, and a deliberately poor one: it knows
+// nothing of what a process is for. It is here because the alternative it replaces is worse -- the
+// process that faulted next, which is to say whichever one happened to touch memory first.
+bool killLargestProcess();
+
 // Starts the thread that watches how much memory is left. Called once, where the reaper is.
 void createReclaimer();
 
@@ -151,6 +164,16 @@ struct PageTableChange {
   uint64_t tables;
 };
 
+// What taking a range down gave back.
+//
+// `owned` is the part of it this address space is the owner of, which is what freeing it actually
+// returns to the machine: the rest was a pageset's, shown here and shown elsewhere too. A range can
+// be mixed, which is what a copy-on-write span is once some of its pages have been written.
+struct PageRelease {
+  uint64_t pages;
+  uint64_t owned;
+};
+
 physaddr_t createUserAddressSpace();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
@@ -166,9 +189,10 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
 // The reverse. Releases every page backing [address, address + size) and shoots the range down.
 // Pages in the range that are not mapped are skipped rather than being an error.
 //
-// Answers with how many entries it took down, which is what the skipping makes worth reporting. No
-// table goes with them; see PageTableChange.
-uint64_t freeUserPages(physaddr_t root, void *address, size_t size);
+// Answers with how many entries it took down and how many of those pages were this address space's
+// own, which is what the skipping and the mixing make worth reporting. No table goes with them; see
+// PageTableChange.
+PageRelease freeUserPages(physaddr_t root, void *address, size_t size);
 
 // Takes one page out of an address space, but only if the entry there still names that frame.
 //
@@ -189,12 +213,12 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 // The same, for pages this address space did not produce and does not own: the entries go and the
 // memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
 // elsewhere as well, and gives it back itself when nothing maps it any more.
-uint64_t unmapUserPages(physaddr_t root, void *address, size_t size);
+PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
 
 // The same again, for a range where the two are mixed. A copy-on-write range holds pages copied
 // into it and pages still shown from the pageset behind it, and a software bit in the entry says
 // which independently of its current protection.
-uint64_t freeCopiedUserPages(physaddr_t root, void *address, size_t size);
+PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
 // Writes into an address space without loading it, by reaching each destination page through the
 // direct map. This is how an image is placed into a process that is not running yet.

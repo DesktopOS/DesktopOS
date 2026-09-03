@@ -66,6 +66,14 @@ public:
   uint64_t residentPages() const;
   uint64_t tablePages() const;
 
+  // Of the resident pages, the ones this address space owns outright: memory it produced and the
+  // copies it took, rather than a pageset's pages it is only looking at.
+  //
+  // This is what destroying it would actually give the machine back, which is the question a
+  // resident count cannot answer -- a shared page counts in every address space that maps it, and
+  // freeing one of them returns nothing.
+  uint64_t privatePages() const;
+
   // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
   // outside the reservation system; a process built through processCreate gets the whole of the
   // lower half, because a loader in user mode places everything as reservations and so leaves
@@ -139,8 +147,12 @@ private:
   //
   // Relaxed, because several threads of one process fault at once and nothing orders anything
   // against a total. Not under regionLock_ either: a count read a moment ago is what a count is.
-  void addPages(const PageTableChange &change);
-  void removePages(uint64_t pages);
+  void addPages(const PageTableChange &change, bool owned);
+  void removePages(const PageRelease &release);
+
+  // A page that was a pageset's and is now a copy of its own. Nothing about how many pages are here
+  // changes -- one went out as the other came in -- and what changes is which of them are ours.
+  void adoptPage();
 
   // Releases a reservation: its pages, and then its addresses. Called only by ~Vmar.
   void unreserve(Vmar &vmar);
@@ -160,6 +172,7 @@ private:
   physaddr_t root_;
 
   std::atomic<uint64_t> resident_ = 0;
+  std::atomic<uint64_t> private_ = 0;
   std::atomic<uint64_t> tables_ = 0;
 
   // Whether the destructor releases the tables. The system address space is the one boot built and

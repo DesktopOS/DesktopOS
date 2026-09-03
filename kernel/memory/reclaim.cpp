@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <atomic>
+#include <kernel/address_space.h>
 #include <kernel/pageset.h>
 #include <kernel/pressure.h>
 #include <kernel/process.h>
@@ -67,6 +68,11 @@ constexpr uint64_t kWarningEnter = 8;
 constexpr uint64_t kWarningLeave = 6;
 constexpr uint64_t kCriticalEnter = 32;
 constexpr uint64_t kCriticalLeave = 16;
+
+// How long a fault waits for the process it ended to actually be gone. Long enough for the reaper
+// to run, which is a scheduling decision and not a piece of work; short enough that a victim wedged
+// somewhere does not hold the faulter for ever, and the fault fails the way it used to instead.
+constexpr int64_t kKillTimeout = 2000000;
 
 std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
 
@@ -176,6 +182,32 @@ void countFaultReclaim() {
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
 
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
+
+bool killLargestProcess() {
+  auto victim = Process::largest();
+  if (!victim) {
+    return false;
+  }
+
+  auto held = victim->addressSpace().privatePages();
+  DbgPrintf("Out of memory: ending process %u (%s), which holds %llu page(s) of its own",
+            victim->getId(), victim->getImageName().c_str(), static_cast<unsigned long long>(held));
+
+  victim->exit(-1);
+
+  // The one that faulted, which cannot wait for itself to finish dying. Its caller rethrows and the
+  // fault handler does the rest, which is the same end by a shorter road.
+  if (victim.get() == currentProcess()) {
+    return false;
+  }
+
+  // Asking is not enough. exit() only tells the threads to unwind; the pages come back when the
+  // reaper has torn the address space down, and a caller that retried before then would find the
+  // machine exactly as short as it was. A bound rather than a plain wait, so that a victim that
+  // cannot finish does not take the faulter with it.
+  victim->wait(kKillTimeout);
+  return true;
+}
 
 size_t reclaimPages(size_t wanted) {
   // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must

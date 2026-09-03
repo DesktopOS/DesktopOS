@@ -464,10 +464,10 @@ enum class Ownership {
 // x86-64 counterpart has one because each address there costs an interprocessor interrupt that
 // busy-waits for every processor to answer; here the invalidation is an instruction that the
 // hardware broadcasts, so there is nothing for a batch to save.
-uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
+PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
-  uint64_t released = 0;
+  PageRelease released = {};
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
@@ -481,10 +481,11 @@ uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ownership
 
     auto owned =
         (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->copied());
+    released.owned += owned ? 1 : 0;
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
-    ++released;
+    ++released.pages;
 
     // The page goes back only once nothing can still reach it. The free list is shared, so a page
     // returned while an entry still names it can be handed to another processor and zeroed
@@ -504,7 +505,7 @@ uint64_t releaseUserPages(physaddr_t root, void *address, size_t size, Ownership
 }
 } // namespace
 
-uint64_t freeUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease freeUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kAll);
 }
 
@@ -555,11 +556,11 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
-uint64_t unmapUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease unmapUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kNone);
 }
 
-uint64_t freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kCopied);
 }
 

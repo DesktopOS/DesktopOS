@@ -247,6 +247,7 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
   auto &targetSpace = target->addressSpace();
   desktop::ProcessMemoryInfo answer = {
       .residentPages = targetSpace.residentPages(),
+      .privatePages = targetSpace.privatePages(),
       .tablePages = targetSpace.tablePages(),
   };
 
