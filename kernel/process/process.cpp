@@ -106,6 +106,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   }
 
   into.threadCount = process.getThreadCount();
+  into.processorMicroseconds = process.getProcessorMicroseconds();
   into.state = static_cast<desktop::ProcessListState>(process.state_);
   into.priority = static_cast<uint8_t>(process.priority_);
   into.system = !process.id_;

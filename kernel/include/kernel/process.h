@@ -141,6 +141,13 @@ public:
   // already take.
   uint32_t getThreadCount() const { return threadCount_.load(std::memory_order_relaxed); }
 
+  // Microseconds this process's threads have had a processor, threads that have since ended
+  // included. It is a total of its own rather than a sum over the live ones, because a program that
+  // spawned a thousand short-lived threads still has to be able to say what it spent.
+  uint64_t getProcessorMicroseconds() const {
+    return processorMicroseconds_.load(std::memory_order_relaxed);
+  }
+
 private:
   friend class Thread;
 
@@ -184,6 +191,7 @@ private:
   State state_;
   std::list<Thread *> threads_;
   std::atomic<uint32_t> threadCount_ = 0;
+  std::atomic_uint_fast64_t processorMicroseconds_ = 0;
 };
 
 class Thread : public Object {
@@ -225,6 +233,19 @@ public:
   // the kAccess it would have got before any of this.
   bool servicingPager() const { return servicingPager_; }
   void setServicingPager(bool servicing) { servicingPager_ = servicing; }
+
+  // Charges this thread, and the process it belongs to, for a quantum that has ended.
+  //
+  // One method rather than two adds at the call site, so that the pairing is in one place: the two
+  // totals answer different questions -- what a thread has spent and what a program has -- and
+  // neither can be derived from the other, so they must not be able to drift apart.
+  void charge(uint64_t microseconds);
+
+  // Microseconds this thread has had a processor. It excludes the quantum it is in the middle of,
+  // which is charged when it gives the processor up.
+  uint64_t getProcessorMicroseconds() const {
+    return processorMicroseconds_.load(std::memory_order_relaxed);
+  }
 
   // Creates a kernel thread of the process the caller is running in, beginning at `address` with
   // `context` in its first argument.
@@ -316,6 +337,7 @@ private:
   int returnCode_;
   void *threadPointer_;
   TimerRef timer_;
+  std::atomic_uint_fast64_t processorMicroseconds_ = 0;
   void *userStackTop_;
   std::atomic<uint32_t> state_;
 

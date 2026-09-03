@@ -987,6 +987,167 @@ static int useProcessList() {
   return failures;
 }
 
+// Microseconds between two readings of the monotonic clock.
+static uint64_t sinceMicroseconds(const timespec &from, const timespec &to) {
+  auto seconds = static_cast<uint64_t>(to.tv_sec - from.tv_sec);
+  auto nanoseconds = static_cast<int64_t>(to.tv_nsec) - static_cast<int64_t>(from.tv_nsec);
+  return (seconds * 1000000) + static_cast<uint64_t>(nanoseconds / 1000);
+}
+
+// What a process has had a processor for, including the quantum it is in the middle of.
+//
+// The correction is the whole point of this being a helper. Time is charged where a thread gives a
+// processor up, so a program alone on a machine with nothing to preempt it is charged nothing at
+// all however long it runs -- and reading the charged total on its own would say so.
+static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures) {
+  constexpr size_t kBatch = desktop::kMaxProcessListBatch;
+  uint64_t charged = 0;
+  bool found = false;
+  uint64_t after = 0;
+
+  for (;;) {
+    desktop::ProcessListEntry entries[kBatch];
+    size_t reported = 0;
+
+    if (desktop::base::processList(after, entries, kBatch, &reported) !=
+        desktop::SystemCallError::kSuccess) {
+      ++failures;
+      return 0;
+    }
+
+    for (size_t index = 0; index < reported; ++index) {
+      if (entries[index].id == id) {
+        charged = entries[index].processorMicroseconds;
+        found = true;
+      }
+    }
+
+    if (reported < kBatch) {
+      break;
+    }
+
+    after = entries[reported - 1].id + 1;
+  }
+
+  failures += !found;
+
+  desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+  size_t count = 0;
+  if (desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount, &uptime,
+                                         &count) != desktop::SystemCallError::kSuccess) {
+    ++failures;
+    return charged;
+  }
+
+  for (size_t index = 0; index < count; ++index) {
+    if ((processors[index].runningProcessId == id) && (uptime > processors[index].quantumStart)) {
+      charged += uptime - processors[index].quantumStart;
+    }
+  }
+
+  return charged;
+}
+
+static int useProcessorTime() {
+  constexpr uint64_t kSpin = 200000;
+  int failures = 0;
+
+  desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+  uint64_t uptime = 0;
+  size_t count = 0;
+
+  if (auto error = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
+                                                      &uptime, &count);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemProcessorInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  failures += !count;
+  failures += !uptime;
+
+  for (size_t index = 0; index < count; ++index) {
+    failures += processors[index].number != index;
+
+    // Nothing can have spent more time than the machine has been running, and no quantum can have
+    // begun after the moment the uptime was read -- both read in the one call, so a violation is
+    // the accounting being wrong rather than the two answers being from different moments.
+    failures += processors[index].idleMicroseconds > uptime;
+    failures += processors[index].quantumStart > uptime;
+  }
+
+  // Time moves, and no counter goes backwards.
+  desktop::SystemProcessorInfo again[desktop::kMaxProcessorInfoCount];
+  uint64_t later = 0;
+  size_t againCount = 0;
+  desktop::base::systemProcessorInfo(again, desktop::kMaxProcessorInfoCount, &later, &againCount);
+
+  failures += later <= uptime;
+  failures += againCount != count;
+  for (size_t index = 0; (index < count) && (index < againCount); ++index) {
+    failures += again[index].idleMicroseconds < processors[index].idleMicroseconds;
+  }
+
+  uint64_t id = 0;
+  uint64_t parentId = 0;
+  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+
+  // A compute-bound stretch, measured both ways. This is the assertion the whole phase turns on:
+  // with nothing else runnable this thread is never preempted, so it is never charged, and only
+  // the in-flight correction makes the answer anything but zero.
+  timespec begin = {};
+  timespec end = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &begin)) {
+    debugf("clock_gettime(CLOCK_MONOTONIC) failed with %d.\n", errno);
+    return failures + 1;
+  }
+
+  auto before = chargedMicroseconds(id, uptime, failures);
+
+  volatile uint64_t sink = 0;
+  end = begin;
+  while (sinceMicroseconds(begin, end) < kSpin) {
+    for (int turn = 0; turn < 20000; ++turn) {
+      sink = sink + static_cast<uint64_t>(turn);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end);
+  }
+
+  auto after = chargedMicroseconds(id, uptime, failures);
+  auto wall = sinceMicroseconds(begin, end);
+  auto spent = (after > before) ? (after - before) : 0;
+
+  // Most of the wall time, because the loop above asks for a processor and nothing else here is
+  // asking. Half is a wide margin against a machine that was busy with something of its own.
+  failures += spent < (wall / 2);
+
+  // And not more than the machine had to give. One processor's worth of slack, because the two
+  // readings that bracket this are taken a little outside the loop.
+  failures += spent > ((wall * count) + kSpin);
+
+  if (failures) {
+    desktop::base::logError(
+        "Process %llu was charged %llu of %llu microsecond(s) across %zu processor(s).",
+        static_cast<unsigned long long>(id), static_cast<unsigned long long>(spent),
+        static_cast<unsigned long long>(wall), count);
+  }
+
+  // What the call refuses.
+  size_t reported = 1;
+  failures += desktop::base::systemProcessorInfo(processors, 0, &uptime, &reported) !=
+              desktop::SystemCallError::kInvalid;
+  failures +=
+      desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount + 1, &uptime,
+                                         &reported) != desktop::SystemCallError::kInvalid;
+  failures += desktop::base::systemProcessorInfo(nullptr, 1, &uptime, &reported) !=
+              desktop::SystemCallError::kAccess;
+  failures += desktop::base::systemProcessorInfo(processors, 1, nullptr, &reported) !=
+              desktop::SystemCallError::kAccess;
+
+  return failures;
+}
+
 static int mapAnonymousMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -11785,6 +11946,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("process list", useProcessList)) {
+    return result;
+  }
+
+  if (auto result = runTest("processor time", useProcessorTime)) {
     return result;
   }
 

@@ -263,6 +263,11 @@ void *Thread::kernelStackTop() const {
 
 Thread::Priority Thread::getPriority() { return priority_; }
 
+void Thread::charge(uint64_t microseconds) {
+  processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
+  process_->processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
+}
+
 ProcessRef Thread::getProcess() { return process_; }
 
 Thread::State Thread::getState() { return static_cast<State>(state_.load()); }
@@ -378,8 +383,31 @@ void Thread::selectThread() {
     selected = currentPcb()->idleThread.get();
   }
 
-  // The incoming thread's quantum starts now.
-  currentPcb()->quantumStart = getMonotonicTicks();
+  // The incoming thread's quantum starts now, and the outgoing thread is charged for the one that
+  // has just ended.
+  //
+  // Charged here rather than in completeSwitch because this is the only point that holds both ends
+  // of it: the clock is already being read to start the next quantum, and by the time the switch
+  // completes the start the charge would need has been overwritten. So the accounting costs an
+  // exchange where there was a store, two relaxed adds, and no clock read that was not happening
+  // anyway.
+  auto now = getMonotonicTicks();
+  auto start = currentPcb()->quantumStart.exchange(now);
+
+  // A processor reaching its first switch has no quantum behind it, and the difference from zero
+  // would charge the whole time since boot to whatever happened to be running.
+  if (current && start && (now > start)) {
+    auto elapsed = now - start;
+
+    // The idle thread belongs to the system process, so charging it there would have an idle
+    // machine reporting the kernel as consuming all of it. It goes to the processor instead, which
+    // is also the shape of the question being asked: how much of this processor is doing nothing.
+    if (current == currentPcb()->idleThread.get()) {
+      currentPcb()->idleMicroseconds.fetch_add(elapsed, std::memory_order_relaxed);
+    } else {
+      current->charge(elapsed);
+    }
+  }
 
   // Do not transition special states (such as wait) to running.
   if (selected->state_ == State::kReady) {
@@ -387,6 +415,14 @@ void Thread::selectThread() {
   }
 
   currentPcb()->currentThread = selected;
+
+  // What a reader of another processor's control block is allowed to look at. kIdleProcessor rather
+  // than the system process's identity, because an idle processor and a processor running a kernel
+  // thread are different answers and only the second is time the kernel spent.
+  currentPcb()->runningProcessId.store((selected == currentPcb()->idleThread.get())
+                                           ? desktop::kIdleProcessor
+                                           : selected->process()->getId(),
+                                       std::memory_order_relaxed);
 
   // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
   // user mode lands on the right one.

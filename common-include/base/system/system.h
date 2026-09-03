@@ -51,6 +51,42 @@ struct SystemMemoryInfo {
   // cache raises it steadily, which is the difference between comfortable and coping.
   uint64_t faultReclaims;
 };
+
+// What a processor running nothing reports as the process it is running. Every real identity is
+// below it, the kernel being zero, so this cannot be mistaken for one.
+inline constexpr uint64_t kIdleProcessor = ~uint64_t{0};
+
+// How many processors one systemProcessorInfo call may be asked about. The entries are staged on
+// the kernel stack, which is what bounds this; no machine here has anything like as many.
+inline constexpr size_t kMaxProcessorInfoCount = 64;
+
+// What one processor has done with the time since boot.
+struct SystemProcessorInfo {
+  // How the kernel numbers it, which is what the boot log names and what pcb() indexes by.
+  uint32_t number;
+
+  // Microseconds this processor spent in its idle thread. What is left of the machine's uptime is
+  // what it did instead, so utilisation is a subtraction rather than a second counter.
+  uint64_t idleMicroseconds;
+
+  // The process whose thread it is running, or kIdleProcessor while it is idle. The kernel's own
+  // threads report zero, which is the kernel's identity and is what they are.
+  uint64_t runningProcessId;
+
+  // When the quantum it is in began, on the clock upMicroseconds is measured on.
+  //
+  // What a reader needs in order to be right about a thread that is running now. Time is charged
+  // when a thread gives a processor up, so a thread nothing has preempted has been charged nothing
+  // at all -- which, for the one compute-bound program on an otherwise idle machine, is every
+  // microsecond it has ever used. Adding `upMicroseconds - quantumStart` to whatever
+  // runningProcessId names is the correction.
+  //
+  // This and runningProcessId are read one after the other rather than together, so a reader can
+  // pair a new identity with an old start. The error that costs is bounded by one quantum, and
+  // what is being measured is a statistic; taking the two atomically would mean a lock on the
+  // switch path to answer a question nothing is waiting on.
+  uint64_t quantumStart;
+};
 } // namespace desktop
 
 namespace desktop::base {
@@ -72,6 +108,17 @@ SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
 // Unprivileged, for the reason systemMemoryInfo is. A program that would give memory back if it
 // were asked should not have to be granted a right to be asked.
 SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressure);
+
+// The processors, what each has done with the time since boot, and how long that is.
+//
+// `reported` receives how many entries were written, which is how many processors there are when
+// `count` was at least that; a smaller `count` fills what it can and is not an error. The uptime
+// comes back beside them because every ratio a caller works out is taken against it, and reading it
+// separately would be reading it at a different moment from the counters.
+//
+// Unprivileged, for the reason systemMemoryInfo is.
+SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,
+                                               uint64_t *upMicroseconds, size_t *reported);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

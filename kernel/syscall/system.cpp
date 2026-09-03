@@ -8,6 +8,7 @@
 #include "syscall_int.h"
 
 #include <kernel/pressure.h>
+#include <kernel/processor.h>
 
 // The kernel side of common-include/base/system/system.h.
 namespace desktop::kernel::syscall {
@@ -31,6 +32,49 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
   };
 
   copyToUserAddressSpace(space.root(), info, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,
+                                    uint64_t *upMicroseconds, size_t *reported) {
+  if (!count || (count > desktop::kMaxProcessorInfoCount)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, upMicroseconds) || !isWritable(space, reported) ||
+      !isWritable(space, entries, count * sizeof(*entries))) {
+    return SystemCallError::kAccess;
+  }
+
+  // The uptime first, and once. Every ratio a caller works out is taken against it, so reading it
+  // per processor would be measuring each one against a different moment -- and a processor whose
+  // quantum began after the uptime was read would appear to have started in the future.
+  auto now = getMonotonicTicks();
+
+  desktop::SystemProcessorInfo staged[desktop::kMaxProcessorInfoCount];
+  size_t written = 0;
+  for (unsigned number = 0; (number < processorCount()) && (written < count); ++number) {
+    auto *block = pcb(number);
+    if (!block) {
+      continue;
+    }
+
+    // Every field is a relaxed load and no lock is taken. What that costs is that the identity and
+    // the quantum start below are not read together, so an answer can pair a new process with an
+    // old start; see the note on SystemProcessorInfo.
+    staged[written] = {
+        .number = block->number,
+        .idleMicroseconds = block->idleMicroseconds.load(std::memory_order_relaxed),
+        .runningProcessId = block->runningProcessId.load(std::memory_order_relaxed),
+        .quantumStart = block->quantumStart.load(std::memory_order_relaxed),
+    };
+    ++written;
+  }
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
+  space.copyIn(upMicroseconds, &now, sizeof(now));
+  space.copyIn(reported, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
 

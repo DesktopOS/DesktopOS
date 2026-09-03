@@ -96,6 +96,21 @@ struct ProcessorControlBlock {
   // thread rather than the outgoing one.
   std::atomic_uint_fast64_t quantumStart;
 
+  // Microseconds this processor has spent in its idle thread. Charged where every other thread is
+  // charged, in selectThread, and kept here rather than on the system process the idle thread
+  // belongs to: an idle machine would otherwise report the kernel consuming all of it.
+  std::atomic_uint_fast64_t idleMicroseconds;
+
+  // The identity of the process whose thread this processor is running, or kIdleProcessor while it
+  // is idle.
+  //
+  // An identity rather than anything that reaches the process, because whoever reads this is
+  // looking at another processor's control block: what runs there can be torn down while the read
+  // is in flight, and a number cannot be freed underneath one. It is what lets a reader charge the
+  // quantum a thread is in the middle of, which is otherwise invisible -- a thread nothing preempts
+  // is a thread nothing has ever charged.
+  std::atomic_uint_fast64_t runningProcessId;
+
   // A lock rather than this processor's exclusive access, so that a processor with nothing left
   // can empty every other processor's magazine before it reports being out of memory. Uncontended
   // in the fast path, which is the only path that matters.
