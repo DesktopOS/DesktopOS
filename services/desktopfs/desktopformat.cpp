@@ -255,7 +255,10 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
 
   for (const auto &known : objects_) {
     if (known.first == object) {
-      co_return known.second.get();
+      // A removed object keeps its place in the table with its header cleared. Answered as nothing,
+      // so that a removal made in this session reads the same way as one made in an earlier one,
+      // where what comes off the volume is a header readObjectHeader refuses.
+      co_return (known.second->header.type == desktopfs::kTypeNone) ? nullptr : known.second.get();
     }
   }
 
@@ -569,9 +572,20 @@ base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
       // A record that was removed is a hole in the block and not the end of it. It is dropped here
       // rather than kept, because what this answers is what the directory holds and the packing is
       // rebuilt from scratch whenever it changes.
-      if (record.object) {
-        into.push_back(record);
+      if (!record.object) {
+        continue;
       }
+
+      // And a record naming an object the table does not hold is one that outlived what it named.
+      // Dropped for the same reason: a name nothing can be looked up under must not be a name
+      // nothing may be created under either, and the next change to this directory packs it away.
+      if (!co_await objectAt(reader, record.object)) {
+        desktop::base::logWarning("A directory names object %llu, which this volume does not hold.",
+                                  static_cast<unsigned long long>(record.object));
+        continue;
+      }
+
+      into.push_back(record);
     }
   }
 
@@ -623,8 +637,8 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
   }
 
   // New blocks for all of it, and the old ones given back: nothing is written twice.
-  auto old = std::move(object->blocks);
-  object->blocks.clear();
+  std::vector<desktopfs::Pointer> written;
+  written.reserve(blocks.size());
 
   for (auto &block : blocks) {
     auto where = take();
@@ -632,15 +646,18 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
       co_return false;
     }
 
-    desktopfs::Pointer written;
-    if (!co_await writeBlock(reader, where, block.data(), written)) {
+    desktopfs::Pointer pointer;
+    if (!co_await writeBlock(reader, where, block.data(), pointer)) {
       co_return false;
     }
 
-    object->blocks.push_back(written);
+    written.push_back(pointer);
   }
 
-  release(old);
+  // Put in place only now that the whole packing is down, so that a failure above leaves the
+  // directory describing the blocks it already had rather than half of a new set.
+  release(object->blocks);
+  object->blocks = std::move(written);
 
   object->header.size = blocks.size() * desktopfs::kBlockSize;
   object->loaded = true;
@@ -849,47 +866,20 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
 }
 
 base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
-  auto *object = co_await objectAt(reader, directory);
-  if (!object || (object->header.type != desktopfs::kTypeDirectory)) {
+  // Through records() rather than over the blocks again, so that what a listing shows and what a
+  // create() finds in its way are the one answer.
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
     co_return false;
   }
 
-  std::vector<uint8_t> bytes;
-  if (!co_await readBytes(reader, directory, *object, bytes)) {
-    co_return false;
-  }
-
-  for (size_t start = 0; start + desktopfs::kBlockSize <= bytes.size();
-       start += desktopfs::kBlockSize) {
-    const auto *block = bytes.data() + start;
-    size_t offset = 0;
-    desktopfs::Record record;
-
-    while (desktopfs::readRecord(block, offset, record)) {
-      // A record whose object is zero is one that was removed and whose space may be reused. It is
-      // not the end of anything, so the scan carries on past it.
-      if (!record.object) {
-        continue;
-      }
-
-      auto *about = co_await objectAt(reader, record.object);
-      if (!about) {
-        desktop::base::logWarning("A directory names object %llu, which this volume does not hold.",
-                                  static_cast<unsigned long long>(record.object));
-        continue;
-      }
-
-      Entry entry;
-      entry.name = record.name;
-      entry.inode = record.object;
-      entry.size = about->header.size;
-      entry.kind = kindOf(about->header.type);
-      entry.executable = about->header.executable();
-      entry.compressed = about->header.compressed();
-      entry.modified = about->header.modified;
-      entry.readOnly = about->header.readOnly();
-      into.push_back(std::move(entry));
+  for (const auto &record : held) {
+    Entry entry;
+    if (!co_await describe(reader, record.object, record.name, entry)) {
+      co_return false;
     }
+
+    into.push_back(std::move(entry));
   }
 
   co_return true;
@@ -1249,6 +1239,14 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
     co_return false;
   }
 
+  // The directory goes first, because it is the last thing here that can fail. Clearing the object
+  // before the name that reaches it would leave, if this did not go through, a record naming
+  // nothing -- a name that could then be neither looked up nor made again.
+  held.erase(held.begin() + static_cast<long>(at));
+  if (!co_await setRecords(reader, directory, held)) {
+    co_return false;
+  }
+
   release(object->blocks);
   for (auto block : nodes) {
     give(block);
@@ -1259,9 +1257,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   object->loaded = true;
   object->dirty = true;
   dirty_ = true;
-
-  held.erase(held.begin() + static_cast<long>(at));
-  co_return co_await setRecords(reader, directory, held);
+  co_return true;
 }
 
 base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const std::string &name,

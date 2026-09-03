@@ -140,13 +140,25 @@ A directory's bytes are packed records, none straddling a block:
     char   name[nameLength]
 ```
 
-A record of zero length ends the block. `list` reads every block and decodes; lookup is a scan, which
-is what the format wants to be for now because `library/filesystem` already caches a decoded listing
-per directory and the thing that would justify a hash index is a directory nobody has yet.
+A record of zero length ends the block, and a record whose object is zero is a hole the scan carries
+on past. Lookup is a scan, which is what the format wants to be for now because `library/filesystem`
+already caches a decoded listing per directory and the thing that would justify a hash index is a
+directory nobody has yet.
 
-Removing a name zeroes its object and leaves the record, so `create` can reuse a hole that fits.
-Nothing compacts. A directory that has churned a great deal keeps its high-water mark, which is a
-real cost and a small one.
+Everything above the format asks a directory one question -- what does it hold -- and `records` is
+where that is answered. It reads every block, decodes, and drops two kinds of record: one whose
+object is zero, and one naming an object the table does not hold. The second is a record that
+outlived what it named, and dropping it is what keeps a name from becoming one that can be neither
+looked up nor created: `list` and `create` both read through `records`, so they cannot disagree
+about whether a name is taken, and the next change to the directory packs the record away.
+
+A change rewrites the whole directory rather than editing it, which is what copy-on-write would do
+to the blocks anyway, so a removal reclaims the space its record occupied.
+
+Removing a name clears the object's header, which is what the table then carries for it, and the
+order matters: the directory is written first, because it is the last step that can fail. A cleared
+object whose name still reached it is the state the paragraph above has to tolerate, and this is
+what stops it being made.
 
 ## Free space, and the one rule
 
@@ -465,8 +477,6 @@ everything that needs -- a root is a root -- and what is missing is a second cur
 which is a larger change than either of the two above.
 
 **A hash index on directories.** Lookup is a scan of a cached listing.
-
-**Directory compaction.** A removed record is reusable and nothing reclaims the space it left.
 
 **Cross-directory rename.** `Directory.rename` is within one directory and answers `kInvalid`, which
 reaches a caller as `EXDEV`. That is the namespace's constraint rather than the format's and it does
