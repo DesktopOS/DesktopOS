@@ -7,6 +7,8 @@
  **********************************************************/
 #include "syscall_int.h"
 
+#include <kernel/pressure.h>
+
 // The kernel side of common-include/base/system/system.h.
 namespace desktop::kernel::syscall {
 
@@ -29,6 +31,21 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
   };
 
   copyToUserAddressSpace(space.root(), info, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemPressureObject(desktop::PressureHandle *pressure) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  // Proved writable before the handle is made, because the handle is the only name for what it
+  // names and one that could not be reported would be one nothing could ever close.
+  if (!isWritable(space, pressure)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto handle = caller.handles().add(Pressure::instance(), PressureRights::kAll);
+  space.copyIn(pressure, &handle, sizeof(handle));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

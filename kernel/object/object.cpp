@@ -64,6 +64,18 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
     return;
   }
 
+  // A level wakes everything and keeps its watchers, because what moved is a state rather than an
+  // arrival: nobody takes it, and the next move has the same everybody to tell.
+  if (kind_ == Kind::kLevel) {
+    if (count != 1) {
+      throw InvalidParameterException();
+    }
+
+    signal_ = 1;
+    wake(INT_MAX, pending);
+    return;
+  }
+
   // A counting object wakes up to as many waiters as specified by count, and raises the count by
   // count as well. The sum is taken in sixty-four bits, so a count large enough to overflow it is
   // refused by the comparison rather than wrapping past it.
@@ -83,7 +95,7 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
 
 // Object lock must already be held when calling this function!
 bool Object::isSignalledLocked() const {
-  if (kind_ == Kind::kBroadcast) {
+  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel) {
     return signal_ != 0;
   }
 
@@ -92,7 +104,7 @@ bool Object::isSignalledLocked() const {
 
 // Object lock must already be held when calling this function!
 uint64_t Object::signalCountLocked() const {
-  if (kind_ == Kind::kBroadcast) {
+  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel) {
     return 1;
   }
 
@@ -109,7 +121,7 @@ int Object::claimSignals(int max) {
 }
 
 void Object::unsignal() {
-  if (kind_ != Kind::kBroadcast) {
+  if (kind_ != Kind::kBroadcast && kind_ != Kind::kLevel) {
     throw InvalidOperationException();
   }
 
@@ -171,7 +183,9 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     Spinlock::Region lock(objects[i]->lock_);
 
     bool signalled;
-    if (objects[i]->kind_ == Kind::kBroadcast) {
+    if (objects[i]->kind_ == Kind::kBroadcast || objects[i]->kind_ == Kind::kLevel) {
+      // Read rather than taken, so a waiter on one of these leaves it as it found it for whoever
+      // else is waiting on the same state.
       signalled = objects[i]->signal_ != 0;
     } else {
       // Taken as the wait is registered rather than when it is satisfied, so that the count belongs

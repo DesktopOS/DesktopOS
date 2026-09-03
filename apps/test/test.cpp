@@ -401,6 +401,23 @@ static int reclaimUnderPressure() {
   failures += before.pressure != desktop::MemoryPressure::kNormal;
   failures += !before.cachedPages;
 
+  // Watching the level rather than asking for it. Bound before anything is taken, so that the
+  // binding is in place for the first move and not made after it.
+  constexpr uintptr_t kPressureKey = 0x9e55;
+  desktop::PressureHandle pressure;
+  desktop::PortHandle port;
+  auto watching = desktop::base::systemPressureObject(&pressure);
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::portCreate(&port);
+  }
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey, 0);
+  }
+  if (watching != desktop::SystemCallError::kSuccess) {
+    debugf("Watching memory pressure failed with %ld.\n", static_cast<long>(watching));
+    return 1;
+  }
+
   auto limit = before.freePages + kOvershootPages;
   auto reclaims = before.faultReclaims;
   auto highest = before.pressure;
@@ -476,6 +493,23 @@ static int reclaimUnderPressure() {
                             static_cast<int>(settled));
     ++failures;
   }
+
+  // And the watcher was told. The level moved at least twice -- up and back down -- and a binding
+  // to a level object survives being fired, so there is a packet waiting whether or not this got
+  // here before the second one.
+  desktop::PortPacket moved{};
+  size_t delivered = 1;
+  if (auto told = desktop::base::portWait(port, &moved, &delivered, 0);
+      told != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Nothing was delivered for a pressure change: %ld.",
+                            static_cast<long>(told));
+    ++failures;
+  } else {
+    failures += moved.key != kPressureKey;
+  }
+
+  failures += desktop::base::handleClose(port) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pressure) != desktop::SystemCallError::kSuccess;
 
   desktop::SystemMemoryInfo after = {};
   desktop::base::systemMemoryInfo(&after);

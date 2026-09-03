@@ -126,6 +126,16 @@ protected:
     // A count of arrivals, one of which each waiter takes. A channel holding messages, a port
     // holding packets, a semaphore.
     kCounting,
+
+    // A state that changes, and that is read rather than taken. Every waiter and every watcher is
+    // told each time it moves, and no one of them consumes the telling: what a packet from one of
+    // these means is "this is not what it was", and the answer to what it is now is somewhere else.
+    //
+    // Neither of the two above says that. A broadcast is signalled once and for good, and its
+    // registrations are finished with the packet that reports it, so a state that moves twice needs
+    // a watcher to register twice. A counting one is arrivals, and nothing drains a state -- the
+    // count would climb for as long as the system ran and mean nothing when it got there.
+    kLevel,
   };
 
   explicit Object(Kind kind = Kind::kNone, int signal = 0);
@@ -141,6 +151,8 @@ protected:
   // makes safe to follow, so the signal has to happen in there and the delivery cannot.
   void signal(int count, int maxCount, Notifications &pending);
 
+  // Clears the flag of a broadcast or a level object. A level that has been read is a level nothing
+  // is owed a packet about, which is what makes this worth having on one.
   void unsignal();
 
   // Takes up to max of what is signalled, and says how much it took. The counting form of a wait

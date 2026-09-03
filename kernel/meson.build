@@ -96,6 +96,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + files(
   'object/object.cpp',
   'object/observer.cpp',
   'object/port.cpp',
+  'object/pressure.cpp',
   'object/system.cpp',
   'process/init.cpp',
   'process/loader.cpp',

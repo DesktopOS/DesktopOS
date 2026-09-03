@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <kernel/pageset.h>
+#include <kernel/pressure.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <vector>
@@ -65,7 +66,7 @@ constexpr uint64_t kWarningLeave = 6;
 constexpr uint64_t kCriticalEnter = 32;
 constexpr uint64_t kCriticalLeave = 16;
 
-std::atomic<MemoryPressure> Pressure = MemoryPressure::kNormal;
+std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
 
 const char *pressureName(MemoryPressure level) {
   switch (level) {
@@ -121,7 +122,7 @@ void evaluatePressure() {
   }
 
   auto available = freePageCount() + cachedPageCount();
-  auto current = Pressure.load(std::memory_order_relaxed);
+  auto current = Level.load(std::memory_order_relaxed);
   auto next = levelFor(current, available, total);
   if (next == current) {
     return;
@@ -129,9 +130,13 @@ void evaluatePressure() {
 
   // Whoever wins the exchange is the one that reports it. A loser has been overtaken by a level
   // worked out later, which is the one worth having.
-  if (Pressure.compare_exchange_strong(current, next, std::memory_order_relaxed)) {
+  if (Level.compare_exchange_strong(current, next, std::memory_order_relaxed)) {
     DbgPrintf("Memory pressure is %s: %llu of %llu page(s) available", pressureName(next),
               static_cast<unsigned long long>(available), static_cast<unsigned long long>(total));
+
+    // Told after the level is written, so that a watcher woken by this reads the level that woke it
+    // rather than the one before.
+    Pressure::moved();
   }
 }
 
@@ -168,7 +173,7 @@ void countFaultReclaim() {
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
 
-MemoryPressure memoryPressure() { return Pressure.load(std::memory_order_relaxed); }
+MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
 
 size_t reclaimPages(size_t wanted) {
   // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must

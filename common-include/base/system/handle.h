@@ -214,7 +214,8 @@ enum class ObjectType : uint32_t {
   kVmar,
   kSystem,
   kInterrupt,
-  kPager
+  kPager,
+  kPressure
 };
 
 // The kind belonging to a kind of handle, so that what a receiver was told can be checked against
@@ -525,6 +526,28 @@ using TimerHandle = TypedHandle<TimerTag>;
 //
 // Being told that it fired is kObserve, like anything else, so a handle carrying only that is one
 // that can wait for the timer without being able to move it.
+// What a handle to the memory pressure level permits. There is nothing to do to it -- the level is
+// the machine's and not any program's -- so watching it is the whole of what a handle is for.
+enum class PressureRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  kAll = kDuplicate | kTransfer | kObserve
+};
+
+struct PressureTag;
+using PressureHandle = TypedHandle<PressureTag>;
+
+template <> inline constexpr bool kIsRights<PressureRights> = true;
+template <> struct RightsOf<PressureTag> {
+  using Type = PressureRights;
+};
+template <> struct ObjectTypeOf<PressureTag> {
+  static constexpr ObjectType kValue = ObjectType::kPressure;
+};
+
 enum class TimerRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),

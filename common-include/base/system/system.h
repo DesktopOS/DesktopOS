@@ -60,6 +60,18 @@ namespace desktop::base {
 // Unprivileged, deliberately. How much memory a machine has is not a secret, and a program sizing
 // itself against the machine it is running on has no other way to ask.
 SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
+
+// Hands back a handle to the memory pressure level, which objectWaitAsync can then be told to
+// report on.
+//
+// Every caller is given a handle to the same object, because there is one machine and one answer.
+// What arrives when it fires is that the level has moved and not what it moved to: read that with
+// systemMemoryInfo, so that a watcher woken late sees what is true when it looks rather than a
+// queue of what used to be.
+//
+// Unprivileged, for the reason systemMemoryInfo is. A program that would give memory back if it
+// were asked should not have to be granted a right to be asked.
+SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressure);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so
