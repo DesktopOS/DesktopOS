@@ -56,6 +56,28 @@ SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, si
 // means mapping again.
 SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 
+// Offers the pageset's memory to the system, or takes the offer back, and says whether everything
+// it held is still there.
+//
+// While it is offered, the system may drop any of these pages to answer somebody else, and a page
+// that was dropped reads as zeroes again the next time it is touched. So this is for memory a
+// program can rebuild and would rather not: a decoded image, a scaled bitmap, a parsed index. What
+// it is not for is memory a program needs, because nothing warns it before a page goes.
+//
+// `retained` is written on the way back to being ordinary memory, and is nonzero when nothing was
+// dropped for the whole time the offer stood. Zero means the contents are gone and what is there
+// now is zeroes -- there is nothing in the memory itself that would have said so, which is why this
+// is the only way to ask.
+//
+// Whole pageset rather than a range of it. A half-purged cache is no more useful than an empty one,
+// and a program with several things to cache has several pagesets.
+//
+// Only memory the kernel produces itself can be offered. A pageset a pager fills is already the
+// system's to drop, and one over memory that was already at an address was never the kernel's, so
+// both are refused with kInvalid.
+SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile,
+                                              long *retained);
+
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, PagesetHandle *pageset);
 

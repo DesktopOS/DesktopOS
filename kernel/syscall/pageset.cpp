@@ -211,6 +211,33 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long *retained) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  // Proved writable first, because a caller that took the offer back and could not be told whether
+  // its memory survived has been given an answer it cannot read.
+  if (!isWritable(space, retained)) {
+    return SystemCallError::kAccess;
+  }
+
+  PagesetRights rights;
+  auto target = caller.handles().lookup<Pageset>(slotOf(pageset), rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // kAlloc, because what this governs is whether the pages are there at all -- which is the same
+  // question that right already answers for pagesetAlloc.
+  if (!hasRights(rights, PagesetRights::kAlloc)) {
+    return SystemCallError::kAccess;
+  }
+
+  long answer = target->setVolatile(isVolatile != 0) ? 1 : 0;
+  space.copyIn(retained, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
   auto slot = slotOf(pageset);
   if (!slot) {

@@ -399,6 +399,23 @@ public:
   // the pager about.
   void publish() { published_ = true; }
 
+  // Makes this memory the system may take, or takes that back, and says whether everything it held
+  // is still here.
+  //
+  // Only memory the kernel produces itself can be made volatile. A pager's pages are already the
+  // system's to drop and a fixed pageset's were never the kernel's, so neither has anything to
+  // offer and both are refused.
+  //
+  // Whole pageset rather than a range of it, because a half-purged cache is no more useful to a
+  // program than an empty one and a program with several caches has several pagesets. `retained`
+  // says nothing was dropped while it was volatile, which is the only question worth asking: what
+  // a program does with a cache it has lost part of is throw the rest away.
+  bool setVolatile(bool wanted);
+
+  // Whether this is memory a sweep may take. A pager fills one kind and a program has offered the
+  // other, and reclaim treats them alike.
+  bool reclaimable() const { return (source_ == Source::kPager) || volatile_; }
+
 private:
   // What a slot with no page in it becomes when something asks for that page.
   enum class Source : uint8_t { kZero, kFixed, kPager };
@@ -565,5 +582,12 @@ private:
 
   bool detached_ = false;
   bool published_ = false;
+
+  // Whether the system may take these pages, and whether it has since it was allowed to. The second
+  // is the whole of what a program gets back when it takes the offer away: a page that was dropped
+  // reads as zeroes afterwards, which is indistinguishable from one that was never written, so
+  // there is nothing in the memory itself for a program to test.
+  bool volatile_ = false;
+  bool purged_ = false;
 };
 } // namespace desktop::kernel

@@ -374,6 +374,62 @@ static int useMemoryInfo() {
 // It stops at the first fault that had to reclaim rather than going on to exhaustion. That fault is
 // the whole of what this is testing, and everything past it would only be memory taken from the
 // rest of the system to prove the same point again.
+// One anonymous pageset, filled with a pattern so that losing it can be told from keeping it.
+//
+// The reservation is made on the first call and reused by the second, so that both caches sit in
+// one and the caller has one handle to close.
+static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
+                                                  desktop::PagesetHandle *pageset,
+                                                  desktop::VmarHandle *vmar, uintptr_t *at,
+                                                  desktop::VmarHandle existing = {}) {
+  constexpr size_t kPageSize = 0x1000;
+  auto extent = pages * kPageSize;
+
+  auto error = desktop::base::pagesetCreate(extent, pageset);
+  if (error != desktop::SystemCallError::kSuccess) {
+    return error;
+  }
+
+  error = desktop::base::pagesetAlloc(*pageset, 0, extent);
+  if (error != desktop::SystemCallError::kSuccess) {
+    return error;
+  }
+
+  auto reservation = existing;
+  if (!existing.isValid()) {
+    uintptr_t start = 0;
+    error =
+        desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 4 * extent, &start, &reservation);
+    if (error != desktop::SystemCallError::kSuccess) {
+      return error;
+    }
+
+    if (vmar) {
+      *vmar = reservation;
+    }
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = reservation;
+  request.size = extent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = *pageset;
+
+  error = desktop::base::vmarMap(&request, at);
+  if (error != desktop::SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // Every page, because a page nothing wrote holds no pattern to lose.
+  auto bytes = reinterpret_cast<volatile char *>(*at);
+  for (size_t page = 0; page < pages; ++page) {
+    bytes[page * kPageSize] = pattern;
+  }
+
+  return desktop::SystemCallError::kSuccess;
+}
+
 static int reclaimUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kChunkPages = 512;
@@ -395,6 +451,43 @@ static int reclaimUnderPressure() {
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
     return 1;
+  }
+
+  // Two caches of the same size: one offered to the system and one not. What separates them by the
+  // end is the whole of what volatile memory means.
+  constexpr size_t kCachePages = 64;
+  constexpr char kPattern = 0x5a;
+  desktop::PagesetHandle offered;
+  desktop::PagesetHandle kept;
+  desktop::VmarHandle cacheVmar;
+  uintptr_t offeredAt = 0;
+  uintptr_t keptAt = 0;
+
+  auto built = makeFilledPageset(kCachePages, kPattern, &offered, &cacheVmar, &offeredAt);
+  if (built == desktop::SystemCallError::kSuccess) {
+    built = makeFilledPageset(kCachePages, kPattern, &kept, nullptr, &keptAt, cacheVmar);
+  }
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("Building the caches failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  // Offering it is what puts its pages among the memory the system counts as available.
+  desktop::SystemMemoryInfo beforeOffer = {};
+  desktop::base::systemMemoryInfo(&beforeOffer);
+
+  long retained = 0;
+  failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  failures += !retained;
+
+  desktop::SystemMemoryInfo afterOffer = {};
+  desktop::base::systemMemoryInfo(&afterOffer);
+  if (afterOffer.cachedPages != beforeOffer.cachedPages + kCachePages) {
+    desktop::base::logError("Offering %zu page(s) moved the cache from %llu to %llu.", kCachePages,
+                            static_cast<unsigned long long>(beforeOffer.cachedPages),
+                            static_cast<unsigned long long>(afterOffer.cachedPages));
+    ++failures;
   }
 
   // At rest, with the machine having read a great many files by now.
@@ -493,6 +586,43 @@ static int reclaimUnderPressure() {
                             static_cast<int>(settled));
     ++failures;
   }
+
+  // The offer taken back. Under the pressure above the system will have taken these pages, which is
+  // what retained says and what nothing in the memory itself would have.
+  failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  if (retained) {
+    desktop::base::logError("A volatile cache survived the machine running out of memory.");
+    ++failures;
+  }
+
+  // And what a purged page reads as, which is a page of zeroes rather than a fault.
+  auto offeredBytes = reinterpret_cast<const volatile char *>(offeredAt);
+  size_t survivors = 0;
+  for (size_t page = 0; page < kCachePages; ++page) {
+    survivors += offeredBytes[page * kPageSize] == kPattern;
+  }
+
+  // The one that was never offered is untouched, whatever the machine went through.
+  auto keptBytes = reinterpret_cast<const volatile char *>(keptAt);
+  for (size_t page = 0; page < kCachePages; ++page) {
+    if (keptBytes[page * kPageSize] != kPattern) {
+      desktop::base::logError("Ordinary memory lost page %zu when the machine ran short.", page);
+      ++failures;
+      break;
+    }
+  }
+
+  desktop::base::logInfo("%zu of %zu offered page(s) survived; ordinary memory kept all of its.",
+                         survivors, kCachePages);
+
+  failures += desktop::base::vmarFree(cacheVmar, offeredAt, kCachePages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::vmarFree(cacheVmar, keptAt, kCachePages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(cacheVmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(offered) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(kept) != desktop::SystemCallError::kSuccess;
 
   // And the watcher was told. The level moved at least twice -- up and back down -- and a binding
   // to a level object survives being fired, so there is a packet waiting whether or not this got

@@ -25,6 +25,7 @@ namespace desktop::kernel {
 // Declared here rather than in a header: the list they work on is pageset.cpp's, and nothing but
 // this file has any business reaching it.
 size_t reclaimableCopy(std::vector<PagesetRef> &into);
+void reclaimableRotate(Pageset &pageset);
 
 namespace {
 
@@ -188,7 +189,17 @@ size_t reclaimPages(size_t wanted) {
       break;
     }
 
-    freed += pageset->reclaimSome(wanted - freed);
+    auto took = pageset->reclaimSome(wanted - freed);
+    if (!took) {
+      continue;
+    }
+
+    freed += took;
+
+    // To the back, so the next sweep starts somewhere else. A sweep stops as soon as it has what it
+    // asked for, so without this the front of the list would be the only part of the cache that was
+    // ever given back.
+    reclaimableRotate(*pageset);
   }
 
   return freed;

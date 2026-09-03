@@ -40,10 +40,39 @@ size_t ReclaimableCount = 0;
 Spinlock ReclaimLock;
 } // namespace
 
-void reclaimableAdd(Pageset &pageset) {
+// Where a pageset joins the list decides what a sweep spends first.
+//
+// Memory a program offered goes to the front and the file cache behind it, so what was offered is
+// what goes first. Two reasons, and the second is the stronger. A program that made memory volatile
+// said to take it; nobody said that about the file cache, which the kernel filled on its own
+// initiative for programs that only read files. And a file page is not as cheap to drop as it
+// looks: under real pressure it is fetched again by a pager that is itself short of memory, and a
+// page of a running program's code taken at the wrong moment cannot be brought back at all.
+//
+// A sweep moves what it took to the back, so this decides the order once rather than for ever.
+void reclaimableAdd(Pageset &pageset, bool first) {
   Spinlock::Region lock(ReclaimLock);
-  Reclaimable.push_back(pageset);
+  if (first) {
+    Reclaimable.push_front(pageset);
+  } else {
+    Reclaimable.push_back(pageset);
+  }
+
   ++ReclaimableCount;
+}
+
+// Moves one to the back, so that the next sweep begins with something else.
+//
+// Without this a sweep always started at the front and stopped as soon as it had what it asked for,
+// so the pagesets at the head were stripped over and over while those behind them kept everything.
+// Pageset::reclaimSome already carries a cursor for the same reason one page down; this is that
+// idea one level up, over the list rather than over the slots.
+void reclaimableRotate(Pageset &pageset) {
+  Spinlock::Region lock(ReclaimLock);
+  if (pageset.ReclaimHook::is_linked()) {
+    Reclaimable.erase(Reclaimable.iterator_to(pageset));
+    Reclaimable.push_back(pageset);
+  }
 }
 
 void reclaimableRemove(Pageset &pageset) {
@@ -116,7 +145,7 @@ Pageset::~Pageset() {
 
     // Counted in one go rather than through writeSlot, because the table is about to go with the
     // object and there is nothing left for a slot to say.
-    if (source_ == Source::kPager) {
+    if (reclaimable()) {
       CachedPages.fetch_sub(held, std::memory_order_relaxed);
     }
     break;
@@ -277,7 +306,7 @@ PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintpt
   pager->attach(*created);
 
   // The only kind whose pages can be given back, so the only kind the sweep has to know about.
-  reclaimableAdd(*created);
+  reclaimableAdd(*created, false);
   return created;
 }
 
@@ -607,7 +636,7 @@ bool Pageset::copyPage(size_t offset, void *destination) {
 }
 
 size_t Pageset::reclaimSome(size_t wanted) {
-  if ((source_ != Source::kPager) || !wanted) {
+  if (!reclaimable() || !wanted) {
     return 0;
   }
 
@@ -643,6 +672,7 @@ size_t Pageset::reclaimSome(size_t wanted) {
       // page of its own, and the revoke below cannot touch it because it names the frame this took.
       frame = frameOf(slots_[index]);
       writeSlot(index, kAllocated);
+      purged_ = true;
     }
 
     revoke(index * kPageSize, frame);
@@ -659,7 +689,7 @@ size_t Pageset::reclaimSome(size_t wanted) {
 // Only a pager's pages are counted, because only they can be given back: a zero-sourced page has
 // nowhere to come from a second time, and a fixed pageset's pages were never the kernel's.
 void Pageset::writeSlot(size_t index, physaddr_t value) {
-  if (source_ == Source::kPager) {
+  if (reclaimable()) {
     auto was = present(slots_[index]);
     if (was != present(value)) {
       if (was) {
@@ -1046,6 +1076,55 @@ bool Pageset::stillPending(const PagerRequest &request) const {
   }
 
   return false;
+}
+
+bool Pageset::setVolatile(bool wanted) {
+  // Only memory the kernel produces itself. A pager's pages are already reclaimable and a fixed
+  // pageset's were never the kernel's to drop.
+  if (source_ != Source::kZero) {
+    throw InvalidOperationException();
+  }
+
+  bool retained;
+  {
+    Spinlock::Region lock(pagesLock_);
+    retained = !purged_;
+    if (volatile_ == wanted) {
+      return retained;
+    }
+
+    // What the pageset is holding right now, which is what joins or leaves the memory the system
+    // counts as available. Walked rather than kept, because it is walked only when the offer
+    // changes and kept would mean maintaining a second count on the fault path.
+    uint64_t held = 0;
+    for (auto slot : slots_) {
+      if (present(slot)) {
+        ++held;
+      }
+    }
+
+    volatile_ = wanted;
+    if (wanted) {
+      // A fresh offer, so what was dropped under the last one is not this one's business.
+      purged_ = false;
+      retained = true;
+      CachedPages.fetch_add(held, std::memory_order_relaxed);
+    } else {
+      CachedPages.fetch_sub(held, std::memory_order_relaxed);
+    }
+  }
+
+  // Outside the lock, because the list has its own and nothing may hold both. The window between
+  // the flag and the list costs nothing either way: reclaimSome asks the flag, so a pageset on the
+  // list that is no longer volatile refuses, and one that is volatile and not yet on the list is
+  // simply not swept until it is.
+  if (wanted) {
+    reclaimableAdd(*this, true);
+  } else {
+    reclaimableRemove(*this);
+  }
+
+  return retained;
 }
 
 bool Pageset::detach(bool complete) {
