@@ -174,15 +174,15 @@ static void initializeInterruptController() {
 
 // The generic timer, on whichever interrupt the board wired it to. The devicetree lists four, in
 // the order the arm,armv8-timer binding fixes: secure physical, non-secure physical, virtual and
-// hypervisor. The kernel runs at EL1 and owns the second.
+// hypervisor. The kernel runs at EL1 and uses the virtual timer, which is the third.
 static void initializeTimer() {
   unsigned interrupts[4];
   auto count = devicetreeInterrupts(Devicetree, "arm,armv8-timer", interrupts, countof(interrupts));
-  if (count < 2) {
+  if (count < 3) {
     panic("The devicetree describes no generic timer");
   }
 
-  desktop::kernel::initializeTimer(interrupts[1]);
+  desktop::kernel::initializeTimer(interrupts[2]);
 }
 
 // Wall time, from the PL031. One 32-bit read gives seconds since the epoch, which is the whole of

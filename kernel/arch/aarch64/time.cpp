@@ -16,12 +16,15 @@
 #include <kernel/timer.h>
 
 // The ARM generic timer, which is a good deal less work than the x86-64 counterpart: CNTFRQ_EL0
-// states the frequency rather than leaving it to be measured against another clock, CNTPCT_EL0 is
-// the count, and CNTP_TVAL_EL0 with CNTP_CTL_EL0 arm a one-shot.
+// states the frequency rather than leaving it to be measured against another clock, CNTVCT_EL0 is
+// the count, and CNTV_TVAL_EL0 with CNTV_CTL_EL0 arm a one-shot.
 //
-// The EL1 physical timer rather than the virtual one. Both work on this board -- CNTVOFF_EL2 is
-// zero, so the two counters agree -- but the physical timer is the one an EL1 kernel on hardware
-// owns, and start.S has already asked EL2 for access to it on the path where there is an EL2.
+// The EL1 virtual timer rather than the physical one. The virtual timer is the one an operating
+// system at EL1 owns whenever there is an EL2 above it, which is why it is the timer a hypervisor
+// gives the guest directly: under Apple's Hypervisor.framework the physical timer is the host's and
+// is emulated for the guest, and an emulated one-shot that cannot keep up asserts its interrupt
+// again the moment it is disarmed. Where the kernel is the thing with an EL2, start.S zeroes
+// CNTVOFF_EL2, so the two counters agree and nothing else has to know which one this is.
 
 namespace desktop::kernel {
 
@@ -54,7 +57,7 @@ uint64_t readCounter() {
   // be satisfied from before a preceding store, which is exactly the kind of thing a spin loop
   // measuring elapsed time notices.
   asm volatile("isb\n"
-               "mrs %0, cntpct_el0"
+               "mrs %0, cntvct_el0"
                : "=r"(count));
 
   return count;
@@ -62,11 +65,11 @@ uint64_t readCounter() {
 
 // Arms the timer to fire `ticks` from now, by counting down.
 void setTimerTicks(uint64_t ticks) {
-  asm volatile("msr cntp_tval_el0, %0" ::"r"(ticks));
-  asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerEnable));
+  asm volatile("msr cntv_tval_el0, %0" ::"r"(ticks));
+  asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerEnable));
 }
 
-void disarmTimer() { asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask)); }
+void disarmTimer() { asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask)); }
 } // namespace
 
 void processTimers(void *context) {
@@ -177,14 +180,14 @@ void initializeTimer(unsigned interrupt) {
   DbgPrintf("Generic timer at %lu Hz on interrupt %u", frequency, interrupt);
 }
 
-// The comparator and the interrupt, both of which belong to one processor: CNTP_CTL_EL0 and
-// CNTP_CVAL_EL0 are per-processor registers, and the timer arrives as a private interrupt, which
+// The comparator and the interrupt, both of which belong to one processor: CNTV_CTL_EL0 and
+// CNTV_CVAL_EL0 are per-processor registers, and the timer arrives as a private interrupt, which
 // lives in that processor's own redistributor. The frequency and the interrupt number above are the
 // machine's and are read once.
 void initializeProcessorTimer() {
   // Masked until something asks for a deadline. The condition is armed with the count, and leaving
   // it enabled with nothing to fire for would only assert the line.
-  asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask));
+  asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask));
 
   enableInterrupt(TimerInterrupt, Irql::kTimer);
 }

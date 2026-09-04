@@ -54,11 +54,27 @@ physaddr_t KernelRootPhysical;
 // cannot split, reorder or elide it, and dsb ishst is what makes it visible to the table walkers of
 // every processor in the inner shareable domain before anything after it happens.
 //
+// A new kernel mapping needs an isb as well, and it is not optional. A processor may walk a table
+// speculatively, and a walk that ended in a translation fault can still be sitting in the pipeline
+// when the entry that would have satisfied it is written: without a context synchronization event
+// the instruction that started that walk takes the fault it already resolved, against an entry that
+// is by then valid. It shows as a page fault on a kernel address whose descriptor reads valid from
+// the fault handler -- a thread's kernel stack, one instruction after the page was mapped. Nothing
+// forces the event on this path otherwise, where a user mapping has the return to EL0 to do it.
+//
 // The imported DesktopRPI code had a seq_cst fence here and no TLB maintenance anywhere at all,
 // which on this architecture is a correctness bug rather than a missed optimisation: nothing
 // invalidates a stale translation by itself.
 void Pte::update(Pte pte) {
   *const_cast<volatile uint64_t *>(&mAsInt) = pte.mAsInt;
+
+  if (pte.present() && !pte.user()) {
+    asm volatile("dsb ishst\n"
+                 "isb" ::
+                     : "memory");
+    return;
+  }
+
   asm volatile("dsb ishst" ::: "memory");
 }
 
