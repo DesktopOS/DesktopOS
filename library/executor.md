@@ -45,4 +45,4 @@ A general multithreaded executor would require:
 
 - Deterministic state ownership and correctness are preferred over speculative throughput.
 - Parallelism is applied to selected operations, not enabled service-wide by default.
-- No evidence currently establishes the executor as a meaningful general bottleneck; measurement precedes implementation.
+- No evidence currently establishes the executor as a meaningful general bottleneck; measurement precedes implementation. There is now something to measure with: `library/trace.md`, whose `rpc` category is the one that would answer this.

@@ -11,6 +11,7 @@
 #include <base/log.h>
 #include <base/module.h>
 #include <base/pageset.h>
+#include <base/trace.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
 #include <stdio.h>
@@ -343,6 +344,7 @@ bool isDynamic(const Payload &payload) {
 
 bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
                   std::vector<Object> &objects) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "resolveGraph");
   objects.clear();
 
   Object root;
@@ -698,6 +700,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
 
 void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
                std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
 
   // Thread-local blocks first, and in an order of their own: the executable's block comes before
@@ -779,9 +782,13 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   }
 
+  desktop::base::traceBegin(desktop::TraceCategory::kLoader, "placeObjects");
   for (size_t i = 0; i < objects.size(); ++i) {
     placeObject(reservations[i], objects[i], placement);
   }
+  desktop::base::traceEnd(desktop::TraceCategory::kLoader, "placeObjects");
+
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "relocateObjects");
 
   size_t applied = 0;
   size_t unresolved = 0;
@@ -789,6 +796,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     size_t each = 0;
     size_t missing = 0;
     relocateObject(objects, object, placement, each, missing);
+    desktop::base::traceCounter(desktop::TraceCategory::kLoader, "relocations", each);
 
     // One call rather than three, because a log line is a line and its parts have to arrive
     // together. The clause about unanswered names is built here and is empty when there are none.

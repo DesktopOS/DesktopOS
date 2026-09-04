@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Tests for the trace decoder and the report it prints.
+
+The encoder is library/base/trace.cpp and the kernel's half beside it; this is the decoder. Nothing
+about a running system catches the two disagreeing -- a misread record is a report that is merely
+wrong, with no error anywhere -- so what is checked here is that the layout in
+common-include/desktop/trace_record.h is read the way it is written, that a console which lost or
+interleaved lines still yields what survived, and that the arithmetic a reader acts on is right.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+
+def load(name: str):
+    path = Path(__file__).with_name(name)
+    identifier = name.removesuffix(".py").replace("-", "_")
+    spec = importlib.util.spec_from_file_location(identifier, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+
+    module = importlib.util.module_from_spec(spec)
+
+    # Registered before it is executed, because a dataclass in the module being loaded looks itself
+    # up in sys.modules while it is being defined.
+    sys.modules[identifier] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+report = load("trace-report.py")
+
+RECORD = struct.Struct("<QQQBBBBI")
+
+
+def encode(timestamp, thread, argument, kind, category=0, processor=0xFF, name=""):
+    raw = name.encode()
+    fixed = RECORD.pack(timestamp, thread, argument, kind, category, processor, len(raw), 0)
+    span = (32 + len(raw) + 7) & ~7
+    return fixed + raw + bytes(span - 32 - len(raw))
+
+
+def lines(process, thread, payload, block=768, start=0):
+    out = []
+    for index in range(0, max(len(payload), 1), block):
+        chunk = payload[index : index + block]
+        encoded = base64.b64encode(chunk).decode()
+        out.append(f"TRACE {process} {thread} {start + index // block} {encoded}")
+
+    return out
+
+
+class DecodeTest(unittest.TestCase):
+    def test_round_trip_of_one_record(self):
+        payload = encode(1234, 7, 99, report.KIND_INSTANT, category=2, name="hello")
+        trace = build("\n".join(lines(3, 7, payload)))
+
+        self.assertEqual(len(trace.records), 1)
+        record = trace.records[0]
+        self.assertEqual(record.timestamp, 1234)
+        self.assertEqual(record.thread, 7)
+        self.assertEqual(record.argument, 99)
+        self.assertEqual(record.category, 2)
+        self.assertEqual(record.name, "hello")
+        self.assertEqual(record.process, 3)
+
+    def test_a_record_straddling_two_lines(self):
+        # A block is cut at a fixed byte count and not at a record boundary, so the joined stream is
+        # what has to be walked rather than each line on its own.
+        payload = b"".join(encode(100 + index, 1, 0, report.KIND_INSTANT, name=f"name{index}") for index in range(20))
+        text = "\n".join(lines(1, 1, payload, block=48))
+        trace = build(text)
+        self.assertEqual(len(trace.records), 20)
+        self.assertEqual([record.name for record in trace.records], [f"name{index}" for index in range(20)])
+
+    def test_lines_found_amid_other_console_output(self):
+        payload = encode(5, 1, 0, report.KIND_INSTANT, name="found")
+        text = "\n".join(
+            [
+                "INFO Vfs: mounted /Desktop",
+                "some prefix noise " + lines(1, 1, payload)[0],
+                "PANIC something else entirely",
+            ]
+        )
+        trace = build(text)
+        self.assertEqual([record.name for record in trace.records], ["found"])
+
+    def test_a_lost_block_is_counted_and_the_rest_kept(self):
+        payload = b"".join(encode(index, 1, 0, report.KIND_INSTANT, name="x") for index in range(1, 7))
+        emitted = lines(1, 1, payload, block=40)
+        self.assertGreater(len(emitted), 2)
+        del emitted[1]
+
+        trace = build("\n".join(emitted))
+        self.assertEqual(trace.lost_blocks, 1)
+        self.assertGreater(len(trace.records), 0)
+
+    def test_two_threads_interleaved(self):
+        first = encode(10, 1, 0, report.KIND_INSTANT, name="one")
+        second = encode(20, 2, 0, report.KIND_INSTANT, name="two")
+        text = "\n".join(lines(4, 1, first) + lines(4, 2, second))
+        trace = build(text)
+        self.assertEqual(sorted(record.name for record in trace.records), ["one", "two"])
+
+
+class SpanTest(unittest.TestCase):
+    def test_nesting_duration_and_self_time(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 0, report.KIND_BEGIN, name="outer"),
+                encode(10, 1, 0, report.KIND_BEGIN, name="inner"),
+                encode(40, 1, 0, report.KIND_END, name="inner"),
+                encode(100, 1, 0, report.KIND_END, name="outer"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+
+        outer = next(span for span in trace.spans if span.name == "outer")
+        inner = next(span for span in trace.spans if span.name == "inner")
+        self.assertEqual(outer.duration, 100)
+        self.assertEqual(inner.duration, 30)
+        self.assertEqual(outer.self_time, 70)
+        self.assertEqual(outer.children, [inner])
+        self.assertEqual(trace.unterminated, 0)
+
+    def test_a_span_whose_end_was_lost_does_not_swallow_the_rest(self):
+        # The end names its span, so an outer end can close an inner one that never arrived rather
+        # than leaving every later span nested inside it.
+        payload = b"".join(
+            [
+                encode(0, 1, 0, report.KIND_BEGIN, name="outer"),
+                encode(10, 1, 0, report.KIND_BEGIN, name="lost"),
+                encode(100, 1, 0, report.KIND_END, name="outer"),
+                encode(200, 1, 0, report.KIND_BEGIN, name="after"),
+                encode(300, 1, 0, report.KIND_END, name="after"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+
+        after = next(span for span in trace.spans if span.name == "after")
+        self.assertEqual(after.depth, 0)
+        self.assertEqual(after.duration, 100)
+        self.assertEqual(trace.unterminated, 1)
+
+    def test_an_unterminated_span_is_counted(self):
+        payload = encode(0, 1, 0, report.KIND_BEGIN, name="never")
+        trace = build("\n".join(lines(1, 1, payload)))
+        self.assertEqual(trace.unterminated, 1)
+
+
+class ReportTest(unittest.TestCase):
+    def sample(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 42, report.KIND_PROCESS, name="Loader"),
+                encode(1, 1, 0, report.KIND_BEGIN, name="launch"),
+                encode(2, 1, 0, report.KIND_BEGIN, name="libraries"),
+                encode(52, 1, 0, report.KIND_END, name="libraries"),
+                encode(53, 1, 0, report.KIND_BEGIN, name="relocate"),
+                encode(73, 1, 0, report.KIND_END, name="relocate"),
+                encode(101, 1, 0, report.KIND_END, name="launch"),
+                encode(102, 1, 7, report.KIND_COUNTER, name="round trips"),
+                encode(103, 1, 3, report.KIND_DROP, name="dropped"),
+            ]
+        )
+        return build("\n".join(lines(42, 1, payload)))
+
+    def test_report_names_the_gaps_and_ranks_by_total(self):
+        text = report.report(self.sample(), top=25, root=None, depth=6)
+        self.assertIn("3 records dropped", text)
+        self.assertIn("Loader", text)
+        self.assertIn("round trips", text)
+
+        spans = text[text.index("Spans by total time") :]
+        self.assertLess(spans.index("launch"), spans.index("libraries"))
+        self.assertLess(spans.index("libraries"), spans.index("relocate"))
+
+    def test_no_gaps_says_none(self):
+        payload = encode(0, 1, 0, report.KIND_INSTANT, name="x")
+        text = report.report(build("\n".join(lines(1, 1, payload))), 25, None, 6)
+        self.assertIn("gaps       none", text)
+
+    def test_tree_accounts_for_what_the_children_do_not_cover(self):
+        text = report.report(self.sample(), top=25, root="launch", depth=6)
+        self.assertIn("Inside launch", text)
+        self.assertIn("(unaccounted)", text)
+        # 100 total, 50 in libraries, 20 in relocate, so 30 is unexplained.
+        inside = text[text.index("Inside launch") :]
+        self.assertIn("30 us", inside)
+
+    def test_tree_aggregates_repeated_instances(self):
+        payload = b"".join(
+            record
+            for index in range(3)
+            for record in [
+                encode(index * 100, 1, 0, report.KIND_BEGIN, name="launch"),
+                encode(index * 100 + 10, 1, 0, report.KIND_BEGIN, name="walk"),
+                encode(index * 100 + 30, 1, 0, report.KIND_END, name="walk"),
+                encode(index * 100 + 50, 1, 0, report.KIND_END, name="launch"),
+            ]
+        )
+        text = report.report(build("\n".join(lines(1, 1, payload))), 25, "launch", 6)
+        inside = text[text.index("Inside launch") :]
+        # Three instances of each, 150 microseconds of launch and 60 of walk.
+        self.assertIn("150 us", inside)
+        self.assertIn("60 us", inside)
+        self.assertIn("3", inside)
+
+    def test_processes_report_on_cpu_time_from_switches(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 11, report.KIND_PROCESS, name="First"),
+                encode(0, 5, 11, report.KIND_SWITCH, processor=0),
+                encode(100, 6, 22, report.KIND_SWITCH, processor=0),
+                encode(150, 7, 11, report.KIND_SWITCH, processor=0),
+            ]
+        )
+        trace = build("\n".join(lines(11, 1, payload)))
+        rows = {row[1]: row[2] for row in report.summarise_processes(trace)}
+        self.assertEqual(rows[11], 100)
+        self.assertEqual(rows[22], 50)
+
+    def test_compare_shows_the_delta(self):
+        def one(duration):
+            payload = b"".join(
+                [
+                    encode(0, 1, 0, report.KIND_BEGIN, name="work"),
+                    encode(duration, 1, 0, report.KIND_END, name="work"),
+                ]
+            )
+            return build("\n".join(lines(1, 1, payload)))
+
+        text = report.compare(one(100), one(40), top=25)
+        self.assertIn("work", text)
+        self.assertIn("-", text)
+
+
+class JsonTest(unittest.TestCase):
+    def test_spans_become_begin_and_end_events(self):
+        import json
+
+        payload = b"".join(
+            [
+                encode(0, 1, 9, report.KIND_PROCESS, name="Thing"),
+                encode(1, 1, 0, report.KIND_BEGIN, category=1, name="work"),
+                encode(5, 1, 0, report.KIND_END, category=1, name="work"),
+            ]
+        )
+        document = json.loads(report.to_chrome_json(build("\n".join(lines(9, 1, payload)))))
+        phases = [event["ph"] for event in document["traceEvents"]]
+        self.assertIn("M", phases)
+        self.assertIn("B", phases)
+        self.assertIn("E", phases)
+        begin = next(event for event in document["traceEvents"] if event["ph"] == "B")
+        self.assertEqual(begin["cat"], "loader")
+        self.assertEqual(begin["pid"], 9)
+
+
+def build(text: str):
+    streams, lost = report.decode_blocks(text)
+    records, truncated = report.decode_records(streams)
+    return report.build(records, lost, truncated)
+
+
+if __name__ == "__main__":
+    unittest.main()

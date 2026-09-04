@@ -19,6 +19,10 @@
 - Test builds live in `build-<arch>`, production builds in `build-<arch>-production`. Inside either, `ninja run` boots the boot disk and the two volumes, and a plain ninja rebuilds all three.
 - Only `logError`/`logInfo` and the kernel's own output reach the captured console. `debugf` goes to the logger, which boots at `info` and drops it.
 
+## Measuring
+- `tools/run.py test x86_64 --headless --trace=<categories>` builds with tracing on, boots, and prints where the time went; `--trace` on its own means every category. It writes `trace.json` beside `run.log`.
+- `tools/trace-report.py <log>` reports on a console already captured. `--tree <span>` breaks one span into what it is made of, and `--mode compare --against <log>` diffs two runs. See `library/trace.md`.
+
 ## Writing style
 - Mannered prose substitutes metaphor and flourish for direct statement. Instead of "a parameter worth varying," the mannered writer produces "a dial worth turning." Instead of "this point still matters," they write "this point earns its keep." The phrases exist to display the writer, not to convey the idea, and readers can tell. That is why mannered prose irritates: it makes the reader work harder so the writer can perform. It is also imprecise. Metaphors drag in connotations the writer did not choose and cannot control. The fix is to say what you mean. When a literal phrase is available, use it.
 

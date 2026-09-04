@@ -22,6 +22,7 @@
 #include <base/rpc/server.h>
 #include <base/system.h>
 #include <base/thread.h>
+#include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
 #include <boost/json/parse.hpp>
@@ -85,6 +86,9 @@ constexpr const char *kDeviceService = "devices";
 constexpr std::string_view kLibrariesName = "Libraries";
 
 constexpr size_t kPageSize = 0x1000;
+
+// What the loader's spans are filed under. Named here because every call site below spells it.
+constexpr auto kTrace = desktop::TraceCategory::kLoader;
 
 // Names the phase a failure came out of, and passes the failure on.
 //
@@ -152,8 +156,16 @@ Archive mapArchive() {
 // of the archive's copy, which readInstalledCatalog has already required to match the volume's byte
 // for byte -- so this answers the same on either side of the handover, which is what lets the name
 // be resolved against the install rather than against the archive.
-bool readInitialProgram(const Archive &archive, std::string &into,
-                        std::vector<std::string> &environment) {
+struct BootConfiguration {
+  std::string initialProgram;
+  std::vector<std::string> environment;
+
+  // What to trace, in the syntax base::traceParseCategories takes. Applied to the loader itself and
+  // passed to everything it builds, which is what makes one key in one file reach every process.
+  std::string traceCategories;
+};
+
+bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
   desktop::BootArchive::File configuration;
   if (!archive.reader.find(kBootConfiguration, configuration)) {
     desktop::base::logError("The boot archive has no %.*s.",
@@ -173,11 +185,18 @@ bool readInitialProgram(const Archive &archive, std::string &into,
     return false;
   }
 
-  into = named->get_string().c_str();
+  into.initialProgram = named->get_string().c_str();
 
   // And what it starts with, which is optional: a program that reaches everything it needs through
   // its handles wants nothing here, and a shell wants where its commands, its home and its terminal
   // are. Absent and empty mean the same thing, since a process is entitled to an empty environment.
+  // Optional and a string: absent, empty and "none" all mean that nothing is traced.
+  if (auto *requested = object->if_contains("traceCategories")) {
+    if (auto *text = requested->if_string()) {
+      into.traceCategories = text->c_str();
+    }
+  }
+
   auto listed = object->if_contains("initialEnvironment");
   if (!listed) {
     return true;
@@ -199,7 +218,7 @@ bool readInitialProgram(const Archive &archive, std::string &into,
       return false;
     }
 
-    environment.emplace_back(value->c_str());
+    into.environment.emplace_back(value->c_str());
   }
 
   return true;
@@ -605,6 +624,13 @@ public:
   // cost the service it describes and not the machine, and saying so at boot is what makes it
   // findable -- a service that silently did not exist would be discovered as a kNotFound much later
   // and much further away.
+  // What Boot.json asked to be traced. Applied here rather than left to the environment, because
+  // the loader is started by the kernel and has no environment to read it out of.
+  void setTraceCategories(const std::string &requested) {
+    traceRequest_ = requested;
+    desktop::base::traceSetCategories(desktop::base::traceParseCategories(traceRequest_.c_str()));
+  }
+
   void readManifests() {
     for (const auto &payload : archive_.reader.filesIn(kPackageManifestDirectory)) {
       if (!isManifest(payload.name)) {
@@ -759,6 +785,12 @@ public:
                      const loader::Located &image, const loader::Source &libraries,
                      Streams streams = {}, std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
+    // Everything the loader builds inherits the request, which is what makes one key in Boot.json
+    // reach a service the loader started as well as a program somebody ran.
+    if (!traceRequest_.empty()) {
+      environment.push_back("DESKTOP_TRACE=" + traceRequest_);
+    }
+
     try {
       // Both ends before the process, because one of them has to be in hand when it is created and
       // the other is what the loader keeps in order to answer it.
@@ -787,8 +819,10 @@ public:
       auto session = std::make_unique<Session>();
       session->name = name;
 
+      desktop::base::traceBegin(kTrace, "buildProcess");
       buildProcess(image, libraries, name, registry.second, provided.second, system, streams,
                    arguments, environment, session->launched);
+      desktop::base::traceEnd(kTrace, "buildProcess");
 
       // Only now, because until the process is built there is a path on which the session is
       // dropped, and a channel this had already moved into it is one nothing would close.
@@ -958,6 +992,9 @@ public:
 
     auto librariesPath = directory.substr(0, install) + '/' + std::string(kLibrariesName);
 
+    DESKTOP_TRACE_SCOPE(kTrace, "startFromNamespace");
+
+    desktop::base::traceBegin(kTrace, "reachNamespace");
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
     if (!service.isValid()) {
@@ -972,6 +1009,7 @@ public:
     namespaceTransport.start();
 
     auto rooted = co_await namespaces.rootRequest().send();
+    desktop::base::traceEnd(kTrace, "reachNamespace");
     if (!rooted.ok()) {
       desktop::base::logError("The namespace would not answer with a root: %ld.",
                               static_cast<long>(rooted.status()));
@@ -983,7 +1021,9 @@ public:
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
 
+    desktop::base::traceBegin(kTrace, "walkToProgram");
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    desktop::base::traceEnd(kTrace, "walkToProgram");
     if (!opened.ok() || !opened.file.isValid()) {
       desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
                               static_cast<long>(opened.status));
@@ -992,14 +1032,19 @@ public:
 
     MappedImage program;
     program.name = name;
-    if (!co_await mapImage(executor_, opened.file, program)) {
+    desktop::base::traceBegin(kTrace, "mapProgram");
+    auto mapped = co_await mapImage(executor_, opened.file, program);
+    desktop::base::traceEnd(kTrace, "mapProgram");
+    if (!mapped) {
       co_return nullptr;
     }
 
     // Everything it could need, mapped before the graph is resolved. Resolving one is straight-line
     // code and walking a namespace is not, which is why the libraries are fetched by the directory
     // rather than by the name each DT_NEEDED asks for.
+    desktop::base::traceBegin(kTrace, "walkToLibraries");
     auto found = co_await desktop::vfs::openPath(executor_, root, librariesPath);
+    desktop::base::traceEnd(kTrace, "walkToLibraries");
     if (!found.ok() || !found.directory.isValid()) {
       desktop::base::logDebug("Walking to %s said %ld.", librariesPath.c_str(),
                               static_cast<long>(found.status));
@@ -1012,7 +1057,9 @@ public:
     librariesTransport.start();
 
     NamespaceSource libraries;
+    desktop::base::traceBegin(kTrace, "fillLibraries");
     auto filled = co_await libraries.fill(executor_, libraryDirectory, librariesPath);
+    desktop::base::traceEnd(kTrace, "fillLibraries");
     librariesTransport.stop();
     desktop::base::handleClose(found.directory);
 
@@ -1021,8 +1068,10 @@ public:
     }
 
     loader::Located image{program.payload, program.pages};
+    desktop::base::traceBegin(kTrace, "startWith");
     auto *session = startWith(name.c_str(), asService, systemRights, image, libraries,
                               std::move(streams), std::move(arguments), std::move(environment));
+    desktop::base::traceEnd(kTrace, "startWith");
 
     rootTransport.stop();
     namespaceTransport.stop();
@@ -1468,6 +1517,9 @@ private:
   CatalogState catalogState_ = CatalogState::kBootstrap;
   std::vector<desktop::base::Channel> activationWaiters_;
 
+  // Empty when nothing is being traced, which is the ordinary case and costs a launch one test.
+  std::string traceRequest_;
+
   // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
   // here. Collected when their loops end, which is when the process that opened them went.
   std::vector<Connection> local_;
@@ -1496,13 +1548,17 @@ int main(int, char *argv[], char *[]) {
   LoaderService service(executor, archive);
   service.readManifests();
 
-  std::string initialProgram;
-  std::vector<std::string> initialEnvironment;
-  if (!readInitialProgram(archive, initialProgram, initialEnvironment)) {
+  BootConfiguration configuration;
+  if (!readBootConfiguration(archive, configuration)) {
     return 1;
   }
 
-  executor.spawn(service.bootstrap(std::move(initialProgram), std::move(initialEnvironment)));
+  // Before anything else is started, so that the loader's own spans cover the first launch as well
+  // as the rest.
+  service.setTraceCategories(configuration.traceCategories);
+
+  executor.spawn(service.bootstrap(std::move(configuration.initialProgram),
+                                   std::move(configuration.environment)));
 
   // And never comes back. The loader outlives everything it starts, because the whole of what it is
   // for is to be there when something asks -- there is no moment at which the last program has run

@@ -264,11 +264,27 @@ def verify(directory: str, mode: str) -> None:
         )
 
 
-def prepare(directory: str, mode: str, architecture: str) -> None:
+def configured_trace(directory: str) -> str:
+    options = os.path.join(directory, "meson-info", "intro-buildoptions.json")
+    with open(options, encoding="utf-8") as source:
+        for option in json.load(source):
+            if option["name"] == "trace_categories":
+                return str(option["value"])
+
+    return ""
+
+
+def prepare(directory: str, mode: str, architecture: str, trace: str | None = None) -> None:
     if os.path.exists(os.path.join(directory, "meson-info")):
         verify(directory, mode)
     else:
         configure(directory, mode, architecture)
+
+    # What is traced is baked into Boot.json, so asking for something else is a reconfigure and a
+    # rebuild rather than a flag on the command line. Only when it actually changed: the rebuild
+    # touches the boot archive and both disk images.
+    if (trace is not None) and (trace != configured_trace(directory)):
+        subprocess.run(["meson", "configure", directory, "-Dtrace_categories=" + trace], cwd=ROOT, check=True)
 
     if mode == "test":
         subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
@@ -412,6 +428,14 @@ def main() -> int:
     )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
+    parser.add_argument(
+        "--trace",
+        nargs="?",
+        const="all",
+        metavar="CATEGORIES",
+        help="trace this run: reconfigure with these categories (default: all), then write"
+        " trace.json and print a report of where the time went. See library/trace.md.",
+    )
     arguments = parser.parse_args()
 
     if arguments.usb and arguments.headless:
@@ -421,7 +445,7 @@ def main() -> int:
         )
 
     directory = build_directory(arguments.mode, arguments.architecture)
-    prepare(directory, arguments.mode, arguments.architecture)
+    prepare(directory, arguments.mode, arguments.architecture, arguments.trace)
     if arguments.build_only:
         return 0
 
@@ -437,39 +461,61 @@ def main() -> int:
 
     lock = claim(directory)
     try:
-        if arguments.headless:
-            if arguments.mode == "test":
-                with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
-                    qmp_path = os.path.join(private, "qmp.sock")
-                    command += [
-                        "-blockdev",
-                        "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
-                        "-blockdev",
-                        "driver=raw,node-name=usbtest,file=usbfile",
-                        "-device",
-                        "usb-storage,id=usb-root,bus=xhci.0,port=1,drive=usbtest",
-                        "-qmp",
-                        "unix:" + qmp_path + ",server=on,wait=off",
-                    ]
-                    return watch(
-                        command,
-                        directory,
-                        arguments.mode,
-                        arguments.timeout,
-                        os.path.join(directory, "run.log"),
-                        qmp_path,
-                    )
-            return watch(
-                command,
-                directory,
-                arguments.mode,
-                arguments.timeout,
-                os.path.join(directory, "run.log"),
-            )
-
-        return subprocess.run(command, cwd=directory, check=False).returncode
+        result = run_qemu(command, directory, arguments)
     finally:
         lock.close()
+
+    if arguments.trace:
+        report(directory)
+
+    return result
+
+
+def report(directory: str) -> None:
+    """Decodes the trace out of the console this run captured.
+
+    Two outputs because they are read by different things. The report is ranked text, which is what
+    somebody -- or something -- investigating a slowdown reads and can diff against another run;
+    trace.json is for ui.perfetto.dev on the occasions a timeline is what is wanted.
+    """
+    log = os.path.join(directory, "run.log")
+    if not os.path.exists(log):
+        return
+
+    tool = os.path.join(ROOT, "tools", "trace-report.py")
+    subprocess.run(
+        [sys.executable, tool, log, "--mode", "json", "--output", os.path.join(directory, "trace.json")],
+        check=False,
+    )
+    print()
+    subprocess.run([sys.executable, tool, log], check=False)
+    print("The trace is in " + os.path.join(directory, "trace.json") + ".")
+
+
+def run_qemu(command: list[str], directory: str, arguments) -> int:
+    if not arguments.headless:
+        return subprocess.run(command, cwd=directory, check=False).returncode
+
+    log = os.path.join(directory, "run.log")
+
+    # The test build plugs its own USB device in, over QMP, which needs a socket only this run can
+    # reach.
+    if arguments.mode == "test":
+        with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
+            qmp_path = os.path.join(private, "qmp.sock")
+            command += [
+                "-blockdev",
+                "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
+                "-blockdev",
+                "driver=raw,node-name=usbtest,file=usbfile",
+                "-device",
+                "usb-storage,id=usb-root,bus=xhci.0,port=1,drive=usbtest",
+                "-qmp",
+                "unix:" + qmp_path + ",server=on,wait=off",
+            ]
+            return watch(command, directory, arguments.mode, arguments.timeout, log, qmp_path)
+
+    return watch(command, directory, arguments.mode, arguments.timeout, log)
 
 
 if __name__ == "__main__":

@@ -41,3 +41,10 @@ option(
   value: 'test',
   description: 'What this build is for. "test" defines DBG -- DbgPrintf, the kernel self-tests and the extra checking that goes with them -- and boots the test suite, which starts a shell once it has passed. "production" is the product: no DBG, and the shell is what boots. The debug port works either way, since a panic and a log line both need it',
 )
+
+option(
+  'trace_categories',
+  type: 'string',
+  value: '',
+  description: 'What to trace, as comma separated category names or "all". Empty traces nothing. Reaches the Loader and everything it starts, through Boot.json. See library/trace.md.',
+)

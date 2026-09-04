@@ -3,5 +3,6 @@
   "bootVolume": "@BOOT_VOLUME_IDENTIFIER@",
   "homeVolume": "@HOME_VOLUME_IDENTIFIER@",
   "initialProgram": "@INITIAL_PROGRAM@",
-  "initialEnvironment": @INITIAL_ENVIRONMENT@
+  "initialEnvironment": @INITIAL_ENVIRONMENT@,
+  "traceCategories": "@TRACE_CATEGORIES@"
 }

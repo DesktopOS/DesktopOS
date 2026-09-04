@@ -22,6 +22,7 @@
 #include <base/system/timer.h>
 #include <base/thread.h>
 #include <base/timer.h>
+#include <base/trace.h>
 #include <base/vfs.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
@@ -6557,6 +6558,95 @@ static int useLogging() {
   return failures;
 }
 
+// Exercises tracing: the category filter, the record buffer, and the shape a flush puts on the
+// debug port.
+//
+// What this cannot check is that the bytes decode: the reader is tools/trace-report.py on the build
+// machine, and nothing in the guest can tell a record that was written wrongly from one that was
+// read wrongly. So this emits a pattern the host test also constructs by hand -- a span with two
+// nested children and a known amount of time unaccounted for between them -- and the two meet in
+// tools/trace_report_test.py.
+static int useTracing() {
+  int failures = 0;
+
+  // The names DESKTOP_TRACE is written in, which is the only place they are parsed.
+  if (desktop::base::traceParseCategories("loader,rpc") !=
+      (desktop::traceCategoryBit(desktop::TraceCategory::kLoader) |
+       desktop::traceCategoryBit(desktop::TraceCategory::kRpc))) {
+    debugf("  Two category names did not parse to two bits.\n");
+    ++failures;
+  }
+
+  if (desktop::base::traceParseCategories("all") != desktop::kTraceAllCategories) {
+    debugf("  \"all\" did not parse to every category.\n");
+    ++failures;
+  }
+
+  // An unrecognised name is ignored rather than refused, so that a category added later does not
+  // stop an older program from starting.
+  if (desktop::base::traceParseCategories("rpc,nonsense") !=
+      desktop::traceCategoryBit(desktop::TraceCategory::kRpc)) {
+    debugf("  An unknown category name was not ignored.\n");
+    ++failures;
+  }
+
+  if (desktop::base::traceParseCategories("") || desktop::base::traceParseCategories("none")) {
+    debugf("  An empty request enabled something.\n");
+    ++failures;
+  }
+
+  auto before = desktop::base::traceCategories();
+  desktop::base::traceSetCategories(desktop::traceCategoryBit(desktop::TraceCategory::kApp));
+
+  if (!desktop::base::traceEnabled(desktop::TraceCategory::kApp) ||
+      desktop::base::traceEnabled(desktop::TraceCategory::kRpc)) {
+    debugf("  Setting one category did not enable exactly that one.\n");
+    ++failures;
+  }
+
+  // The pattern. Nested spans, a counter, an instant and both ends of a flow, so that every kind
+  // the host decodes appears at least once in a real trace.
+  {
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "testTrace");
+
+    {
+      DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "testTraceFirst");
+      desktop::base::traceInstant(desktop::TraceCategory::kApp, "testTraceMoment");
+    }
+
+    {
+      DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "testTraceSecond");
+      desktop::base::traceCounter(desktop::TraceCategory::kApp, "testTraceCount", 7);
+    }
+
+    auto flow = desktop::base::traceFlowOut(desktop::TraceCategory::kApp, "testTraceFlow");
+    if (!flow) {
+      debugf("  An enabled category minted no flow identity.\n");
+      ++failures;
+    }
+
+    desktop::base::traceFlowIn(desktop::TraceCategory::kApp, "testTraceFlow", flow);
+  }
+
+  desktop::base::traceFlush();
+
+  // Off again, so that the rest of the suite is not traced and the console carries only the block
+  // this case meant to put there.
+  desktop::base::traceSetCategories(before);
+
+  if (desktop::base::traceEnabled(desktop::TraceCategory::kApp) && !before) {
+    debugf("  Tracing stayed on after it was turned off.\n");
+    ++failures;
+  }
+
+  // A disabled category costs a branch and records nothing. Nothing here can observe the absence
+  // directly, so what is checked is that the calls are safe to make.
+  desktop::base::traceInstant(desktop::TraceCategory::kBlock, "testTraceDisabled");
+  desktop::base::traceFlush();
+
+  return failures;
+}
+
 // Exercises a service that nothing had started: declared in a manifest, found by name, and built
 // because somebody asked for it.
 //
@@ -12811,6 +12901,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useLogging", useLogging)) {
+    return result;
+  }
+
+  if (auto result = runTest("tracing", useTracing)) {
     return result;
   }
 

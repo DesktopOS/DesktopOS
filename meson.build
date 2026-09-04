@@ -224,6 +224,10 @@ boot_configuration_data.set('BOOT_VOLUME_IDENTIFIER', boot_volume_identifier)
 boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
 boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
 boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
+
+# What is measured. A configuration key rather than a compiled-in constant, for the reason the log
+# level is one: what somebody wants to know about a run is decided after the build that produced it.
+boot_configuration_data.set('TRACE_CATEGORIES', get_option('trace_categories'))
 boot_configuration = configure_file(
   input: 'binaries/boot/Boot.json.in',
   output: 'Boot.json',
@@ -614,6 +618,12 @@ test(
   'toybox port generator',
   libc_python,
   args: files('tools/toybox_port_test.py'),
+)
+
+test(
+  'trace decoding and reporting',
+  libc_python,
+  args: files('tools/trace_report_test.py'),
 )
 
 # Generates the system call numbers, dispatch and stubs from the declarations in
