@@ -163,6 +163,26 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
   return at;
 }
 
+// How far a block starting at `at` may reach: as many whole records as fit, and never part of one.
+//
+// The alternative -- cutting at a fixed length and having the reader join the pieces -- makes every
+// record after a lost line unreadable, which on a transport that is a shared console is not a rare
+// case. A record is at most 288 bytes and a block is 768, so this always advances.
+size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
+  auto end = at;
+  while (end < used) {
+    const auto *record = reinterpret_cast<const TraceRecord *>(bytes + end);
+    auto span = (sizeof(TraceRecord) + record->nameLength + 7) & ~size_t{7};
+    if (((end - at) + span) > kBlockBytes) {
+      break;
+    }
+
+    end += span;
+  }
+
+  return (end > at) ? end : used;
+}
+
 // Writes one line to the port in one call. Everything above depends on this being a single
 // debugWrite: see the note on kBlockBytes.
 void writeBlock(Buffer *held, const uint8_t *from, size_t length) {
@@ -346,17 +366,43 @@ void traceCounter(TraceCategory category, const char *name, uint64_t value) {
   }
 }
 
+namespace {
+
+// The process in the high bits and a counter in the low ones. Two processes tracing at once cannot
+// mint the same identity, which is what lets a reader pair the two ends of one without knowing
+// anything about who is talking to whom.
+uint64_t mintIdentity() {
+  return (ProcessId << 40) | (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
+}
+
+} // namespace
+
 uint64_t traceFlowOut(TraceCategory category, const char *name) {
   if (!traceEnabled(category)) {
     return 0;
   }
 
-  // The process in the high bits and a counter in the low ones. Two processes tracing at once
-  // cannot mint the same identity, which is what lets the host pair the two ends of one without
-  // knowing anything about who is talking to whom.
-  auto flow = (ProcessId << 40) | (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
+  auto flow = mintIdentity();
   record(TraceKind::kFlowOut, category, name, flow);
   return flow;
+}
+
+uint64_t traceAsyncBegin(TraceCategory category, const char *name) {
+  if (!traceEnabled(category)) {
+    return 0;
+  }
+
+  auto span = mintIdentity();
+  record(TraceKind::kAsyncBegin, category, name, span);
+  return span;
+}
+
+void traceAsyncEnd(TraceCategory category, const char *name, uint64_t span) {
+  // Zero is what an open answered with while the category was off. Testing here rather than at
+  // every call site is what lets a caller keep an identity it does not have to look at.
+  if (span && traceEnabled(category)) {
+    record(TraceKind::kAsyncEnd, category, name, span);
+  }
 }
 
 void traceFlowIn(TraceCategory category, const char *name, uint64_t flow) {
@@ -376,13 +422,9 @@ void traceFlush() {
   Flushing = true;
   size_t at = 0;
   while (at < held->used) {
-    auto span = held->used - at;
-    if (span > kBlockBytes) {
-      span = kBlockBytes;
-    }
-
-    writeBlock(held, held->bytes + at, span);
-    at += span;
+    auto end = blockEnd(held->bytes, held->used, at);
+    writeBlock(held, held->bytes + at, end - at);
+    at = end;
   }
 
   held->used = 0;

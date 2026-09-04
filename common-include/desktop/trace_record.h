@@ -30,6 +30,15 @@ enum class TraceKind : uint8_t {
   // A moment rather than a period.
   kInstant,
 
+  // A span that does not nest, matched by identity rather than by position on a stack.
+  //
+  // A round trip is the reason these exist. Two of them issued from one executor overlap without
+  // containing each other -- the second is sent while the first is still outstanding -- so a
+  // begin-and-end pair read as a stack would close the wrong one. `argument` is the identity, and
+  // it is the same on both records.
+  kAsyncBegin,
+  kAsyncEnd,
+
   // A named number at a moment. `argument` is the value.
   kCounter,
 
@@ -144,15 +153,16 @@ inline constexpr unsigned kMaxTraceNameLength = 255;
 //
 //     TRACE <processId> <threadId> <sequence> <base64>
 //
-// A thread's blocks are one byte stream, cut into lines only because a line is what can be written
-// atomically. The host groups lines by process and thread, orders them by sequence, joins them, and
-// walks the records out of the result -- so a record may straddle two lines and nothing has to
-// align to a line boundary.
+// **A block is independently decodable: a record never straddles two of them.** A flush cuts at
+// record boundaries rather than at a fixed length, which costs a few unused bytes at the end of
+// each line and buys the only property that matters on this transport -- a line that is lost or
+// truncated loses its own records and nothing else. Joining a thread's lines into one stream and
+// walking that was tried first, and one dropped line in the middle of it turned every record after
+// it into garbage.
 //
-// The thread is in the line rather than only in the records because two threads flushing at once
-// interleave their lines, and a single sequence space shared between them could not be put back
-// together. The sequence is per thread and counts blocks, so a reader can tell a line was lost
-// rather than silently joining the two either side of it.
+// The thread is in the line as well as in the records because two threads flushing at once
+// interleave their lines, and a reader has to know which stream a line belongs to. The sequence is
+// per thread and counts blocks, so a gap says a line was lost.
 //
 inline constexpr const char *kTraceLinePrefix = "TRACE ";
 } // namespace desktop

@@ -119,6 +119,26 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
   into.used += span;
 }
 
+// How far a block starting at `at` may reach: as many whole records as fit, and never part of one.
+//
+// The alternative -- cutting at a fixed length and having the reader join the pieces -- makes every
+// record after a lost line unreadable, which on a transport that is a shared console is not a rare
+// case. A record is at most 288 bytes and a block is 768, so this always advances.
+size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
+  auto end = at;
+  while (end < used) {
+    const auto *record = reinterpret_cast<const TraceRecord *>(bytes + end);
+    auto span = (sizeof(TraceRecord) + record->nameLength + 7) & ~size_t{7};
+    if (((end - at) + span) > kBlockBytes) {
+      break;
+    }
+
+    end += span;
+  }
+
+  return (end > at) ? end : used;
+}
+
 void writeBlock(Buffer &held, unsigned processor, const uint8_t *from, size_t length) {
   char line[64 + (((kBlockBytes + 2) / 3) * 4) + 2];
 
@@ -234,13 +254,10 @@ void traceFlushAll() {
       held.used = 0;
     }
 
-    for (size_t at = 0; at < used; at += kBlockBytes) {
-      auto span = used - at;
-      if (span > kBlockBytes) {
-        span = kBlockBytes;
-      }
-
-      writeBlock(held, processor, held.bytes + at, span);
+    for (size_t at = 0; at < used;) {
+      auto end = blockEnd(held.bytes, used, at);
+      writeBlock(held, processor, held.bytes + at, end - at);
+      at = end;
     }
 
     // Now that there is room. A drop is otherwise reported by the next record to be appended, and a

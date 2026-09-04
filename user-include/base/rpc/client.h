@@ -74,6 +74,15 @@ public:
     Message reply;
     SystemCallError status = SystemCallError::kSuccess;
     bool done = false;
+
+    // The span covering this round trip, and the name it was opened under.
+    //
+    // An asynchronous span rather than an ordinary one, because two calls issued from one executor
+    // are both outstanding at once and do not contain each other. It lives here rather than in the
+    // awaiting frame for the reason the rest of this does: a reply can arrive after whoever asked
+    // for it has gone, and the span has to be closed either way.
+    const char *traceName = nullptr;
+    uint64_t traceSpan = 0;
   };
 
   // What a call resolves to: the reply, or why there is not one.
@@ -111,8 +120,12 @@ public:
   };
 
   // Encodes and writes a call, and hands back what to await for its reply.
+  //
+  // `name` is what the round trip is called in a trace, and is "Interface.method" spelled out by
+  // the generated request that calls this -- the only place both halves of it are known at compile
+  // time. Null traces the call as an ordinal, which is what a hand written caller gets.
   Awaiter call(uint16_t ordinal, capnp::MessageBuilder &request, const Handle *handles = nullptr,
-               size_t handleCount = 0);
+               size_t handleCount = 0, const char *name = nullptr);
 
   // A call that expects nothing back. It has no transaction, so there is nothing to wait for and
   // nothing to correlate; what comes back is whether the write happened.

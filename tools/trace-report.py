@@ -34,12 +34,14 @@ RECORD_SIZE = 32
 KIND_BEGIN = 0
 KIND_END = 1
 KIND_INSTANT = 2
-KIND_COUNTER = 3
-KIND_FLOW_OUT = 4
-KIND_FLOW_IN = 5
-KIND_SWITCH = 6
-KIND_DROP = 7
-KIND_PROCESS = 8
+KIND_ASYNC_BEGIN = 3
+KIND_ASYNC_END = 4
+KIND_COUNTER = 5
+KIND_FLOW_OUT = 6
+KIND_FLOW_IN = 7
+KIND_SWITCH = 8
+KIND_DROP = 9
+KIND_PROCESS = 10
 
 CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "block", "fs", "alloc"]
 
@@ -71,6 +73,7 @@ class Span:
     start: int
     end: int | None = None
     depth: int = 0
+    asynchronous: bool = False
     children: list[Span] = field(default_factory=list)
 
     @property
@@ -79,7 +82,10 @@ class Span:
 
     @property
     def self_time(self) -> int:
-        return self.duration - sum(child.duration for child in self.children)
+        # Clamped, because an asynchronous child can outlive the span it started inside: a call
+        # issued at the end of a phase is still outstanding when the phase closes. Negative self
+        # time would be a number nobody could act on.
+        return max(0, self.duration - sum(child.duration for child in self.children))
 
 
 @dataclass
@@ -92,6 +98,8 @@ class Trace:
     unterminated: int = 0
     unmatched_ends: int = 0
     lost_blocks: int = 0
+    damaged_blocks: int = 0
+    unfinished_async: int = 0
 
     def process_name(self, process: int) -> str:
         if process == IDLE_PROCESSOR:
@@ -104,8 +112,12 @@ def category_name(index: int) -> str:
     return CATEGORIES[index] if 0 <= index < len(CATEGORIES) else f"category {index}"
 
 
-def decode_blocks(text: str) -> tuple[dict[tuple[int, int], bytes], int]:
-    """Groups TRACE lines into one byte stream per thread, and counts blocks that never arrived."""
+def decode_blocks(text: str) -> tuple[list[tuple[int, int, bytes]], int]:
+    """Pulls the trace lines out of a console, in order, and counts the ones that never arrived.
+
+    Each line stands alone: the guest cuts a block at a record boundary, so a line that was lost or
+    mangled costs its own records and nothing else.
+    """
     blocks: dict[tuple[int, int], dict[int, bytes]] = defaultdict(dict)
 
     for line in text.splitlines():
@@ -126,46 +138,63 @@ def decode_blocks(text: str) -> tuple[dict[tuple[int, int], bytes], int]:
 
         blocks[(process, thread)][sequence] = payload
 
-    streams: dict[tuple[int, int], bytes] = {}
+    found: list[tuple[int, int, bytes]] = []
     lost = 0
-    for key, numbered in blocks.items():
+    for (process, thread), numbered in blocks.items():
         ordered = sorted(numbered)
-        # A gap means a line was cut off or overwritten in the console. The stream either side of it
-        # is still readable, so it is counted and kept rather than discarded.
         lost += (ordered[-1] + 1 - len(ordered)) if ordered else 0
-        streams[key] = b"".join(numbered[sequence] for sequence in ordered)
+        found.extend((process, thread, numbered[sequence]) for sequence in ordered)
 
-    return streams, lost
+    return found, lost
 
 
-def decode_records(streams: dict[tuple[int, int], bytes]) -> tuple[list[Record], int]:
+def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], int]:
     records: list[Record] = []
-    truncated = 0
+    rejected = 0
 
-    for (process, _thread), payload in streams.items():
+    for process, _thread, payload in blocks:
+        block: list[Record] = []
         at = 0
-        while (at + RECORD_SIZE) <= len(payload):
+        intact = True
+
+        while at < len(payload):
+            if (at + RECORD_SIZE) > len(payload):
+                intact = False
+                break
+
             timestamp, thread, argument, kind, category, processor, length, _ = RECORD.unpack_from(payload, at)
             span = (RECORD_SIZE + length + 7) & ~7
-            if (at + span) > len(payload):
-                truncated += 1
+
+            # A block is whole records and nothing else, so anything that does not walk cleanly to
+            # the end of it is a line that arrived damaged. Its records are dropped together rather
+            # than half kept: a truncated line can still decode as base64, and a plausible-looking
+            # record read out of the wreckage is worse than a missing one.
+            if ((at + span) > len(payload)) or (kind > KIND_PROCESS) or (category >= len(CATEGORIES)):
+                intact = False
                 break
 
             name = payload[at + RECORD_SIZE : at + RECORD_SIZE + length].decode("utf-8", "replace")
-            records.append(Record(timestamp, thread, argument, kind, category, processor, name, process))
+            block.append(Record(timestamp, thread, argument, kind, category, processor, name, process))
             at += span
 
+        if intact:
+            records.extend(block)
+        else:
+            rejected += 1
+
     # Timestamps come from one clock in every process, which is what makes this ordering meaningful
-    # across them. Ties keep their arrival order so that a begin and an end in the same microsecond
-    # do not swap.
+    # across them. Python's sort is stable, so records within one block keep the order they were
+    # written in when two share a microsecond.
     records.sort(key=lambda record: record.timestamp)
-    return records, truncated
+    return records, rejected
 
 
-def build(records: list[Record], lost_blocks: int, truncated: int) -> Trace:
-    trace = Trace(records=records, lost_blocks=lost_blocks)
-    trace.unterminated += truncated
+def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
+    trace = Trace(records=records, lost_blocks=lost_blocks, damaged_blocks=damaged)
     stacks: dict[tuple[int, int], list[Span]] = defaultdict(list)
+
+    # Asynchronous spans still open, by the identity their two records share.
+    outstanding: dict[tuple[int, int], Span] = {}
 
     for record in records:
         key = (record.process, record.thread)
@@ -191,6 +220,33 @@ def build(records: list[Record], lost_blocks: int, truncated: int) -> Trace:
 
             trace.spans.append(span)
             stack.append(span)
+        elif record.kind == KIND_ASYNC_BEGIN:
+            span = Span(
+                record.name,
+                record.category,
+                record.process,
+                record.thread,
+                record.timestamp,
+                depth=len(stack),
+                asynchronous=True,
+            )
+
+            # Parented by whatever was open on this thread when it started, so a round trip issued
+            # from inside a phase still counts towards that phase. Matched by identity rather than
+            # by position, because two of them can be outstanding at once.
+            if stack:
+                stack[-1].children.append(span)
+            else:
+                trace.roots.append(span)
+
+            trace.spans.append(span)
+            outstanding[(record.process, record.argument)] = span
+        elif record.kind == KIND_ASYNC_END:
+            span = outstanding.pop((record.process, record.argument), None)
+            if span is None:
+                trace.unmatched_ends += 1
+            else:
+                span.end = record.timestamp
         elif record.kind == KIND_END:
             if not stack:
                 trace.unmatched_ends += 1
@@ -215,6 +271,7 @@ def build(records: list[Record], lost_blocks: int, truncated: int) -> Trace:
             del stack[found:]
 
     trace.unterminated += sum(len(stack) for stack in stacks.values())
+    trace.unfinished_async = len(outstanding)
     return trace
 
 
@@ -353,10 +410,14 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
         problems.append(f"{trace.dropped} records dropped")
     if trace.lost_blocks:
         problems.append(f"{trace.lost_blocks} blocks lost")
+    if trace.damaged_blocks:
+        problems.append(f"{trace.damaged_blocks} blocks damaged")
     if trace.unterminated:
         problems.append(f"{trace.unterminated} spans never ended")
     if trace.unmatched_ends:
         problems.append(f"{trace.unmatched_ends} unmatched ends")
+    if trace.unfinished_async:
+        problems.append(f"{trace.unfinished_async} calls never came back")
     out.append("  gaps       " + (", ".join(problems) if problems else "none"))
     out.append("")
     out.append("  Times are the guest's own microseconds under QEMU's interpreter, so they are")
@@ -425,7 +486,9 @@ def compare(before: Trace, after: Trace, top: int) -> str:
     out = ["Change (after minus before)"]
     out.append(f"  {'before':>11}  {'after':>11}  {'delta':>12}  {'count':>13}  {'cat':<6} name")
     for name, category, was_count, now_count, was, now, delta in rows[:top]:
-        sign = "+" if delta > 0 else ""
+        # Both signs spelled out. An unsigned magnitude here read as an improvement whichever way
+        # it went, which is the one mistake a comparison must not let a reader make.
+        sign = "+" if delta > 0 else "-"
         out.append(
             f"  {microseconds(was):>11}  {microseconds(now):>11}  "
             f"{sign + microseconds(abs(delta)) if delta else '0 us':>12}  "
@@ -453,6 +516,15 @@ def to_chrome_json(trace: Trace) -> str:
             events.append({**common, "ph": "B"})
         elif record.kind == KIND_END:
             events.append({**common, "ph": "E"})
+        elif record.kind in (KIND_ASYNC_BEGIN, KIND_ASYNC_END):
+            events.append(
+                {
+                    **common,
+                    "ph": "b" if record.kind == KIND_ASYNC_BEGIN else "e",
+                    "id": record.argument,
+                    "scope": record.name,
+                }
+            )
         elif record.kind == KIND_INSTANT:
             events.append({**common, "ph": "i", "s": "t"})
         elif record.kind == KIND_COUNTER:
@@ -477,9 +549,9 @@ def to_chrome_json(trace: Trace) -> str:
 
 def read(source: str | None) -> Trace:
     text = Path(source).read_text(errors="replace") if source else sys.stdin.read()
-    streams, lost = decode_blocks(text)
-    records, truncated = decode_records(streams)
-    return build(records, lost, truncated)
+    blocks, lost = decode_blocks(text)
+    records, damaged = decode_records(blocks)
+    return build(records, lost, damaged)
 
 
 def main(argv: list[str] | None = None) -> int:

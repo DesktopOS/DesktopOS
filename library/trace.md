@@ -51,6 +51,11 @@ be an unexplained gap charged to the enclosing span, so the flush is recorded as
 and shows up as a child. It is measurement, not the thing being measured, and a reader subtracting
 it is right to.
 
+**A flush inflates whatever span contained it.** It appears as a child, so it can be subtracted,
+but the enclosing span's total includes it. Tracing `rpc` across a whole test run costs about a
+third of the run in flushes, which is the transport being a text console under emulation. Scope
+tracing to what is being measured.
+
 **The tail of a run is missing.** A thread's records reach the port when its buffer fills, so
 whatever a thread had buffered when the machine stopped never left it. The report says how many
 spans never ended rather than quietly closing them.
@@ -125,6 +130,41 @@ rather than inventing something.
 it, and the Loader calls that with what `Boot.json` said. "Trace scheduling" should not mean asking
 two things in two places.
 
+## Round trips, and why they are not ordinary spans
+
+In a system where walking a path is one call per component, RPC is the category that makes any
+cross-service delay legible. `base::rpc::Client::call` opens a span before the write, so it covers
+encoding, the channel write and the wait, and `release` closes it -- the one point every call
+reaches, since a client that stops resumes its waiters with an error so they arrive there too.
+
+**They are asynchronous spans, matched by identity rather than by position on a stack.** Two calls
+issued from one executor are both outstanding at once and do not contain each other, so a
+begin-and-end pair read as a stack closes the wrong one. The host still parents each call to
+whatever span was open on the thread when it started, which is what lets a round trip count towards
+the phase that issued it, and it clamps self time at zero because a call issued at the end of a
+phase can outlive it.
+
+**The name is spelled by the generated request.** `Directory.open` is the only name worth having,
+and the only place both halves of it are known at compile time is the generated `send()`: the
+transport has the interface and the caller has the method, and neither has the other. So
+`capnpc-desktop.py` passes a literal, and a hand-written caller that does not gets `rpc call`.
+
+**A watch is an outstanding call by design.** `DeviceRegistry.watch` reports minutes, and that is
+correct rather than a cost: nothing is wrong with a call that is waiting to be told something.
+
+### No flow records on the wire
+
+The plan had the client stamp an identity the server would echo, so a reader could follow one
+operation across a process boundary. It is not here, and the reason is the header: `MessageHeader`
+is exactly 24 bytes with no spare field, so carrying one means growing every message by eight bytes
+and bumping the wire revision -- a permanent cost on every call in the system, to draw arrows in a
+viewer this is deliberately not optimized for. What the arrows would have shown is already
+readable: the client span says how long the round trip took, and the scheduling records say which
+process was on a processor while it waited.
+
+If a timeline view ever becomes the point, the header has room to grow and the magic already exists
+to say so.
+
 ## The transport is the debug port
 
 Not the Logger. `services/output.md` splits what the system says about itself from what a program
@@ -192,26 +232,33 @@ build machine is the whole of the host side.
 |---|---|---|
 | 1 | The record, the buffer, the transport, the host report, and the Loader's launch phases | done |
 | 2 | Kernel tracing: scheduling, page faults, the pager | done |
-| 3 | RPC spans, and flows linking a call to the far side of it | |
+| 3 | RPC spans, named by the generated request | done |
 | 4 | Storage and filesystem spans, and a benchmark whose number can be compared across runs | |
 | 5 | Read what it says about a launch, and fix what it names | |
 
-### What phase 1 already says about a launch
+### What it says about a launch
 
-Measured over the 140 launches a test run makes, with `-Dtrace_categories=loader`. A launch averages
-about 20 milliseconds of emulated time, and it divides roughly:
+`tools/run.py test x86_64 --headless --trace=loader,rpc`, then `--tree startFromNamespace`. Over the
+149 launches a test run makes, a launch divides roughly:
 
-| | |
-|---|---|
-| `fillLibraries` | 30% |
-| `relocateObjects` | 26% |
-| `walkToProgram` + `walkToLibraries` + `reachNamespace` | 25% |
-| `resolveGraph` + `placeObjects` | 6% |
-| the rest of `buildProcess`, not yet broken down | 6% |
-| `mapProgram` | 2% |
+| | | |
+|---|---|---|
+| `startWith` | 34% | relocation and placement, no round trips at all |
+| `fillLibraries` | 34% | 7 `Directory.open` and 7 `File.map` per launch, plus a `Directory.list` |
+| `walkToProgram` | 17% | about 4 round trips |
+| `walkToLibraries` | 6% | 3 round trips |
+| `reachNamespace` | 3% | `Provider.connect` and `Vfs.root` |
+| `mapProgram` | 2% | one `File.map` |
 
-Which confirms three things that were suspected and unmeasured: that opening and mapping all seven
-shared objects in `/Desktop/Libraries` on every launch is the largest single item, that relocating
-the same three system libraries from scratch every time is the second, and that a quarter of a
-launch is spent walking two paths from the root at one round trip per component. None of those is
-fixed yet. The point of phase 1 was to stop guessing which of them mattered.
+Which is about **24 round trips per launch**, and confirms three things that were suspected and
+unmeasured:
+
+- Opening and mapping **all seven** shared objects in `/Desktop/Libraries` on every launch, and
+  tearing them down again, is the largest single item. A toybox command uses three of them, so
+  eight of those fourteen calls are for libraries the program never loads.
+- Relocating the same three system libraries from scratch every time is the same size again, and
+  costs no round trips -- it is pure work being repeated.
+- A quarter of a launch is walking two paths from the root at one call per component, twice over
+  the same `/Desktop` prefix.
+
+None of it is fixed yet. The point was to stop guessing which of them mattered.

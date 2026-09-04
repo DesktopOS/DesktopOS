@@ -47,11 +47,31 @@ def encode(timestamp, thread, argument, kind, category=0, processor=0xFF, name="
 
 
 def lines(process, thread, payload, block=768, start=0):
+    """Cuts a payload into trace lines the way the guest does: whole records, never part of one.
+
+    Mirrors blockEnd in library/base/trace.cpp. A test that split records where the guest does not
+    would be checking a shape nothing produces.
+    """
     out = []
-    for index in range(0, max(len(payload), 1), block):
-        chunk = payload[index : index + block]
-        encoded = base64.b64encode(chunk).decode()
-        out.append(f"TRACE {process} {thread} {start + index // block} {encoded}")
+    at = 0
+    sequence = start
+
+    while at < len(payload):
+        end = at
+        while end < len(payload):
+            span = (32 + payload[end + 27] + 7) & ~7
+            if ((end - at) + span) > block:
+                break
+
+            end += span
+
+        end = max(end, min(at + block, len(payload)))
+        out.append(f"TRACE {process} {thread} {sequence} {base64.b64encode(payload[at:end]).decode()}")
+        sequence += 1
+        at = end
+
+    if not out:
+        out.append(f"TRACE {process} {thread} {start} ")
 
     return out
 
@@ -70,14 +90,40 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(record.name, "hello")
         self.assertEqual(record.process, 3)
 
-    def test_a_record_straddling_two_lines(self):
-        # A block is cut at a fixed byte count and not at a record boundary, so the joined stream is
-        # what has to be walked rather than each line on its own.
+    def test_each_line_stands_alone(self):
+        # A block is cut at a record boundary, so every line decodes by itself.
         payload = b"".join(encode(100 + index, 1, 0, report.KIND_INSTANT, name=f"name{index}") for index in range(20))
-        text = "\n".join(lines(1, 1, payload, block=48))
-        trace = build(text)
+        trace = build("\n".join(lines(1, 1, payload, block=80)))
         self.assertEqual(len(trace.records), 20)
         self.assertEqual([record.name for record in trace.records], [f"name{index}" for index in range(20)])
+
+    def test_a_lost_line_costs_only_its_own_records(self):
+        # The reason blocks are cut at record boundaries. Joining a thread's lines and walking the
+        # result turned every record after a gap into garbage.
+        payload = b"".join(encode(index, 1, 0, report.KIND_INSTANT, name=f"n{index}") for index in range(10))
+        emitted = lines(1, 1, payload, block=40)
+        self.assertGreater(len(emitted), 4)
+        del emitted[3]
+
+        trace = build("\n".join(emitted))
+        self.assertEqual(trace.lost_blocks, 1)
+        self.assertEqual(trace.damaged_blocks, 0)
+        self.assertEqual(len(trace.records), 9)
+
+    def test_a_damaged_line_is_rejected_whole(self):
+        # A truncated line can still decode as base64. A plausible record read out of the wreckage
+        # is worse than a missing one.
+        payload = b"".join(encode(index, 1, 0, report.KIND_INSTANT, name="x") for index in range(4))
+        emitted = lines(1, 1, payload, block=40)
+        emitted[0] = emitted[0][: emitted[0].rindex(" ") + 1] + base64.b64encode(payload[:37]).decode()
+
+        trace = build("\n".join(emitted))
+        self.assertEqual(trace.damaged_blocks, 1)
+
+    def test_a_line_of_nonsense_is_rejected(self):
+        trace = build("TRACE 1 1 0 " + base64.b64encode(b"\xff" * 64).decode())
+        self.assertEqual(trace.damaged_blocks, 1)
+        self.assertEqual(len(trace.records), 0)
 
     def test_lines_found_amid_other_console_output(self):
         payload = encode(5, 1, 0, report.KIND_INSTANT, name="found")
@@ -152,6 +198,74 @@ class SpanTest(unittest.TestCase):
         payload = encode(0, 1, 0, report.KIND_BEGIN, name="never")
         trace = build("\n".join(lines(1, 1, payload)))
         self.assertEqual(trace.unterminated, 1)
+
+
+class AsyncSpanTest(unittest.TestCase):
+    def test_two_overlapping_calls_do_not_close_each_other(self):
+        # The reason asynchronous spans exist. Two round trips issued from one executor overlap
+        # without containing each other, and a stack would close the wrong one.
+        payload = b"".join(
+            [
+                encode(0, 1, 100, report.KIND_ASYNC_BEGIN, name="Directory.open"),
+                encode(10, 1, 200, report.KIND_ASYNC_BEGIN, name="Directory.open"),
+                encode(50, 1, 100, report.KIND_ASYNC_END, name="Directory.open"),
+                encode(90, 1, 200, report.KIND_ASYNC_END, name="Directory.open"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+        self.assertEqual(sorted(span.duration for span in trace.spans), [50, 80])
+        self.assertEqual(trace.unmatched_ends, 0)
+        self.assertEqual(trace.unfinished_async, 0)
+
+    def test_a_call_counts_towards_the_phase_it_was_issued_in(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 0, report.KIND_BEGIN, name="walkToProgram"),
+                encode(10, 1, 100, report.KIND_ASYNC_BEGIN, name="Directory.open"),
+                encode(60, 1, 100, report.KIND_ASYNC_END, name="Directory.open"),
+                encode(100, 1, 0, report.KIND_END, name="walkToProgram"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+        walk = next(span for span in trace.spans if span.name == "walkToProgram")
+        self.assertEqual([child.name for child in walk.children], ["Directory.open"])
+        self.assertEqual(walk.self_time, 50)
+
+    def test_a_call_outliving_its_phase_does_not_make_self_time_negative(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 0, report.KIND_BEGIN, name="phase"),
+                encode(10, 1, 100, report.KIND_ASYNC_BEGIN, name="slow"),
+                encode(20, 1, 0, report.KIND_END, name="phase"),
+                encode(500, 1, 100, report.KIND_ASYNC_END, name="slow"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+        phase = next(span for span in trace.spans if span.name == "phase")
+        self.assertEqual(phase.duration, 20)
+        self.assertEqual(phase.self_time, 0)
+
+    def test_a_call_that_never_came_back_is_reported(self):
+        payload = encode(0, 1, 100, report.KIND_ASYNC_BEGIN, name="lost")
+        trace = build("\n".join(lines(1, 1, payload)))
+        self.assertEqual(trace.unfinished_async, 1)
+        self.assertIn("1 calls never came back", report.report(trace, 25, None, 6))
+
+    def test_an_enclosing_end_does_not_close_an_outstanding_call(self):
+        # The stack unwind closes nested ordinary spans; an asynchronous one is not on the stack and
+        # must survive it.
+        payload = b"".join(
+            [
+                encode(0, 1, 0, report.KIND_BEGIN, name="outer"),
+                encode(5, 1, 100, report.KIND_ASYNC_BEGIN, name="call"),
+                encode(10, 1, 0, report.KIND_END, name="outer"),
+                encode(80, 1, 100, report.KIND_ASYNC_END, name="call"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+        call = next(span for span in trace.spans if span.name == "call")
+        self.assertEqual(call.duration, 75)
+        self.assertEqual(trace.unfinished_async, 0)
 
 
 class ReportTest(unittest.TestCase):
@@ -260,19 +374,21 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(trace.process_name(88), "Late")
         self.assertEqual(report.summarise_processes(trace)[0][0], "Late")
 
-    def test_compare_shows_the_delta(self):
-        def one(duration):
+    def test_compare_signs_both_directions(self):
+        def one(name, duration):
             payload = b"".join(
                 [
-                    encode(0, 1, 0, report.KIND_BEGIN, name="work"),
-                    encode(duration, 1, 0, report.KIND_END, name="work"),
+                    encode(0, 1, 0, report.KIND_BEGIN, name=name),
+                    encode(duration, 1, 0, report.KIND_END, name=name),
                 ]
             )
             return build("\n".join(lines(1, 1, payload)))
 
-        text = report.compare(one(100), one(40), top=25)
-        self.assertIn("work", text)
-        self.assertIn("-", text)
+        faster = report.compare(one("work", 100), one("work", 40), top=25)
+        self.assertIn("-60 us", faster)
+
+        slower = report.compare(one("work", 40), one("work", 100), top=25)
+        self.assertIn("+60 us", slower)
 
 
 class JsonTest(unittest.TestCase):
@@ -297,9 +413,9 @@ class JsonTest(unittest.TestCase):
 
 
 def build(text: str):
-    streams, lost = report.decode_blocks(text)
-    records, truncated = report.decode_records(streams)
-    return report.build(records, lost, truncated)
+    blocks, lost = report.decode_blocks(text)
+    records, damaged = report.decode_records(blocks)
+    return report.build(records, lost, damaged)
 
 
 if __name__ == "__main__":

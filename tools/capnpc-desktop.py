@@ -488,7 +488,13 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
         out.append("      handles.put(*this, carried, count);")
 
     out.append("")
-    out.append(f"      return {name}Send(client_->call({method.ordinal}, *builder_, carried, count));")
+    # The name a round trip is traced under. Spelled here because this is the only place both
+    # halves of it are known at compile time: the transport has the interface and the caller has
+    # the method, and neither has the other.
+    out.append(
+        f"      return {name}Send(client_->call({method.ordinal}, *builder_, carried, count,"
+        f' "{interface.name}.{method.name}"));'
+    )
     out.append("    }")
     out.append("")
     out.append("  private:")

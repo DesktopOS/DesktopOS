@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/rpc/client.h>
+#include <base/trace.h>
 #include <utility>
 
 namespace desktop::base::rpc {
@@ -39,6 +40,13 @@ Client::Pending *Client::find(uint32_t txid) {
 }
 
 void Client::release(Pending *pending) {
+  // Where the round trip's span closes, because this is the one place every call passes through:
+  // await_resume releases, and a client that stopped resumes its waiters with an error so that they
+  // reach that same point. A pending nobody ever awaited is the exception, and the report says a
+  // span never ended rather than inventing a time for it.
+  traceAsyncEnd(TraceCategory::kRpc, pending->traceName, pending->traceSpan);
+  pending->traceSpan = 0;
+
   for (size_t i = 0; i < pending_.size(); ++i) {
     if (pending_[i].get() == pending) {
       pending_[i] = std::move(pending_.back());
@@ -79,10 +87,15 @@ Client::Result Client::Awaiter::await_resume() {
 }
 
 Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
-                             const Handle *handles, size_t handleCount) {
+                             const Handle *handles, size_t handleCount, const char *name) {
   pending_.push_back(std::make_unique<Pending>());
   auto *pending = pending_.back().get();
   pending->txid = nextTxid();
+
+  // Opened before the write, so the span covers encoding and the channel write as well as the
+  // wait. What a caller wants to know about a round trip is what the whole of it cost.
+  pending->traceName = name ? name : "rpc call";
+  pending->traceSpan = traceAsyncBegin(TraceCategory::kRpc, pending->traceName);
 
   MessageHeader header = {};
   header.magic = kMagic;

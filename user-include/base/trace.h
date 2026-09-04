@@ -39,6 +39,16 @@ Export void traceEnd(TraceCategory category, const char *name);
 // A moment rather than a period.
 Export void traceInstant(TraceCategory category, const char *name);
 
+// Opens a span that does not nest, and closes it by the identity the open answered with.
+//
+// For work that overlaps rather than encloses: two round trips issued from one executor are both
+// outstanding at once, and a pair of ordinary spans read as a stack would close the wrong one.
+//
+// The identity is zero when the category is off, and traceAsyncEnd of zero does nothing, so a
+// caller need not test.
+Export uint64_t traceAsyncBegin(TraceCategory category, const char *name);
+Export void traceAsyncEnd(TraceCategory category, const char *name, uint64_t span);
+
 // A named number at a moment: a queue depth, a byte count, a number of round trips.
 Export void traceCounter(TraceCategory category, const char *name, uint64_t value);
 
