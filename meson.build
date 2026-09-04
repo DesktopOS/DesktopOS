@@ -1576,6 +1576,31 @@ if machine == 'pc'
 else
   qemu_binary = 'qemu-system-aarch64'
 
+  # The host processor, where it is the same processor. Hypervisor.framework runs
+  # aarch64 guest code on Apple silicon outright rather than translating it, which
+  # is what the port is checked against real hardware with short of booting a
+  # board: caches, memory ordering and speculation become the machine's rather
+  # than an emulator's idea of them, and the two bugs the timer and Pte::update
+  # comments describe are what that found.
+  #
+  # Off by default all the same, because it is not faster here. Guest code runs
+  # about twice as quickly and every register a driver touches becomes a trap out
+  # of the guest, and this system's test run is a hundred and forty thousand block
+  # transfers of a page each -- so the second effect wins and the whole run takes
+  # half again as long. README.md in kernel/arch/aarch64 has the numbers.
+  #
+  # Two things follow from asking for it and neither is a preference. -cpu host,
+  # because a hypervisor cannot present a processor the host is not; the kernel
+  # targets armv8-a, which every Apple core is. And msi=gicv2m, because the
+  # interrupt controller is the host's own and has no translation service to
+  # offer: QEMU refuses "ITS not supported on HVF when using the hardware vGIC"
+  # and answers with a GICv2m frame instead, which arch/aarch64/v2m.cpp drives.
+  qemu_accelerated = (
+    get_option('qemu_hardware_acceleration')
+    and build_machine.system() == 'darwin'
+    and build_machine.cpu_family() == 'aarch64'
+  )
+
   # gic-version pinned rather than left to default: the virt board's default has
   # moved between QEMU releases, and the kernel programs a GICv3 CPU interface
   # through system registers. Those registers are also why v3 is worth asking
@@ -1588,9 +1613,9 @@ else
   # come out of the devicetree.
   qemu_machine_args = [
     '-M',
-    'virt,gic-version=3',
+    qemu_accelerated ? 'virt,gic-version=3,msi=gicv2m,accel=hvf' : 'virt,gic-version=3',
     '-cpu',
-    'cortex-a72',
+    qemu_accelerated ? 'host' : 'cortex-a72',
     '-smp',
     '4',
     # A window, because there is a display in it now: virtio-gpu-device below is

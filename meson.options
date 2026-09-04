@@ -14,6 +14,13 @@ option(
 )
 
 option(
+  'qemu_hardware_acceleration',
+  type: 'boolean',
+  value: false,
+  description: 'Run the guest on the host processor where it is the same processor -- Apple\'s Hypervisor.framework for an aarch64 guest on Apple silicon. What it buys is real hardware behaviour: caches, memory ordering and speculation are the machine\'s rather than an emulator\'s idea of them. What it costs is device work, since every register a driver touches becomes a trap out of the guest -- which is why it is off by default. See kernel/arch/aarch64/README.md for the measurement',
+)
+
+option(
   'qemu_extra_args',
   type: 'array',
   value: [],

@@ -40,6 +40,23 @@ one board that goes with it.
 virtio-mmio devices provide the normal disks and display, PCI ECAM publishes xHCI, and the test suite
 exercises boot-attached and hot-plugged USB storage through an external hub.
 
+**`-Dqemu_hardware_acceleration=true` runs the guest on the host processor, and it is worth doing for
+what it finds rather than for speed.** On Apple silicon it adds `accel=hvf` and `-cpu host`, and the
+caches, the memory ordering and the speculation stop being an emulator's idea of them: the virtual
+timer and the `isb` in `Pte::update` are both there because running this way found them, and neither
+is visible under TCG. Message interrupts then come from a GICv2m frame, since a hardware vGIC has no
+translation service, which is what `msi=gicv2m` on the QEMU line is for and all it is for.
+
+It is off by default because it is slower here, which is worth knowing before reaching for it. Guest
+code does run about twice as fast -- the launch benchmark is 43 ms against 73 ms, and a page fault
+costs 0.9 ms of guest time against 2.2 ms. But every device register a driver touches is a trap out
+of the guest, where under emulation it is a function call, and a test run is a hundred and forty
+thousand block transfers of a page each: a transfer costs 1.97 ms against 1.10 ms, and the run as a
+whole takes 151 seconds against 103. Giving the block devices IOThreads makes it worse, not better.
+
+What would change that is the guest asking for fewer and larger transfers, not anything on the QEMU
+line.
+
 ## What is worth knowing before adding to it
 
 **The virtual layout is the same as the PC's, deliberately.** `kernel_mapping_addr` is
@@ -109,6 +126,13 @@ threshold have no counterpart here. What does have one is `abandonAddressSpace`:
 off tables that are about to be freed is not a translation being invalidated but a register being
 reloaded, and only that processor can do it.
 
+Publishing a *new* kernel mapping needs a barrier of its own, and it is the one an emulator will
+never make you find. A processor may walk a table speculatively, and a walk that ended in a
+translation fault can still be in the pipeline when the entry that would have satisfied it is
+written -- so without a context synchronization event the instruction that started that walk takes
+the fault it already resolved. `Pte::update` ends a valid kernel entry with `dsb ishst; isb` for
+that reason. A user mapping does not pay for it because the return to EL0 is that event.
+
 **Thread-local storage is variant I, and the compiler asks for it through descriptors.** The blocks
 sit above the thread pointer where x86-64 puts them below, and the control block ends
 `TP_TCB_OFFSET` past it rather than beginning at it -- `library/base/arch/<cpu_family>/tcb.h` is the
@@ -135,14 +159,25 @@ The mask has to hold something sensible before the first lock in the boot path, 
 zero admits nothing, so it reads back as the highest level and every raise looks like an attempt to
 lower one. The first allocation in `archPrepareKernelAddressSpace` is what finds that out.
 
-**PCI messages are LPIs delivered through the ITS.** The machine devicetree supplies an
-`arm,gic-v3-its` node and an `msi-map` on the PCI host bridge. Initialization allocates the command
-queue, LPI property and per-processor pending tables, creates the boot processor's collection, and
-reserves thirty-two logical message lines at LPI 8192. Each allocation includes the PCI requester
-ID, from which the kernel creates the ITS device and interrupt translation table and issues
-MAPD/MAPC/MAPTI/SYNC commands. Delivered LPIs map back to the architecture-independent interrupt
-objects used on x86-64. Logical message mask and acknowledgement remain no-ops because an MSI is an
-edge-like memory write rather than an asserted wire.
+**PCI messages arrive through one of two controllers, and nothing above them knows which.** Both are
+reached through the `MessageInterruptController` struct in `<arch/gic.h>`, installed by whichever
+initialized; the machine layer reads the PCI host bridge's `msi-map` and takes whichever controller
+it points at.
+
+An ITS translates. The devicetree supplies an `arm,gic-v3-its` node, initialization allocates the
+command queue, LPI property and per-processor pending tables, creates the boot processor's
+collection, and reserves thirty-two logical message lines at LPI 8192. Each allocation includes the
+PCI requester ID, from which the kernel creates the ITS device and interrupt translation table and
+issues MAPD/MAPC/MAPTI/SYNC commands. Delivered LPIs map back to the architecture-independent
+interrupt objects used on x86-64. Logical message mask and acknowledgement remain no-ops because an
+MSI is an edge-like memory write rather than an asserted wire.
+
+A GICv2m frame does not. `arm,gic-v2m-frame` names a frame whose `MSI_TYPER` states which shared
+interrupts it owns; a device writes one of those numbers into `SETSPI_NS` and the distributor raises
+it. So the logical line is the interrupt, the requester ID is unused, and `enableInterrupt`,
+`maskInterrupt` and `dispatchInterrupt` need no case for it at all -- which is the whole of why
+`v2m.cpp` is a hundred lines against `its.cpp`'s four hundred. It is what a guest gets when the
+interrupt controller is a hypervisor's own, because there is then no translation service to give.
 
 The shared PCI helper enables memory decoding and bus mastering and programs one MSI-X vector with
 MSI fallback. Virtio PCI and xHCI use it without knowing whether the returned message address is an

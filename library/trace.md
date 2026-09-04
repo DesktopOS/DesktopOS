@@ -39,11 +39,16 @@ mostly ends at an agent reading text, so:
 
 ## What the numbers do not mean
 
-**They are QEMU's.** Both architectures run under TCG -- there is no accelerator, and an x86_64
-guest on an Apple Silicon host cannot have one -- so a microsecond here is weighted by emulated
-instruction count rather than by anything a processor would do. Instruction-heavy work is
-overstated against work that waits. Use them to compare two runs and to rank the parts of one; do
-not read them as performance.
+**They are QEMU's.** Both architectures run under TCG by default -- an x86_64 guest on an Apple
+Silicon host cannot have an accelerator, and the aarch64 one is faster without the accelerator it
+could have -- so a microsecond here is weighted by emulated instruction count rather than by
+anything a processor would do. Instruction-heavy work is overstated against work that waits. Use
+them to compare two runs and to rank the parts of one; do not read them as performance.
+
+`-Dqemu_hardware_acceleration=true` changes what a microsecond means rather than making it mean
+more: guest code stops being weighted by instruction count and device work starts being weighted by
+the cost of leaving the guest. Two reports are comparable only if both runs were built the same
+way.
 
 **A flush is in the trace it interrupts.** Writing a buffer to the debug port costs tens of
 milliseconds under emulation, and it happens inside whatever span was open at the time. That would
