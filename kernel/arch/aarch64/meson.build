@@ -16,12 +16,13 @@ kernel_cpp_sources += files(
   'context.cpp',
   'exception.cpp',
   'gic.cpp',
-  'its.cpp',
   'init.cpp',
+  'its.cpp',
   'paging.cpp',
   'processor.cpp',
   'syscall.cpp',
   'time.cpp',
+  'v2m.cpp',
 )
 
 # Nothing is listed here: every assembly file in this directory reads the

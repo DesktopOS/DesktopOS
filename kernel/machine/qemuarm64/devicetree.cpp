@@ -508,10 +508,15 @@ size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsign
   return found;
 }
 
-// Finds an ITS wherever it is nested beneath the GIC and the PCI host bridge whose msi-map names
-// it. QEMU places the ITS one level below the interrupt controller, so the root-only register
-// helper above is deliberately not enough here. The map is retained as a range instead of expanded
-// into 65,536 entries: PCI requester IDs are translated only when a driver asks for a vector.
+// Finds the message interrupt controller wherever it is nested beneath the GIC, and the PCI host
+// bridge whose msi-map names it. QEMU places either kind one level below the interrupt controller,
+// so the root-only register helper above is deliberately not enough here. The map is retained as a
+// range instead of expanded into 65,536 entries: PCI requester IDs are translated only when a
+// driver asks for a vector.
+//
+// Both kinds are looked for in the one walk, because which one a board has is not a preference: a
+// guest whose interrupt controller is a hypervisor's own is given a GICv2m frame because there is
+// no translation service to give it.
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description) {
   constexpr unsigned kMaxDepth = 16;
 
@@ -526,12 +531,11 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
     uint32_t msiMapLength = 0;
     uint32_t msiMapMask = 0xffffffffu;
     uint32_t phandle = 0;
-    bool its = false;
+    MessageInterruptKind kind = MessageInterruptKind::kNone;
   } nodes[kMaxDepth + 1];
 
-  uint32_t itsPhandle = 0;
-  MemoryRange itsRegisters;
-  bool foundIts = false;
+  uint32_t controllerPhandle[3] = {};
+  MemoryRange controllerRegisters[3];
 
   // One PCI host is sufficient for the supported virt machine. Remember its map until the whole
   // tree has been walked because the host and ITS may occur in either order.
@@ -567,7 +571,11 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
           auto end = entry + length;
           while (entry < end) {
             if (!strcmp(entry, "arm,gic-v3-its")) {
-              node.its = true;
+              node.kind = MessageInterruptKind::kIts;
+              break;
+            }
+            if (!strcmp(entry, "arm,gic-v2m-frame")) {
+              node.kind = MessageInterruptKind::kV2m;
               break;
             }
             entry += strlen(entry) + 1;
@@ -591,14 +599,14 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
         }
 
         auto &node = nodes[depth];
-        if (node.its && node.reg && node.phandle) {
+        if ((node.kind != MessageInterruptKind::kNone) && node.reg && node.phandle) {
           auto stride = node.parentAddressCells + node.parentSizeCells;
           if ((node.regLength / sizeof(uint32_t)) >= stride) {
             auto cells = node.reg;
-            itsRegisters.start = readCells(cells, node.parentAddressCells);
-            itsRegisters.size = readCells(cells, node.parentSizeCells);
-            itsPhandle = node.phandle;
-            foundIts = true;
+            auto index = static_cast<unsigned>(node.kind);
+            controllerRegisters[index].start = readCells(cells, node.parentAddressCells);
+            controllerRegisters[index].size = readCells(cells, node.parentSizeCells);
+            controllerPhandle[index] = node.phandle;
           }
         }
 
@@ -609,12 +617,12 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
         }
       });
 
-  if (!foundIts || !map) {
+  if (!map) {
     return false;
   }
 
   // Each standard msi-map entry is requester base, controller phandle, controller specifier and
-  // length. Select the entry that points at the ITS found above.
+  // length. Select the entry that points at one of the controllers found above.
   auto cells = map;
   auto end = map + mapLength / sizeof(uint32_t);
   while (cells + 4 <= end) {
@@ -624,8 +632,18 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
     auto count = readBigEndian(cells[3]);
     cells += 4;
 
-    if ((parent == itsPhandle) && count) {
-      description.registers = itsRegisters;
+    if (!count) {
+      continue;
+    }
+
+    for (auto kind : {MessageInterruptKind::kIts, MessageInterruptKind::kV2m}) {
+      auto index = static_cast<unsigned>(kind);
+      if (!controllerPhandle[index] || (parent != controllerPhandle[index])) {
+        continue;
+      }
+
+      description.kind = kind;
+      description.registers = controllerRegisters[index];
       description.requesterBase = requesterBase;
       description.deviceBase = deviceBase;
       description.requesterCount = count;

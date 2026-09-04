@@ -222,6 +222,14 @@ bool configureTable(unsigned index, uint64_t original, size_t entries) {
   write64(Registers, kTableBase + index * kTableStride, programmed);
   return read64(Registers, kTableBase + index * kTableStride) & kValid;
 }
+
+// Defined below, and named here because the initializer proves the whole path works before it says
+// it does. The board reaches them through the struct rather than by name -- see gic.h.
+bool allocate(uint32_t requester, unsigned &line);
+void release(uint32_t requester, unsigned line);
+bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
+
+constexpr MessageInterruptController Controller = {allocate, release, target};
 } // namespace
 
 bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redistributors,
@@ -339,20 +347,22 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   unsigned testLine;
   uint64_t testAddress = 0;
   uint32_t testData = 0;
-  if (!allocateMessageInterrupt(requesterBase, testLine) ||
-      !messageInterruptTarget(requesterBase, testLine, testAddress, testData)) {
+  if (!allocate(requesterBase, testLine) ||
+      !target(requesterBase, testLine, testAddress, testData)) {
     Initialized = false;
     write32(Registers, kControl, 0);
     return false;
   }
-  releaseMessageInterrupt(requesterBase, testLine);
+  release(requesterBase, testLine);
 #endif
+  installMessageInterruptController(Controller);
   DbgPrintf("GICv3 ITS at %lx, requester IDs %x-%x, %lu-byte ITT entries", registers, requesterBase,
             requesterBase + requesterCount - 1, IttEntrySize);
   return true;
 }
 
-bool allocateMessageInterrupt(uint32_t requester, unsigned &line) {
+namespace {
+bool allocate(uint32_t requester, unsigned &line) {
   if (!Initialized) {
     return false;
   }
@@ -402,7 +412,7 @@ bool allocateMessageInterrupt(uint32_t requester, unsigned &line) {
   return true;
 }
 
-void releaseMessageInterrupt(uint32_t requester, unsigned line) {
+void release(uint32_t requester, unsigned line) {
   if (!Initialized || (line < kMessageInterruptBase) ||
       (line >= kMessageInterruptBase + kMessageInterruptCount)) {
     return;
@@ -430,7 +440,7 @@ void releaseMessageInterrupt(uint32_t requester, unsigned line) {
   }
 }
 
-bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data) {
+bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data) {
   if (!Initialized || (line < kMessageInterruptBase) ||
       (line >= kMessageInterruptBase + kMessageInterruptCount)) {
     return false;
@@ -447,4 +457,5 @@ bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address
   data = slot;
   return true;
 }
+} // namespace
 } // namespace desktop::kernel

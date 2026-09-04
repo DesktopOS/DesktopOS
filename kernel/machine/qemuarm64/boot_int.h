@@ -81,9 +81,16 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
 size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
                             size_t capacity);
 
-// The GICv3 interrupt translation service and the PCI requester-ID translation that feeds it.
-// False means this board has no usable ITS/MSI description; wired interrupts remain available.
+// Whichever message interrupt controller the PCI host's msi-map points at, and, for an ITS, the
+// requester-ID translation that feeds it. False means this board describes neither; wired
+// interrupts remain available.
+//
+// A GICv2m frame needs nothing but its registers: it translates nothing, so there is no requester
+// to map and no device table to size.
+enum class MessageInterruptKind { kNone, kIts, kV2m };
+
 struct MessageInterruptDescription {
+  MessageInterruptKind kind = MessageInterruptKind::kNone;
   MemoryRange registers;
   uint32_t requesterBase = 0;
   uint32_t deviceBase = 0;

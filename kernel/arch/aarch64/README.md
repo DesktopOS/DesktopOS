@@ -26,7 +26,7 @@ one board that goes with it.
 | Paging against `kernel/memory/` | works |
 | Kernel address space, per-segment permissions | works |
 | Kernel heap | works |
-| GICv3, wired interrupts and ITS message interrupts | works |
+| GICv3, wired interrupts, ITS and GICv2m message interrupts | works |
 | Generic timer, monotonic clock, PL031 wall clock | works |
 | Interrupt protection level (ICC_PMR_EL1) | works |
 | Context switch, scheduler, idle thread | works |

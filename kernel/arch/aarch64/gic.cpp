@@ -124,7 +124,30 @@ volatile uint8_t *thisRedistributor() {
 // an interrupt handler has to be seen as such, or the handler can take one the interrupted code was
 // already holding.
 Irql InterruptLevel[kLogicalInterruptCount];
+
+// The board's message interrupt controller, installed by whichever of the two initialized. Null on
+// a board that has neither, where asking for a message interrupt fails and everything wired
+// continues to work.
+const MessageInterruptController *MessageController;
 } // namespace
+
+void installMessageInterruptController(const MessageInterruptController &controller) {
+  MessageController = &controller;
+}
+
+bool allocateMessageInterrupt(uint32_t requester, unsigned &line) {
+  return MessageController && MessageController->allocate(requester, line);
+}
+
+void releaseMessageInterrupt(uint32_t requester, unsigned line) {
+  if (MessageController) {
+    MessageController->release(requester, line);
+  }
+}
+
+bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data) {
+  return MessageController && MessageController->target(requester, line, address, data);
+}
 
 // The per-processor half of the controller, which is system registers and nothing else -- no
 // addresses, nothing mapped, no devicetree read yet. It has to happen before the first lock in the

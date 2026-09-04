@@ -34,11 +34,14 @@ constexpr unsigned kPrivateInterruptBase = 16;
 constexpr unsigned kSharedInterruptBase = 32;
 
 // How many the kernel will dispatch. Shared interrupts on the virt board run to 32 plus the number
-// of virtio-mmio slots, so this covers the whole of what that machine can raise.
-constexpr unsigned kInterruptCount = 96;
+// of virtio-mmio slots, and then to the end of the sixty-four lines a GICv2m frame raises messages
+// on, so this covers the whole of what that machine can raise.
+constexpr unsigned kInterruptCount = 144;
 
-// Message interrupts are LPIs at the controller and ordinary logical lines everywhere above it.
-// Keeping the two number spaces separate means no PCI or driver code needs to know an ITS exists.
+// An ITS delivers a message as an LPI, which is a number space of its own, so those are translated
+// into logical lines above everything the distributor can raise. Keeping the two apart means no PCI
+// or driver code needs to know an ITS exists. A GICv2m frame needs none of this: it raises an
+// ordinary shared interrupt, and its logical line is that interrupt.
 constexpr unsigned kMessageInterruptCount = 32;
 constexpr unsigned kMessageInterruptBase = kInterruptCount;
 constexpr unsigned kLogicalInterruptCount = kInterruptCount + kMessageInterruptCount;
@@ -70,11 +73,29 @@ void initializeInterruptProtection();
 
 void initializeInterruptController(physaddr_t distributor, physaddr_t redistributor);
 
+// What a board's message interrupt controller can do, which is the whole of what the rest of the
+// kernel ever asks of one. A board has at most one, and which one it is decides nothing above this
+// struct: an ITS translates a device's write into an LPI, a GICv2m frame turns the same write into
+// a shared interrupt, and either way a driver is handed a line to install a handler on and an
+// address and value to write.
+struct MessageInterruptController {
+  bool (*allocate)(uint32_t requester, unsigned &line);
+  void (*release)(uint32_t requester, unsigned line);
+  bool (*target)(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
+};
+
+void installMessageInterruptController(const MessageInterruptController &controller);
+
 // Builds the ITS tables described by firmware and connects its LPIs to the logical message lines
 // above. False leaves message interrupts unavailable while wired interrupts continue to work.
 bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redistributors,
                                           uint32_t requesterBase, uint32_t deviceBase,
                                           uint32_t requesterCount, uint32_t requesterMask);
+
+// The other kind, and the only kind a guest under a hypervisor whose GIC is the host's can be
+// given: a frame of registers a device writes an interrupt number into. False for a frame that
+// describes no usable range, which again leaves wired interrupts working.
+bool initializeV2mMessageInterrupts(physaddr_t registers);
 
 // The half of the controller that belongs to one processor: its own redistributor, and its own CPU
 // interface. Called once by the processor the kernel booted on, from the function above, and once

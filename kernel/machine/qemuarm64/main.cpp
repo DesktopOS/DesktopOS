@@ -164,11 +164,19 @@ static void initializeInterruptController() {
   desktop::kernel::initializeInterruptController(windows[0].start, windows[1].start);
 
   MessageInterruptDescription messages;
-  if (devicetreeMessageInterrupts(Devicetree, messages) &&
-      !desktop::kernel::initializeMessageInterruptController(
-          messages.registers.start, windows[1].start, messages.requesterBase, messages.deviceBase,
-          messages.requesterCount, messages.requesterMask)) {
-    DbgPrintf("The GICv3 ITS could not be initialized; PCI message interrupts are unavailable");
+  if (!devicetreeMessageInterrupts(Devicetree, messages)) {
+    return;
+  }
+
+  auto started = (messages.kind == MessageInterruptKind::kIts)
+                     ? desktop::kernel::initializeMessageInterruptController(
+                           messages.registers.start, windows[1].start, messages.requesterBase,
+                           messages.deviceBase, messages.requesterCount, messages.requesterMask)
+                     : desktop::kernel::initializeV2mMessageInterrupts(messages.registers.start);
+
+  if (!started) {
+    DbgPrintf("The message interrupt controller could not be initialized; PCI message interrupts "
+              "are unavailable");
   }
 }
 
