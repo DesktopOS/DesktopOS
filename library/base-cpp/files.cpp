@@ -232,6 +232,18 @@ private:
   // all and so answers nothing.
   bool isTerminal(int stream);
 
+  // Which of the three streams this process's terminal is, or -1 when none of them is one.
+  //
+  // What /dev/tty names is the terminal, not descriptor zero. `command | more` gives the pager a
+  // pipe on descriptor zero, and the keyboard it opens /dev/tty to read a keypress from is the one
+  // it is printing to. Reading the pipe instead returns end of file forever, which upstream more
+  // answers by redrawing its prompt rather than by stopping.
+  //
+  // There are no sessions here, so a process's terminal is whichever of the three streams it was
+  // built with is one. Standard input first, because that is the one a program reading its terminal
+  // was given whenever anything gave it one.
+  int terminalStream();
+
   Descriptor *find(int descriptor) {
     auto index = static_cast<size_t>(descriptor);
     if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index].open) {
@@ -1162,19 +1174,24 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return error;
   }
 
-  // There is no mounted /dev. These two names are process-local views of the terminal stream the
-  // Loader handed in as standard input, which is what applications opening their controlling tty
-  // need. Keeping it as a stream descriptor also makes fstat, termios and readiness take exactly
-  // the same path as descriptor zero.
+  // There is no mounted /dev. These two names are process-local views of the terminal this process
+  // was built with, which is what applications opening their controlling tty need. Keeping it as a
+  // stream descriptor also makes fstat, termios and readiness take exactly the same path as
+  // descriptor zero.
   if (isTerminalPath(resolved)) {
     if ((flags & O_DIRECTORY) || ((flags & O_CREAT) && (flags & O_EXCL))) {
       return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
     }
 
+    auto stream = terminalStream();
+    if (stream < 0) {
+      return ENXIO;
+    }
+
     Descriptor opened;
     opened.open = true;
     opened.flags = flags;
-    opened.stream = 0;
+    opened.stream = stream;
     opened.path = std::move(resolved);
     return place(std::move(opened), 0, descriptor);
   }
@@ -2270,6 +2287,16 @@ bool Files::isTerminal(int stream) {
   }
 
   return cached.terminal;
+}
+
+int Files::terminalStream() {
+  for (int stream = 0; stream < kStandardStreams; ++stream) {
+    if (isTerminal(stream)) {
+      return stream;
+    }
+  }
+
+  return -1;
 }
 
 int Files::terminalMode(int descriptor, base::TerminalSettings *mode) {

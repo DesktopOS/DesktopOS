@@ -125,7 +125,11 @@ Gaps a coreutils suite is simply the first program to fall into:
   first published entropy device without making libbase depend on RPC. Reads continue until the
   caller's buffer is full and report an honest error when no device exists.
 - **Terminal paths and readiness.** `/dev/tty` and `/dev/console` are process-local character
-  descriptors for the process's terminal stream rather than entries in a mounted `/dev`.
+  descriptors for the process's terminal stream rather than entries in a mounted `/dev`. The
+  stream they name is whichever of the three the process was built with says it is a terminal, and
+  not descriptor zero: `sysctl | more` gives the pager a pipe to read and a terminal to draw on, and
+  the keypress that turns the page comes from the second. A process given no terminal at all gets
+  `ENXIO`, which is what a pager reads as nobody watching and falls back to `cat` for.
   `poll()` reports regular-file and stream readiness, including the finite checks Toybox uses while
   decoding escape sequences.
 

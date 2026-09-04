@@ -5382,13 +5382,35 @@ static int useStatsUtilities() {
   return failures;
 }
 
+// Ends a run that has stopped waiting for the keyboard.
+//
+// A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream more
+// answers that by redrawing its prompt rather than by stopping -- which is a redraw loop as fast as
+// the channel will carry it. Nothing scripted here draws a megabyte, so the capture is what says
+// the run has gone wrong, and ending it makes the suite fail with what was drawn instead of hanging
+// until the whole boot is killed.
+static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
+                                            const TerminalStream &terminal,
+                                            desktop::ProcessHandle child) {
+  constexpr size_t kRunaway = 1u << 20;
+
+  auto timer = desktop::base::Timer::create();
+  while (terminal.captured().size() < kRunaway) {
+    timer.set(desktop::kSystemCallTimerRelative, 250000);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+  }
+
+  (void)desktop::base::processTerminate(child, 141);
+}
+
 // Runs a Toybox command with a terminal on both sides. The same service backs the two channels,
 // just as the console's keyboard and screen are one terminal reached through separate descriptor
 // handles. `typed` is the deterministic keyboard script and the returned text is what it drew.
 static desktop::base::Task
 toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                        desktop::ChannelHandle input, desktop::ChannelHandle output,
-                       const std::vector<std::string> &command, long &code, int &failures) {
+                       const std::vector<std::string> &command, long &code, int &failures,
+                       const TerminalStream *watched = nullptr) {
   auto request = loader.launchRequest();
   request.setName(command.front().c_str());
 
@@ -5420,6 +5442,10 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
   }
 
   desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (watched) {
+    executor.spawn(watchTerminalRun(executor, *watched, child.handle()));
+  }
+
   if (co_await desktop::base::Awaitable(executor, child.handle()) !=
       desktop::SystemCallError::kSuccess) {
     debugf("  waiting for interactive toybox failed.\n");
@@ -5458,6 +5484,47 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   transport.start();
   executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
                                         output.second.release(), command, code, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+  return terminal.captured();
+}
+
+// Runs a Toybox command the way a shell pipeline runs one: bytes on standard input from something
+// that is not a terminal, and the terminal on the other two descriptors.
+//
+// What it proves is /dev/tty. `command | more` leaves the pager with a pipe on descriptor zero, so
+// the keyboard it opens its controlling terminal to read a keypress from is the stream it is
+// printing to and nothing else.
+static std::string runToyboxPiped(const std::vector<std::string> &command, std::string piped,
+                                  std::string typed, long &code, int &failures) {
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    ++failures;
+    return {};
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    ++failures;
+    desktop::base::handleClose(channel);
+    return {};
+  }
+
+  CannedStream piping(std::move(piped));
+  TerminalStream terminal(executor, std::move(typed));
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), piping);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), terminal);
+  inputServer.start();
+  outputServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
+                                        output.second.release(), command, code, failures,
+                                        &terminal));
   executor.run();
   desktop::base::handleClose(channel);
   return terminal.captured();
@@ -5727,6 +5794,19 @@ static int useToybox() {
                               static_cast<int>(shown.size()), shown.data());
       ++failures;
     }
+  }
+
+  // The same pager with the pipe a shell gives it: `command | more` puts a pipe on descriptor zero,
+  // and the keypress that turns the page has to come from the terminal it is drawing on. Reading
+  // descriptor zero for it instead reaches end of file, which more answers by redrawing its prompt
+  // forever -- the hint line below is what that looks like, so its absence is the assertion.
+  auto piped = runToyboxPiped({"toybox", "more"}, pages, "q", dynamicCode, failures);
+  if (dynamicCode || (piped.find("page-line-0") == std::string::npos) ||
+      (piped.find("--More--") == std::string::npos) ||
+      (piped.find("Enter:Next line") != std::string::npos)) {
+    desktop::base::logError("toybox more did not reach /dev/tty with a pipe on its input: %.*s",
+                            static_cast<int>(piped.size()), piped.data());
+    ++failures;
   }
 
   auto viPath = dynamicRoot + "/vi.txt";
