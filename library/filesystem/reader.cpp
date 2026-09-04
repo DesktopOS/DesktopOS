@@ -8,6 +8,7 @@
 #include <base/channel.h>
 #include <base/handle.h>
 #include <base/rpc/client.h>
+#include <base/trace.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
@@ -230,6 +231,8 @@ static void describeTransfer(Request &request, uint64_t block, uint32_t count, u
 
 base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
                                    uint64_t offset, bool writing) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kBlock, "transfer");
+  base::traceCounter(desktop::TraceCategory::kBlock, "transferBlocks", count);
   if (!state_->active) {
     co_return false;
   }

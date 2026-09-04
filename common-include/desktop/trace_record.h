@@ -88,9 +88,6 @@ enum class TraceCategory : uint8_t {
   // Directory and file operations, and what a format does underneath them.
   kFs,
 
-  // Memory the allocators hand out.
-  kAlloc,
-
   kCount
 };
 
@@ -105,7 +102,7 @@ inline constexpr uint64_t kTraceAllCategories =
 // The names a category is spelled with in DESKTOP_TRACE and in the host tool's output. Indexed by
 // TraceCategory, so the order here is the order above.
 inline constexpr const char *kTraceCategoryNames[] = {"app",   "loader", "rpc", "sched",
-                                                      "pager", "block",  "fs",  "alloc"};
+                                                      "pager", "block",  "fs"};
 
 // One record. Fixed size, followed by `nameLength` bytes of name and then padding to the next
 // multiple of eight, so that the record after it is aligned without anything having to say where it

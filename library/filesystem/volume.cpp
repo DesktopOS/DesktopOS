@@ -11,6 +11,7 @@
 #include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
+#include <base/trace.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
@@ -838,6 +839,11 @@ base::Task Volume::State::serve() {
 }
 
 base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
+  // What a page fault on a mapped file costs, from the pager request arriving to the pages being
+  // supplied. Everything the block and pager categories show sits underneath this one.
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fill");
+  base::traceCounter(desktop::TraceCategory::kFs, "fillBytes", length);
+
   if (!active) {
     co_return;
   }

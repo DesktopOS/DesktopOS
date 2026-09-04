@@ -202,6 +202,24 @@ One key, every process.
 `-Dtrace_categories=` writes that key. It is a build option rather than something settable at boot
 because there is no kernel command line; see below.
 
+## The benchmark
+
+`tools/run.py test <arch> --headless` prints one line:
+
+```
+Launch benchmark: 10 runs, min 55070 us, median 56007 us, max 56638 us, mean 55784 us.
+```
+
+Ten launches of a trivial program through the Loader, waited for until each has exited -- the call
+answering is not the launch finishing, since the first thread has been started and has not run. The
+first launch is discarded: it faults the program and its libraries in cold, through a compressed
+volume and a block device, and averaging that in makes the benchmark answer a different question
+depending on what ran before it. What is left is repeatable to about one per cent.
+
+It is a log line rather than a trace record because it has to be readable whether or not anything
+is being traced. It is *also* a counter, so `--mode compare` puts two runs' numbers side by side --
+which is the loop this exists for: measure, change, measure.
+
 ## What is not here
 
 Named so that their absence is a decision.
@@ -233,8 +251,17 @@ build machine is the whole of the host side.
 | 1 | The record, the buffer, the transport, the host report, and the Loader's launch phases | done |
 | 2 | Kernel tracing: scheduling, page faults, the pager | done |
 | 3 | RPC spans, named by the generated request | done |
-| 4 | Storage and filesystem spans, and a benchmark whose number can be compared across runs | |
-| 5 | Read what it says about a launch, and fix what it names | |
+| 4 | Storage and filesystem spans, and a benchmark whose number can be compared across runs | done |
+| 5 | Fix what the numbers name | |
+
+### What is measured
+
+`app` is what a program says about its own work, and the rest are places in the system:
+`loader` the phases of a launch and dynamic linking, `rpc` every round trip, `sched` which thread a
+processor is running, `pager` faults and pager requests, `block` transfers to and from a device,
+and `fs` filling a page of a file and what a format does underneath it. There is no category that
+nothing emits: one was declared for the allocators, nothing ever produced a record in it, and a
+request for it would have been silence with no explanation, so it was removed rather than left.
 
 ### What it says about a launch
 

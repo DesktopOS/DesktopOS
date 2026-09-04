@@ -390,6 +390,16 @@ class ReportTest(unittest.TestCase):
         slower = report.compare(one("work", 40), one("work", 100), top=25)
         self.assertIn("+60 us", slower)
 
+    def test_compare_carries_the_headline_counter(self):
+        # A benchmark's number is a counter, and a run is judged on whether that one moved.
+        def one(value):
+            return build("\n".join(lines(1, 1, encode(0, 1, value, report.KIND_COUNTER, name="launchMedian"))))
+
+        text = report.compare(one(56000), one(41000), top=25)
+        self.assertIn("Counters (last value)", text)
+        self.assertIn("launchMedian", text)
+        self.assertIn("-15000", text)
+
 
 class JsonTest(unittest.TestCase):
     def test_spans_become_begin_and_end_events(self):

@@ -6559,6 +6559,137 @@ static int useLogging() {
   return failures;
 }
 
+// The monotonic clock in microseconds, which is what the benchmark measures with and what a trace
+// record is stamped with. Two readings of one clock, so the difference means something.
+static uint64_t nowMicroseconds() {
+  timespec now = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+    return 0;
+  }
+
+  return (static_cast<uint64_t>(now.tv_sec) * 1000000) +
+         (static_cast<uint64_t>(now.tv_nsec) / 1000);
+}
+
+// How long it takes to start a program, measured the same way every time.
+//
+// This is the number a change is judged against, so what matters about it is that it is repeatable
+// and that it costs nothing to read: it is printed as a line in the log whether or not anything is
+// being traced, and `tools/trace-report.py --mode compare` puts two runs side by side. The trace
+// says where the time inside a launch went; this says whether it moved.
+//
+// The first launch is thrown away. It faults in the program and its libraries cold, through a
+// compressed volume and a block device, and mixing that into an average is what makes a benchmark
+// answer a different question every time depending on what ran before it.
+static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
+                                           desktop::rpc::Loader::Client &loader,
+                                           uint64_t *durations, int count, int &failures) {
+  for (int turn = -1; turn < count; ++turn) {
+    auto started = nowMicroseconds();
+
+    auto request = loader.launchRequest();
+    request.setName("Hello");
+
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      debugf("  the benchmark could not launch Hello: %ld.\n",
+             static_cast<long>(response.status()));
+      ++failures;
+      break;
+    }
+
+    auto process = response.handles.process;
+
+    // The launch is not finished when the call answers -- the first thread has been started and has
+    // not run. Waiting for the process to end is what makes this measure starting a program rather
+    // than asking for one to be started.
+    if (auto status = co_await desktop::base::Awaitable(executor, process);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  the benchmark could not wait for Hello: %ld.\n", static_cast<long>(status));
+      ++failures;
+      desktop::base::handleClose(process);
+      break;
+    }
+
+    desktop::base::handleClose(process);
+
+    if (turn >= 0) {
+      durations[turn] = nowMicroseconds() - started;
+    }
+  }
+
+  // run() blocks in portWait until something says otherwise, so a coroutine that merely finishes
+  // leaves the loop waiting for a packet nothing is going to send.
+  executor.stop();
+}
+
+static int benchmarkLaunch() {
+  constexpr int kRuns = 10;
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  the benchmark could not reach the Loader: %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    debugf("  the benchmark has no executor.\n");
+    desktop::base::handleClose(channel);
+    return 1;
+  }
+
+  int failures = 0;
+  uint64_t durations[kRuns] = {};
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+
+  transport.start();
+  executor.spawn(launchBenchmark(executor, loader, durations, kRuns, failures));
+  executor.run();
+  transport.stop();
+  desktop::base::handleClose(channel);
+
+  if (failures) {
+    return failures;
+  }
+
+  // Sorted for the median. Ten elements, so the insertion sort is the whole of it.
+  for (int i = 1; i < kRuns; ++i) {
+    auto held = durations[i];
+    int j = i - 1;
+    while ((j >= 0) && (durations[j] > held)) {
+      durations[j + 1] = durations[j];
+      --j;
+    }
+
+    durations[j + 1] = held;
+  }
+
+  uint64_t total = 0;
+  for (auto each : durations) {
+    total += each;
+  }
+
+  // logInfo rather than debugf, because this is the one line of the benchmark that has to reach the
+  // captured console whatever the log level is.
+  desktop::base::logInfo(
+      "Launch benchmark: %d runs, min %llu us, median %llu us, max %llu us, mean %llu us.", kRuns,
+      static_cast<unsigned long long>(durations[0]),
+      static_cast<unsigned long long>(durations[kRuns / 2]),
+      static_cast<unsigned long long>(durations[kRuns - 1]),
+      static_cast<unsigned long long>(total / kRuns));
+
+  // And into the trace, so that a run captured with --trace carries the headline number beside the
+  // breakdown of it rather than only in a log line somebody has to find.
+  desktop::base::traceCounter(desktop::TraceCategory::kApp, "launchMedianMicroseconds",
+                              durations[kRuns / 2]);
+  desktop::base::traceFlush();
+
+  return 0;
+}
+
 // Exercises tracing: the category filter, the record buffer, and the shape a flush puts on the
 // debug port.
 //
@@ -12961,6 +13092,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("kernel tracing", useKernelTracing)) {
+    return result;
+  }
+
+  if (auto result = runTest("launch benchmark", benchmarkLaunch)) {
     return result;
   }
 

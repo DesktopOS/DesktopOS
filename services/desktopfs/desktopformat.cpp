@@ -8,6 +8,7 @@
 #include "desktopformat.h"
 
 #include <base/log.h>
+#include <base/trace.h>
 #include <filesystem/name.h>
 #include <string.h>
 #include <utility>
@@ -798,6 +799,7 @@ base::Async<bool> DesktopFormat::readChunks(Reader &reader, Inode number, Object
 
 base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                                        uint8_t *into) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fetch");
   auto *object = co_await objectAt(reader, file);
   if (!object || !object->header.compressed()) {
     co_return false;

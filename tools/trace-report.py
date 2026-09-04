@@ -43,7 +43,7 @@ KIND_SWITCH = 8
 KIND_DROP = 9
 KIND_PROCESS = 10
 
-CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "block", "fs", "alloc"]
+CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "block", "fs"]
 
 UNKNOWN_PROCESSOR = 0xFF
 
@@ -494,6 +494,22 @@ def compare(before: Trace, after: Trace, top: int) -> str:
             f"{sign + microseconds(abs(delta)) if delta else '0 us':>12}  "
             f"{f'{was_count} -> {now_count}':>13}  {category_name(category):<6} {name}"
         )
+
+    # Counters last, and by name rather than by size: this is where a benchmark's headline number
+    # lands, and a run is judged on whether that one moved.
+    was_counters = {row[0]: row[4] for row in summarise_counters(before)}
+    now_counters = {row[0]: row[4] for row in summarise_counters(after)}
+    names = sorted(set(was_counters) | set(now_counters))
+    if names:
+        out.append("")
+        out.append("Counters (last value)")
+        out.append(f"  {'before':>13}  {'after':>13}  {'delta':>13}  name")
+        for name in names:
+            was_value = was_counters.get(name, 0)
+            now_value = now_counters.get(name, 0)
+            delta = now_value - was_value
+            shown = f"{'+' if delta > 0 else ''}{delta}" if delta else "0"
+            out.append(f"  {was_value:>13}  {now_value:>13}  {shown:>13}  {name}")
 
     return "\n".join(out) + "\n"
 
