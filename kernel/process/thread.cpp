@@ -7,6 +7,7 @@
  **********************************************************/
 #include "process_int.h"
 #include <arch/context.h>
+#include <kernel/trace.h>
 
 namespace desktop::kernel {
 
@@ -419,10 +420,22 @@ void Thread::selectThread() {
   // What a reader of another processor's control block is allowed to look at. kIdleProcessor rather
   // than the system process's identity, because an idle processor and a processor running a kernel
   // thread are different answers and only the second is time the kernel spent.
-  currentPcb()->runningProcessId.store((selected == currentPcb()->idleThread.get())
-                                           ? desktop::kIdleProcessor
-                                           : selected->process()->getId(),
-                                       std::memory_order_relaxed);
+  auto incoming = (selected == currentPcb()->idleThread.get())
+                      ? uint64_t{desktop::kIdleProcessor}
+                      : uint64_t{selected->process()->getId()};
+  currentPcb()->runningProcessId.store(incoming, std::memory_order_relaxed);
+
+  // What no program can say about itself: which thread this processor is about to run. It is what
+  // turns a set of spans into a picture, because a span waiting on another process and a span
+  // computing look identical until something says the thread was not on a processor.
+  //
+  // On the clock read above rather than one of its own, which is the trade the processor time
+  // beside it already makes: the record costs an append to this processor's buffer and nothing
+  // else.
+  if (traceEnabled(TraceCategory::kSched)) {
+    traceRecord(TraceKind::kSwitch, TraceCategory::kSched, nullptr, selected->getId(), incoming,
+                now);
+  }
 
   // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
   // user mode lands on the right one.

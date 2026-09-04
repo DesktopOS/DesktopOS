@@ -226,6 +226,40 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(rows[11], 100)
         self.assertEqual(rows[22], 50)
 
+    def test_idle_is_named_and_ranked_last(self):
+        # The scheduler names an idle processor with a sentinel rather than a process. It is the
+        # absence of work, so ranking it with the processes would bury everything a reader came for.
+        payload = b"".join(
+            [
+                encode(0, 1, 77, report.KIND_PROCESS, name="Busy"),
+                encode(0, 5, report.IDLE_PROCESSOR, report.KIND_SWITCH, processor=0),
+                encode(900, 6, 77, report.KIND_SWITCH, processor=0),
+                encode(1000, 7, report.IDLE_PROCESSOR, report.KIND_SWITCH, processor=0),
+            ]
+        )
+        trace = build("\n".join(lines(77, 1, payload)))
+        rows = report.summarise_processes(trace)
+        self.assertEqual(rows[0][0], "Busy")
+        self.assertEqual(rows[-1][0], "(idle)")
+
+        text = report.report(trace, 25, None, 6)
+        self.assertIn("(idle)", text)
+        self.assertNotIn(str(report.IDLE_PROCESSOR), text)
+
+    def test_a_name_applies_to_switches_that_came_before_it(self):
+        # The kernel names processes when it flushes, which is after the switches that referred to
+        # them, so a name has to apply to the whole trace rather than only to what follows it.
+        payload = b"".join(
+            [
+                encode(0, 5, 88, report.KIND_SWITCH, processor=0),
+                encode(500, 6, 99, report.KIND_SWITCH, processor=0),
+                encode(600, 1, 88, report.KIND_PROCESS, name="Late"),
+            ]
+        )
+        trace = build("\n".join(lines(0, 0, payload)))
+        self.assertEqual(trace.process_name(88), "Late")
+        self.assertEqual(report.summarise_processes(trace)[0][0], "Late")
+
     def test_compare_shows_the_delta(self):
         def one(duration):
             payload = b"".join(

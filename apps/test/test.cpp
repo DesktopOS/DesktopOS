@@ -20,6 +20,7 @@
 #include <base/system/object.h>
 #include <base/system/system.h>
 #include <base/system/timer.h>
+#include <base/system/trace.h>
 #include <base/thread.h>
 #include <base/timer.h>
 #include <base/trace.h>
@@ -6647,6 +6648,57 @@ static int useTracing() {
   return failures;
 }
 
+// Exercises the kernel's half of tracing: the mask, the buffers it allocates on first use, and the
+// flush that is the only thing that drains them.
+//
+// What it cannot check is the content, for the same reason the case above cannot: the reader is on
+// the build machine. What a run with -Dtrace_categories=sched checks instead is that the report's
+// per-process time on a processor agrees with what the statistics service says about the same
+// interval -- two independent accounts of one number, which is worth having permanently.
+static int useKernelTracing() {
+  int failures = 0;
+
+  uint64_t previous = ~uint64_t{0};
+  if (desktop::base::traceControl(desktop::traceCategoryBit(desktop::TraceCategory::kSched),
+                                  &previous) != desktop::SystemCallError::kSuccess) {
+    debugf("  The kernel would not take a trace mask.\n");
+    ++failures;
+  }
+
+  // Answering with what was in force is what lets a caller scope tracing to what it is measuring
+  // and put back whatever it found.
+  if (previous == ~uint64_t{0}) {
+    debugf("  traceControl did not answer with the previous mask.\n");
+    ++failures;
+  }
+
+  // Something for the scheduler to record. A sleep gives the processor up, which is the switch the
+  // record is about.
+  for (int turn = 0; turn < 4; ++turn) {
+    timespec pause = {0, 2000000};
+    nanosleep(&pause, nullptr);
+  }
+
+  uint64_t restored = 0;
+  if (desktop::base::traceControl(previous, &restored) != desktop::SystemCallError::kSuccess) {
+    debugf("  The kernel would not take the mask back.\n");
+    ++failures;
+  }
+
+  if (restored != desktop::traceCategoryBit(desktop::TraceCategory::kSched)) {
+    debugf("  The mask that came back was not the one that was set.\n");
+    ++failures;
+  }
+
+  // Nothing on a kernel trace path flushes, so this is the only thing that empties the buffers.
+  if (desktop::base::traceFlushKernel() != desktop::SystemCallError::kSuccess) {
+    debugf("  The kernel would not flush its buffers.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Exercises a service that nothing had started: declared in a manifest, found by name, and built
 // because somebody asked for it.
 //
@@ -12908,6 +12960,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("kernel tracing", useKernelTracing)) {
+    return result;
+  }
+
   if (auto result = runTest("useDevices", useDevices)) {
     return result;
   }
@@ -12969,6 +13025,13 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("endsTheLargest", endsTheLargest)) {
     return result;
   }
+
+  // Everything traced during the run, on its way out. Nothing on a kernel trace path flushes and a
+  // program's own buffer drains only when it fills, so without this the last of both is whatever
+  // was still buffered when the machine stopped. A `trace` program is what would do this in a
+  // production build; here the suite is the only thing running.
+  desktop::base::traceFlush();
+  desktop::base::traceFlushKernel();
 
   desktop::base::logInfo("All system tests passed.");
   printf("All system tests passed.\n");

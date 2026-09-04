@@ -45,6 +45,10 @@ CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "block", "fs", "alloc"]
 
 UNKNOWN_PROCESSOR = 0xFF
 
+# What a switch record names when a processor went to its idle thread rather than to a process.
+# desktop::kIdleProcessor, in common-include/base/system/system.h.
+IDLE_PROCESSOR = 0xFFFFFFFFFFFFFFFF
+
 
 @dataclass
 class Record:
@@ -90,6 +94,9 @@ class Trace:
     lost_blocks: int = 0
 
     def process_name(self, process: int) -> str:
+        if process == IDLE_PROCESSOR:
+            return "(idle)"
+
         return self.names.get(process, f"process {process}")
 
 
@@ -251,7 +258,10 @@ def summarise_processes(trace: Trace) -> list[tuple]:
             continue
 
         previous = last.get(record.processor)
-        if previous:
+
+        # Not a truth test: the kernel is identity zero, so a processor that was running it since
+        # timestamp zero is a (0, 0) that a truth test would throw away.
+        if previous is not None:
             running[previous[0]] += record.timestamp - previous[1]
 
         last[record.processor] = (record.argument, record.timestamp)
@@ -263,7 +273,10 @@ def summarise_processes(trace: Trace) -> list[tuple]:
 
     processes = set(running) | set(traced)
     rows = [(trace.process_name(process), process, running[process], traced[process]) for process in processes]
-    rows.sort(key=lambda row: (-row[2], -row[3], row[0]))
+
+    # Idle last whatever it accumulated. It is the absence of work, and ranking it by size buries
+    # everything the reader came for under the one row that means nothing happened.
+    rows.sort(key=lambda row: (row[1] == IDLE_PROCESSOR, -row[2], -row[3], row[0]))
     return rows
 
 
@@ -366,8 +379,12 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
         out.append("")
         out.append("Processes")
         out.append(f"  {'on cpu':>11}  {'traced':>11}  {'id':>6}  name")
-        for name, identity, on_cpu, traced in processes:
-            out.append(f"  {microseconds(on_cpu):>11}  {microseconds(traced):>11}  {identity:>6}  {name}")
+        for name, identity, on_cpu, traced in processes[:top]:
+            shown = "-" if identity == IDLE_PROCESSOR else str(identity)
+            out.append(f"  {microseconds(on_cpu):>11}  {microseconds(traced):>11}  {shown:>6}  {name}")
+
+        if len(processes) > top:
+            out.append(f"  ... and {len(processes) - top} more")
 
     counters = summarise_counters(trace)
     if counters:

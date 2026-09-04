@@ -93,6 +93,38 @@ layer, which the RPC category traces, and a record appended to the buffer being 
 it. The count is emitted as a record of its own at the next opportunity, because a trace with a hole
 in it has to say so or the hole reads as a quiet period.
 
+## What the kernel adds
+
+Two things no program can say about itself, in `kernel/kernel/trace.cpp`.
+
+**Which thread each processor is running.** This is what turns a set of spans into a picture: a span
+waiting on another process and a span computing look identical until something says the thread was
+not on a processor. The record rides the clock read `Thread::selectThread` was already making to
+start the next quantum -- the same trade the processor time beside it makes -- so it costs an append
+to this processor's buffer and nothing else.
+
+**What a page fault cost.** That one does pay for a clock read at each end, which is why it is in a
+category of its own rather than left on.
+
+The buffers are per processor, and **nothing on a trace path flushes them.** A flush takes the debug
+port's lock and writes kilobytes through an emulated device; doing that from inside the scheduler
+would hold the scheduler's lock across it and distort the thing being measured. So the buffers are a
+megabyte each, they drain when `traceFlushKernel` asks, and what did not fit is counted and
+reported. A whole boot traced end to end will drop records and will say so; scoping tracing to what
+is being measured is what avoids it.
+
+**Names are attached at the flush, not at the switch.** A scheduling record carries an identity,
+because the scheduler has no business copying a name on every switch. The flush walks the live list
+first -- it is at passive level with nothing held, so it may -- and emits a name for each process.
+It drains before it does that, because a name appended to a buffer that is already full is a name
+that is dropped, which is exactly what happened the first time. A process that starts and ends
+between two flushes is the one case that goes unnamed, and the report says `process <id>` for it
+rather than inventing something.
+
+**The kernel's mask answers to the same key.** It has no environment to read, so `traceControl` sets
+it, and the Loader calls that with what `Boot.json` said. "Trace scheduling" should not mean asking
+two things in two places.
+
 ## The transport is the debug port
 
 Not the Logger. `services/output.md` splits what the system says about itself from what a program
@@ -159,7 +191,7 @@ build machine is the whole of the host side.
 | | | |
 |---|---|---|
 | 1 | The record, the buffer, the transport, the host report, and the Loader's launch phases | done |
-| 2 | Kernel tracing: scheduling, page faults, the pager | |
+| 2 | Kernel tracing: scheduling, page faults, the pager | done |
 | 3 | RPC spans, and flows linking a call to the far side of it | |
 | 4 | Storage and filesystem spans, and a benchmark whose number can be compared across runs | |
 | 5 | Read what it says about a launch, and fix what it names | |

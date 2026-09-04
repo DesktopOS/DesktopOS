@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <kernel/pager.h>
+#include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <new>
 #include <utility>
@@ -97,6 +98,12 @@ AddressSpaceRef AddressSpace::createSystem() {
 
 AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fetch,
                                               bool allowPager) {
+  // Unlike the scheduling record, this one costs a clock read at each end, which is why it is
+  // behind a category of its own rather than left on. A fault that reaches a pager is milliseconds
+  // and a fault that does not is nothing, and the difference between them is most of what this
+  // category is for.
+  KERNEL_TRACE_SCOPE(TraceCategory::kPager, "fault");
+
   auto page = reinterpret_cast<uintptr_t>(pageAlign(address));
 
   // findUserPte asserts on anything the lower half does not contain, and a reservation is never

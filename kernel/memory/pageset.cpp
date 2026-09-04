@@ -11,6 +11,7 @@
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
 #include <kernel/port.h>
+#include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <limits>
 #include <utility>
@@ -482,6 +483,11 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
   }
 
+  // How many pages one request asks for. The interesting number here is the ceiling: a run stops at
+  // kFaultRun whatever is missing beyond it, so a file read sequentially costs one round trip per
+  // sixty-four kilobytes and there is no readahead past that.
+  traceCounter(TraceCategory::kPager, "pagerRun", run);
+
   auto candidate = PagerRequest::create(std::move(port), key_, command, offset, run * kPageSize);
 
   Spinlock::Region lock(pagesLock_);
@@ -724,6 +730,8 @@ physaddr_t Pageset::takePage(size_t offset) {
 }
 
 void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t size) {
+  KERNEL_TRACE_SCOPE(TraceCategory::kPager, "supply");
+
   if (!pager_) {
     throw InvalidOperationException();
   }

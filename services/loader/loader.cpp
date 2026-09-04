@@ -21,6 +21,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system.h>
+#include <base/system/trace.h>
 #include <base/thread.h>
 #include <base/trace.h>
 #include <base/vfs.h>
@@ -628,7 +629,14 @@ public:
   // the loader is started by the kernel and has no environment to read it out of.
   void setTraceCategories(const std::string &requested) {
     traceRequest_ = requested;
-    desktop::base::traceSetCategories(desktop::base::traceParseCategories(traceRequest_.c_str()));
+
+    auto categories = desktop::base::traceParseCategories(traceRequest_.c_str());
+    desktop::base::traceSetCategories(categories);
+
+    // The kernel's mask is separate -- it has no environment to read and its records are the ones
+    // no program can produce -- but it answers to the same key, because "trace scheduling" should
+    // not mean asking two things in two places.
+    desktop::base::traceControl(categories, nullptr);
   }
 
   void readManifests() {
