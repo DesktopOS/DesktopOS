@@ -457,8 +457,18 @@ public:
             request.handles.manager = manager.handle();
             request.handles.transport = childTransport.handle();
 
+            // Count before the request: a driver may report enumeration complete before this
+            // coroutine resumes from its successful bind response.
+            if (driver.bus) {
+              ++enumerating_;
+            }
+
             auto response = co_await request.send();
             if (!response.ok()) {
+              if (driver.bus) {
+                busFinished();
+              }
+
               // A decline is the ordinary answer, not a failure: every virtio-mmio transport on the
               // virt board carries the same compatible string and most of the slots are empty.
               if (response.status() != desktop::SystemCallError::kNotFound) {
@@ -510,11 +520,6 @@ public:
               executor_.spawn(detachAfterCrossedBind(*bound_.back()));
             } else {
               membershipChanged();
-            }
-
-            // What this pass has to wait for before it can call the machine enumerated.
-            if (driver.bus) {
-              ++enumerating_;
             }
           }
 
