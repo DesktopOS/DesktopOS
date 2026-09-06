@@ -333,6 +333,29 @@ allocation that finds nothing free while a snapshot is held sweeps and asks agai
 says there is no room -- which is the difference between a volume that is full and one that has not
 looked.
 
+**What it costs while it is held is more writes, not just more blocks**, and the size of that is
+worth knowing before keeping a root on a volume something is working on. The test suite leaves a
+snapshot behind on the data volume every run, so that volume is in this state permanently; running
+the suite against it and against a freshly built copy of the same volume:
+
+|  | virgin volume | after ~25 runs |
+|---|---|---|
+| Block reads | 4,502 | 5,044 |
+| Block writes | **331** | **905** |
+| Blocks in use | 11 | 145 |
+| Run time | 15.1 s | 17.2 s |
+
+Nothing is being recycled, so a block that could have been modified in place is allocated, read and
+written instead: the writes are 2.7 times what the same work costs on a volume with no root held,
+and the run is 13% longer. Both figures are reversible -- rebuilding the image restores them, and
+ageing it again gives them back -- so this is the snapshot's cost and not wear on the image.
+
+Two things follow. A benchmark taken against a volume that has been booted a few dozen times is
+measuring this rather than whatever it meant to measure, so reset the image first. And a volume's
+used-block count did not settle over twenty-five runs of taking and forgetting a snapshot each time,
+which is about four blocks a run that the sweeps are not getting back; whether that is a steady state
+arriving slowly or a leak has not been established.
+
 Two ways to know. Reference counts per extent, which is btrfs's answer and is the part of btrfs that
 has been hardest to make correct. Or **mark and sweep over the live roots**, which is what this does:
 walk every retained root marking blocks, and free what nothing marked. It is O(the volume), and on a
