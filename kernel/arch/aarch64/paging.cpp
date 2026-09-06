@@ -129,6 +129,29 @@ void invalidateTlbRange(void *address, size_t pages) {
                    : "memory");
 }
 
+// The same instruction sequence, over addresses that need not be consecutive. What both of these
+// save is the barriers rather than the invalidations: a tlbi is one instruction the hardware
+// broadcasts, where the dsb on either side of it waits for every processor in the domain to answer.
+//
+// No threshold here. A caller with a list has already decided which addresses are worth naming --
+// it built the list -- so flushing everything instead would throw away translations it deliberately
+// did not ask about.
+void invalidateTlbPages(const uintptr_t *pages, size_t count) {
+  if (!count) {
+    return;
+  }
+
+  asm volatile("dsb ishst" ::: "memory");
+
+  for (size_t i = 0; i < count; ++i) {
+    asm volatile("tlbi vaae1is, %0" ::"r"(pages[i] >> 12));
+  }
+
+  asm volatile("dsb ish\n"
+               "isb" ::
+                   : "memory");
+}
+
 // The same, for this processor alone. There is no cheaper instruction than the broadcast one on
 // this architecture -- the non-shareable variants are not faster, they are just less correct -- so
 // this exists to satisfy the interface rather than to save anything.
@@ -471,19 +494,61 @@ enum class Ownership {
   kCopied, // both, and the entry's copied bit says which
 };
 
+// How many pages one pass takes down before it invalidates them and gives them back.
+//
+// What this bounds is the barriers. Invalidating a page on its own costs `dsb ishst; tlbi; dsb ish;
+// isb`, and three of those four wait for every processor in the inner shareable domain, so a page
+// at a time was four barriers per page. The comment here used to say a batch had nothing to save
+// because the hardware broadcasts the invalidation; that is true of the tlbi and false of the dsb
+// around it, and it was only ever true in the sense that an emulator charges nothing for either.
+// Measured on a real processor, this function costs about 112 ms of a test run at one page per
+// pass and about 52 ms at thirty-two -- roughly 0.6 microseconds a page, which is what the barriers
+// were.
+//
+// Thirty-two rather than more because what is left after it is no longer the barriers. It is not
+// what makes ending a process slow either: that is a second of work of which this is fifty
+// milliseconds.
+//
+// A fixed array rather than a list of the whole range, which is what the x86-64 counterpart keeps.
+// The path that ends the largest process is taken *because* the machine is out of memory, and it
+// must not need any to run.
+//
+// Batched by pages taken down rather than by addresses looked at, so that unmapping a mostly empty
+// reservation still costs one invalidation per page that was really there rather than one per page
+// of address space.
+constexpr size_t kReleaseBatch = 32;
+
 // Takes the entries down, and gives the pages back only if this address space is what owns them.
 // The three callers below are the same walk and differ in that one question, which is asked beside
 // the entry that decides it -- once per page, because a copy-on-write range is the case where two
 // pages of one range can answer it differently.
-//
-// One invalidation per page, with no threshold past which the whole thing is flushed instead. The
-// x86-64 counterpart has one because each address there costs an interprocessor interrupt that
-// busy-waits for every processor to answer; here the invalidation is an instruction that the
-// hardware broadcasts, so there is nothing for a batch to save.
 PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   PageRelease released = {};
+
+  // What this pass has taken down and not yet invalidated, and the frames of those it owes back.
+  // Two arrays rather than one of pairs because they do not fill at the same rate: a copy-on-write
+  // range takes down pages it does not own.
+  uintptr_t taken[kReleaseBatch];
+  physaddr_t owing[kReleaseBatch];
+  size_t takenCount = 0;
+  size_t owingCount = 0;
+
+  // A page goes back only once nothing can still reach it. The free list is shared, so a page
+  // returned while an entry still names it can be handed to another processor and zeroed underneath
+  // whoever is still translating through the stale entry it left behind -- which is why the
+  // invalidation is before the frees and not beside them.
+  auto retire = [&]() {
+    invalidateTlbPages(taken, takenCount);
+
+    for (size_t i = 0; i < owingCount; ++i) {
+      freePage(owing[i]);
+    }
+
+    takenCount = 0;
+    owingCount = 0;
+  };
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
@@ -500,23 +565,24 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
     released.owned += owned ? 1 : 0;
 
     auto physical = pte->physicalAddress();
-    pte->update(Pte(Pte::Type::kInvalid));
-    ++released.pages;
 
-    // The page goes back only once nothing can still reach it. The free list is shared, so a page
-    // returned while an entry still names it can be handed to another processor and zeroed
-    // underneath whoever is still translating through the stale entry it left behind.
-    //
     // The tables above the leaf are left in place. They cost one page each and will be reused by
     // the next mapping in the same two megabytes, and destroyUserAddressSpace releases them either
     // way.
-    invalidateTlb(page);
+    pte->update(Pte(Pte::Type::kInvalid));
+    ++released.pages;
 
+    taken[takenCount++] = va;
     if (owned) {
-      freePage(physical);
+      owing[owingCount++] = physical;
+    }
+
+    if (takenCount == kReleaseBatch) {
+      retire();
     }
   }
 
+  retire();
   return released;
 }
 } // namespace

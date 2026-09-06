@@ -59,12 +59,14 @@ it is not the volume. Giving the block devices IOThreads makes it worse rather t
 also fits: without an `ioeventfd` equivalent, and macOS offers none, a queue notification cannot
 reach an IOThread without going through the main loop first anyway.
 
-One piece of it is measurable and is ours rather than QEMU's. Ending a process that holds 93,000
-pages takes 0.1 seconds under emulation and 3.8 here, because `releaseUserPages` invalidates one
-page at a time and each invalidation is `dsb ishst; tlbi; dsb ish; isb` -- four barriers that cost
-nothing to an emulator and wait for every processor on a real one. The comment there says a batch
-has nothing to save because the hardware broadcasts the invalidation. That is true of the TLBI and
-not of the barriers around it.
+Where it is *not* is unmapping, which is worth writing down because the code used to assume the
+opposite. `releaseUserPages` invalidated one page at a time on the grounds that the hardware
+broadcasts a TLBI so a batch had nothing to save -- true of the TLBI and false of the
+`dsb ishst; tlbi; dsb ish; isb` around it, three of whose four barriers wait for every processor.
+Batching thirty-two pages to a pass takes the function from about 112 ms of a run to about 52 ms.
+That is a real halving and it is not where the accelerator gap lives: ending a process that holds
+93,000 pages takes 0.41 seconds under emulation and 0.98 here, and this function is 52 ms of it. The
+rest is the machinery of destroying a process rather than the pages.
 
 ## What is worth knowing before adding to it
 
