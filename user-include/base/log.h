@@ -40,6 +40,101 @@ enum class LogLevel : uint32_t {
   kFatal
 };
 
+// The names a level is written as, in the enumeration's order, so that indexing by level and
+// searching by name are the same table.
+inline constexpr const char *kLogLevelNames[] = {"trace",   "debug", "info",
+                                                 "warning", "error", "fatal"};
+
+// The name a level is written as, which is what logParseLevel accepts.
+inline const char *logLevelName(LogLevel level) {
+  auto index = static_cast<size_t>(level);
+  return (index < (sizeof(kLogLevelNames) / sizeof(*kLogLevelNames))) ? kLogLevelNames[index] : "?";
+}
+
+// Reads a level the way a configuration file or a command line writes one, in any case: "info",
+// "WARN", "warning". False for a name that is not one, which a caller reports rather than guessing
+// at.
+//
+// Here, inline, rather than in either of the programs that read a level. The Logger's Log.json and
+// the DESKTOP_LOG the base library reads have to accept the same spellings or a person writing one
+// of them is wrong about the other; and one of the readers is a native test that links no library
+// at all, so a definition would have to be a third copy.
+inline bool logParseLevel(const char *name, size_t length, LogLevel &level) {
+  auto matches = [&](const char *candidate) {
+    size_t at = 0;
+    for (; (at < length) && candidate[at]; ++at) {
+      auto letter = name[at];
+      if (((letter >= 'A') && (letter <= 'Z') ? (letter - 'A' + 'a') : letter) != candidate[at]) {
+        return false;
+      }
+    }
+
+    return (at == length) && !candidate[at];
+  };
+
+  for (size_t i = 0; i < (sizeof(kLogLevelNames) / sizeof(*kLogLevelNames)); ++i) {
+    if (matches(kLogLevelNames[i])) {
+      level = static_cast<LogLevel>(i);
+      return true;
+    }
+  }
+
+  // The two spellings that are one level. "warn" is what people write and "warning" is what the
+  // enumeration is called, and refusing either would be refusing a file somebody sensibly wrote.
+  if (matches("warn")) {
+    level = LogLevel::kWarning;
+    return true;
+  }
+
+  if (matches("err")) {
+    level = LogLevel::kError;
+    return true;
+  }
+
+  return false;
+}
+
+// Walks the syntax DESKTOP_LOG and the command line's `log=` are written in: items separated by
+// commas, each of them either a level on its own -- which is the default -- or `tag=level`.
+//
+// `visit(tag, tagLength, level)` is called for each item that reads as one, the default arriving
+// with a null tag. An item that names no level goes to `reject(text, textLength)` and the walk
+// carries on: this is what a person reaches for while something is going wrong, and refusing the
+// whole request over one misspelling would be the worst moment to be strict. An empty item is
+// neither, and is passed over.
+//
+// Here rather than in either reader, for the reason logParseLevel is: the base library's fallback
+// threshold and the Logger's filter are two answers to one syntax, and a syntax with two parsers is
+// a syntax with two dialects.
+template <class Visit, class Reject>
+void logWalkSpecification(const char *specification, Visit visit, Reject reject) {
+  for (const char *at = specification ? specification : ""; *at;) {
+    const char *end = at;
+    while (*end && (*end != ',')) {
+      ++end;
+    }
+
+    const char *separator = at;
+    while ((separator < end) && (*separator != '=')) {
+      ++separator;
+    }
+
+    const bool tagged = separator != end;
+    const char *name = tagged ? (separator + 1) : at;
+
+    LogLevel level = LogLevel::kInfo;
+    if (end == at) {
+      // Nothing between two commas, which is what a trailing one leaves.
+    } else if (logParseLevel(name, static_cast<size_t>(end - name), level)) {
+      visit(tagged ? at : nullptr, tagged ? static_cast<size_t>(separator - at) : 0, level);
+    } else {
+      reject(at, static_cast<size_t>(end - at));
+    }
+
+    at = *end ? (end + 1) : end;
+  }
+}
+
 // Says something, at a level, under this program's tag.
 //
 // A log line is the system talking about itself, and it does not go where printf goes. This is the
@@ -134,6 +229,16 @@ Export const LogOperations *logOperations();
 // what is kept is then the Logger's business, which is the point of having one.
 Export void setLogThreshold(LogLevel level);
 Export LogLevel logThreshold();
+
+// The same, out of the syntax DESKTOP_LOG and the command line's `log=` are written in: a default
+// level, then any number of `tag=level` overrides, separated by commas. What is applied is
+// whichever of the two is in force for this program's tag, because the fallback has one program's
+// lines in it and no use for anybody else's.
+//
+// A name that is not a level is ignored, and so is an override for another program. This is the
+// mechanism a person reaches for while something is going wrong, and refusing the whole request
+// over one misspelling would be the worst moment to be strict.
+Export void setLogThreshold(const char *specification);
 
 // Whether a line at this level would be kept. Worth asking before building an expensive message and
 // not worth asking before an ordinary one.

@@ -287,22 +287,20 @@ def configured_trace(directory: str) -> str:
     return ""
 
 
-def prepare(directory: str, mode: str, architecture: str, trace: str = "") -> None:
+def prepare(directory: str, mode: str, architecture: str) -> None:
     if os.path.exists(os.path.join(directory, "meson-info")):
         verify(directory, mode)
     else:
         configure(directory, mode, architecture)
 
-    # What is traced is baked into Boot.json, so asking for something else is a reconfigure and a
-    # rebuild rather than a flag on the command line. Only when it actually changed: the rebuild
-    # touches the boot archive and both disk images.
-    #
-    # A run without --trace asks for nothing, which is what turns tracing back off. The option is
-    # the build directory's and would otherwise stay set, so the run after a traced one would be
-    # traced too -- and the first symptom of that is a test run timing out rather than anything
-    # saying why.
-    if trace != configured_trace(directory):
-        subprocess.run(["meson", "configure", directory, "-Dtrace_categories=" + trace], cwd=ROOT, check=True)
+    # What is traced used to be baked into Boot.json, so asking for something else was a reconfigure
+    # and a rebuild of the boot archive and both disk images. It is a word on the kernel command line
+    # now, which costs neither -- see library/commandline.md. The option is still there for an
+    # install that should trace wherever it boots, and clearing it here is for a directory configured
+    # before the line existed: it would otherwise stay set and trace every run with nothing saying
+    # why.
+    if configured_trace(directory):
+        subprocess.run(["meson", "configure", directory, "-Dtrace_categories="], cwd=ROOT, check=True)
 
     if mode == "test":
         subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
@@ -494,8 +492,8 @@ def main() -> int:
         nargs="?",
         const="all",
         metavar="CATEGORIES",
-        help="trace this run: reconfigure with these categories (default: all), then write"
-        " trace.json and print a report of where the time went. See library/trace.md.",
+        help="trace this run: boot with these categories (default: all) on the command line, then"
+        " write trace.json and print a report of where the time went. See library/trace.md.",
     )
     arguments = parser.parse_args()
 
@@ -506,12 +504,19 @@ def main() -> int:
         )
 
     directory = build_directory(arguments.mode, arguments.architecture)
-    prepare(directory, arguments.mode, arguments.architecture, arguments.trace or "")
+    prepare(directory, arguments.mode, arguments.architecture)
     if arguments.build_only:
         return 0
 
     command = qemu_command(directory)
-    set_command_line(directory, arguments.architecture, command, arguments.command_line)
+
+    # After whatever --command-line said, so that the two together are not a contradiction: the
+    # Loader takes the last word of a kind, and --trace is the more specific request.
+    line = arguments.command_line
+    if arguments.trace:
+        line = (line + " trace=" + arguments.trace).strip()
+
+    set_command_line(directory, arguments.architecture, command, line)
     if arguments.headless:
         command += ["-display", "none"]
     if arguments.debug:

@@ -7,53 +7,24 @@
  **********************************************************/
 #include "filter.h"
 
-#include <algorithm>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
 #include <exception>
 
 namespace desktop::logger {
-namespace {
 
-// The six names, in the enumeration's order, so that indexing by level and searching by name are
-// the same table.
-constexpr const char *kNames[] = {"trace", "debug", "info", "warning", "error", "fatal"};
-
-char lower(char c) { return ((c >= 'A') && (c <= 'Z')) ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoringCase(std::string_view left, std::string_view right) {
-  return (left.size() == right.size()) &&
-         std::equal(left.begin(), left.end(), right.begin(),
-                    [](char a, char b) { return lower(a) == lower(b); });
-}
-} // namespace
-
-const char *Filter::nameOf(LogLevel level) {
-  auto index = static_cast<size_t>(level);
-  return (index < std::size(kNames)) ? kNames[index] : "?";
-}
-
-bool Filter::parseLevel(std::string_view name, LogLevel &level) {
-  for (size_t i = 0; i < std::size(kNames); ++i) {
-    if (equalsIgnoringCase(name, kNames[i])) {
-      level = static_cast<LogLevel>(i);
-      return true;
-    }
-  }
-
-  // The two spellings that are one level. "warn" is what people write and "warning" is what the
-  // enumeration is called, and refusing either would be refusing a file somebody sensibly wrote.
-  if (equalsIgnoringCase(name, "warn")) {
-    level = LogLevel::kWarning;
-    return true;
-  }
-
-  if (equalsIgnoringCase(name, "err")) {
-    level = LogLevel::kError;
-    return true;
-  }
-
-  return false;
+void applySpecification(const char *specification, Filter &filter,
+                        std::vector<std::string> &ignored) {
+  base::logWalkSpecification(
+      specification,
+      [&](const char *tag, size_t length, LogLevel level) {
+        if (tag) {
+          filter.set(std::string_view(tag, length), level);
+        } else {
+          filter.setDefault(level);
+        }
+      },
+      [&](const char *text, size_t length) { ignored.emplace_back(text, length); });
 }
 
 void Filter::set(std::string_view tag, LogLevel level) {
@@ -105,7 +76,7 @@ bool readConfiguration(std::string_view json, Filter &filter, std::string &error
     }
 
     LogLevel parsedLevel = LogLevel::kInfo;
-    if (!Filter::parseLevel(std::string_view(name->data(), name->size()), parsedLevel)) {
+    if (!base::logParseLevel(name->data(), name->size(), parsedLevel)) {
       error = "\"level\" is not a level name: " + std::string(name->c_str());
       return false;
     }
@@ -128,7 +99,7 @@ bool readConfiguration(std::string_view json, Filter &filter, std::string &error
       }
 
       LogLevel parsedLevel = LogLevel::kInfo;
-      if (!Filter::parseLevel(std::string_view(name->data(), name->size()), parsedLevel)) {
+      if (!base::logParseLevel(name->data(), name->size(), parsedLevel)) {
         error = "the level for \"" + std::string(entry.key()) +
                 "\" is not a level name: " + std::string(name->c_str());
         return false;

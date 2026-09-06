@@ -6579,21 +6579,7 @@ static int useLogging() {
   desktop::base::logTagged(desktop::base::LogLevel::kDebug, "SomethingElse",
                            "Alternate logging tag check.");
 
-  // The level in force, which the client asked the Logger for once and kept.
-  debugf("  info is %s, debug is %s.\n",
-         desktop::base::logEnabled(desktop::base::LogLevel::kInfo) ? "kept" : "dropped",
-         desktop::base::logEnabled(desktop::base::LogLevel::kDebug) ? "kept" : "dropped");
-
   int failures = 0;
-  if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
-    debugf("  Info was dropped, and the configuration keeps it.\n");
-    ++failures;
-  }
-
-  if (desktop::base::logEnabled(desktop::base::LogLevel::kDebug)) {
-    debugf("  Debug was kept, and the configuration drops it.\n");
-    ++failures;
-  }
 
   // The tag a program logs under is its own name, set from argv[0] before main.
   const auto *tag = desktop::base::logTag();
@@ -6601,6 +6587,34 @@ static int useLogging() {
   if (!tag || strcmp(tag, "Test")) {
     debugf("  The tag is not this program's name.\n");
     ++failures;
+  }
+
+  // What the Logger keeps is Log.json's default, unless the command line asked for something else:
+  // the Loader puts what it was booted with in every process's environment. Read here rather than
+  // assumed, so that the suite says the same thing under `--command-line "log=debug"` as under a
+  // plain boot -- and so that what is checked is that the request arrived, not that a constant is
+  // still a constant.
+  auto expected = desktop::base::LogLevel::kInfo;
+  desktop::base::logWalkSpecification(
+      getenv("DESKTOP_LOG"),
+      [&](const char *named, size_t length, desktop::base::LogLevel level) {
+        if (!named || (tag && (strlen(tag) == length) && !strncmp(named, tag, length))) {
+          expected = level;
+        }
+      },
+      [](const char *, size_t) {});
+
+  debugf("  Keeping %s and above.\n", desktop::base::logLevelName(expected));
+
+  for (auto level : {desktop::base::LogLevel::kTrace, desktop::base::LogLevel::kDebug,
+                     desktop::base::LogLevel::kInfo, desktop::base::LogLevel::kWarning,
+                     desktop::base::LogLevel::kError, desktop::base::LogLevel::kFatal}) {
+    if (desktop::base::logEnabled(level) != (level >= expected)) {
+      debugf("  %s was %s, and the configuration says otherwise.\n",
+             desktop::base::logLevelName(level),
+             desktop::base::logEnabled(level) ? "kept" : "dropped");
+      ++failures;
+    }
   }
 
   return failures;

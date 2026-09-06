@@ -124,10 +124,15 @@ everything the Logger says about itself.
 
 **The fallback filters too, and with a threshold of its own.** The Logger's filter cannot answer for
 lines that never reach it, so `<base/log.h>` carries a second threshold that defaults to info the way
-the Logger's default does. What it costs is that turning the level up in `Log.json` does not reach a
-program taking the fallback -- the Loader most of all, which is the noisiest program there is. Fixing
-that means the Loader logging to the Logger through its own `connectTo`, which is a thing it can do
-and a thing nothing needs yet.
+the Logger's default does.
+
+The two are set from one place. `log=` on the kernel command line reaches the Logger's filter, in
+`DESKTOP_LOG` in every process's environment, and reaches this threshold in the same variable read
+by `libbase` itself -- so `log=debug,Loader=trace` means the same thing to a line that took the
+fallback as to one that went through the Logger. `library/commandline.md` says how it gets there.
+What does not reach the fallback is `Log.json`, which is read by the Logger and by nothing else: a
+program that never sends it a line never hears about it. Fixing that means the Loader logging to the
+Logger through its own `connectTo`, which is a thing it can do and a thing nothing needs yet.
 
 ## A console
 

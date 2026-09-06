@@ -7,8 +7,10 @@
 #include "filter.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -86,18 +88,50 @@ int main() {
   for (auto level : {LogLevel::kTrace, LogLevel::kDebug, LogLevel::kInfo, LogLevel::kWarning,
                      LogLevel::kError, LogLevel::kFatal}) {
     LogLevel back = LogLevel::kInfo;
-    check(Filter::parseLevel(Filter::nameOf(level), back) && (back == level),
+    auto name = desktop::base::logLevelName(level);
+    check(desktop::base::logParseLevel(name, std::strlen(name), back) && (back == level),
           "A level did not survive being named and read back.");
   }
 
   // Case does not matter, and the two spellings people actually write are both accepted.
   LogLevel parsed = LogLevel::kInfo;
-  check(Filter::parseLevel("WARNING", parsed) && (parsed == LogLevel::kWarning),
-        "An upper case level was refused.");
-  check(Filter::parseLevel("warn", parsed) && (parsed == LogLevel::kWarning),
-        "\"warn\" was refused.");
-  check(Filter::parseLevel("Err", parsed) && (parsed == LogLevel::kError), "\"Err\" was refused.");
-  check(!Filter::parseLevel("chatty", parsed), "A level that does not exist was accepted.");
+  auto reads = [&](const char *name) {
+    return desktop::base::logParseLevel(name, std::strlen(name), parsed);
+  };
+  check(reads("WARNING") && (parsed == LogLevel::kWarning), "An upper case level was refused.");
+  check(reads("warn") && (parsed == LogLevel::kWarning), "\"warn\" was refused.");
+  check(reads("Err") && (parsed == LogLevel::kError), "\"Err\" was refused.");
+  check(!reads("chatty"), "A level that does not exist was accepted.");
+  check(!reads(""), "An empty name was read as a level.");
+  check(!reads("info "), "A name with a space after it was accepted.");
+
+  // What a command line asks for, over what a file said. The two are one syntax and this is the
+  // half a person types; see logWalkSpecification.
+  Filter specified;
+  std::vector<std::string> ignored;
+  desktop::logger::applySpecification("debug,Vfs=trace,Loader=chatty,,", specified, ignored);
+  check(specified.defaultLevel() == LogLevel::kDebug, "A specification's default was not applied.");
+  check(specified.levelFor("Vfs") == LogLevel::kTrace,
+        "A specification's override was not applied.");
+  check(specified.levelFor("Loader") == LogLevel::kDebug,
+        "An override naming no level changed a tag.");
+  check((ignored.size() == 1) && (ignored[0] == "Loader=chatty"),
+        "The item that named no level was not reported.");
+
+  // Over rather than instead of: what the specification does not mention, the file keeps.
+  Filter over = accepted(R"({"level": "error", "tags": {"Vfs": "trace"}})");
+  ignored.clear();
+  desktop::logger::applySpecification("warn", over, ignored);
+  check(over.defaultLevel() == LogLevel::kWarning, "A specification did not replace the default.");
+  check(over.levelFor("Vfs") == LogLevel::kTrace, "A specification dropped the file's override.");
+  check(ignored.empty(), "A specification that reads was reported as not reading.");
+
+  // Nothing at all, which is every program the environment says nothing to.
+  ignored.clear();
+  Filter untouched;
+  desktop::logger::applySpecification(nullptr, untouched, ignored);
+  check(untouched.defaultLevel() == LogLevel::kInfo, "An absent specification changed the filter.");
+  check(ignored.empty(), "An absent specification reported an item.");
 
   // A configuration file, read.
   auto configured = accepted(R"({"level": "error", "tags": {"Vfs": "trace", "Loader": "warn"}})");

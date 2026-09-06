@@ -41,13 +41,6 @@ public:
   // Whether a line at this level under this tag is kept.
   bool keeps(LogLevel level, std::string_view tag) const { return level >= levelFor(tag); }
 
-  // Reads a level written the way a configuration file writes one, in any case: "info", "WARN",
-  // "warning". False for a name that is not one, which a caller reports rather than guessing at.
-  static bool parseLevel(std::string_view name, LogLevel &level);
-
-  // The name a level is written as, which is what parseLevel accepts.
-  static const char *nameOf(LogLevel level);
-
 private:
   struct Override {
     std::string tag;
@@ -62,6 +55,16 @@ private:
   // on every line, and a linear walk of a handful of short strings beats hashing one.
   std::vector<Override> overrides_;
 };
+
+// Applies the syntax DESKTOP_LOG is written in -- a default level, then any number of `tag=level`
+// overrides, separated by commas -- over a filter.
+//
+// Over rather than instead of: the file above is what this install keeps and the specification is
+// what this run was asked for, so an item that names a tag leaves every other tag as the file left
+// it. `ignored` receives the items that named no level, so that the caller can say which, and the
+// rest are applied regardless -- see logWalkSpecification for why a misspelling is not fatal here.
+void applySpecification(const char *specification, Filter &filter,
+                        std::vector<std::string> &ignored);
 
 // Reads `{ "level": "info", "tags": { "VirtioBlock": "trace" } }` into a Filter.
 //

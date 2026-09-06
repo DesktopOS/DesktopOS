@@ -2,11 +2,12 @@
 
 `user-include/base/log.h` says what a log level is for: it lets somebody who is not the author
 decide, later and without rebuilding, how much of what a program has to say they want to hear. The
-trace mask in `library/trace.md` wants exactly the same thing for the same reason. Neither could
-have it, because there was nowhere to say it at the moment of booting -- both were read out of a
-file inside the boot archive, so changing one meant rebuilding an image.
+trace mask in `library/trace.md` wants exactly the same thing for the same reason. Both need
+somewhere to be said at the moment of booting, or the answer lives in a file inside the boot archive
+and changing it means rebuilding an image.
 
-This is that place.
+This is that place: a line of words the boot loader hands the kernel, which the kernel carries and
+user space reads.
 
 ```
   grub.cfg: multiboot2 /Desktop/System/Kernel log=debug     qemu -append "log=debug"
@@ -53,11 +54,47 @@ the kernel's business, and a caller that reads the length has no need to know it
 Unprivileged, on the argument `debugWrite` and `systemMemoryInfo` are unprivileged by: what this
 machine was booted with is not a secret from the programs running on it.
 
+## The words
+
+The Loader reads the line, because it is the one program that cannot be told anything through its
+environment -- the kernel starts it and hands it none -- and because everything else in the system
+is something it started. What it recognises it applies to itself and puts in every child's
+environment, which is how one word on one line reaches every process.
+
+| | | |
+|---|---|---|
+| `log=<specification>` | `DESKTOP_LOG` | A default level, then any number of `tag=level` overrides, separated by commas: `log=debug`, `log=error,Vfs=trace`. |
+| `trace=<categories>` | `DESKTOP_TRACE` | Category names separated by commas, or `all`. `library/trace.md` lists them. |
+
+**The line wins over the file.** `Boot.json` and `Log.json` are what this install does every time,
+and the line is what somebody asked for this once. An empty value is an answer rather than an
+absence: `trace=` turns off an install that traces.
+
+**A word the Loader does not recognise is passed over.** So is a word that is not `key=value` at
+all. The line is where a person types, and a machine that would not boot over a misspelling is the
+wrong answer to a misspelling -- and the wrong answer, too, to a key some later part of the system
+claims for itself.
+
+**`log=` reaches three places from one word.** The Logger's filter applies it over `Log.json`; the
+base library's fallback threshold reads the same variable, so a line that never reaches the Logger
+is kept on the same terms; and the Loader sets its own before it says anything, because it is the
+program that starts the Logger and everything it says takes the fallback. The syntax has one parser,
+`logWalkSpecification` in `<base/log.h>`, because a syntax with two parsers is a syntax with two
+dialects.
+
+**`trace=` reaches the kernel too.** The Loader passes what it resolved to `traceControl`, which is
+where the records no program can produce are turned on. "Trace scheduling" should not mean asking two
+things in two places.
+
 ## Setting it
 
 ```
 tools/run.py test x86_64 --headless --command-line "log=debug"
+tools/run.py test x86_64 --headless --trace=loader,rpc
 ```
+
+`--trace` is the second spelling of one word: it appends `trace=` to whatever `--command-line` said,
+after it, so the two together are the more specific request rather than a contradiction.
 
 Neither machine needs a rebuild for it and neither carries it the same way.
 
@@ -78,11 +115,13 @@ first symptom of a run that is quietly still tracing is a test that times out.
 
 ## What is not here
 
-**A key the kernel reads.** Every word on the line is user space's. The kernel's own trace mask
-answers to `traceControl`, which the Loader calls with what it resolved -- "trace scheduling" should
-not mean asking two things in two places, and that argument does not stop being true because the
-answer now arrives on a command line. The cost is that the kernel's records do not start until the
-Loader runs, which was already true.
+**A key the kernel reads.** Every word on the line is user space's, including the one the kernel
+acts on: the mask reaches it from the Loader, for the reason above. The cost is that the kernel's
+records do not start until the Loader runs, which was already true.
+
+**A way to change it while the machine is running.** This is a decision made once per boot. The
+Logger's `setLevel` is the run-time half for log levels and there is no equivalent for the trace
+mask; `library/trace.md` says why a service for it is not worth what it costs.
 
 **A syntax the kernel enforces.** `setCommandLine` takes bytes. What a word means is settled where
 it is read.

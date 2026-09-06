@@ -200,12 +200,18 @@ ignored rather than refused, so a category added later does not stop an older pr
 
 The environment is the mechanism because the Loader already passes one to every process it builds,
 so nothing new had to exist for a request to reach everything. The Loader's own copy cannot come
-from there -- the kernel starts it and hands it no environment -- so it comes from `traceCategories`
-in `Boot.json`, which the Loader applies to itself and then appends to every child's environment.
-One key, every process.
+from there -- the kernel starts it and hands it no environment -- so it comes from the kernel
+command line's `trace=`, or from `traceCategories` in `Boot.json` when the line says nothing. Either
+way the Loader applies it to itself, to the kernel through `traceControl`, and to every child's
+environment. One request, every process.
 
-`-Dtrace_categories=` writes that key. It is a build option rather than something settable at boot
-because there is no kernel command line; see below.
+**The command line wins, and an empty value is an answer.** `trace=` on its own turns off an install
+whose `Boot.json` traces, because the line is what somebody asked for this once and the file is what
+the install does every time. `library/commandline.md` says how the line reaches the Loader.
+
+`tools/run.py --trace=<categories>` writes that word and costs no rebuild.
+`-Dtrace_categories=` still writes the `Boot.json` key, for an install that should trace wherever it
+boots.
 
 ## The benchmark
 
@@ -230,19 +236,15 @@ which is the loop this exists for: measure, change, measure.
 Named so that their absence is a decision.
 
 **A service.** Nothing in this asks anything, and the one thing a service would add -- a place to
-turn categories on at run time -- is better served by the command line the system does not yet have
-than by a channel every traced program would have to hold open.
+turn categories on while the machine is running -- is not what the command line gives, which is a
+decision made once per boot. It is still not worth a channel every traced program would have to hold
+open.
 
 **A cheap timestamp.** Every user-space record costs a `clockGet` trap, because there is no shared
 time page and no vDSO. At the scale phase 1 measures -- spans of tens of microseconds and up -- the
 trap is noise. It stops being noise the moment anything traces inside the RPC layer or at a system
 call boundary, and that is the point at which a read-only page carrying the boot time and the tick
 scale becomes necessary. It would make `clock_gettime` faster for everything else at the same time.
-
-**A kernel command line.** There is none, so what is traced is baked into an image and changing it
-is a rebuild. `user-include/base/log.h` already argues that the point of a level is letting somebody
-who is not the author decide later and without rebuilding, and the trace mask wants the same thing
-for the same reason. This is a real gap and it is not tracing's alone -- the log level has it too.
 
 **Sampling.** Spans show where time is spent waiting; they say nothing about a loop. The pieces for
 a sampling profiler are already in the tree -- a per-processor timer, libunwind for the panic

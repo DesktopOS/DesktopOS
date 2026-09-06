@@ -21,6 +21,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system.h>
+#include <base/system/system.h>
 #include <base/system/trace.h>
 #include <base/thread.h>
 #include <base/trace.h>
@@ -37,6 +38,7 @@
 #include <filesystem/name.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <optional>
 #include <service_registry.rpc.h>
 #include <stdio.h>
 #include <string.h>
@@ -148,6 +150,71 @@ Archive mapArchive() {
                           static_cast<unsigned long long>(extent), archive.base);
 
   return archive;
+}
+
+// What the boot loader was handed, as one string.
+//
+// The loader is the one program that cannot be told anything through its environment -- the kernel
+// starts it and hands it none -- so this is where a request meant for this boot arrives, and
+// putting it in the environment of everything the loader builds is what makes it reach the rest of
+// the system. See library/commandline.md.
+std::string commandLine() {
+  size_t length = 0;
+  if (desktop::base::systemCommandLine(nullptr, 0, &length) != SystemCallError::kSuccess) {
+    return {};
+  }
+
+  std::string line(length + 1, '\0');
+  size_t reported = 0;
+  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
+      SystemCallError::kSuccess) {
+    return {};
+  }
+
+  line.resize(length);
+  return line;
+}
+
+// The words on it the loader gives meaning to. Both are optional and both are distinguishable from
+// empty, because an empty one means something: `trace=` is how a run says to trace nothing over an
+// install whose Boot.json traces everything.
+struct BootRequest {
+  std::optional<std::string> log;
+  std::optional<std::string> trace;
+};
+
+// A word that is not `key=value`, and a key that is not one of these, is passed over rather than
+// refused. The line is where a person types, and a machine that would not boot over a word it did
+// not recognise is the wrong answer to a typo -- and the wrong answer, too, to a key some later
+// part of the system claims for itself.
+BootRequest parseCommandLine(std::string_view line) {
+  BootRequest request;
+
+  for (size_t at = 0; at < line.size();) {
+    auto end = line.find_first_of(" \t", at);
+    if (end == std::string_view::npos) {
+      end = line.size();
+    }
+
+    auto word = line.substr(at, end - at);
+    at = end + 1;
+
+    auto equals = word.find('=');
+    if (equals == std::string_view::npos) {
+      continue;
+    }
+
+    auto key = word.substr(0, equals);
+    auto value = word.substr(equals + 1);
+
+    if (key == "log") {
+      request.log = std::string(value);
+    } else if (key == "trace") {
+      request.trace = std::string(value);
+    }
+  }
+
+  return request;
 }
 
 // What the loader starts once the system volume is mounted.
@@ -639,6 +706,11 @@ public:
     desktop::base::traceControl(categories, nullptr);
   }
 
+  // And what the command line asked to be logged, which is passed on and not applied: the loader's
+  // own threshold was set before the first line it said, which is before there was a service here
+  // to hold anything.
+  void setLogSpecification(const std::string &requested) { logRequest_ = requested; }
+
   void readManifests() {
     for (const auto &payload : archive_.reader.filesIn(kPackageManifestDirectory)) {
       if (!isManifest(payload.name)) {
@@ -797,6 +869,10 @@ public:
     // reach a service the loader started as well as a program somebody ran.
     if (!traceRequest_.empty()) {
       environment.push_back("DESKTOP_TRACE=" + traceRequest_);
+    }
+
+    if (!logRequest_.empty()) {
+      environment.push_back("DESKTOP_LOG=" + logRequest_);
     }
 
     try {
@@ -1528,6 +1604,10 @@ private:
   // Empty when nothing is being traced, which is the ordinary case and costs a launch one test.
   std::string traceRequest_;
 
+  // And empty when the command line asked for no particular level, which is the ordinary case: what
+  // is kept is then Log.json's business.
+  std::string logRequest_;
+
   // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
   // here. Collected when their loops end, which is when the process that opened them went.
   std::vector<Connection> local_;
@@ -1535,6 +1615,13 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
+  // Before the first line this program says, so that a run asking for more of them gets the ones
+  // the archive is mapped by as well as the rest.
+  auto request = parseCommandLine(commandLine());
+  if (request.log) {
+    desktop::base::setLogThreshold(request.log->c_str());
+  }
+
   Archive archive;
 
   // The one place the loader has nothing to fall back on: without the archive there is nothing to
@@ -1563,7 +1650,13 @@ int main(int, char *argv[], char *[]) {
 
   // Before anything else is started, so that the loader's own spans cover the first launch as well
   // as the rest.
-  service.setTraceCategories(configuration.traceCategories);
+  //
+  // The command line wins over the file, which is the whole point of there being a line: Boot.json
+  // is what this install boots with and the line is what somebody asked for this once. An empty
+  // value is an answer rather than an absence -- `trace=` on the line turns off an install that
+  // traces.
+  service.setTraceCategories(request.trace.value_or(configuration.traceCategories));
+  service.setLogSpecification(request.log.value_or(std::string()));
 
   executor.spawn(service.bootstrap(std::move(configuration.initialProgram),
                                    std::move(configuration.environment)));

@@ -8,6 +8,7 @@
 #include <base/log.h>
 #include <base/system/debug.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The bottom of logging: where a line is formatted, and where it goes when nothing better has been
@@ -28,8 +29,15 @@ const char *Tag = nullptr;
 // Logger should be kept on the same terms as one that can, so far as anything here can arrange it.
 LogLevel Threshold = LogLevel::kInfo;
 
+// Whether DESKTOP_LOG has been looked at. Read on demand rather than where the tag is set, because
+// on the dynamic path the tag is known before the environment is: the constructor that fills
+// environ has not run at that point. The same arrangement trace.cpp makes for DESKTOP_TRACE, and
+// for the same reason.
+bool ThresholdSettled = false;
+
 // Four characters each, so that lines at different levels start in the same column and a reader
-// scanning for the ones that matter is scanning one place.
+// scanning for the ones that matter is scanning one place. Not the names a level is *written* as --
+// those are logLevelName, and they are what a person types rather than what a console shows.
 const char *nameOf(LogLevel level) {
   switch (level) {
   case LogLevel::kTrace:
@@ -91,16 +99,52 @@ void setLogTag(const char *tag) { Tag = tag; }
 
 const char *logTag() { return Tag; }
 
-void setLogThreshold(LogLevel level) { Threshold = level; }
+void setLogThreshold(LogLevel level) {
+  // Settled by the fact of having been asked. A program that says what it keeps has overridden the
+  // environment, and a later first line must not read DESKTOP_LOG back over the top of it.
+  ThresholdSettled = true;
+  Threshold = level;
+}
 
-LogLevel logThreshold() { return Threshold; }
+void setLogThreshold(const char *specification) {
+  ThresholdSettled = true;
+
+  // Two of the items mean something here and the rest are other programs' business: the default,
+  // and an override naming this one. Whichever comes last of those wins, so a specification that
+  // says the same thing twice is not something to complain about.
+  //
+  // Nothing is said about an item that is not a level. There is no Logger under this code and the
+  // one place a complaint could go is the port, which would mean every program in the system
+  // printing the same line about one misspelling.
+  logWalkSpecification(
+      specification,
+      [](const char *tag, size_t length, LogLevel level) {
+        if (!tag) {
+          Threshold = level;
+        } else if (Tag && (strlen(Tag) == length) && !strncmp(Tag, tag, length)) {
+          Threshold = level;
+        }
+      },
+      [](const char *, size_t) {});
+}
+
+LogLevel logThreshold() {
+  if (!ThresholdSettled) {
+    // Before parsing, so that anything reached from here cannot recurse into this and read the
+    // environment a second time.
+    ThresholdSettled = true;
+    setLogThreshold(getenv("DESKTOP_LOG"));
+  }
+
+  return Threshold;
+}
 
 bool logEnabled(LogLevel level) {
   const auto *operations = Installed;
 
   // With nothing installed the line is going to the port, and what is kept is this program's own
   // threshold: the Logger's filter cannot answer for lines that never reach it.
-  return operations ? operations->enabled(level, Tag) : (level >= Threshold);
+  return operations ? operations->enabled(level, Tag) : (level >= logThreshold());
 }
 
 void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arguments) {
@@ -108,7 +152,7 @@ void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arg
 
   // Before formatting, which is the whole reason a level is worth asking about: a line nobody keeps
   // should not cost the vsnprintf that would have built it.
-  if (operations ? !operations->enabled(level, tag) : (level < Threshold)) {
+  if (operations ? !operations->enabled(level, tag) : (level < logThreshold())) {
     return;
   }
 

@@ -21,6 +21,7 @@
 #include <logger.rpc.h>
 #include <memory>
 #include <service_registry.rpc.h>
+#include <stdlib.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -231,8 +232,17 @@ int main(int, char *argv[], char *[]) {
                        thrown.what());
   }
 
+  // And what this run asked for, over what the install keeps. The Loader puts the command line's
+  // `log=` in every process's environment, so this is where a person's request for one boot lands.
+  std::vector<std::string> ignored;
+  desktop::logger::applySpecification(getenv("DESKTOP_LOG"), service.filter(), ignored);
+  for (const auto &item : ignored) {
+    desktop::base::log(desktop::base::LogLevel::kWarning, "\"%s\" names no level; ignored.",
+                       item.c_str());
+  }
+
   desktop::base::log(desktop::base::LogLevel::kInfo, "Keeping %s and above.",
-                     desktop::logger::Filter::nameOf(service.filter().defaultLevel()));
+                     desktop::base::logLevelName(service.filter().defaultLevel()));
 
   ProviderImplementation provided(executor, service);
   desktop::rpc::Provider::Server server(executor, provider, provided);

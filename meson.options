@@ -53,5 +53,5 @@ option(
   'trace_categories',
   type: 'string',
   value: '',
-  description: 'What to trace, as comma separated category names or "all". Empty traces nothing. Reaches the Loader and everything it starts, through Boot.json. See library/trace.md.',
+  description: 'What an install traces wherever it boots, as comma separated category names or "all". Empty traces nothing. Reaches the Loader and everything it starts, through Boot.json; the kernel command line\'s trace= overrides it per run and costs no rebuild. See library/trace.md.',
 )
