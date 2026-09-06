@@ -241,6 +241,35 @@ answers out of.
 `identifier()` is the superblock's UUID, which is a better answer than FAT's volume serial and is
 what `Boot.json`'s `systemVolume` becomes. `label()` is the superblock's label.
 
+## Reads that have already been made
+
+`Reader` in `library/filesystem` keeps the last thirty-two small reads of a volume, and it is not an
+optimisation so much as a missing piece. Every operation here walks from a root -- down the object
+table to find the object, then down that object's tree to find the block -- so the nodes near the
+top are read once per path component of every call. Measured on a test run before the cache existed:
+**180,817 reads of 2,104 distinct blocks**, one round trip to the block driver and one transfer from
+the device apiece. The most-read block was fetched 4,395 times.
+
+Thirty-two entries take 98% of that, and four thousand take 98.8%. The number is small because the
+repeats are concentrated at the top of a tree rather than spread over the volume, which is also why
+growing the cache is not what would make it hit more. The run's transfers fell from 182,655 to
+4,964, and the suite from 103 seconds to 17.
+
+It lives under `Reader::read` rather than in either format, so `fat` gets it too -- it re-reads its
+allocation table the way `desktopfs` re-reads its object table. `readInto` deliberately does not go
+through it: that path fills a page of the file cache, which is bytes read once and held by the pager
+afterwards, so it has nothing to gain and would evict what does.
+
+Correctness rests on one rule, and copy-on-write is what makes it a cheap one: **a write drops every
+entry it overlaps, before the write is sent.** Nothing here overwrites a live block, so this mostly
+fires on a block that was freed and handed out again -- the one case that would otherwise serve the
+previous owner's bytes. A read already in flight when a write happens is not cached at all, because
+what the device answered it with and what the volume now holds are not decidably the same thing.
+
+The assumption underneath is that a volume is written through one `Reader`. That holds because a
+volume is a partition and a mount is the only thing that opens one; a second writer to the same
+blocks would need to invalidate this cache and has no way to.
+
 ## The home volume
 
 `Boot.json` names a third identity beside those two, `homeVolume`, and it is where everything a

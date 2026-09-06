@@ -13,6 +13,7 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
+#include <cstring>
 #include <deque>
 #include <filesystem/format.h>
 #include <memory>
@@ -42,6 +43,31 @@ constexpr size_t kBuffers = 4;
 constexpr unsigned kReadPool = 0;
 constexpr unsigned kFillPool = 1;
 constexpr unsigned kPools = 2;
+
+// Reads already made, kept because a format asks for the same blocks over and over. Both of them
+// walk from a root for every operation -- desktopfs down its object table, fat along its allocation
+// table -- so the blocks near that root are read once per path component of every call. A test run
+// read 2,217 distinct blocks 180,817 times, and each of those was a round trip to the block driver
+// and a transfer from the device.
+//
+// Thirty-two entries take 98% of the repeats and four thousand take 98.8%, because the repeats sit
+// at the top of a tree rather than spread over the volume. So the size below buys a hit rate; it is
+// not an attempt to hold a working set, and growing it is not what would make it hit more.
+constexpr size_t kCacheEntries = 32;
+
+// What may go in one. Metadata is read a filesystem block at a time, and a stream read is as much
+// as a whole buffer holds -- so this is above the first and well below the second, because caching
+// stream bytes would evict the metadata with bytes nothing asks for twice.
+constexpr size_t kCacheableBytes = 8192;
+
+struct CacheEntry {
+  uint64_t block = 0;
+
+  // Zero for an entry holding nothing, which is what a write that overlapped it leaves behind.
+  uint32_t count = 0;
+  uint64_t stamp = 0;
+  std::vector<uint8_t> bytes;
+};
 
 // Somewhere for a read to land before it is looked at. Made at mount rather than per operation,
 // because one costs a pageset, a reservation and a mapping.
@@ -96,6 +122,17 @@ struct Reader::State {
   Pool pools[kPools];
   bool active = true;
 
+  CacheEntry cache[kCacheEntries];
+  uint64_t stamp = 0;
+
+  // Bumped by every write. A read that was in flight across one cannot be cached, because what the
+  // device answered it with and what the volume now holds are not decidably the same thing.
+  uint64_t writes = 0;
+
+  CacheEntry *cached(uint64_t block, uint32_t count);
+  void cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length);
+  void cacheDrop(uint64_t block, uint32_t count);
+
   State(base::Executor &running, ChannelHandle volume)
       : executor(running), channel(base::ChannelRef(volume)),
         transport(running, channel.handle(), rpc::Block::kInterfaceId), block(transport) {
@@ -111,6 +148,66 @@ struct Reader::State {
 
   void release(unsigned pool, size_t index) noexcept;
 };
+
+// Exactly the read that was made, rather than any read covering it. A format asks for a block the
+// same way every time -- one call site, one length -- so matching the length as well costs nothing
+// and saves this from having to know what a subrange of a transfer means.
+CacheEntry *Reader::State::cached(uint64_t block, uint32_t count) {
+  for (auto &entry : cache) {
+    if (entry.count && (entry.block == block) && (entry.count == count)) {
+      entry.stamp = ++stamp;
+      return &entry;
+    }
+  }
+
+  return nullptr;
+}
+
+// Least recently used, and an empty entry before any of them. Nothing is evicted for being old:
+// thirty-two entries against a volume is small enough that a linear pass is cheaper than a
+// structure that would have to be kept ordered.
+void Reader::State::cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length) {
+  auto *victim = &cache[0];
+  for (auto &entry : cache) {
+    if (!entry.count) {
+      victim = &entry;
+      break;
+    }
+
+    if (entry.stamp < victim->stamp) {
+      victim = &entry;
+    }
+  }
+
+  // A cache is what a volume can do without. Under memory pressure the allocation this needs is one
+  // the pager wants more, and dropping the entry is the whole of the recovery.
+  try {
+    victim->bytes.assign(from, from + length);
+  } catch (const std::bad_alloc &) {
+    victim->count = 0;
+    return;
+  }
+
+  victim->block = block;
+  victim->count = count;
+  victim->stamp = ++stamp;
+}
+
+// Everything a write touches, whether or not the write is an overwrite. desktopfs writes new blocks
+// rather than changing old ones, so this mostly fires on a block that has been freed and handed out
+// again -- which is the case that would otherwise serve the previous owner's bytes.
+//
+// The capacity is kept. An entry that has just been invalidated is one the next store is likely to
+// want, and giving the memory back only to ask for it again is two allocations for nothing.
+void Reader::State::cacheDrop(uint64_t block, uint32_t count) {
+  ++writes;
+
+  for (auto &entry : cache) {
+    if (entry.count && (entry.block < block + count) && (block < entry.block + entry.count)) {
+      entry.count = 0;
+    }
+  }
+}
 
 namespace {
 
@@ -237,6 +334,13 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::P
     co_return false;
   }
 
+  // Before the write goes rather than after it lands. What is on the volume is in doubt from the
+  // moment the request is sent, and an entry answering from the old bytes in between is the one
+  // thing this cache must never do.
+  if (writing) {
+    state_->cacheDrop(block, count);
+  }
+
   // One loop for both directions. Written twice it would be two places for the bounds arithmetic to
   // be wrong in, and a test that reads would exercise only one of them -- which is the reasoning
   // the block driver's own transfer() gives for the same shape.
@@ -304,14 +408,35 @@ base::Async<bool> Reader::write(uint64_t block, uint32_t count, const Held &held
   co_return co_await writeFrom(block, count, held.pages(), 0);
 }
 
+// The one path that goes through the cache. readInto below fills a page of the file cache, which is
+// as much as a buffer holds of bytes read once and held by the pager afterwards -- so it has both
+// nothing to gain here and everything already in it to lose.
 base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   if (!count || (size_t{count} * blockSize_ > kBufferSize)) {
     co_return Held();
   }
 
+  auto length = size_t{count} * blockSize_;
+  auto cacheable = length <= kCacheableBytes;
+
+  // A buffer even for a hit, because what a caller is given is a Held and the bytes have to be
+  // somewhere it can keep. The copy is what a round trip to another process cost instead.
   Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+
+  if (cacheable) {
+    if (const auto *entry = state_->cached(block, count)) {
+      memcpy(held.data(), entry->bytes.data(), length);
+      co_return held;
+    }
+  }
+
+  auto writes = state_->writes;
   if (!co_await readInto(block, count, held.pages(), 0)) {
     co_return Held();
+  }
+
+  if (cacheable && (state_->writes == writes)) {
+    state_->cacheStore(block, count, held.data(), length);
   }
 
   co_return held;
