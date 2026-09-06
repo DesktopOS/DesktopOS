@@ -22,7 +22,7 @@ struct MultibootHeader {
     multiboot_uint16_t type;
     multiboot_uint16_t flags;
     multiboot_uint32_t size;
-    multiboot_uint32_t tagTypes[4];
+    multiboot_uint32_t tagTypes[6];
   } information;
 
   struct {
@@ -46,7 +46,8 @@ static const MultibootHeader kMultibootHeader Section(".multiboot", MULTIBOOT_HE
     .information = {.type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
                     .size = sizeof(MultibootHeader::information),
                     .tagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
-                                 MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_END}},
+                                 MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_CMDLINE,
+                                 MULTIBOOT_TAG_TYPE_END, 0}},
 
     .end = {.type = MULTIBOOT_HEADER_TAG_END, .size = sizeof(MultibootHeader::end)}};
 
@@ -143,6 +144,14 @@ static void parseMultibootInfo() {
     case MULTIBOOT_TAG_TYPE_MMAP:
       parseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
       break;
+
+    // What binaries/boot/grub/grub.cfg put after the kernel's path. Copied now rather than
+    // remembered, because the structure holding it is unmapped once the modules have been read.
+    case MULTIBOOT_TAG_TYPE_CMDLINE: {
+      auto line = reinterpret_cast<const multiboot_tag_string *>(tag);
+      setCommandLine(line->string, tag->size - sizeof(*line));
+      break;
+    }
 
     default:
       break;

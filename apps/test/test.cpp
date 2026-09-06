@@ -369,6 +369,53 @@ static int useMemoryInfo() {
   return failures;
 }
 
+// What the boot loader was told to hand the kernel, which is where somebody who is not the author
+// says what this run should do.
+static int useCommandLine() {
+  int failures = 0;
+
+  // Nothing but the length, which is how a caller finds out how much to ask for.
+  size_t length = 0;
+  if (auto error = desktop::base::systemCommandLine(nullptr, 0, &length);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemCommandLine failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  std::string line(length + 1, '\0');
+  size_t reported = 0;
+  if (auto error = desktop::base::systemCommandLine(line.data(), line.size(), &reported);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemCommandLine failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  // The whole line, terminated, and the same length as the call that reported nothing else.
+  failures += reported != length;
+  failures += strlen(line.c_str()) != length;
+  line.resize(length);
+
+  desktop::base::logInfo("The command line is \"%s\".", line.c_str());
+
+  // A buffer smaller than the line is filled and terminated rather than refused, and the length
+  // still says how much there was -- which is what tells the caller it saw only part of it.
+  if (length) {
+    char narrow[2] = {'\x7f', '\x7f'};
+    failures += desktop::base::systemCommandLine(narrow, sizeof(narrow), &reported) !=
+                desktop::SystemCallError::kSuccess;
+    failures += reported != length;
+    failures += narrow[0] != line[0];
+    failures += narrow[1] != '\0';
+  }
+
+  // The out pointer is proved writable before anything is reported through it, so a bad one is
+  // refused rather than half written.
+  failures +=
+      desktop::base::systemCommandLine(nullptr, 0, nullptr) != desktop::SystemCallError::kAccess;
+
+  return failures;
+}
+
 // A fault that cannot get a page gives the file cache back rather than killing the process.
 //
 // The cache is the only memory in the system that can be reclaimed, and a process that faulted
@@ -12872,6 +12919,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("memory information", useMemoryInfo)) {
+    return result;
+  }
+
+  if (auto result = runTest("command line", useCommandLine)) {
     return result;
   }
 

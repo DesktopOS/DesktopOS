@@ -293,6 +293,14 @@ void startup(uintptr_t devicetree) {
 
   DevicetreePhysical = virtualAddressToPhysical(Devicetree);
 
+  // Before the tree is read for anything else, because this is what says how much of the rest of
+  // boot is worth hearing about.
+  const char *arguments = nullptr;
+  size_t argumentsLength = 0;
+  if (devicetreeBootArguments(Devicetree, arguments, argumentsLength)) {
+    setCommandLine(arguments, argumentsLength);
+  }
+
   parseMemoryMap();
 
   // The devicetree has been reached so far through the block descriptors start.S came up on, and

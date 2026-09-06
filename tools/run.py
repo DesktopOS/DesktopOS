@@ -16,6 +16,10 @@ meson.build decided and not a second copy of them kept here.
 console captured, and an exit code that says whether the system came up -- a plain run opens a
 window and never ends, because that is what a computer does.
 
+--command-line is what the boot loader hands the kernel, which every process can read and which
+the Loader gives meaning to. It is a property of the run rather than of the build: no rebuild, and
+whatever an earlier run asked for is gone. See library/commandline.md.
+
 --usb is for plugging a USB device in by hand while the system is running. QEMU has no user
 interface for that: the monitor is the only way in, and it has to be a socket, because the debug
 console is already on stdio. So the flag adds a drive that is not plugged into anything, and the
@@ -61,6 +65,15 @@ MONITOR_PORTS = {
     ("test", "aarch64"): 4446,
     ("production", "aarch64"): 4447,
 }
+
+# Where the boot disk's FAT partition starts, which is what mtools has to be told before it can
+# reach a file inside it. tools/mkfatimage.py's default, which meson.build does not override.
+BOOT_PARTITION_OFFSET = 1024 * 1024
+
+# The line in binaries/boot/grub/grub.cfg that hands the kernel over. What follows the kernel's path
+# on it is the command line, and that is the whole of what this file has to know about GRUB.
+GRUB_KERNEL = re.compile(r"^(\s*multiboot2\s+\S+).*$", re.MULTILINE)
+
 
 HOTPLUG_MARKERS = (
     "USB-HOTPLUG remove-root",
@@ -297,6 +310,42 @@ def prepare(directory: str, mode: str, architecture: str, trace: str = "") -> No
     verify(directory, mode)
 
 
+def set_command_line(directory: str, architecture: str, command: list[str], line: str) -> None:
+    """Boot this run with `line` on the kernel command line.
+
+    Neither machine needs a rebuild for it and neither carries it the same way. The virt board takes
+    it from QEMU, which writes it into /chosen/bootargs in the devicetree it builds. The PC has no
+    such channel: its command line is what GRUB puts after the kernel's path, so grub.cfg is
+    rewritten inside the boot disk the build just produced.
+
+    Written every run, the empty line included. Nothing in the build knows the image was touched, so
+    a line left behind by an earlier run would boot again with nothing saying so -- and the first
+    symptom of a run that is quietly still tracing is a test that times out.
+    """
+    if architecture != "x86_64":
+        command += ["-append", line]
+        return
+
+    with open(os.path.join(ROOT, "binaries", "boot", "grub", "grub.cfg"), encoding="utf-8") as source:
+        configuration = GRUB_KERNEL.sub(lambda match: (match.group(1) + " " + line).rstrip(), source.read(), count=1)
+
+    disk = os.path.join(directory, "Boot.disk")
+    environment = dict(os.environ)
+    # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
+    # whole number of tracks, which is true of every image whose size is a round number of bytes.
+    environment["MTOOLS_SKIP_CHECK"] = "1"
+
+    result = subprocess.run(
+        ["mcopy", "-o", "-i", f"{disk}@@{BOOT_PARTITION_OFFSET:d}", "-", "::/boot/grub/grub.cfg"],
+        input=configuration.encode("utf-8"),
+        env=environment,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr.decode(errors="replace"))
+        raise SystemExit("The command line could not be written into " + disk + ".")
+
+
 def qemu_command(directory: str) -> list[str]:
     path = os.path.join(directory, "qemu-command.txt")
     if not os.path.exists(path):
@@ -431,6 +480,13 @@ def main() -> int:
         action="store_true",
         help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
     )
+    parser.add_argument(
+        "--command-line",
+        default="",
+        metavar="WORDS",
+        help="what the boot loader hands the kernel, which every process can read and which the"
+        " Loader gives meaning to. See library/commandline.md.",
+    )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
@@ -455,6 +511,7 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory)
+    set_command_line(directory, arguments.architecture, command, arguments.command_line)
     if arguments.headless:
         command += ["-display", "none"]
     if arguments.debug:

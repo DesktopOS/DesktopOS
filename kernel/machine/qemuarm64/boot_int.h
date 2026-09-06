@@ -12,6 +12,7 @@
 #include <desktop/types.h>
 #include <kernel/boot.h>
 #include <kernel/boot_archive.h>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/device_table.h>
 #include <kernel/kernel.h>
@@ -60,6 +61,11 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
 
 // Where the boot archive is, from /chosen. False when this machine was started without one.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
+
+// What the firmware was told to pass, from /chosen. What comes back points into the blob and is not
+// necessarily terminated; the caller copies it before the tree stops being reachable. False when
+// this machine was started without a command line.
+bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length);
 
 // The affinity of every processor, from /cpus, in the order the tree lists them -- which puts the
 // one this kernel booted on first. Returns how many there are, more than `capacity` if there were

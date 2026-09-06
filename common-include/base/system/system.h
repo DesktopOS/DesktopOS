@@ -177,6 +177,18 @@ SystemCall SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, 
 
 // And the kernel's own pool. One answer rather than a list: there is one pool.
 SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
+
+// What the boot loader was told to hand this kernel, which is how somebody who is not the author
+// decides -- at the moment of booting, without rebuilding -- how much this system says and what it
+// measures. See library/commandline.md for the words it takes and who reads them.
+//
+// `buffer` receives as much of the line as `capacity` allows and is always terminated. `length`
+// receives how long the line is without its terminator, so a caller whose buffer was too small
+// knows it and can ask again; a `capacity` of zero asks only for that, and `buffer` may be null.
+//
+// Unprivileged, for the reason systemMemoryInfo is: what this machine was booted with is not a
+// secret from the programs running on it.
+SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

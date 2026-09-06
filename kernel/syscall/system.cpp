@@ -9,6 +9,7 @@
 
 #include "../memory/memory_int.h"
 
+#include <kernel/commandline.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
 
@@ -112,6 +113,29 @@ SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
   poolInfo(answer);
 
   space.copyIn(info, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length) {
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, length) || (capacity && !isWritable(space, buffer, capacity))) {
+    return SystemCallError::kAccess;
+  }
+
+  auto line = commandLine();
+  size_t size = strlen(line);
+
+  // The terminator is written separately rather than as part of the line, because what fits is
+  // measured against the buffer and not against the line: a caller who asked for less than there is
+  // gets a shorter string rather than an unterminated one, and learns from `length` that it is.
+  if (capacity) {
+    size_t written = (size < (capacity - 1)) ? size : (capacity - 1);
+    char terminator = '\0';
+    space.copyIn(buffer, line, written);
+    space.copyIn(buffer + written, &terminator, sizeof(terminator));
+  }
+
+  space.copyIn(length, &size, sizeof(size));
   return SystemCallError::kSuccess;
 }
 

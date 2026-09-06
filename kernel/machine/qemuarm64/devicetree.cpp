@@ -340,6 +340,38 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
   return true;
 }
 
+// The boot command line, from /chosen. This is where every devicetree firmware leaves what it was
+// told to pass -- QEMU writes -append here, the Pi's firmware writes cmdline.txt -- and it is the
+// counterpart of the PC's Multiboot2 command line tag.
+//
+// What comes back points into the blob and is not necessarily terminated, so the length comes with
+// it. The caller copies; nothing here may keep a pointer into a tree that stops being mapped.
+bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length) {
+  const char *found = nullptr;
+  uint32_t size = 0;
+
+  walk(
+      fdt, [](unsigned, const char *) {},
+      [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
+          uint32_t valueLength) {
+        if ((depth != 2) || strcmp(node, "chosen") || strcmp(name, "bootargs")) {
+          return;
+        }
+
+        found = reinterpret_cast<const char *>(value);
+        size = valueLength;
+      },
+      [](unsigned, const char *) {});
+
+  if (!found) {
+    return false;
+  }
+
+  text = found;
+  length = size;
+  return true;
+}
+
 // The memory reservation block, which is a list of address and length pairs terminated by a pair of
 // zeroes. It sits outside the structure block and predates it, so it is read directly.
 //
