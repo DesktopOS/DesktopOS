@@ -1583,11 +1583,12 @@ else
   # than an emulator's idea of them, and the two bugs the timer and Pte::update
   # comments describe are what that found.
   #
-  # Off by default all the same, because it is not faster here. Guest code runs
-  # about twice as quickly and every register a driver touches becomes a trap out
-  # of the guest, and this system's test run is a hundred and forty thousand block
-  # transfers of a page each -- so the second effect wins and the whole run takes
-  # half again as long. README.md in kernel/arch/aarch64 has the numbers.
+  # Off by default all the same, because it is not faster here: a test run takes
+  # 25 seconds against 17. Guest code runs faster, so what costs more is
+  # everything that leaves the guest -- a device register is a trap here and a
+  # function call under emulation. Which device work is not settled; the volume
+  # is ruled out, since removing 97% of the block transfers left the ratio
+  # unmoved. README.md in kernel/arch/aarch64 has the numbers.
   #
   # Two things follow from asking for it and neither is a preference. -cpu host,
   # because a hypervisor cannot present a processor the host is not; the kernel

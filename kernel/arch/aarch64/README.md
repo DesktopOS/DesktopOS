@@ -47,15 +47,24 @@ timer and the `isb` in `Pte::update` are both there because running this way fou
 is visible under TCG. Message interrupts then come from a GICv2m frame, since a hardware vGIC has no
 translation service, which is what `msi=gicv2m` on the QEMU line is for and all it is for.
 
-It is off by default because it is slower here, which is worth knowing before reaching for it. Guest
-code does run about twice as fast -- the launch benchmark is 43 ms against 73 ms, and a page fault
-costs 0.9 ms of guest time against 2.2 ms. But every device register a driver touches is a trap out
-of the guest, where under emulation it is a function call, and a test run is a hundred and forty
-thousand block transfers of a page each: a transfer costs 1.97 ms against 1.10 ms, and the run as a
-whole takes 151 seconds against 103. Giving the block devices IOThreads makes it worse, not better.
+It is off by default because it is slower here: a test run takes 25 seconds against 17. Guest code
+does run faster -- the launch benchmark is 44 ms against 52 -- so what costs more is everything that
+leaves the guest, where a device register a driver touches is a trap here and a function call under
+emulation.
 
-What would change that is the guest asking for fewer and larger transfers, not anything on the QEMU
-line.
+**Which device work, though, is not settled, and one obvious answer has been ruled out.** The block
+cache in `library/filesystem` removed 97% of the volume transfers a run makes -- 182,655 of them
+became 4,964 -- and the ratio between the two did not move at all. Whatever the remaining 1.5x is,
+it is not the volume. Giving the block devices IOThreads makes it worse rather than better, which
+also fits: without an `ioeventfd` equivalent, and macOS offers none, a queue notification cannot
+reach an IOThread without going through the main loop first anyway.
+
+One piece of it is measurable and is ours rather than QEMU's. Ending a process that holds 93,000
+pages takes 0.1 seconds under emulation and 3.8 here, because `releaseUserPages` invalidates one
+page at a time and each invalidation is `dsb ishst; tlbi; dsb ish; isb` -- four barriers that cost
+nothing to an emulator and wait for every processor on a real one. The comment there says a batch
+has nothing to save because the hardware broadcasts the invalidation. That is true of the TLBI and
+not of the barriers around it.
 
 ## What is worth knowing before adding to it
 
