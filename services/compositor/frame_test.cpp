@@ -7,11 +7,19 @@
  **********************************************************/
 #include "frame.h"
 
+#include <font/font.h>
+
+#include <memory>
 #include <stdio.h>
+#include <string>
 #include <vector>
 
 // A frame is arithmetic over memory and a hit test over a rectangle, so neither needs a display.
 // The Frame paints into an ordinary allocation here and the pixels are read back.
+//
+// The title is drawn with the real installed Noto Sans, read out of the source tree at
+// FONT_DIRECTORY, which the build sets. A caption checked against a font nobody ships would be a
+// caption checked against nothing.
 namespace {
 
 using desktop::compositor::Chrome;
@@ -21,6 +29,32 @@ using desktop::compositor::Part;
 using desktop::compositor::Rectangle;
 
 int failures = 0;
+
+// The font file, kept for as long as the faces made from it. Empty when it could not be read, which
+// leaves the title checks skipped rather than failing on a machine without it.
+std::vector<uint8_t> titleBytes;
+std::unique_ptr<desktop::font::Face> titleFace;
+
+void openTitleFace() {
+  std::string path = FONT_DIRECTORY "NotoSans-Bold.ttf";
+  auto *file = fopen(path.c_str(), "rb");
+  if (file == nullptr) {
+    printf("%s could not be opened\n", path.c_str());
+    return;
+  }
+
+  uint8_t block[4096];
+  for (size_t took = fread(block, 1, sizeof(block), file); took != 0;
+       took = fread(block, 1, sizeof(block), file)) {
+    titleBytes.insert(titleBytes.end(), block, block + took);
+  }
+  fclose(file);
+
+  // The size a caption is drawn at on this test's screen: Frame::kTitleSize through the same scale
+  // the Frames below are built at.
+  titleFace = desktop::font::Face::open({titleBytes.data(), titleBytes.size()},
+                                        desktop::window::pixelsFor(Frame::kTitleSize, 240));
+}
 
 void check(const char *what, bool held) {
   if (!held) {
@@ -316,13 +350,116 @@ void clipping() {
     }
   }
 }
+//////////////////////////////////////////////////////////////
+// The title, which is the one part of a frame that is text.
+//////////////////////////////////////////////////////////////
+void titles() {
+  if (titleFace == nullptr) {
+    check("Noto Sans Bold opens", false);
+    return;
+  }
+
+  Frame frame(240, titleFace.get());
+  Rectangle whole{0, 0, 400, 300};
+  auto caption = frame.captionOf(whole);
+
+  Chrome chrome;
+  chrome.title = "Console";
+  chrome.active = true;
+
+  Picture picture(400, 300, kNothing);
+  auto output = picture.asOutput(240);
+  frame.paint(output, whole, chrome, whole);
+
+  // Ink in the caption that is neither of the gradient's two ends, which is what a glyph mixed into
+  // it looks like and what a frame with no face would not have.
+  Picture blank(400, 300, kNothing);
+  auto empty = blank.asOutput(240);
+  Frame wordless(240);
+  wordless.paint(empty, whole, chrome, whole);
+
+  // Counted rather than merely noticed. "Console" at this size is seven glyphs of twenty-two
+  // pixels, so a face that opened but rasterized nothing -- the failure this is really watching
+  // for -- would still change a pixel or two and pass a test that only asked whether anything
+  // differed.
+  uint32_t inked = 0;
+  for (uint32_t y = caption.y; y < caption.bottom(); ++y) {
+    for (uint32_t x = caption.x; x < caption.right(); ++x) {
+      if (picture.at(x, y) != blank.at(x, y)) {
+        ++inked;
+      }
+    }
+  }
+
+  if (inked < 100) {
+    printf("a title of seven letters covered only %u pixel(s)\n", inked);
+    ++failures;
+  }
+
+  // And nowhere else: a frame with a face and one without differ only inside the caption strip.
+  bool elsewhere = false;
+  for (uint32_t y = 0; y < 300; ++y) {
+    for (uint32_t x = 0; x < 400; ++x) {
+      auto inside = x >= caption.x && x < caption.right() && y >= caption.y && y < caption.bottom();
+      if (!inside && picture.at(x, y) != blank.at(x, y)) {
+        elsewhere = true;
+      }
+    }
+  }
+  check("and nowhere but the caption", !elsewhere);
+
+  checkContentUntouched("painting a title", picture, frame.content(whole));
+
+  // A title too long for the caption is shortened rather than run into the buttons. What is checked
+  // is the rule, not the pixels: the drawing stays inside the strip it was given.
+  Picture crowded(400, 300, kNothing);
+  auto tight = crowded.asOutput(240);
+  Chrome overlong = chrome;
+  overlong.title = "A window whose name is very much longer than the caption it has to fit inside";
+  frame.paint(tight, whole, overlong, whole);
+
+  auto minimize = frame.buttonOf(whole, Part::kMinimize);
+  bool overran = false;
+  for (uint32_t y = caption.y; y < caption.bottom(); ++y) {
+    for (uint32_t x = minimize.x; x < caption.right(); ++x) {
+      if (crowded.at(x, y) != blank.at(x, y)) {
+        // The buttons themselves differ from a blank caption; what must not differ is the strip
+        // between the title's room and the first button.
+        if (x < minimize.x) {
+          overran = true;
+        }
+      }
+    }
+  }
+  check("a long title does not reach the buttons", !overran);
+
+  // An empty title draws nothing at all, which the old code also had to be told.
+  Picture silent(400, 300, kNothing);
+  auto quiet = silent.asOutput(240);
+  Chrome unnamed = chrome;
+  unnamed.title = "";
+  frame.paint(quiet, whole, unnamed, whole);
+
+  for (uint32_t y = 0; y < 300; ++y) {
+    for (uint32_t x = 0; x < 400; ++x) {
+      if (silent.at(x, y) != blank.at(x, y)) {
+        printf("an empty title drew something at %u,%u\n", x, y);
+        ++failures;
+        return;
+      }
+    }
+  }
+}
 } // namespace
 
 int main() {
+  openTitleFace();
+
   insets();
   hits();
   painting();
   clipping();
+  titles();
 
   if (failures) {
     printf("%d frame check(s) failed.\n", failures);

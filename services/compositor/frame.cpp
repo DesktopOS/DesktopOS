@@ -6,7 +6,9 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
-#include <font/bitmap.h>
+#include <font/font.h>
+#include <font/utf8.h>
+#include <string_view>
 
 namespace desktop::compositor {
 namespace {
@@ -149,7 +151,8 @@ bool resizes(Part part) {
   }
 }
 
-Frame::Frame(uint32_t scale) : scale_(scale ? scale : kUnitScale) {
+Frame::Frame(uint32_t scale, desktop::font::Face *title)
+    : title_(title), scale_(scale ? scale : kUnitScale) {
   ring_ = atLeastOne(pixelsFor(kRing, scale_));
   border_ = ring_ * kRings;
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
@@ -325,55 +328,78 @@ void Frame::bevel(const Output &into, const Rectangle &what, const Rectangle &cl
   fill(into, {what.right() - ring_, what.y, ring_, what.height}, clip, dark);
 }
 
+namespace {
+
+// As much of `title` as fits in `room`, with an ellipsis when that is not all of it.
+//
+// Whole codepoints, because half of a multi-byte sequence is not a character: the loop advances by
+// what the decoder took rather than by a byte. Nothing is measured twice -- the width of what has
+// been kept is carried along -- which matters because a title is remeasured on every repaint of the
+// caption.
+std::string_view fitted(desktop::font::Face &face, std::string_view title, uint32_t room,
+                        bool &shortened) {
+  shortened = false;
+  if (desktop::font::measure(face, title) <= room) {
+    return title;
+  }
+
+  auto ellipsis = desktop::font::measure(face, std::string_view(Frame::kEllipsis));
+  shortened = true;
+
+  // No room even for the ellipsis, so there is nothing honest to draw. Better an empty caption than
+  // one that says a window is called "..." -- and better than the old behaviour, which was to stop
+  // mid-word and leave the reader to guess whether that was the name.
+  if (ellipsis > room) {
+    return {};
+  }
+
+  auto allowed = room - ellipsis;
+  uint32_t width = 0;
+  size_t kept = 0;
+
+  for (size_t offset = 0; offset < title.size();) {
+    auto start = offset;
+    auto advance = face.advance(desktop::font::next(title, offset));
+    if (width + advance > allowed) {
+      kept = start;
+      break;
+    }
+    width += advance;
+    kept = offset;
+  }
+
+  return title.substr(0, kept);
+}
+} // namespace
+
 void Frame::paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
                        const Rectangle &clip) const {
   auto within = where.meet(clip);
-  if (within.empty() || chrome.title.empty() || into.pixels == nullptr) {
+  if (within.empty() || chrome.title.empty() || into.pixels == nullptr || title_ == nullptr) {
     return;
   }
 
-  const auto &font = desktop::font::fontFor(scale_);
-  if (where.height < font.height) {
+  const auto &metrics = title_->metrics();
+  auto ink = metrics.ascent + metrics.descent;
+  if (where.height < ink) {
     return;
   }
 
-  auto color = chrome.active ? kActiveText : kInactiveText;
-  auto top = where.y + (where.height - font.height) / 2;
+  // Centred on the ink rather than on the line height: the gap a designer puts between two lines
+  // of a paragraph has nothing to say about where one line sits in a caption bar.
+  auto baseline = where.y + (where.height - ink) / 2 + metrics.ascent;
+  auto colour = chrome.active ? kActiveText : kInactiveText;
 
-  for (size_t index = 0; index < chrome.title.size(); ++index) {
-    auto left = where.x + static_cast<uint32_t>(index) * font.width;
-    if (left + font.width > where.right()) {
-      return;
-    }
+  desktop::font::Target target{into.pixels, into.width, into.height, into.stride};
 
-    Rectangle cell{left, top, font.width, font.height};
-    if (cell.meet(clip).empty()) {
-      continue;
-    }
+  bool shortened = false;
+  auto shown = fitted(*title_, chrome.title, where.width, shortened);
 
-    const auto *glyph = font.glyph(chrome.title[index]);
-    for (uint32_t line = 0; line < font.height; ++line) {
-      auto row = top + line;
-      if (row < clip.y || row >= clip.bottom()) {
-        continue;
-      }
-
-      auto *pixels = rowAt(into, row);
-      auto bits = glyph[line];
-
-      for (uint32_t offset = 0; offset < font.width; ++offset) {
-        auto column = left + offset;
-        if (column < clip.x || column >= clip.right()) {
-          continue;
-        }
-
-        // Only the ink. A caption is drawn over a gradient, so a glyph that carried a background
-        // would be a rectangle of one colour with the gradient stepping around it.
-        if (bits & (0x8000u >> offset)) {
-          pixels[column] = color;
-        }
-      }
-    }
+  auto pen = desktop::font::draw(target, *title_, shown, static_cast<int32_t>(where.x),
+                                 static_cast<int32_t>(baseline), colour, within);
+  if (shortened) {
+    desktop::font::draw(target, *title_, std::string_view(kEllipsis), pen,
+                        static_cast<int32_t>(baseline), colour, within);
   }
 }
 

@@ -763,6 +763,47 @@ if user_space_supported
   capnp_schemas = {}
   service_manifests = []
 
+  #############################################################
+  # The same thing for the build machine
+  #
+  # What a face measures and what a glyph covers is arithmetic over memory, so it is checked here
+  # rather than only on a screen -- which is the arrangement services/compositor already has for
+  # compositing, placement, frames and seats. It is also what lets those four keep drawing a real
+  # caption in their own native tests.
+  #
+  # FreeType is compiled a second time for the host rather than shared with the target: the two have
+  # different C libraries and a different pointer to a different malloc, which is the same reason
+  # common/boot_archive.cpp is compiled twice.
+  #############################################################
+
+  freetype_native_library = static_library(
+    'freetype-native',
+    freetype_sources,
+    sources: [freetype_ftmodule_h],
+    c_args: freetype_include + freetype_defines + freetype_warning_flags,
+    native: true,
+  )
+
+  font_native_library = static_library(
+    'font-native',
+    files('library/font/face.cpp'),
+    cpp_args: [
+      '-std=gnu++23',
+      '-I' + src_root / 'common-include',
+      '-I' + src_root / 'user-include',
+    ] + freetype_include + freetype_defines + first_party_warning_flags,
+    native: true,
+  )
+
+  # Where the installed fonts are on the build machine, for a test that wants a real face. The same
+  # four files the system volume carries; see fonts/README.md.
+  font_native_flags = [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+    '-DFONT_DIRECTORY="' + src_root / 'fonts' + '/"',
+  ]
+
   subdir('services')
   subdir('drivers')
   subdir('apps')

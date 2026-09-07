@@ -27,6 +27,7 @@
 #include <display.capnp.h>
 #include <display.rpc.h>
 #include <exception>
+#include <font/font.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -59,6 +60,28 @@ namespace {
 // EDID, so the device knows how many pixels it has and nothing about how large they are. It comes
 // from the build for now, beside the size the same build asks QEMU for.
 constexpr uint32_t kOutputScale = DESKTOP_DISPLAY_SCALE;
+
+// The font a caption is drawn in. Bold, because that is what Windows 2000 draws one in and what the
+// frame's other measurements were taken against.
+//
+// Named here rather than configured: there is nothing yet that installs a font, and a compositor
+// that read the name of one from a file would be a compositor that cannot draw a caption until the
+// file says something.
+constexpr const char *kTitleFont = "NotoSans-Bold";
+
+// The face for a scale, or null when there is no font to make one from -- which a caller has to
+// survive. A compositor that cannot read a font still draws every window, its borders and its
+// buttons; what it loses is the words in the caption.
+std::unique_ptr<desktop::font::Face> openTitleFace(desktop::font::Font *font, uint32_t scale) {
+  if (font == nullptr) {
+    return nullptr;
+  }
+
+  // The title's size in logical units put through the screen's density, which is the same
+  // arithmetic every other measurement in a frame goes through. See Frame::kTitleSize.
+  auto pixels = desktop::window::pixelsFor(desktop::compositor::Frame::kTitleSize, scale);
+  return font->at(pixels);
+}
 
 // What a window may ask for. A buffer is memory this allocates on a client's word, so both of these
 // are here to stop one client taking the machine rather than because anything needs the room.
@@ -210,6 +233,12 @@ private:
   size_t extent_ = 0;
   uint32_t generation_ = 0;
   uint32_t scale_ = kOutputScale;
+
+  // The font a caption is drawn in, opened once. The mapping outlives every face made from it, so
+  // the two are held together and in this order: a Face reads through the bytes and does not own
+  // them.
+  std::unique_ptr<desktop::font::Font> font_;
+  std::unique_ptr<desktop::font::Face> title_;
 
   Scene scene_;
   Layout layout_;
@@ -769,6 +798,11 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
 }
 
 bool Screen::attach(desktop::ChannelHandle device) {
+  // Before the display, because a font that cannot be read is a caption without words and not a
+  // reason to fail: Font::open has already said which file it could not open. Once, here, rather
+  // than per mode -- what a resize remakes is the face, not the mapping.
+  font_ = desktop::font::Font::open(kTitleFont);
+
   desktop::base::rpc::Client transport(executor_, device, desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
   transport.start();
@@ -814,7 +848,12 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
     return false;
   }
 
-  scene_.attach({pixels_, width, height, stride, scale_});
+  // Remade with the mode, because a scale is a property of the screen and the size of a caption
+  // follows from it. Cheap: the file is already mapped and what this costs is a face and an empty
+  // cache.
+  title_ = openTitleFace(font_.get(), scale_);
+
+  scene_.attach({pixels_, width, height, stride, scale_}, title_.get());
   seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));

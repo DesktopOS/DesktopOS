@@ -38,7 +38,9 @@ public:
 
   // What the screen is now. Everything is damaged, because nothing on a framebuffer this has not
   // written to can be assumed to hold what it held.
-  void attach(const Output &output);
+  // `title` is the face a window's caption is drawn in, and may be null: a Scene with none draws
+  // every part of a frame but the words. Borrowed, and has to outlive this.
+  void attach(const Output &output, desktop::font::Face *title = nullptr);
   const Output &output() const { return output_; }
   const Frame &frame() const { return frame_; }
 
@@ -130,6 +132,10 @@ private:
   // How wide the border is and what goes in the caption, which follows the output's scale: a frame
   // is a physical size the way a glyph is.
   Frame frame_{kUnitScale};
+
+  // Kept so that a Frame remade for a new scale is remade with the same face. Not owned; see
+  // attach().
+  desktop::font::Face *title_ = nullptr;
 
   // Bottom to top. A window drawn later covers one drawn earlier, and nothing here decides which
   // order that is -- Layout does.

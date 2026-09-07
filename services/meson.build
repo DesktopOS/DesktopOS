@@ -26,10 +26,9 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
-  # The glyphs come from font_tables, which tools/mkfont.py writes out of the BDFs;
-  # user-include/font/font.h is what both of them agree on. Three of them, because
-  # which one a cell is drawn with follows from the scale the compositor gave the
-  # window.
+  # The glyphs still come from font_tables, which tools/mkfont.py writes out of the
+  # BDFs. The Compositor's caption has moved to libfont.so and this has not; when
+  # it does, the tables and the generator and the submodule under them all go.
   'Console': files('console/console.cpp') + console_input_source + font_tables,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
@@ -38,7 +37,7 @@ program_sources += {
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
-  ) + compositor_frame_source + font_tables,
+  ) + compositor_frame_source,
   # One program per format -- a directory each, as every service has -- because what a program can
   # read is declared in its manifest and matched by asking it. The reading, the caching and the
   # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
@@ -89,6 +88,9 @@ program_sources += {
 # schema rather than calling it.
 program_libraries += {
   'Console': ['window'],
+  # The caption is drawn with a real face now, read off /Desktop/Fonts. libfont.so
+  # speaks no interface, so this is a link and nothing more.
+  'Compositor': ['font'],
   # A format program is the format and nothing else: the reading, the caching and
   # the paging are the library's. ArchiveFs is not here because an archive is
   # already in memory and none of that applies to it.
@@ -127,7 +129,19 @@ program_schemas += {
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   'Console': ['console', 'window', 'keyboard', 'device', 'service_registry', 'logger'],
-  'Compositor': ['window', 'display', 'keyboard', 'pointer', 'device', 'service_registry', 'logger'],
+  # vfs and filesystem are what opening a file takes, which the Compositor does
+  # once at startup for the font its caption is drawn in.
+  'Compositor': [
+    'window',
+    'display',
+    'keyboard',
+    'pointer',
+    'device',
+    'service_registry',
+    'logger',
+    'vfs',
+    'filesystem',
+  ],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
@@ -250,10 +264,12 @@ test('mount point naming', naming_test)
 # Scene composites into an ordinary allocation and the pixels are read back.
 scene_test = executable(
   'scene-test',
-  files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
+  files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
+  link_with: [font_native_library, freetype_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
   ] + first_party_warning_flags,
@@ -263,10 +279,12 @@ test('compositing', scene_test)
 # And where a window goes, which is policy of the same kind and testable the same way.
 layout_test = executable(
   'layout-test',
-  files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
+  files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
+  link_with: [font_native_library, freetype_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
   ] + first_party_warning_flags,
@@ -277,12 +295,15 @@ test('window placement', layout_test)
 # and none of the three needs a display to be checked.
 frame_test = executable(
   'frame-test',
-  files('compositor/frame_test.cpp') + compositor_frame_source + font_tables,
+  files('compositor/frame_test.cpp') + compositor_frame_source,
+  link_with: [font_native_library, freetype_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
+    '-DFONT_DIRECTORY="' + meson.project_source_root() / 'fonts' + '/"',
   ] + first_party_warning_flags,
 )
 test('window frames', frame_test)
@@ -291,10 +312,12 @@ test('window frames', frame_test)
 # a click lands is checked without either.
 seat_test = executable(
   'seat-test',
-  files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
+  files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
+  link_with: [font_native_library, freetype_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
   ] + first_party_warning_flags,

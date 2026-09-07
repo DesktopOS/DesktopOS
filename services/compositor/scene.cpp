@@ -42,9 +42,10 @@ constexpr uint32_t kCursorOutline = 0x00000000;
 constexpr uint32_t kCursorFill = 0x00ffffff;
 } // namespace
 
-void Scene::attach(const Output &output) {
+void Scene::attach(const Output &output, desktop::font::Face *title) {
   output_ = output;
-  frame_ = Frame(output_.scale);
+  title_ = title;
+  frame_ = Frame(output_.scale, title_);
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }

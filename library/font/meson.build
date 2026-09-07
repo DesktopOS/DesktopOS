@@ -98,47 +98,15 @@ font_shared_library = custom_target(
 
 user_libraries += {'font': font_shared_library[0]}
 
-#############################################################
-# The same thing for the build machine
-#
-# What a face measures and what a glyph covers is arithmetic over memory, so it is checked here
-# rather than only on a screen -- which is the arrangement services/compositor already has for
-# compositing, placement, frames and seats. It is also what lets those four keep drawing a real
-# caption in their own native tests.
-#
-# FreeType is compiled a second time for the host rather than shared with the target: the two have
-# different C libraries and a different pointer to a different malloc, which is the same reason
-# common/boot_archive.cpp is compiled twice.
-#############################################################
+# And nothing beside it. Every other library here absorbs the interfaces it speaks; this one speaks
+# none, so a program linking it resolves no schema through it. The entry is still required -- the
+# program loop reads this dictionary for every library named -- and an empty list is the honest
+# answer rather than an omission.
+user_library_schemas += {'font': []}
 
-freetype_native_library = static_library(
-  'freetype-native',
-  freetype_sources,
-  sources: [freetype_ftmodule_h],
-  c_args: freetype_include + freetype_defines + freetype_warning_flags,
-  native: true,
-)
-
-font_native_library = static_library(
-  'font-native',
-  files('face.cpp'),
-  cpp_args: [
-    '-std=gnu++23',
-    '-I' + meson.project_source_root() / 'common-include',
-    '-I' + meson.project_source_root() / 'user-include',
-  ] + freetype_include + freetype_defines + first_party_warning_flags,
-  native: true,
-)
-
-# Where the installed fonts are on the build machine, for a test that wants a real face. The same
-# four files the system volume carries; see fonts/README.md.
-font_native_flags = [
-  '-std=gnu++23',
-  '-I' + meson.project_source_root() / 'common-include',
-  '-I' + meson.project_source_root() / 'user-include',
-  '-DFONT_DIRECTORY="' + meson.project_source_root() / 'fonts' + '/"',
-]
-
+# The library's own native test. The two archives it links, and the flags that reach the installed
+# fonts on the build machine, are assembled in the top-level meson.build: the compositor's frame
+# tests link them too, and services/ is read before library/ is.
 font_test = executable(
   'font-test',
   files('font_test.cpp'),

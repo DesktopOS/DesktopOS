@@ -10,6 +10,10 @@
 #include <string>
 #include <window/geometry.h>
 
+namespace desktop::font {
+class Face;
+}
+
 namespace desktop::compositor {
 
 // The geometry and the scale arithmetic are shared with whoever draws into a window, so they live
@@ -98,6 +102,17 @@ public:
   static constexpr uint32_t kIconSize = 16;
   static constexpr uint32_t kCaptionPadding = 2;
 
+  // And the size of the title, which is that system's number too: Tahoma Bold at eleven pixels in
+  // an eighteen-unit caption. The glyph cell the caption used to be built around was sixteen tall
+  // because a bitmap font is a cell; an outline is an em with an ascent above it, and eleven is
+  // what fits with a unit of air above and below the ink.
+  static constexpr uint32_t kTitleSize = 11;
+
+  // What a title that does not fit ends with. Three periods rather than U+2026, because a caption
+  // clipped at a proportional font's advance is already tight and one ellipsis glyph is narrower
+  // than the three dots a reader expects at that size.
+  static constexpr const char *kEllipsis = "...";
+
   // How far from a corner the grip that resizes both edges at once reaches along each of them.
   static constexpr uint32_t kCorner = 16;
 
@@ -110,7 +125,11 @@ public:
   static constexpr uint32_t kMinimumWidth = 200;
   static constexpr uint32_t kMinimumHeight = 120;
 
-  explicit Frame(uint32_t scale);
+  // The face the title is drawn in may be null, and a frame with none draws everything but the
+  // title. That is not a convenience: the Compositor reads its font off the system volume and the
+  // frame tests on the build machine make their own, so a Frame that required one would be a Frame
+  // neither could construct until it had one. It is borrowed and has to outlive the frame.
+  explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr);
 
   uint32_t border() const { return border_; }
   uint32_t caption() const { return caption_; }
@@ -148,6 +167,7 @@ private:
   void paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
                   const Rectangle &clip) const;
 
+  desktop::font::Face *title_;
   uint32_t scale_;
   uint32_t ring_;
   uint32_t border_;
