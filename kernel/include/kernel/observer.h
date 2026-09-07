@@ -13,6 +13,7 @@
 #include <boost/intrusive/list.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <boost/intrusive_ptr.hpp>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 class Object;
@@ -40,7 +41,8 @@ typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> Queue
 // The bindings made through one handle, held by that handle's table entry. A binding belongs to the
 // handle it was made through rather than to the process, because it holds what it watches: one kept
 // alive by a handle the process has already closed would be a channel end whose peer is never told
-// the far side has gone.
+// the far side has gone. Closing the handle cancels it, and cancelling is what lets the source go
+// -- not the binding being destroyed, which waits on a last packet that may never be read.
 typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<HandleTag>> HandleHook;
 
 // A registration that watches an object's signal on behalf of a port, and the packet it will
@@ -92,10 +94,11 @@ public:
   // is waiting on this key is told rather than left holding something for a source that will never
   // report again.
   //
-  // The caller must hold a reference, since this drops the one the source held. What is watched is
-  // let go when this is destroyed rather than here, which is once the last packet has been taken
-  // and the handle that made the binding has let go of it too: reaching into the source after
-  // another processor has begun cancelling would otherwise be a race no lock here covers.
+  // The caller must hold a reference, since this drops the one the source held. **What is watched
+  // is let go here**, and not when this is destroyed: the last packet may never be read -- a
+  // program that closes a handle and then stops running its loop never takes it, and a process
+  // being torn down has nobody left to -- so a source held until then is a source held forever.
+  // That is what would leave a channel end whose peer is never told the far side has gone.
   //
   // No lock may be held. It takes the source's.
   void cancel(SystemCallError reason);
@@ -114,7 +117,10 @@ public:
   // objectWaitCancel names one.
   bool matches(const Object *source, const Port *target, uintptr_t value) const;
 
+  // What is watched, until the binding is given up. Read through source() rather than directly,
+  // because giving up is what lets go of it and that can happen on another processor.
   ObjectRef object;
+
   PortRef port;
   uintptr_t key;
 
@@ -132,10 +138,24 @@ public:
   // lock to read it under.
   std::atomic<bool> cancelled;
 
+  // A reference to what is watched, or nothing once the binding has been given up. A reference
+  // rather than a pointer, because what a caller does next is take that object's lock, and an
+  // object that stopped being this one's between the read and the lock would be one nothing was
+  // keeping alive.
+  ObjectRef source() const;
+
+  // Whether that is this object, asked without taking a reference: a caller holding the handle
+  // table's lock cannot afford to be the one that drops the last one.
+  bool watches(const Object *candidate) const;
+
 private:
-  // Takes the binding off whatever it was watching. The caller must hold a reference, since this
-  // drops the one the source held.
+  // Takes the binding off whatever it was watching and lets go of it. The caller must hold a
+  // reference, since this drops the one the source held.
   void detachFromSource();
+
+  // Guards `object` alone, and nothing is ever taken while it is held. A leaf, so that reading the
+  // source can happen anywhere without ordering this against the object locks it hands out.
+  mutable Spinlock sourceLock_;
 
   std::atomic<int> refCount_;
   std::atomic<bool> queued_;

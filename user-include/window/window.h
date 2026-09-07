@@ -37,9 +37,9 @@ enum class Input {
   kFocused,
   kUnfocused,
 
-  // Somebody pressed close on the frame the compositor draws around this window. The window is
-  // gone by the time this is read and every call on it fails from here; what it buys is shutting
-  // down knowing why rather than finding out from an error.
+  // Somebody pressed close on the frame the compositor draws around this window. A request and not
+  // an order: a client that ignores it keeps its window, and one that means to go closes its own
+  // channel, which is what destroys the window.
   kClose,
 };
 

@@ -150,8 +150,8 @@ public:
   // client that has gone commits no more frames and so nothing else would ask.
   void reap();
 
-  // Takes a window down, which is what pressing close on its frame does. The client is told first
-  // and has already been sent the message by the time this returns.
+  // Asks a window to close, which is what pressing close on its frame does. What takes it down is
+  // the client closing its channel, which reap() sweeps.
   void closeWindow(uint32_t identifier);
 
   Scene &scene() { return scene_; }
@@ -272,9 +272,9 @@ public:
     }
   }
 
-  // Tells the client its window has been closed, once. Said and not asked: what a client would do
-  // with a refusal is keep a window the compositor would then have to outlast, and knowing that a
-  // client has stopped answering is not something this system can do yet.
+  // Asks the client to close, once. A request and not an order: the window is the client's until
+  // its channel closes, and nothing here forces one that does not answer. A client that ignores it
+  // keeps its window, which is the honest cost of the client owning what it draws in.
   void close() {
     if (closing_) {
       return;
@@ -617,24 +617,16 @@ void Screen::reap() {
 }
 
 void Screen::closeWindow(uint32_t identifier) {
-  for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
-    if (entry->service->identifier() != identifier) {
-      continue;
-    }
-
-    // Told first, and told synchronously: post() answers a read that was already pending, so the
-    // message is on the channel before the window it names goes. A client that was not reading
-    // learns from its next call failing instead.
-    entry->service->close();
-
-    desktop::base::logInfo("Window %u was closed.", identifier);
-    layout_.remove(identifier);
-    scene_.forget(identifier);
-    windows_.erase(entry);
-    arrange();
-    wake();
+  auto *service = windowFor(identifier);
+  if (service == nullptr) {
     return;
   }
+
+  // Asked, and that is all. The window is the client's until its channel closes; what closing means
+  // -- saving, asking somebody, refusing -- is the client's too. What takes the window down is that
+  // channel going, which the server says as its loop ends and reap() sweeps.
+  desktop::base::logInfo("Asking window %u to close.", identifier);
+  service->close();
 }
 
 WindowService *Screen::windowFor(uint32_t identifier) {

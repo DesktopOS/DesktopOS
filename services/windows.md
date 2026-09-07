@@ -224,19 +224,23 @@ what a Windows 2000 button does, and it is what lets a press be taken back. Noth
 hover: a classic caption button has no such state, so a frame that carried it would be redrawn every
 time the pointer crossed it for a picture nobody could tell apart.
 
-## Close says so rather than asking
+## Close asks, and the client's going is the answer
 
-Pressing close takes the window down and tells the client, on the queue that already carries what
-has happened to it. The window is gone by the time the client reads that and every call on it fails
-from there; what the client gets is the chance to shut down knowing why rather than finding out from
-an error.
+Pressing close asks the window to go, on the queue that already carries what has happened to it.
+Nothing here forces a client that does not answer: the window is the client's until its channel
+closes, and what closing means -- saving, asking somebody, refusing -- is the client's too. What
+takes the window down is that channel going, which is how every other per-caller object here ends.
 
-A client that could refuse is a client the compositor would have to be able to outlast, and that
-needs a way to know one has stopped answering. **This system does not have one yet.** A client that
-exits does not reliably close its channel from the compositor's side -- the endpoint outlives the
-handle -- so a window whose program has gone can sit on the screen with nothing behind it. An
-`rpc::Server` now says when its loop has ended, which is what reaps a window whose channel really
-does close; the case that does not is a lifetime question below this document.
+That works because a channel really does close when a client lets go of it, and it did not before
+this. A binding made through a handle held the object it watched until its **last packet was read**,
+and a program that closes a handle and stops running its loop never reads one -- so the endpoint
+outlived the handle and the compositor was never told. Giving the binding up now lets go of what it
+watched, which is what `kernel/include/kernel/observer.h` always claimed it did. A client that exits
+without closing anything works for the same reason: tearing a process down clears its handles.
+
+An `rpc::Server` says when its loop has ended, because otherwise nothing would look. A compositor
+repaints when a window commits a frame or the pointer moves, and a client that has gone does
+neither.
 
 ## One pointer, one keyboard, two focuses
 
@@ -275,8 +279,9 @@ be clicked to change that -- not even the caption, which moves a window without 
 the honest rule while there is one window; a layout with two of them side by side is what makes it a
 decision.
 
-**A window that can refuse to close, and a window whose program has gone.** Both need the same
-thing, which is a way to know that a client has stopped answering. See the section above.
+**Anything to do about a client that ignores close.** It keeps its window. Doing more needs a way
+to know that a client has stopped answering rather than merely being slow, and nothing needs that
+yet -- a window nobody can close is a program somebody can still end.
 
 **Anything else on a frame.** No icon in the caption, no system menu, no double click to maximize --
 the seat has no clock in it -- and no cursor that changes over an edge, there being one arrow. No

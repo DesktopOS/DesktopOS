@@ -43,14 +43,12 @@ enum InputKind {
   focused   @6;
   unfocused @7;
 
-  # This window has been closed -- by somebody pressing close on the frame the compositor draws
-  # around it, which is the only way there is.
+  # Somebody asked for this window to go away -- by pressing close on the frame the compositor
+  # draws around it, which is the only way there is.
   #
-  # Said rather than asked. The window is gone by the time a client reads this, and every call on
-  # it fails from here; what the client still gets is the chance to shut down knowing why rather
-  # than finding out from an error. A client that could refuse is a client the compositor would
-  # have to be able to outlast, and that needs a way to know a client has stopped answering, which
-  # this system does not have yet.
+  # A request and not an order. The window is the client's until its channel closes, and what
+  # closing means -- saving, asking somebody, refusing -- is the client's too; nothing here can
+  # force one that does not answer, and naming that is better than pretending otherwise. Sent once.
   #
   # On this queue rather than on a call of its own because the queue is already what has happened
   # to a window, and a close that overtook the keys typed before it would be a close out of order.

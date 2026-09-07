@@ -25,10 +25,10 @@ enum class Input {
   kFocused,
   kUnfocused,
 
-  // And the one thing on this queue that is neither the keyboard nor the pointer: the window has
-  // been closed, which is what pressing close on its frame does. It arrives here rather than on a
-  // call of its own because the queue is already what has happened to a window, and a close that
-  // overtook the keys before it would be a close out of order.
+  // And the one thing on this queue that is neither the keyboard nor the pointer: a request that
+  // the window go away, which is what pressing close on its frame amounts to. It arrives here
+  // rather than on a call of its own because the queue is already what has happened to a window,
+  // and a close that overtook the keys before it would be a close out of order.
   kClose,
 };
 

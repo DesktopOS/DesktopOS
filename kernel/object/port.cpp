@@ -16,6 +16,12 @@ Port::Port(std::vector<PortPacket> packets)
     : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0), nextQueue_(0) {}
 
 Port::~Port() {
+  // Nothing is done for ready_, and it is never non-empty here: a watcher that fired holds this
+  // port, so a packet nobody reads keeps the two alive in a cycle rather than reaching this. That
+  // cycle is what a process torn down with its loop stopped leaves behind -- a watcher and a port
+  // apiece -- and it is a leak of two small objects and nothing else, because cancelling a binding
+  // is what lets go of the object it watched.
+  //
   // Pager requests do not hold the port after they have been queued, so the last port handle can
   // disappear with unread requests still here. Give back the queue's references before the
   // intrusive list checks that it is empty.

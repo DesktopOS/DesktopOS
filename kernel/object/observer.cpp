@@ -41,6 +41,16 @@ bool Observer::claim() {
 
 void Observer::release() { queued_.store(false, std::memory_order_release); }
 
+ObjectRef Observer::source() const {
+  Spinlock::Region lock(sourceLock_);
+  return object;
+}
+
+bool Observer::watches(const Object *candidate) const {
+  Spinlock::Region lock(sourceLock_);
+  return object.get() == candidate;
+}
+
 void Observer::rearm() {
   // Read before the source is, because cancelling is what lets go of the source and this is the
   // only thing said about it that does not need the source's lock to read.
@@ -48,10 +58,17 @@ void Observer::rearm() {
     return;
   }
 
+  // Held for the rest of this, which is what makes it safe to take the lock below: a binding given
+  // up on another processor between the two reads has already let go of what it watched.
+  auto watched = source();
+  if (!watched) {
+    return;
+  }
+
   Object::Notifications pending;
 
   {
-    Spinlock::Region lock(object->lock_);
+    Spinlock::Region lock(watched->lock_);
 
     // Off its source already, which is either a broadcast source that has said the one thing it had
     // to say, or a binding somebody gave up while this was being asked. Either way there is nothing
@@ -60,8 +77,8 @@ void Observer::rearm() {
       return;
     }
 
-    if (object->isSignalledLocked() && claim()) {
-      count = object->signalCountLocked();
+    if (watched->isSignalledLocked() && claim()) {
+      count = watched->signalCountLocked();
       reference();
       pending.add(*this);
     }
@@ -71,11 +88,26 @@ void Observer::rearm() {
 }
 
 void Observer::detachFromSource() {
-  Spinlock::Region lock(object->lock_);
+  // Taken out from under the leaf lock and kept alive for the rest of this. Letting go here rather
+  // than in the destructor is what makes closing a handle enough: the last packet this queues may
+  // never be read -- a program that stops running its loop never takes it, and a process being torn
+  // down has nobody left to -- and a source held until then is a source held forever.
+  ObjectRef watched;
+
+  {
+    Spinlock::Region lock(sourceLock_);
+    watched.swap(object);
+  }
+
+  if (!watched) {
+    return;
+  }
+
+  Spinlock::Region lock(watched->lock_);
   cancelled.store(true, std::memory_order_release);
 
   if (ObserverHook::is_linked()) {
-    object->observers_.erase(Observers::s_iterator_to(*this));
+    watched->observers_.erase(Observers::s_iterator_to(*this));
     close();
   }
 }
@@ -111,7 +143,7 @@ void Observer::cancel(SystemCallError reason) {
   pending.flush();
 }
 
-bool Observer::matches(const Object *source, const Port *target, uintptr_t value) const {
-  return (object.get() == source) && (port.get() == target) && (key == value);
+bool Observer::matches(const Object *watched, const Port *target, uintptr_t value) const {
+  return watches(watched) && (port.get() == target) && (key == value);
 }
 } // namespace desktop::kernel
