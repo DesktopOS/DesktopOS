@@ -6,7 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
-#include <font/font.h>
+#include <font/bitmap.h>
 
 namespace desktop::compositor {
 namespace {

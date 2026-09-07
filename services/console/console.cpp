@@ -25,7 +25,7 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
-#include <font/font.h>
+#include <font/bitmap.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>

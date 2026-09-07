@@ -11,9 +11,9 @@ which of them a thing belongs in, and the two traps that are easy to fall into w
                     \                /                  libpci.so
                      libbase-cpp.so                         |
                             |                               |
-                        libc++.so --------------------------+
-                            |                               |
-                        libbase.so <-------------------------
+       libfont.so ----- libc++.so --------------------------+
+              |             |                               |
+              +-------- libbase.so <-------------------------
 ```
 
 | | bytes | exports | undefined | NEEDED |
@@ -23,6 +23,7 @@ which of them a thing belongs in, and the two traps that are easy to fall into w
 | `libbase-cpp.so` | 832576 | 963 | 127 | `libc++.so`, `libbase.so` |
 | `libfilesystem.so` | 186672 | 91 | 98 | `libbase-cpp.so`, `libc++.so`, `libbase.so` |
 | `libwindow.so` | 51632 | 34 | 57 | `libbase-cpp.so`, `libc++.so`, `libbase.so` |
+| `libfont.so` | 582224 | 162 | 49 | `libc++.so`, `libbase.so` |
 | `libvirtio.so` | 13624 | 49 | 7 | `libpci.so`, `libc++.so`, `libbase.so` |
 | `libpci.so` | 2840 | 4 | 1 | `libc++.so`, `libbase.so` |
 
@@ -77,10 +78,15 @@ because what it is is one program's parser that two others read the same JSON wi
 library is a boundary somebody outside is written against: a header that says what you may do and a
 body that is nobody else's business.
 
+`libfont.so` is the shortest link here and reaches neither `libbase-cpp.so` nor an interface: a face
+is FreeType over a table and a vector, so it wants libc++ for the containers and libbase for
+`malloc`, `open` and `mmap`, and nothing else. Its 162 exports are its own two dozen and the API
+FreeType annotates `FT_EXPORT`; the rest of upstream is compiled `-fvisibility=hidden`, which is the
+one place a submodule is given that flag. See `library/font/meson.build` for why here and not in
+mlibc.
+
 What is deliberately not a library:
 
-- **Drawing.** There is one glyph renderer here and it is the Console's, beside the fonts it
-  indexes. A second caller is what would make it a library.
 - **`common/boot_archive.cpp` and `common/device_table.cpp`.** The kernel and user mode have
   different C libraries and cannot share an object, so they compile the same source instead.
 - **`services/console/{input,escape}.cpp`.** The console's own line discipline, compiled into the

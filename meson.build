@@ -305,6 +305,17 @@ foreach font : [
   )
 endforeach
 
+# The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font.
+# Noto Sans for chrome and Cascadia Code for the console, each in a regular and a bold. Committed
+# under fonts/ rather than taken from a submodule, and fonts/README.md says why and records where
+# every one of them came from.
+font_files = [
+  'NotoSans-Regular.ttf',
+  'NotoSans-Bold.ttf',
+  'CascadiaCode-Regular.ttf',
+  'CascadiaCode-Bold.ttf',
+]
+
 # The same arrangement for the device table, and for the same reason: the kernel writes it and a
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')
@@ -1137,6 +1148,7 @@ if user_space_supported
     'libpci.so': pci_shared_library[0],
     'libvirtio.so': virtio_shared_library[0],
     'libwindow.so': window_shared_library[0],
+    'libfont.so': font_shared_library[0],
   }
 
   # And the ones the archive carries: the three every program links, and the three
@@ -1380,6 +1392,14 @@ if user_space_supported
   foreach name, file : system_libraries
     volume_command += ['--entry', '/Libraries/' + name, file]
     volume_inputs += file
+  endforeach
+
+  # The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in
+  # the boot archive for the reason libfont.so and libwindow.so are: nothing that boots draws.
+  # fonts/README.md says where each file came from and what it is for.
+  foreach name : font_files
+    volume_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
+    volume_inputs += files('fonts' / name)
   endforeach
 
   volume_command += [

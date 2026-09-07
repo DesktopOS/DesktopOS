@@ -119,7 +119,7 @@ def generate(glyphs: dict[int, tuple[str, list[int]]], source: str, name: str, w
         f"// Generated from Terminus Font 4.49.1 {source} by tools/mkfont.py.",
         "// Copyright (C) 2020 Dimitar Toshkov Zhekov.",
         "// Licensed under the SIL Open Font License 1.1; see external/terminus-font/OFL.TXT.",
-        "#include <font/font.h>",
+        "#include <font/bitmap.h>",
         "",
         "namespace desktop::font {",
         "namespace {",
