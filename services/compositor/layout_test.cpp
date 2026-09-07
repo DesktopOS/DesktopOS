@@ -42,6 +42,7 @@ void check(const char *what, bool got, bool wanted) {
 } // namespace
 
 int main() {
+  using desktop::compositor::Frame;
   using desktop::compositor::Layout;
   using desktop::compositor::Rectangle;
 
@@ -109,7 +110,7 @@ int main() {
     // And never smaller than the minimum, whichever edge was pulled.
     layout.place(1, {100, 80, 1, 1});
     check("a window shrunk past the minimum", layout.areaOf(1),
-          Rectangle{100, 80, Layout::kMinimumWidth, Layout::kMinimumHeight});
+          Rectangle{100, 80, Frame::kMinimumWidth, Frame::kMinimumHeight});
 
     // Nor larger than the screen.
     layout.place(1, {0, 0, 5000, 5000});

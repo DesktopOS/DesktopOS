@@ -1038,17 +1038,19 @@ private:
 // window on a different one -- so a change that happened while this was busy repainting is one it
 // still hears about. A screen somebody resized and a layout that moved the window are the same
 // event here, which is the point of there being one call for both.
-desktop::base::Task watchWindow(desktop::window::Window &window, Screen &screen,
-                                StreamService &streams) {
+desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::window::Window &window,
+                                Screen &screen, StreamService &streams) {
   for (;;) {
     if (!co_await window.reconfigured()) {
       desktop::base::logError("The compositor stopped saying what this window should be.");
+      executor.stop();
       co_return;
     }
 
     if (!screen.resize()) {
       desktop::base::logError("Could not lay the console out on a %u by %u window.",
                               window.configuration().width, window.configuration().height);
+      executor.stop();
       co_return;
     }
 
@@ -1057,6 +1059,13 @@ desktop::base::Task watchWindow(desktop::window::Window &window, Screen &screen,
                            window.configuration().scale);
     (void)co_await streams.resized();
   }
+}
+
+// Gives the executor one more turn and ends it, which is how a stopped transport's waiters are
+// drained: they are queued rather than resumed, so something has to run for them to come back on.
+desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
+  executor.stop();
+  co_return;
 }
 
 // Asks the compositor for a window, and stops the executor so that main can go on.
@@ -1072,13 +1081,25 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // want it, so which of them is being typed at is the compositor's to decide -- and a console that
 // read the device directly would be a console that went on receiving keys after something else had
 // the focus.
-desktop::base::Task readInput(desktop::window::Window &window, StreamService &streams,
-                              ProviderImplementation &callers) {
+desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
+                              StreamService &streams, ProviderImplementation &callers) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
     if (!co_await window.input(events)) {
+      executor.stop();
       co_return;
+    }
+
+    // Somebody pressed close on the frame. There is one terminal, so the console going is the shell
+    // going with it: what closes zsh is the streams it is reading closing, which is what this
+    // process ending does.
+    for (const auto &event : events) {
+      if (event.kind == desktop::window::Input::kClose) {
+        desktop::base::logInfo("The window was closed, so the console is going.");
+        executor.stop();
+        co_return;
+      }
     }
 
     callers.reap();
@@ -1133,10 +1154,21 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
 
-  executor.spawn(watchWindow(window, screen, streams));
-  executor.spawn(readInput(window, streams, answering));
+  executor.spawn(watchWindow(executor, window, screen, streams));
+  executor.spawn(readInput(executor, window, streams, answering));
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
-  return 1;
+  // The loop ends when the window does -- because somebody closed it, or because the compositor
+  // went away. Either way there is nowhere left to draw, and a console with nowhere to draw is a
+  // process holding a port for nothing.
+  //
+  // Let go of the compositor before anything is destroyed. Whichever of the two loops above is
+  // still suspended in a call is resumed by the run below, with everything it names still here; a
+  // window destroyed first would be one they were resumed into after it had gone.
+  window.stop();
+  executor.spawn(stopExecutor(executor));
+  executor.run();
+  window.close();
+
+  return 0;
 }

@@ -42,6 +42,19 @@ enum InputKind {
   # compositor's decision and not a thing a client asks for.
   focused   @6;
   unfocused @7;
+
+  # This window has been closed -- by somebody pressing close on the frame the compositor draws
+  # around it, which is the only way there is.
+  #
+  # Said rather than asked. The window is gone by the time a client reads this, and every call on
+  # it fails from here; what the client still gets is the chance to shut down knowing why rather
+  # than finding out from an error. A client that could refuse is a client the compositor would
+  # have to be able to outlast, and that needs a way to know a client has stopped answering, which
+  # this system does not have yet.
+  #
+  # On this queue rather than on a call of its own because the queue is already what has happened
+  # to a window, and a close that overtook the keys typed before it would be a close out of order.
+  close     @8;
 }
 
 # One of them.
@@ -82,7 +95,8 @@ interface Compositor {
   # show and a message saying so would be one the compositor could act on too early.
   #
   # A channel of its own, so that closing it destroys the window and so that a program may hold
-  # more than one. The title is for whoever draws a name; nothing here reads it.
+  # more than one. The title is what the compositor writes in the caption of the frame it draws
+  # around the window; the client never sees that frame and is never told there is one.
   createWindow @0 (title :Text) -> (window :UInt32 $Rpc.handle(channel));
 }
 

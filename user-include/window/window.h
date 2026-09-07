@@ -36,6 +36,11 @@ enum class Input {
   kLeave,
   kFocused,
   kUnfocused,
+
+  // Somebody pressed close on the frame the compositor draws around this window. The window is
+  // gone by the time this is read and every call on it fails from here; what it buys is shutting
+  // down knowing why rather than finding out from an error.
+  kClose,
 };
 
 // One of them, in this window's own logical units.
@@ -94,6 +99,15 @@ class Export Window {
 public:
   explicit Window(base::Executor &executor);
   ~Window();
+
+  // Lets go of the compositor: the window is destroyed, which is what closing its channel means.
+  //
+  // Every call still outstanding is answered as a failure, but not here -- stopping a transport
+  // queues its waiters rather than resuming them, so they are resumed by the next Executor::run.
+  // Everything those coroutines name has to still exist then, which is why this is two calls and
+  // not one: stop, run the executor once more so those come back, then close.
+  void stop();
+  void close();
 
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;

@@ -24,6 +24,12 @@ enum class Input {
   kLeave,
   kFocused,
   kUnfocused,
+
+  // And the one thing on this queue that is neither the keyboard nor the pointer: the window has
+  // been closed, which is what pressing close on its frame does. It arrives here rather than on a
+  // call of its own because the queue is already what has happened to a window, and a close that
+  // overtook the keys before it would be a close out of order.
+  kClose,
 };
 
 // One thing that happened, in the coordinates of whichever window it is going to.
@@ -47,6 +53,28 @@ struct Event {
 struct Delivery {
   uint32_t window = 0;
   Event event;
+};
+
+// What the pointer is doing to a window's frame rather than to what is inside one.
+//
+// A frame is the compositor's, so a press on one is not something any client hears about. It comes
+// back here instead, as the two things a caller can act on: what the frame should look like now,
+// and what a completed click on it asked for.
+struct Gesture {
+  uint32_t window = 0;
+
+  // The part of that window's frame a button is being held down on, which is what makes a caption
+  // button look pressed. Nothing is reported for a hover: a Windows 2000 button has no such state.
+  Part pressed = Part::kNone;
+
+  // Where the window should be now, in the output's pixels. A drag on the caption moves it and a
+  // drag on an edge or a corner resizes it, and both arrive here the same way.
+  bool moved = false;
+  Rectangle frame;
+
+  // A press and a release on the same button, which is what a click on one is.
+  bool closed = false;
+  bool maximized = false;
 };
 
 // A window and where it is, in the output's pixels, with the scale it was given.
@@ -75,8 +103,9 @@ struct Placement {
 // grow the other rather than rename it.
 class Seat {
 public:
-  // The screen, in the output's pixels. The cursor is kept inside it.
-  void attach(uint32_t width, uint32_t height);
+  // The screen, in the output's pixels, and how dense it is. The cursor is kept inside it; the
+  // scale is what says how wide a border is to aim at.
+  void attach(uint32_t width, uint32_t height, uint32_t scale);
 
   // What the pointer device counts in. An absolute device's range is scaled onto the screen; a
   // relative one moves the cursor by what it reports and has no range to give.
@@ -89,8 +118,11 @@ public:
 
   // One pointer report, as drivers/pointer.capnp describes it. `motion` is none, absolute or
   // relative in that order, matching the wire enum.
-  void pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
-               int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into);
+  //
+  // The answer is what the report meant to a frame, and `into` is what it meant to a client. A
+  // report is one or the other and never both: the chrome around a window is not the window.
+  Gesture pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
+                  int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into);
 
   // One key, which goes to whichever window is being typed at and nowhere when that is nobody.
   void key(uint16_t code, uint8_t action, std::vector<Delivery> &into);
@@ -103,14 +135,26 @@ public:
   // that has not moved is a pointer whose position would be a guess.
   bool placed() const { return placed_; }
 
-  // Who is being typed at, and who is being pointed at. Zero is nobody.
+  // Who is being typed at, and whose content is being pointed at. Zero is nobody.
   uint32_t focus() const { return focus_; }
   uint32_t over() const { return over_; }
 
+  // And whose frame is, which is the other question: the caption of a window is that window even
+  // though nothing of the client is there.
+  uint32_t under() const { return under_; }
+
 private:
-  // The window under a point, or zero. Topmost first, because that is what is seen.
+  // The window whose frame a point is in, or zero. Topmost first, because that is what is seen.
   uint32_t windowAt(int32_t x, int32_t y) const;
+
+  // And the one whose content it is in, which is the only window an event ever reaches a client
+  // from. A point on a caption is over a window and inside nothing.
+  uint32_t insideOf(int32_t x, int32_t y) const;
+
   const Placement *placementOf(uint32_t window) const;
+
+  // Where the frame this drag started on should be now, given where the pointer has reached.
+  Rectangle dragged(int32_t x, int32_t y) const;
 
   // The point, in a window's own logical units. A window is measured in those, so what it is
   // pointed at is in those too -- damage is in pixels because it describes memory, and this
@@ -135,5 +179,19 @@ private:
   std::vector<Placement> windows_;
   uint32_t focus_ = 0;
   uint32_t over_ = 0;
+  uint32_t under_ = 0;
+
+  // How wide a border is and where the buttons are, which follows the output's scale.
+  Frame chrome_{kUnitScale};
+
+  // A held button locks the pointer to the window it went down in and to the part of it that was
+  // under it. That is what makes a drag that leaves a window still that window's drag -- and it is
+  // the whole of what an edge resize needs, because the pointer is outside the window for most of
+  // one.
+  uint32_t grabbed_ = 0;
+  Part grab_ = Part::kNone;
+  int32_t grabX_ = 0;
+  int32_t grabY_ = 0;
+  Rectangle grabFrame_;
 };
 } // namespace desktop::compositor

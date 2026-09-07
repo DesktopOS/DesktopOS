@@ -53,11 +53,14 @@ enum class Part {
 bool resizes(Part part);
 
 // What a frame is told about the window inside it.
+//
+// There is no hovered part. A Windows 2000 caption button does not light up under the pointer, it
+// only goes down under a press, so a frame that carried the hover would be a frame redrawn every
+// time the pointer crossed it for a picture nobody could tell apart.
 struct Chrome {
   std::string title;
   bool active = false;
   bool maximized = false;
-  Part hovered = Part::kNone;
   Part pressed = Part::kNone;
 
   bool operator==(const Chrome &) const = default;
@@ -94,6 +97,15 @@ public:
   // How far from a corner the grip that resizes both edges at once reaches along each of them.
   static constexpr uint32_t kCorner = 16;
 
+  // The smallest a window may be dragged to, in logical units. Wide enough that the three buttons
+  // and something of the title still fit, and tall enough for the caption and a line or two under
+  // it: a window shrunk to nothing is a window nobody can press close on.
+  //
+  // Here rather than beside the Layout because it is a fact about the frame, and both the Layout,
+  // which works in logical units, and the Seat, which works in the output's pixels, clamp to it.
+  static constexpr uint32_t kMinimumWidth = 200;
+  static constexpr uint32_t kMinimumHeight = 120;
+
   explicit Frame(uint32_t scale);
 
   uint32_t border() const { return border_; }
@@ -104,9 +116,9 @@ public:
   Rectangle content(const Rectangle &frame) const;
   Rectangle around(const Rectangle &content) const;
 
-  // The smallest frame with anything in it: the chrome, plus enough content to be worth showing.
-  uint32_t minimumWidth() const;
-  uint32_t minimumHeight() const;
+  // The same two, in the output's pixels.
+  uint32_t minimumWidth() const { return minimumWidth_; }
+  uint32_t minimumHeight() const { return minimumHeight_; }
 
   // The strip the title and the buttons are drawn in, inside the border.
   Rectangle captionOf(const Rectangle &frame) const;
@@ -141,5 +153,7 @@ private:
   uint32_t padding_;
   uint32_t corner_;
   uint32_t art_;
+  uint32_t minimumWidth_;
+  uint32_t minimumHeight_;
 };
 } // namespace desktop::compositor

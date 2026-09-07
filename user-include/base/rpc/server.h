@@ -141,6 +141,21 @@ public:
   void start();
   void stop() { running_ = false; }
 
+  // Called once, on the executor's thread, as the loop ends -- which is the far end closing, or a
+  // stop() being read. A service holding many of these otherwise has to notice by asking, and one
+  // whose work is driven by its callers has nothing to ask from: the compositor's screen is
+  // repainted when a window commits or the pointer moves, and a client that has exited does
+  // neither. Set before start(); a server nobody set one on is a server nobody has to be told
+  // about.
+  //
+  // It runs inside the loop's own frame, so it must not destroy this server. Queueing the sweep is
+  // what it is for; doing the sweep is for wherever that queue is drained.
+  using Ended = void (*)(void *);
+  void onEnded(Ended ended, void *state) {
+    ended_ = ended;
+    endedState_ = state;
+  }
+
   // Whether the loop has ended.
   //
   // Having asked it to stop is not enough: stop() is read where the loop next wakes, and until it
@@ -172,6 +187,8 @@ private:
   uint64_t interfaceId_;
   Handler handler_;
   void *state_;
+  Ended ended_ = nullptr;
+  void *endedState_ = nullptr;
   bool running_ = false;
   bool finished_ = false;
 

@@ -68,6 +68,7 @@ constexpr size_t kMaximumBuffers = 4;
 using desktop::compositor::Chrome;
 using desktop::compositor::Delivery;
 using desktop::compositor::Layout;
+using desktop::compositor::Part;
 using desktop::compositor::Placement;
 using desktop::compositor::Rectangle;
 using desktop::compositor::Scene;
@@ -98,6 +99,8 @@ constexpr size_t kQueuedInput = 256;
     return ::InputKind::FOCUSED;
   case desktop::compositor::Input::kUnfocused:
     return ::InputKind::UNFOCUSED;
+  case desktop::compositor::Input::kClose:
+    return ::InputKind::CLOSE;
   }
 
   return ::InputKind::MOTION;
@@ -142,22 +145,26 @@ public:
   // the frame around it says; nothing else reads it.
   desktop::ChannelHandle createWindow(std::string title);
 
-  // Drops the windows whose channels have closed, which is what a client exiting does. Swept rather
-  // than notified, exactly as the console sweeps its callers.
+  // Drops the windows whose channels have closed. Swept rather than notified, exactly as the
+  // console sweeps its callers -- but a window's server says when its loop has ended, because a
+  // client that has gone commits no more frames and so nothing else would ask.
   void reap();
+
+  // Takes a window down, which is what pressing close on its frame does. The client is told first
+  // and has already been sent the message by the time this returns.
+  void closeWindow(uint32_t identifier);
 
   Scene &scene() { return scene_; }
   Layout &layout() { return layout_; }
+
+  // Says the frame around each window has changed, whether or not the layout did.
+  void redecorate();
 
   // Says the display is a different size now. The windows are laid out again and told.
   bool resize(uint32_t width, uint32_t height, uint32_t stride);
 
   // Works out where every window goes, tells the ones whose answer changed, and marks what moved.
   void arrange();
-
-  // Says what the frame around each window should look like now. After the layout rather than
-  // inside it, because which window is being typed at is a question about where they all ended up.
-  void redecorate();
 
   // What the pointer device counts in, asked of it once at startup.
   void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
@@ -210,6 +217,11 @@ private:
   std::vector<Entry> windows_;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
+
+  // Which caption button is being held down, and on which window. Held here rather than in the
+  // Seat's answer alone, because what the screen is drawing has to survive the report that said so.
+  uint32_t pressedWindow_ = 0;
+  Part pressed_ = Part::kNone;
 };
 
 // One window: a client's rectangle of the screen and the memory behind it.
@@ -258,6 +270,21 @@ public:
     for (auto &pending : committing_) {
       pending.carried = true;
     }
+  }
+
+  // Tells the client its window has been closed, once. Said and not asked: what a client would do
+  // with a refusal is keep a window the compositor would then have to outlast, and knowing that a
+  // client has stopped answering is not something this system can do yet.
+  void close() {
+    if (closing_) {
+      return;
+    }
+
+    closing_ = true;
+
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kClose;
+    post(event);
   }
 
   // Queues one event, and answers a read that was waiting for one.
@@ -534,6 +561,7 @@ private:
 
   std::deque<desktop::compositor::Event> input_;
   std::vector<InputContext> reading_;
+  bool closing_ = false;
 };
 
 Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
@@ -554,6 +582,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title) {
   auto service = std::make_unique<WindowService>(*this, identifier, std::move(title));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
+
+  // A client that has exited draws no more frames and moves no pointer, so nothing else would ask
+  // whether it is still here. The pass that wake() starts is where reaping happens, and it happens
+  // there rather than in the callback because the server saying this is a server still running.
+  server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
   server->start();
 
   // The compositor's end is the server's from here on. It is closed by the server going away,
@@ -583,6 +616,27 @@ void Screen::reap() {
   arrange();
 }
 
+void Screen::closeWindow(uint32_t identifier) {
+  for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
+    if (entry->service->identifier() != identifier) {
+      continue;
+    }
+
+    // Told first, and told synchronously: post() answers a read that was already pending, so the
+    // message is on the channel before the window it names goes. A client that was not reading
+    // learns from its next call failing instead.
+    entry->service->close();
+
+    desktop::base::logInfo("Window %u was closed.", identifier);
+    layout_.remove(identifier);
+    scene_.forget(identifier);
+    windows_.erase(entry);
+    arrange();
+    wake();
+    return;
+  }
+}
+
 WindowService *Screen::windowFor(uint32_t identifier) {
   for (auto &entry : windows_) {
     if (entry.service->identifier() == identifier) {
@@ -606,8 +660,36 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                      int32_t scrollVertical, int32_t scrollHorizontal) {
   std::vector<Delivery> deliveries;
-  seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
+  auto gesture =
+      seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
+
+  // What the frame looks like first, because a press that also closes a window should be seen to
+  // have gone down on it.
+  if (gesture.window != pressedWindow_ || gesture.pressed != pressed_) {
+    pressedWindow_ = gesture.window;
+    pressed_ = gesture.pressed;
+    redecorate();
+  }
+
+  // A drag says where the window should be in the output's pixels; the layout works in logical
+  // units and is the one that decides whether it may be there.
+  if (gesture.moved) {
+    layout_.place(gesture.window, {desktop::compositor::logicalFor(gesture.frame.x, scale_),
+                                   desktop::compositor::logicalFor(gesture.frame.y, scale_),
+                                   desktop::compositor::logicalFor(gesture.frame.width, scale_),
+                                   desktop::compositor::logicalFor(gesture.frame.height, scale_)});
+    arrange();
+  }
+
+  if (gesture.maximized) {
+    layout_.maximize(gesture.window, !layout_.maximized(gesture.window));
+    arrange();
+  }
+
+  if (gesture.closed) {
+    closeWindow(gesture.window);
+  }
 
   if (seat_.placed()) {
     scene_.placeCursor(seat_.x(), seat_.y());
@@ -665,6 +747,7 @@ void Screen::redecorate() {
     chrome.title = entry.service->title();
     chrome.active = identifier == seat_.focus();
     chrome.maximized = layout_.maximized(identifier);
+    chrome.pressed = identifier == pressedWindow_ ? pressed_ : Part::kNone;
 
     scene_.decorate(identifier, chrome);
   }
@@ -740,7 +823,7 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   }
 
   scene_.attach({pixels_, width, height, stride, scale_});
-  seat_.attach(width, height);
+  seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));
   arrange();

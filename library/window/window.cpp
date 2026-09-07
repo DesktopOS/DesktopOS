@@ -48,6 +48,25 @@ Window::Window(base::Executor &executor) : executor_(executor) {}
 
 Window::~Window() = default;
 
+void Window::stop() {
+  if (state_) {
+    state_->windowTransport.stop();
+    state_->compositorTransport.stop();
+  }
+}
+
+void Window::close() {
+  // The channel going is what destroys the window, so this is said here rather than left to the
+  // process exiting: a compositor learns a client has gone from the far end closing, and a client
+  // that waited for its own teardown to do that is one whose window is still on the screen.
+  state_.reset();
+  surface_ = {};
+  pages_ = {};
+  mapping_ = {};
+  buffer_ = 0;
+  retired_.clear();
+}
+
 base::Async<bool> Window::open(const char *title) {
   auto bootstrap = base::bootstrapChannel();
   if (!bootstrap.isValid()) {
@@ -231,6 +250,8 @@ Input kindOf(::InputKind kind) {
     return Input::kFocused;
   case ::InputKind::UNFOCUSED:
     return Input::kUnfocused;
+  case ::InputKind::CLOSE:
+    return Input::kClose;
   }
 
   return Input::kMotion;

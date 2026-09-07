@@ -69,8 +69,8 @@ Rectangle Layout::allow(const Rectangle &area) const {
     return {};
   }
 
-  auto width = area.width < kMinimumWidth ? kMinimumWidth : area.width;
-  auto height = area.height < kMinimumHeight ? kMinimumHeight : area.height;
+  auto width = area.width < Frame::kMinimumWidth ? Frame::kMinimumWidth : area.width;
+  auto height = area.height < Frame::kMinimumHeight ? Frame::kMinimumHeight : area.height;
   width = width > width_ ? width_ : width;
   height = height > height_ ? height_ : height;
 

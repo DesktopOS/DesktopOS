@@ -26,12 +26,6 @@ namespace desktop::compositor {
 // they are placed, and a drag is a person placing one.
 class Layout {
 public:
-  // The smallest a window may be dragged to, in logical units. Small enough to be worth allowing
-  // and large enough that what is left is still a window: a caption with its buttons, and a line or
-  // two of whatever is inside.
-  static constexpr uint32_t kMinimumWidth = 200;
-  static constexpr uint32_t kMinimumHeight = 120;
-
   // The screen, in logical units. The windows that fill it follow; the ones that do not are held
   // inside it.
   void resize(uint32_t width, uint32_t height);

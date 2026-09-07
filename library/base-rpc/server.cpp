@@ -152,5 +152,12 @@ Task Server::serve() {
   // the loop was asked to stop, and this one says it has. Nothing suspends between here and the
   // frame destroying itself, so whoever sees this has a server nothing can reach.
   finished_ = true;
+
+  // And last of all, so that nothing below it can touch a member. This still runs inside the
+  // loop's own frame, so what it must not do is destroy this server; what it is for is telling
+  // whoever owns one that there is now something to sweep.
+  if (ended_ != nullptr) {
+    ended_(endedState_);
+  }
 }
 } // namespace desktop::base::rpc

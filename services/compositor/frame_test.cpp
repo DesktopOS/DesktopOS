@@ -137,9 +137,11 @@ void insets() {
 
   Frame frame(240);
   checkRectangle("a frame with no room for a caption", frame.content({0, 0, 40, 40}), {});
-  check("a minimum wide enough for the buttons",
-        frame.minimumWidth() > 2 * frame.border() + 3 * 32);
-  check("a minimum tall enough for the caption", frame.minimumHeight() > frame.caption());
+  check("a minimum wide enough for the three buttons",
+        frame.content({0, 0, frame.minimumWidth(), frame.minimumHeight()}).empty() == false);
+  check("and one the buttons fit in",
+        !frame.buttonOf({0, 0, frame.minimumWidth(), frame.minimumHeight()}, Part::kMinimize)
+             .empty());
 }
 
 void hits() {
@@ -184,8 +186,13 @@ void hits() {
   check("close is inset from the right", close.right() < whole.right() - frame.border());
 
   // A frame too narrow for three buttons has none, and every point in its caption is the caption.
-  Rectangle narrow{0, 0, frame.minimumWidth() / 2, 300};
+  // Nothing may be dragged this small, but a frame is drawn for whatever it is given.
+  Rectangle narrow{0, 0, 120, 300};
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
+  checkPart("and its caption is all caption",
+            frame.hit(narrow, static_cast<int32_t>(narrow.right() - frame.border() - 1),
+                      static_cast<int32_t>(frame.border() + 1)),
+            Part::kCaption);
 }
 
 void painting() {

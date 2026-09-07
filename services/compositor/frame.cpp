@@ -124,6 +124,8 @@ Frame::Frame(uint32_t scale) : scale_(scale ? scale : kUnitScale) {
   padding_ = atLeastOne(pixelsFor(kCaptionPadding, scale_));
   corner_ = atLeastOne(pixelsFor(kCorner, scale_));
   art_ = atLeastOne((scale_ + kUnitScale / 2) / kUnitScale);
+  minimumWidth_ = pixelsFor(kMinimumWidth, scale_);
+  minimumHeight_ = pixelsFor(kMinimumHeight, scale_);
 }
 
 Rectangle Frame::content(const Rectangle &frame) const {
@@ -144,14 +146,6 @@ Rectangle Frame::around(const Rectangle &content) const {
   return {content.x - border_, content.y - border_ - caption_, content.width + 2 * border_,
           content.height + 2 * border_ + caption_};
 }
-
-uint32_t Frame::minimumWidth() const {
-  // Wide enough that the three buttons and a character or two of the title still fit, which is what
-  // makes a frame shrunk to nothing still a frame somebody can press close on.
-  return 2 * border_ + 2 * buttonInset_ + 3 * buttonWidth_ + closeGap_ + 4 * padding_;
-}
-
-uint32_t Frame::minimumHeight() const { return 2 * border_ + caption_ + caption_; }
 
 Rectangle Frame::captionOf(const Rectangle &frame) const {
   if (frame.width <= 2 * border_ || frame.height <= 2 * border_) {
