@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <cstring>
+#include <kernel/compress.h>
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
 #include <kernel/port.h>
@@ -39,6 +40,15 @@ boost::intrusive::list<Pageset, boost::intrusive::base_hook<ReclaimHook>> Reclai
 std::atomic<uint64_t> CachedPages;
 size_t ReclaimableCount = 0;
 Spinlock ReclaimLock;
+
+// And every pageset the kernel fills with zeroes, which is every page in the system that can be
+// compressed. Separate from the list above because the two are different rungs of the same ladder
+// and a sweep walks them in order, not because the pagesets are different kinds of thing.
+//
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+boost::intrusive::list<Pageset, boost::intrusive::base_hook<CompressHook>> Compressible;
+size_t CompressibleCount = 0;
+Spinlock CompressLock;
 } // namespace
 
 // Where a pageset joins the list decides what a sweep spends first.
@@ -105,6 +115,51 @@ size_t reclaimableCopy(std::vector<PagesetRef> &into) {
   }
 }
 
+// The same three for the compress list. A pageset joins it when it is created and leaves when it
+// is destroyed, and nothing moves it in between: whether a sweep may compress it is a question
+// compressSome answers from the pageset itself, so a pageset that has been offered stays here and
+// simply refuses.
+void compressibleAdd(Pageset &pageset) {
+  Spinlock::Region lock(CompressLock);
+  Compressible.push_back(pageset);
+  ++CompressibleCount;
+}
+
+void compressibleRotate(Pageset &pageset) {
+  Spinlock::Region lock(CompressLock);
+  if (pageset.CompressHook::is_linked()) {
+    Compressible.erase(Compressible.iterator_to(pageset));
+    Compressible.push_back(pageset);
+  }
+}
+
+void compressibleRemove(Pageset &pageset) {
+  Spinlock::Region lock(CompressLock);
+  if (pageset.CompressHook::is_linked()) {
+    Compressible.erase(Compressible.iterator_to(pageset));
+    --CompressibleCount;
+  }
+}
+
+size_t compressibleCopy(std::vector<PagesetRef> &into) {
+  for (;;) {
+    size_t wanted = 0;
+    {
+      Spinlock::Region lock(CompressLock);
+      wanted = CompressibleCount;
+      if (into.capacity() >= wanted) {
+        for (auto &pageset : Compressible) {
+          into.emplace_back(&pageset);
+        }
+
+        return into.size();
+      }
+    }
+
+    into.reserve(wanted + 4);
+  }
+}
+
 Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMapped,
                  physaddr_t base, std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager,
                  uintptr_t key, PagerRequestRef completion)
@@ -117,6 +172,7 @@ Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMap
 // through any of these.
 Pageset::~Pageset() {
   reclaimableRemove(*this);
+  compressibleRemove(*this);
 
   if (pager_ && PagerPagesetHook::is_linked()) {
     detach(published_);
@@ -141,6 +197,23 @@ Pageset::~Pageset() {
       if (present(slot)) {
         freePage(frameOf(slot));
         ++held;
+        continue;
+      }
+
+      // A page being compressed still owns its frame -- the compressor took the right to write to
+      // it away and is reading it, and nothing has been stored yet. One that has been compressed
+      // owns a block instead. Both are this pageset's and both go with it.
+      switch (tagOf(slot)) {
+      case kCompressing:
+        freePage(frameOf(slot));
+        break;
+
+      case kCompressed:
+        releaseCompressedPage(slot >> kHandleShift);
+        break;
+
+      default:
+        break;
       }
     }
 
@@ -195,9 +268,14 @@ PagesetRef Pageset::createAnonymous(size_t size) {
   // by the time it says so.
   std::vector<physaddr_t> slots(rounded / kPageSize, kUnallocated);
 
-  return (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots), nullptr,
-                      0, nullptr))
-      ->makeShared<Pageset>();
+  auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots),
+                              nullptr, 0, nullptr))
+                     ->makeShared<Pageset>();
+
+  // On the compress list for the whole of its life. It has nothing in it yet, which costs a sweep
+  // one look at an empty table -- cheaper than deciding when a pageset becomes worth watching.
+  compressibleAdd(*created);
+  return created;
 }
 
 PagesetRef Pageset::createPhysical(physaddr_t address, size_t size) {
@@ -556,7 +634,50 @@ size_t Pageset::unbackedRun(size_t index) const {
   return run;
 }
 
+bool Pageset::restore(size_t index) {
+  auto slot = slots_[index];
+
+  if (tagOf(slot) == kCompressing) {
+    // The compressor is reading this frame and has not stored anything yet. Writing the frame back
+    // is the whole of undoing it: the compressor checks the slot again before it installs a handle,
+    // finds it changed, and throws away what it compressed. Nothing waits and nothing is woken.
+    writeSlot(index, frameOf(slot));
+    return true;
+  }
+
+  if (tagOf(slot) != kCompressed) {
+    return false;
+  }
+
+  // Not zeroed, because expanding writes every byte of it. The page before the slot, so that a
+  // shortage leaves the compressed page exactly where it was rather than losing it.
+  auto frame = allocatePage(false);
+  expandCompressedPage(slot >> kHandleShift, physicalAddressToVirtual(frame));
+  writeSlot(index, frame);
+
+  // Last, so that nothing before this can fail with the block already gone.
+  releaseCompressedPage(slot >> kHandleShift);
+  return true;
+}
+
 PagesetFault Pageset::produce(size_t index, bool write) {
+  // A page that is here in a form nothing can map. Undone before anything else is asked about the
+  // slot, so that every question below is asked of a slot in one of the states it always had.
+  //
+  // Except a read of a page being compressed, which is left alone: the frame is still there and
+  // still holds the page, so a reader can be shown it. What the reader must not be given is the
+  // right to write to it, which is what the false below says -- and the write that then faults is
+  // what cancels the compression.
+  if (!present(slots_[index]) &&
+      ((tagOf(slots_[index]) == kCompressed) || (tagOf(slots_[index]) == kCompressing))) {
+    if (!write && (tagOf(slots_[index]) == kCompressing)) {
+      return {PagesetFault::Kind::kReady, frameOf(slots_[index]), nullptr,
+              SystemCallError::kSuccess, false};
+    }
+
+    restore(index);
+  }
+
   auto slot = slots_[index];
 
   if (present(slot)) {
@@ -658,7 +779,26 @@ size_t Pageset::reclaimSome(size_t wanted) {
 
       // A detached pageset has nothing left to ask for, so a page taken from it would be one
       // nothing could bring back.
-      if (detached_ || !present(slots_[index])) {
+      if (detached_) {
+        continue;
+      }
+
+      // A page of offered memory that was compressed before it was offered. Its block goes the way
+      // its frame would have: this pageset is one a sweep may empty, and a compressed page it may
+      // not empty would be memory that had become unreachable by being made cheaper to hold.
+      if (tagOf(slots_[index]) == kCompressed) {
+        auto handle = slots_[index] >> kHandleShift;
+        writeSlot(index, kAllocated);
+        purged_ = true;
+        releaseCompressedPage(handle);
+
+        // Not counted. What came back is a block and not a frame, and the store gives a page back
+        // only when the last block on it goes -- so counting this as a page recovered would tell
+        // the sweep it had what it asked for when it may have got nothing.
+        continue;
+      }
+
+      if (!present(slots_[index])) {
         continue;
       }
 
@@ -681,6 +821,75 @@ size_t Pageset::reclaimSome(size_t wanted) {
       purged_ = true;
     }
 
+    revoke(index * kPageSize, frame);
+    freePage(frame);
+    ++freed;
+  }
+
+  return freed;
+}
+
+size_t Pageset::compressSome(size_t wanted) {
+  // Memory that has been offered is left to reclaimSome, which drops its pages for nothing. Paying
+  // a compression for a page the program said to take would be paying for the wrong thing.
+  if (!compressible() || volatile_ || !wanted) {
+    return 0;
+  }
+
+  size_t freed = 0;
+  for (size_t looked = 0; (freed < wanted) && (looked < slots_.size()); ++looked) {
+    size_t index = 0;
+    physaddr_t frame = 0;
+
+    {
+      Spinlock::Region lock(pagesLock_);
+      index = compressCursor_;
+      compressCursor_ = (compressCursor_ + 1) % slots_.size();
+
+      if (!present(slots_[index])) {
+        continue;
+      }
+
+      // Claimed before the page is read, so that everything below knows the frame cannot be given
+      // to anything else. The frame stays in the slot, because it is still where the page is.
+      frame = frameOf(slots_[index]);
+      writeSlot(index, frame | kCompressing);
+    }
+
+    // The right to write to it, taken away everywhere it is mapped. This is what the whole state
+    // exists for: a write to a page that is present and writable does not fault, so a compressor
+    // reading the frame without this would be racing a writer on another processor and would store
+    // half of each. After it, a write faults, reaches produce(), and cancels this.
+    writeProtect(index * kPageSize, frame);
+
+    auto handle = compressPage(physicalAddressToVirtual(frame));
+
+    {
+      Spinlock::Region lock(pagesLock_);
+
+      if (slots_[index] != (frame | kCompressing)) {
+        // Cancelled. Something wrote to the page while it was being read, so what was compressed
+        // is a page that no longer exists and the slot holds the frame again.
+        if (handle) {
+          releaseCompressedPage(handle);
+        }
+
+        continue;
+      }
+
+      if (!handle) {
+        // A page that would not compress small enough to be worth storing, or a store that could
+        // not grow. Put back exactly as it was found; the next sweep will pass over it again.
+        writeSlot(index, frame);
+        continue;
+      }
+
+      writeSlot(index, (handle << kHandleShift) | kCompressed);
+    }
+
+    // Emptied before the entries come down, which is the order reclaimSome uses and for the same
+    // reason: a faulter arriving in between reads the slot, expands the page into a frame of its
+    // own, and the walk below cannot touch that one because it names the frame this took.
     revoke(index * kPageSize, frame);
     freePage(frame);
     ++freed;
@@ -716,6 +925,12 @@ physaddr_t Pageset::takePage(size_t offset) {
 
   Spinlock::Region lock(pagesLock_);
   auto index = offset / kPageSize;
+
+  // A page held compressed is still a page this pageset has. Produced here rather than reported
+  // missing, because the caller established through fault() that there was one and a sweep landing
+  // between the two would otherwise read as a page that had never been there.
+  restore(index);
+
   auto slot = slots_[index];
   if (!present(slot)) {
     return 0;

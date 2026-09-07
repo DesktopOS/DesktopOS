@@ -482,6 +482,125 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   return desktop::SystemCallError::kSuccess;
 }
 
+// Anonymous memory that cannot be dropped, kept at a fraction of its size instead.
+//
+// The assertion that matters is the one in the middle: every byte of a pageset that was compressed
+// while the machine was short comes back when it is read. Everything else here is arranging for
+// that to have happened.
+static int compressesPagesetMemory() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kChunkPages = 512;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+  constexpr size_t kHeldPages = 256;
+  constexpr uint64_t kOvershootPages = 2048;
+  constexpr size_t kPollPages = 8;
+
+  int failures = 0;
+
+  desktop::SystemMemoryInfo before = {};
+  if (auto error = desktop::base::systemMemoryInfo(&before);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  // Every byte written rather than one a page, because a page holding a single byte and four
+  // thousand zeroes would be compressed by anything and would prove nothing about the codec. What
+  // this writes is compressible but not trivially so, and it is a function of the offset alone so
+  // that checking it needs no second copy.
+  desktop::PagesetHandle held;
+  desktop::VmarHandle vmar;
+  uintptr_t heldAt = 0;
+  auto built = makeFilledPageset(kHeldPages, 0, &held, &vmar, &heldAt);
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("Building the pageset failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  auto bytes = reinterpret_cast<volatile unsigned char *>(heldAt);
+  for (size_t at = 0; at < kHeldPages * kPageSize; ++at) {
+    bytes[at] = static_cast<unsigned char>((at / 16) + (at >> 12));
+  }
+
+  // The same way reclaimUnderPressure produces the condition, and with the same care: past the
+  // point free memory runs out, every fault costs the rest of the system something, so this asks
+  // after every few pages and stops the moment the answer arrives.
+  auto limit = before.freePages + kOvershootPages;
+  auto compressed = before.compressedPages;
+  std::vector<void *> chunks;
+  uint64_t taken = 0;
+
+  while ((taken < limit) && (compressed <= before.compressedPages)) {
+    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+    if (chunk == MAP_FAILED) {
+      break;
+    }
+
+    chunks.push_back(chunk);
+
+    auto hog = static_cast<volatile char *>(chunk);
+    for (size_t page = 0; page < kChunkPages; ++page) {
+      hog[page * kPageSize] = 1;
+      ++taken;
+
+      if (page % kPollPages) {
+        continue;
+      }
+
+      desktop::SystemMemoryInfo now = {};
+      if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+        compressed = now.compressedPages;
+      }
+
+      if (compressed > before.compressedPages) {
+        break;
+      }
+    }
+  }
+
+  for (auto chunk : chunks) {
+    failures += munmap(chunk, kChunkPages * kPageSize) != 0;
+  }
+
+  if (compressed <= before.compressedPages) {
+    desktop::base::logError("Taking %llu page(s) never compressed anything.",
+                            static_cast<unsigned long long>(taken));
+    return failures + 1;
+  }
+
+  // The whole of the point. Every one of these reads is a fault that has to expand a block back
+  // into a page, and a codec, a size class or a handle that was wrong shows up here as a byte.
+  desktop::SystemMemoryInfo peak = {};
+  desktop::base::systemMemoryInfo(&peak);
+
+  size_t wrong = 0;
+  for (size_t at = 0; at < kHeldPages * kPageSize; ++at) {
+    if (bytes[at] != static_cast<unsigned char>((at / 16) + (at >> 12))) {
+      ++wrong;
+    }
+  }
+
+  if (wrong) {
+    desktop::base::logError("%zu byte(s) of %zu did not survive being compressed.", wrong,
+                            kHeldPages * kPageSize);
+    ++failures;
+  }
+
+  desktop::base::logInfo("%llu page(s) were compressed while %llu were taken; %llu of memory hold "
+                         "them.",
+                         static_cast<unsigned long long>(compressed),
+                         static_cast<unsigned long long>(taken),
+                         static_cast<unsigned long long>(peak.storePages));
+
+  // What a pageset takes with it when it is destroyed is not checked here. The sweep is still
+  // running while this returns, so what the count does either side of a handle closing is a race
+  // and not a measurement; the kernel's own compressSelfTest destroys a compressed pageset with
+  // nothing else moving and checks that every page came back.
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(held) != desktop::SystemCallError::kSuccess;
+  return failures;
+}
+
 static int reclaimUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kChunkPages = 512;
@@ -13224,6 +13343,10 @@ int main(int argc, char *argv[], char *[]) {
   // Last, because these are the only tests that deliberately take the machine's memory away from
   // everything else running on it, and nothing after them should have to allow for that.
   if (auto result = runTest("reclaimUnderPressure", reclaimUnderPressure)) {
+    return result;
+  }
+
+  if (auto result = runTest("compressesPagesetMemory", compressesPagesetMemory)) {
     return result;
   }
 

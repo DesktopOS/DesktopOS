@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <kernel/compress.h>
+#include <kernel/pageset.h>
 
 #ifdef DBG
 namespace desktop::kernel {
@@ -182,6 +183,58 @@ void compressSelfTest() {
 
   if (freePageCount() != freeBefore) {
     panic("The compressed page store lost pages");
+  }
+
+  // And the same question of the one thing that puts pages into the store on its own: a pageset,
+  // compressed and then destroyed. It is asked here rather than on the running system because
+  // there the sweep is still going while the answer is being read, so what the count does either
+  // side of a handle closing is a race and not a measurement.
+  {
+    constexpr size_t kPagesetPages = 32;
+    constexpr size_t kExtent = kPagesetPages * kPageSize;
+
+    auto pageset = Pageset::createAnonymous(kExtent);
+    pageset->allocate(0, kExtent);
+
+    // Produced and filled, because a page nothing has touched is not there to compress.
+    for (size_t at = 0; at < kExtent; at += kPageSize) {
+      auto page = pageset->fault(at, true, false);
+      if (page.kind != PagesetFault::Kind::kReady) {
+        panic("A pageset would not produce a page for the compression test");
+      }
+
+      fill(static_cast<uint8_t *>(physicalAddressToVirtual(page.physical)), 0, at / kPageSize);
+    }
+
+    if (pageset->compressSome(kPagesetPages) != kPagesetPages) {
+      panic("A pageset would not compress every page of itself");
+    }
+
+    // Read back through the fault path, which is where a slot holding a handle becomes a page
+    // again. Half of them, so that the destructor below still has something to give back.
+    for (size_t at = 0; at < kExtent / 2; at += kPageSize) {
+      auto page = pageset->fault(at, false, false);
+      if (page.kind != PagesetFault::Kind::kReady) {
+        panic("A compressed pageset would not produce its page again");
+      }
+
+      fill(source.bytes(), 0, at / kPageSize);
+      if (!same(source.bytes(), static_cast<uint8_t *>(physicalAddressToVirtual(page.physical)))) {
+        panic("A compressed pageset produced a page that was not the one stored");
+      }
+    }
+
+    if (compressedPageCount() != kPagesetPages / 2) {
+      panic("Expanding a compressed page did not give its block back");
+    }
+  }
+
+  if (compressedPageCount() || compressedStorePages()) {
+    panic("Destroying a compressed pageset left its blocks behind");
+  }
+
+  if (freePageCount() != freeBefore) {
+    panic("Destroying a compressed pageset lost pages");
   }
 
   DbgPrintf("Compressed page store self test passed; held %llu page(s) in %llu",

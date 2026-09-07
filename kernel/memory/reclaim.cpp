@@ -17,17 +17,26 @@
 
 // What memory the system can have back, and when it takes it.
 //
-// The only memory that can be given back is the file cache: a page a pager filled can be asked for
-// again, which is the whole of what makes dropping it safe. Anonymous memory has nowhere to come
-// from a second time -- that is what swap would be, and there is none -- and a fixed pageset's
-// pages were never the kernel's. What order they go back in, and what the levels below mean, is in
-// kernel/memory/memory.md. See also services/files.md.
+// Memory comes back three ways, and the order between them is the decision.
+//
+// What a program offered goes first, because it said to take it and a dropped page costs nothing to
+// bring back. Then anonymous memory is compressed in place, which gives the frame back and keeps
+// the page: it costs microseconds of processor time to undo, and it needs no service, no device and
+// no pager -- which is why it goes ahead of the file cache rather than behind it. Then the cache,
+// which is fetched again by a pager that is itself short of memory. Then, with nothing left to
+// give, the process holding the most.
+//
+// A fixed pageset's pages were never the kernel's and are on none of these ladders. What the levels
+// below mean is in kernel/memory/memory.md; the store is kernel/memory/compression.md. See also
+// services/files.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header: the list they work on is pageset.cpp's, and nothing but
 // this file has any business reaching it.
 size_t reclaimableCopy(std::vector<PagesetRef> &into);
 void reclaimableRotate(Pageset &pageset);
+size_t compressibleCopy(std::vector<PagesetRef> &into);
+void compressibleRotate(Pageset &pageset);
 
 namespace {
 
@@ -160,11 +169,18 @@ int reclaimThread(void *) {
     }
 
     auto wanted = static_cast<size_t>(LowWater - free);
-    auto freed = reclaimPages(wanted);
-    if (freed) {
-      DbgPrintf("Reclaimed %llu page(s) of the file cache; %llu were free against a mark of %llu",
-                static_cast<unsigned long long>(freed), static_cast<unsigned long long>(free),
-                static_cast<unsigned long long>(LowWater));
+
+    // Compression before the cache, and what is left of the shortfall is what the cache is asked
+    // for. A sweep that compressed everything it could and still came up short is one the cache
+    // then answers, so the two rungs share one number rather than each having a policy about how
+    // much of the gap to close.
+    auto squeezed = compressPages(wanted);
+    auto freed = reclaimPages(wanted - squeezed);
+    if (squeezed || freed) {
+      DbgPrintf("Compressed %llu page(s) and reclaimed %llu of the file cache; %llu were free "
+                "against a mark of %llu",
+                static_cast<unsigned long long>(squeezed), static_cast<unsigned long long>(freed),
+                static_cast<unsigned long long>(free), static_cast<unsigned long long>(LowWater));
     }
   }
 }
@@ -207,6 +223,34 @@ bool killLargestProcess() {
   // cannot finish does not take the faulter with it.
   victim->wait(kKillTimeout);
   return true;
+}
+
+size_t compressPages(size_t wanted) {
+  if (!wanted) {
+    return 0;
+  }
+
+  // Copied out and let go of, for the reason reclaimPages does it: compressSome reaches address
+  // spaces to take the right to write away, and the list's lock must not be held while it does.
+  std::vector<PagesetRef> anonymous;
+  compressibleCopy(anonymous);
+
+  size_t freed = 0;
+  for (const auto &pageset : anonymous) {
+    if (freed >= wanted) {
+      break;
+    }
+
+    auto took = pageset->compressSome(wanted - freed);
+    if (!took) {
+      continue;
+    }
+
+    freed += took;
+    compressibleRotate(*pageset);
+  }
+
+  return freed;
 }
 
 size_t reclaimPages(size_t wanted) {

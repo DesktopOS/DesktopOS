@@ -35,6 +35,11 @@ void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
 // take pages out of their tables, which is the outer of the two locks a fault takes.
 size_t reclaimPages(size_t wanted);
 
+// And the rung above it: compresses up to `wanted` pages of anonymous memory in place, answering
+// how many frames that gave back. Ahead of the cache in the sweep because what it takes needs no
+// pager to bring it back. See kernel/memory/compression.md.
+size_t compressPages(size_t wanted);
+
 // Ends the process holding the most memory of its own, and waits for it to be gone.
 //
 // The last resort, and it reads as one: it is reached only by a fault that could not be answered

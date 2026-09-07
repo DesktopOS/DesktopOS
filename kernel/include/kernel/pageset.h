@@ -57,6 +57,13 @@ typedef boost::intrusive_ptr<Vmar> VmarRef;
 struct ReclaimTag;
 using ReclaimHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ReclaimTag>>;
 
+// And the list of every pageset whose pages can be compressed instead, which is every pageset the
+// kernel fills with zeroes. A hook of its own rather than a second use of the one above, because a
+// pageset that has been offered is on both lists at once: what a sweep does to it depends on which
+// list it reached it through, and an intrusive hook can only be on one list at a time.
+struct CompressTag;
+using CompressHook = boost::intrusive::list_base_hook<boost::intrusive::tag<CompressTag>>;
+
 // One entry of a pageset's reverse map: a reservation that maps it, and the pageset it maps.
 //
 // **Per reservation rather than per page or per span.** A span is a payload of a range allocator
@@ -167,7 +174,7 @@ private:
 // of them. Four classes meant two copies of that table and two state machines over it, and would
 // have meant two of everything the page cache goes on to need: the reverse mappings, the reclaim
 // states, the dirty bit. See services/files.md.
-class Pageset : public Object, public PagerPagesetHook, public ReclaimHook {
+class Pageset : public Object, public PagerPagesetHook, public ReclaimHook, public CompressHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a pageset can only check a pageset's rights.
@@ -321,6 +328,21 @@ public:
   // to give back and when is reclaim.cpp's, and this is what it does it with.
   size_t reclaimSome(size_t wanted);
 
+  // The same for pages that cannot be dropped because nothing could fetch them again: they are
+  // compressed in place instead, and the frame goes back to the machine. Answers how many frames
+  // that gave up, walking from where the last call left off for the same reason reclaimSome does.
+  //
+  // **Only memory the kernel fills with zeroes.** A pager's pages can already be given back and a
+  // fixed pageset's were never the kernel's, so neither has anything to gain by paying for a
+  // decompression. Memory that has been offered is refused too, which is not a rule about what can
+  // be compressed but about what is worth compressing: dropping an offered page costs nothing at
+  // all, and the ladder in reclaim.cpp spends offered memory first.
+  size_t compressSome(size_t wanted);
+
+  // Whether a sweep may compress this. The counterpart of reclaimable(), and deliberately not part
+  // of it: what the two do to a page is different and so is where they sit in the ladder.
+  bool compressible() const { return source_ == Source::kZero; }
+
   // Copies one claimed page into kernel memory, producing its zero-filled physical page if this is
   // its first use. False for a page nothing claimed, or one a pager has not supplied.
   //
@@ -438,6 +460,18 @@ private:
   static constexpr physaddr_t kAllocated = 0x3;
   static constexpr physaddr_t kPending = 0x5;
   static constexpr physaddr_t kFailed = 0x7;
+
+  // A page held compressed, and one being compressed right now.
+  //
+  // kCompressed carries its CompressedHandle in the bits above the tag, which a slot has far more
+  // room for than the thirty-six a page table entry can spare. kCompressing carries the frame,
+  // which is still allocated and still holds the page: the compressor has taken the right to write
+  // to it away through the reverse map and is reading it. Anything that writes to a page in that
+  // state cancels the compression rather than waiting for it, so there is no third party to wake
+  // and nothing here that blocks.
+  static constexpr physaddr_t kCompressed = 0x9;
+  static constexpr physaddr_t kCompressing = 0xb;
+  static constexpr unsigned kHandleShift = 4;
   static constexpr unsigned kErrorShift = 4;
   static constexpr physaddr_t kErrorLimit = 0x100;
   static_assert(kPageSize > (kFailed | ((kErrorLimit - 1) << kErrorShift)));
@@ -485,6 +519,15 @@ private:
   // A pager's slot that nothing has asked about yet answers kWait with no request, which is both
   // what a nonblocking validation wants to hear and what tells fault() to go and make one.
   PagesetFault produce(size_t index, bool write);
+
+  // Puts a page back where a slot says it went, for a slot that is compressed or being compressed.
+  // Leaves anything else alone and answers whether the slot is now a page.
+  //
+  // Both states are undone rather than waited for. A page being compressed still has its frame, so
+  // undoing it is writing the frame back and letting the compressor find the slot changed; a page
+  // that has been compressed is expanded into a fresh frame. Called with pagesLock_ held, and it
+  // allocates -- which this lock allows, produce() having always done it for a page of zeroes.
+  bool restore(size_t index);
 
   // Every reservation that has a window onto this, with a reference to each, taken and let go of
   // under mappingsLock_ so that the walk that follows can take a region lock.
@@ -579,6 +622,10 @@ private:
   // Where the next sweep of this pageset begins. A cursor rather than the start, so that a pageset
   // swept twice does not give back the same pages twice and keep the rest for ever.
   size_t reclaimCursor_ = 0;
+
+  // And where the next compressing sweep does, which is a second cursor rather than a shared one:
+  // the two walks are looking for different things and a pageset can be on both ladders at once.
+  size_t compressCursor_ = 0;
 
   bool detached_ = false;
   bool published_ = false;

@@ -42,6 +42,13 @@ struct SystemMemoryInfo {
   // and this does not tell those apart.
   uint64_t cachedPages;
 
+  // How many pages the system is holding compressed rather than as memory, and how many pages of
+  // memory it is holding them in. Anonymous memory that could not be dropped because nothing could
+  // fetch it again, kept at a fraction of its size instead. The ratio between the two is what says
+  // whether that is paying for itself; see kernel/memory/compression.md.
+  uint64_t compressedPages;
+  uint64_t storePages;
+
   // How much room the machine has left, measured against free memory plus the cache. What a program
   // should do about each level is in the enumeration's own description.
   MemoryPressure pressure;

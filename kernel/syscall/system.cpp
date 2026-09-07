@@ -10,6 +10,7 @@
 #include "../memory/memory_int.h"
 
 #include <kernel/commandline.h>
+#include <kernel/compress.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
 
@@ -30,6 +31,8 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .pageSize = kPageSize,
       .kernelPages = kernelPageCount(),
       .cachedPages = cachedPageCount(),
+      .compressedPages = compressedPageCount(),
+      .storePages = compressedStorePages(),
       .pressure = memoryPressure(),
       .faultReclaims = faultReclaimCount(),
   };
