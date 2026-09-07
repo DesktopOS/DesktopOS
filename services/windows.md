@@ -23,9 +23,11 @@ the agreement about how big it is, how dense it is, and when what is in it may b
   Compositor ---------> Display -------> VirtioGpu -------> QEMU window
    Scene    composites   one framebuffer  flush(rect)
    Layout   places       pageset
+   Frame    decorates
+   Seat     routes
 
      ^
-     | Window: configure / acquire / commit
+     | Window: configure / acquire / commit / input
      |
    Console --> Stream --> zsh
    Test    --> a painted window
@@ -172,6 +174,70 @@ it is why the policy can start as "one window fills the screen" without that bei
 has to be rescued from later. It is also the honest description of what a tiling system is: the
 windows do not negotiate, they are placed.
 
+A window dragged by its caption or pulled by an edge is not an exception to that. What moved is not
+the window asking to be somewhere -- it is a person telling the layout where to put it, through the
+frame, which is the compositor's. `Layout` still decides; it has simply been told.
+
+## A window is drawn inside a frame, and the frame is not the window's
+
+A window has a border, a caption with its name in it, and three buttons at the right of that
+caption. None of it is the client's. The client is configured with the rectangle that is left --
+the **content** -- and is never told there is anything around it.
+
+That is forced rather than chosen. A client never asks to be anywhere and is never told where it
+is, so a client cannot resize itself by an edge: it does not know where its edges are. Drawing the
+frame here also means the protocol says nothing about decorations at all. `Layout` places the whole
+window, chrome included, because that is what a person drags; `Frame` insets it; and the client
+sees a smaller window and a `configure` it already knew how to answer.
+
+**The frame is in the output's pixels and nothing else.** `pixelsFor(x) + pixelsFor(width)` is not
+`pixelsFor(x + width)`, so a frame inset in logical units would be a content rectangle whose edges
+missed the border drawn around it. The rectangle is converted once and every inset is subtracted in
+pixel space; what goes back to the client is `logicalFor` of that, which rounds down, so a window is
+never told it is larger than the memory it will be given.
+
+**A window whose frame is its content has no chrome.** That is what an undecorated window is, and it
+is what every case in `scene_test.cpp` places -- which is what keeps those tests about compositing
+rather than about decoration.
+
+The metrics are Windows 2000's, in logical units at 1.0: a four-ring border, a caption twenty units
+tall built around the sixteen-unit glyph cell, and three sixteen-unit buttons. They scale like a
+glyph does, because a border is a physical size. Minimize is drawn in the disabled style rather
+than left out: there is no taskbar for a window to become an entry in, and a gap where a button
+should be is harder to read than a button that says it cannot be pressed.
+
+## A press on the frame is a grab
+
+A held button locks the pointer to the window it went down in and to the part of it that was under
+it, until the button comes up. Most of an edge resize happens with the pointer outside the window,
+so without this there is nothing to resize with; and it settles the other half of the same question,
+which is that a drag begun inside a window stays that window's after it leaves.
+
+What a drag means is `Seat`'s to work out and `Layout`'s to allow. The seat answers where the frame
+should be now, in the output's pixels; the layout takes it in logical units and decides whether a
+window may be there -- at least the minimum, no larger than the screen, and far enough inside it
+that the caption is still somewhere a pointer can reach. A window that has been dragged keeps what
+it was given; one that has not follows the screen.
+
+**A caption button fires on the release, and only over the button the press went down on.** That is
+what a Windows 2000 button does, and it is what lets a press be taken back. Nothing is drawn for a
+hover: a classic caption button has no such state, so a frame that carried it would be redrawn every
+time the pointer crossed it for a picture nobody could tell apart.
+
+## Close says so rather than asking
+
+Pressing close takes the window down and tells the client, on the queue that already carries what
+has happened to it. The window is gone by the time the client reads that and every call on it fails
+from there; what the client gets is the chance to shut down knowing why rather than finding out from
+an error.
+
+A client that could refuse is a client the compositor would have to be able to outlast, and that
+needs a way to know one has stopped answering. **This system does not have one yet.** A client that
+exits does not reliably close its channel from the compositor's side -- the endpoint outlives the
+handle -- so a window whose program has gone can sit on the screen with nothing behind it. An
+`rpc::Server` now says when its loop has ended, which is what reaps a window whose channel really
+does close; the case that does not is a lifetime question below this document.
+
 ## One pointer, one keyboard, two focuses
 
 A driver reports what its device reported and nothing more. Where that puts the pointer on this
@@ -205,15 +271,23 @@ cursor queue stays unused. And it is scaled like a glyph is, because a cursor is
 Named so that their absence is a decision rather than an oversight.
 
 **Choosing which window is typed at.** The keyboard follows the top of the layout, and nothing can
-be clicked to change that. It is the honest rule while every window covers the screen; a layout with
-two windows side by side is what makes it a decision, and that is phase 4.
+be clicked to change that -- not even the caption, which moves a window without raising it. It is
+the honest rule while there is one window; a layout with two of them side by side is what makes it a
+decision.
+
+**A window that can refuse to close, and a window whose program has gone.** Both need the same
+thing, which is a way to know that a client has stopped answering. See the section above.
+
+**Anything else on a frame.** No icon in the caption, no system menu, no double click to maximize --
+the seat has no clock in it -- and no cursor that changes over an edge, there being one arrow. No
+snapping, and no minimize, there being nowhere to minimize to.
 
 **Relative pointers.** `drivers/pointer.capnp` carries relative motion and `Seat` moves the cursor
 by it, but nothing produces it: both machines are given a tablet. A mouse is a driver that fills in
 the other half of the schema, and an acceleration curve nobody has had to choose yet.
 
-**Grabs, drags and touch.** A button held down does not lock the pointer to the window it went down
-in, so a drag that leaves a window stops being that window's. There is no touch device class.
+**Touch.** There is no touch device class. A button held down does lock the pointer to what it went
+down on, which is what an edge resize needs, but nothing here is a gesture.
 
 **Key repeat as a policy.** `KeyAction` carries `repeat` and it reaches the window, which is what a
 line editor needs. How fast a held key repeats is the device's decision here and not the
@@ -259,7 +333,8 @@ machine, and that assumption is load-bearing in `acquire`.
 | 1 | The protocol, the Compositor, `Scene` and `Layout` with their tests, the client library | done |
 | 2 | The Console draws into a window, and the font follows the scale | done |
 | 3 | A pointer driver, and a `Seat` that routes both devices to the focused window | done |
-| 4 | Tiling: more than one window, and a way to put a program in one | |
+| 4 | A frame: a caption with buttons, a grab, and a window that can be moved, resized and closed | done |
+| 5 | Tiling: more than one window, and a way to put a program in one | |
 
 Phase 1 has a client already -- the test suite, which opens a window and paints into it -- so it is
 checkable before anything real depends on it. Phase 2 is the phase whose output is identical to its
@@ -267,7 +342,11 @@ input: the same shell, the same glyphs, the same screen, reached a different way
 it exactly checkable, and it is why the console moves before anything else does.
 
 Phases 3 and 4 lean on each other the way phases 3 and 4 of `services/terminal.md` did: a pointer
-with one window has little to point at, and a second window with no pointer has no way to be chosen.
-They are still separate, because a cursor moving over one window is a thing that can be seen to
-work -- and because the routing underneath it is a rule, which means it is a test rather than
-something only a person at a screen can check.
+with one window has little to point at, and a window nobody can take hold of has little use for a
+pointer. They are still separate, because a cursor moving over one window is a thing that can be
+seen to work -- and because the routing underneath it is a rule, which means it is a test rather
+than something only a person at a screen can check.
+
+Phase 4 is what phase 5 is built out of. Tiling decides where windows go; a frame is what says which
+one you are looking at and gives you something to take hold of, and both of those are wanted whether
+the layout tiles or not.
