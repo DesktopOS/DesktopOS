@@ -132,6 +132,11 @@ public:
   // what a loader places an image with -- eagerly, since an image arrives as bytes to be copied.
   void allocate(void *address, size_t size, MemoryPermissions permissions);
   void free(void *address, size_t size);
+  //
+  // Both start over if a page of the range went away between being validated and being reached,
+  // which reclaim can do at any moment and without telling this address space. copyIn throws when
+  // it runs out of attempts, because every caller of it is reporting a result it has already
+  // produced and has nothing useful to do with a failure.
   void copyIn(void *address, const void *source, size_t size);
   bool copyOut(void *destination, const void *address, size_t size);
   physaddr_t physicalAddress(void *address);

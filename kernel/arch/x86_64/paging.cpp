@@ -497,10 +497,12 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
   return true;
 }
 
-void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
+bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
   while (size) {
     auto physical = userPhysicalAddress(root, address);
-    assert(physical);
+    if (!physical) {
+      return false;
+    }
 
     // Stop at the end of the destination page: consecutive user pages are not consecutive physical
     // ones, so a copy that ran past the boundary would land in the wrong place.
@@ -511,6 +513,8 @@ void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, 
     source = addPtr(source, chunk);
     size -= chunk;
   }
+
+  return true;
 }
 
 // Releases an address space: every user page, every table that led to one, and the level 4 table

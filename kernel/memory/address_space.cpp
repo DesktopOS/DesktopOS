@@ -70,12 +70,51 @@ uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t 
   return vmar.allocate(requestedStart, size, permissions);
 }
 
+// How many times a copy that lost a page under it starts over.
+//
+// More than one because the page has to be produced again before the copy can finish, and a bound
+// because a range that keeps losing pages is a range something is taking apart as fast as this
+// puts it back -- at which point reporting the pointer is the honest answer. Two attempts would
+// do for a single loss; four leaves room for a range of several pages losing one each.
+constexpr unsigned kCopyAttempts = 4;
+
 void AddressSpace::copyIn(void *address, const void *source, size_t size) {
-  copyToUserAddressSpace(root_, address, source, size);
+  // A pointer isWritable validated can have lost its page before the copy reaches it. Reclaim takes
+  // a pageset's page out of every mapping without asking the address space it took it from, so the
+  // window between the check and the copy is a real one -- and it is the process's own out
+  // parameter, which is not a bad pointer and must not be reported as one.
+  //
+  // The copy is attempted before the range is touched rather than after, so that the ordinary call
+  // walks the tables once. It also keeps the kernel's own loader working: it places an image
+  // outside the reservation system, where there is nothing for a fault to resolve against, and a
+  // copy into pages that are already there never asks.
+  for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
+    if (copyToUserAddressSpace(root_, address, source, size)) {
+      return;
+    }
+
+    // Starting over recopies what the failed attempt already wrote, which costs a memcpy and
+    // changes nothing: the source is the caller's and has not moved.
+    touch(address, size, true);
+  }
+
+  throw AccessViolationException();
 }
 
 bool AddressSpace::copyOut(void *destination, const void *address, size_t size) {
-  return copyFromUserAddressSpace(root_, destination, address, size);
+  // The same race in the other direction, and the same answer. False here reaches the caller as a
+  // bad pointer, so a page that was merely reclaimed has to be produced again rather than reported.
+  for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
+    if (copyFromUserAddressSpace(root_, destination, address, size)) {
+      return true;
+    }
+
+    if (!touch(address, size, false)) {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 AddressSpaceRef AddressSpace::create() {

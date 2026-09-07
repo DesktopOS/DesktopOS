@@ -675,10 +675,12 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
   return true;
 }
 
-void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
+bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
   while (size) {
     auto physical = userPhysicalAddress(root, address);
-    assert(physical);
+    if (!physical) {
+      return false;
+    }
 
     auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
     memcpy(physicalAddressToVirtual(physical), source, chunk);
@@ -687,6 +689,8 @@ void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, 
     source = addPtr(source, chunk);
     size -= chunk;
   }
+
+  return true;
 }
 
 // Frees every table a user address space is made of, and the pages under them. The kernel's half is

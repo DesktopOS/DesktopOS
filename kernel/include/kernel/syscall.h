@@ -59,9 +59,12 @@ AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceR
 ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights);
 
 // Whether a whole out parameter is in user space, writable, and mapped -- every page of it, not
-// only the one it starts in. copyToUserAddressSpace asserts on an unmapped page rather than
-// reporting one, so this has to be asked before a call does the work whose result it is going to
-// report.
+// only the one it starts in. Asked before a call does the work whose result it is going to report,
+// so that a pointer the process cannot be given is refused before anything has happened rather
+// than after.
+//
+// It is not what keeps the copy itself safe. A page can go away again between here and there, and
+// AddressSpace::copyIn is where that is answered.
 //
 // It produces a page a reservation promised as it goes. A system call reaching user memory through
 // the direct map never touches it, so the fault the process would have taken has to be taken here
