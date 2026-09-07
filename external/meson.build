@@ -1498,3 +1498,102 @@ capnp_warning_flags = [
   '-Wno-nontrivial-memcall',
   '-fmacro-prefix-map=' + capnproto + '/=',
 ]
+
+#############################################################
+#   FreeType
+#
+#   The rasterizer under library/font: a face is opened over the bytes of a
+#   .ttf or .otf, a glyph is hinted and drawn, and what comes back is eight-bit
+#   coverage. Nothing above it draws its own outlines.
+#
+#   Configured from two files in ports/freetype and no patch:
+#
+#     modules.cfg   which modules are compiled and registered. Upstream's own
+#                   configuration file, trimmed to the two outline formats
+#                   anybody still ships. tools/freetype-sources.py reads it for
+#                   the source list and upstream's parse_modules_cfg.py reads it
+#                   for ftmodule.h, so the table and the list are one decision.
+#     ftoption.h    how those modules behave. It includes the stock header and
+#                   undefines three things, rather than being a copy that drifts.
+#
+#   Both are reached with the -D hooks upstream provides for exactly this, so
+#   the submodule is compiled as it was cloned.
+#
+#   Source lists only. What these are built with is assembled in
+#   library/font/meson.build, because user_include is not in scope here.
+#############################################################
+
+freetype = meson.current_source_dir() / 'freetype'
+
+if not fs.exists(freetype / 'src' / 'base' / 'ftbase.c')
+  error(
+    'The freetype submodule is empty.\n' + 'Populate it with:  git submodule update --init external/freetype',
+  )
+endif
+
+freetype_port = src_root / 'ports' / 'freetype'
+freetype_modules_cfg = files(freetype_port / 'modules.cfg')
+
+# Upstream's, not this tree's: the same script writes ftmodule.h below and backs
+# tools/freetype-sources.py above. Named without an executable bit of its own,
+# so the interpreter is the one that already generates llvm-libc's headers.
+freetype_modules_tool = [
+  libc_python.full_path(),
+  files(freetype / 'builds' / 'meson' / 'parse_modules_cfg.py'),
+]
+
+freetype_found = run_command(
+  find_program(src_root / 'tools' / 'freetype-sources.py'),
+  '--root',
+  freetype,
+  '--config',
+  freetype_port / 'modules.cfg',
+  check: true,
+)
+
+freetype_paths = []
+foreach path : freetype_found.stdout().strip().split('\n')
+  freetype_paths += freetype / path
+endforeach
+
+freetype_sources = files(freetype_paths)
+
+# The module table, written by upstream's generator out of the same modules.cfg
+# the sources came from. src/base/ftinit.c walks it, so a module compiled above
+# and missing here is a module nothing can reach.
+freetype_ftmodule_h = custom_target(
+  'ftmodule.h',
+  output: 'ftmodule.h',
+  input: freetype_modules_cfg,
+  command: [
+    freetype_modules_tool,
+    '--format=ftmodule.h',
+    '@INPUT@',
+    '--output',
+    '@OUTPUT@',
+  ],
+)
+
+# -I on the port comes first so <ftoption.h> and <ftmodule.h> resolve there.
+# Upstream's own copies sit under freetype/config/ and are reached by their full
+# path, so the two never collide.
+freetype_include = [
+  '-I' + freetype_port,
+  '-I' + meson.current_build_dir(),
+  '-I' + freetype / 'include',
+]
+
+# FT2_BUILD_LIBRARY opens the internal headers to the library's own translation
+# units. The other two are upstream's hooks for a configuration that lives
+# outside the tree it is configuring; see the port files for what each says.
+freetype_defines = [
+  '-DFT2_BUILD_LIBRARY',
+  '-DFT_CONFIG_OPTIONS_H=<ftoption.h>',
+  '-DFT_CONFIG_MODULES_H=<ftmodule.h>',
+]
+
+# Imported code, and not going to be tidied here.
+freetype_warning_flags = [
+  '-Wno-unused-parameter',
+  '-fmacro-prefix-map=' + freetype + '/=',
+]

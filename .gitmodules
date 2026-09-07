@@ -34,3 +34,6 @@
 [submodule "external/toybox"]
 	path = external/toybox
 	url = https://github.com/landley/toybox
+[submodule "external/freetype"]
+	path = external/freetype
+	url = https://gitlab.freedesktop.org/freetype/freetype.git
