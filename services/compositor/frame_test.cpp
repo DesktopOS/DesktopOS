@@ -99,7 +99,7 @@ struct Picture {
 constexpr uint32_t kFace = 0x00d4d0c8;
 constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kDarkShadow = 0x00000000;
-constexpr uint32_t kActiveCaption = 0x000a246a;
+constexpr uint32_t kActiveLeft = 0x000a246a;
 constexpr uint32_t kNothing = 0x00123456;
 
 // What is left over is the client's, and the frame must not have touched a pixel of it.
@@ -230,13 +230,12 @@ void painting() {
   check("the sizing margin is the face", picture.at(4, 150) == kFace);
   check("and it is face all the way to the caption", picture.at(frame.border() - 1, 150) == kFace);
 
-  // One colour across the whole of it, which is what the caption of the machine this is drawn after
-  // was. A gradient is what would make these two pixels differ.
+  // A gradient across the whole of it, which is what these two pixels differing says.
   auto caption = frame.captionOf(whole);
   check("the caption begins in the active colour",
-        picture.at(caption.x, caption.bottom() - 1) == kActiveCaption);
-  check("and ends in the same one",
-        picture.at(caption.right() - 1, caption.bottom() - 1) == kActiveCaption);
+        picture.at(caption.x, caption.bottom() - 1) == kActiveLeft);
+  check("and ends somewhere lighter",
+        picture.at(caption.right() - 1, caption.bottom() - 1) != kActiveLeft);
 
   checkContentUntouched("painting a frame", picture, frame.content(whole));
 
@@ -249,7 +248,7 @@ void painting() {
   frame.paint(other, whole, quiet, whole);
 
   check("an inactive caption is not the active colour",
-        inactive.at(caption.x, caption.bottom() - 1) != kActiveCaption);
+        inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
   check("an inactive border is the same border", inactive.at(0, 0) == kHighlight);
 
   // A pressed button is drawn differently from one that is not, which is the whole of what makes a

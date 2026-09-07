@@ -206,14 +206,14 @@ to take hold of -- an eighteen-unit caption, an icon of sixteen at its left, and
 across by fourteen down at its right, inset two, with no gap between minimize and maximize and two
 before close. They scale like a glyph does, because a border is a physical size.
 
-Three things in that are decisions rather than measurements. **The caption is one colour**, not a
-gradient: Windows 2000 shipped both, and a gradient across a caption as wide as a screen is a lot
-of picture to say the one thing a caption colour says, which is which window is being typed at.
-**The gap is before close alone**, which is what makes the one button with consequences the one
-hardest to press by accident. And **minimize is drawn like the other two** although it does
-nothing -- there is no taskbar for a window to become an entry in -- because a caption with one
-button missing, or with one drawn differently from its neighbours, reads as broken rather than as
-honest.
+Two things in that are decisions rather than measurements. **The gap is before close alone**, which
+is what makes the one button with consequences the one hardest to press by accident. And **minimize
+is drawn like the other two** although it does nothing -- there is no taskbar for a window to become
+an entry in -- because a caption with one button missing, or with one drawn differently from its
+neighbours, reads as broken rather than as honest.
+
+The caption itself is a horizontal gradient, dark at the left and light at the right, and the
+inactive one is the same shape in grey: two states of one object rather than two colours.
 
 **The icon is the same picture for every window**, the way there is one arrow for every pointer.
 Which program a window belongs to is not something this protocol carries, and an icon that stood

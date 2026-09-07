@@ -18,17 +18,18 @@ constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kShadow = 0x00808080;
 constexpr uint32_t kDarkShadow = 0x00000000;
 
-// A caption is one colour and not a gradient. Windows 2000 shipped both and the machine this is
-// drawn after ran the flat one; a gradient across a caption as wide as a screen is also a lot of
-// picture to say one thing, which is which window is being typed at. The two states say it by
-// being different colours instead.
-constexpr uint32_t kActiveCaption = 0x000a246a;
+// A caption is a horizontal gradient, which is what says at a glance which window is being typed
+// at. The inactive pair is the same shape in grey rather than a flat fill, so that the two read as
+// the same object in two states.
+constexpr uint32_t kActiveLeft = 0x000a246a;
+constexpr uint32_t kActiveRight = 0x00a6caf0;
 constexpr uint32_t kActiveText = 0x00ffffff;
-constexpr uint32_t kInactiveCaption = 0x00808080;
+constexpr uint32_t kInactiveLeft = 0x00808080;
+constexpr uint32_t kInactiveRight = 0x00c0c0c0;
 constexpr uint32_t kInactiveText = 0x00d4d0c8;
 
-// The caption of the little window in the icon. Light, because the icon sits on a caption of its
-// own colour and a title bar drawn in that is a title bar nobody can see.
+// The caption of the little window in the icon. Light, because the icon sits at the dark end of a
+// caption of its own colour, and a title bar drawn in that is a title bar nobody can see.
 constexpr uint32_t kIconCaption = 0x00a6caf0;
 
 // The button glyphs, kept as the pictures they are rather than as bitmaps somebody has to decode to
@@ -103,6 +104,24 @@ constexpr const char *kRestoreArt[] = {
     "X    X  ", //
     "XXXXXX  ", //
 };
+
+// One column of a horizontal gradient. Each channel apart, because a gradient blended as one number
+// is a gradient that carries the red into the green.
+uint32_t blend(uint32_t from, uint32_t to, uint32_t step, uint32_t steps) {
+  if (steps <= 1) {
+    return from;
+  }
+
+  uint32_t mixed = 0;
+  for (uint32_t shift = 0; shift < 24; shift += 8) {
+    auto start = (from >> shift) & 0xffu;
+    auto end = (to >> shift) & 0xffu;
+    auto value = start + ((end - start) * static_cast<int64_t>(step)) / (steps - 1);
+    mixed |= static_cast<uint32_t>(value) << shift;
+  }
+
+  return mixed;
+}
 
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
 
@@ -486,7 +505,15 @@ void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrom
     return;
   }
 
-  fill(into, strip, clip, chrome.active ? kActiveCaption : kInactiveCaption);
+  auto from = chrome.active ? kActiveLeft : kInactiveLeft;
+  auto to = chrome.active ? kActiveRight : kInactiveRight;
+  auto within = strip.meet(clip);
+
+  for (uint32_t offset = 0; offset < within.width; ++offset) {
+    auto column = within.x + offset;
+    fill(into, {column, strip.y, 1, strip.height}, clip,
+         blend(from, to, column - strip.x, strip.width));
+  }
 
   auto icon = iconOf(frame);
   paintIcon(into, icon, clip);
