@@ -58,6 +58,13 @@ constexpr uint64_t kLowWaterFraction = 16;
 // anything, and there is no second policy hiding in how much of the gap to close.
 uint64_t LowWater = 0;
 
+// Which process the next sweep of anonymous memory starts after.
+//
+// No lock: the sweep is one thread and nothing else reads or writes this. A process that went away
+// between two sweeps leaves an identity nothing matches, which nextRunning answers by giving back
+// whatever is above it -- the cursor names a position in an ordering and not a process.
+uint64_t CompressCursor = 0;
+
 // How many faults have had to give the file cache back before they could be answered.
 //
 // Kept because it is the only way to see that path run. A fault that reclaims and carries on looks
@@ -174,12 +181,14 @@ int reclaimThread(void *) {
     // for. A sweep that compressed everything it could and still came up short is one the cache
     // then answers, so the two rungs share one number rather than each having a policy about how
     // much of the gap to close.
-    auto squeezed = compressPages(wanted);
+    size_t shared = 0;
+    auto squeezed = compressPages(wanted, shared);
     auto freed = reclaimPages(wanted - squeezed);
     if (squeezed || freed) {
-      DbgPrintf("Compressed %llu page(s) and reclaimed %llu of the file cache; %llu were free "
-                "against a mark of %llu",
-                static_cast<unsigned long long>(squeezed), static_cast<unsigned long long>(freed),
+      DbgPrintf("Compressed %llu page(s) of anonymous memory and %llu of pagesets, and reclaimed "
+                "%llu of the file cache; %llu were free against a mark of %llu",
+                static_cast<unsigned long long>(squeezed - shared),
+                static_cast<unsigned long long>(shared), static_cast<unsigned long long>(freed),
                 static_cast<unsigned long long>(free), static_cast<unsigned long long>(LowWater));
     }
   }
@@ -225,17 +234,71 @@ bool killLargestProcess() {
   return true;
 }
 
-size_t compressPages(size_t wanted) {
+size_t compressPages(size_t wanted, size_t &fromPagesets) {
   if (!wanted) {
     return 0;
   }
 
-  // Copied out and let go of, for the reason reclaimPages does it: compressSome reaches address
-  // spaces to take the right to write away, and the list's lock must not be held while it does.
+  // Compression needs room to work in, and below this it does not have it.
+  //
+  // What it does to give a page back is take one first: a store page has to be there before a block
+  // can go in it. And what it hands the machine is memory that costs a fresh page to use again --
+  // so a page taken from a program at the bottom is one that program cannot get back, and it dies
+  // on the instruction that wanted it.
+  //
+  // That is the failure kernel/memory/memory.md records for the file cache, and this reproduces it
+  // exactly: a run with no floor took the shared pages of half a dozen services while the machine
+  // was at nothing free, and every one of them died on the next instruction of code it no longer
+  // had. Below the mark the cache is the right answer, because dropping a page needs no page, and
+  // then the killer.
+  //
+  // So compression is what gets ahead of a shortage and not what survives one.
+  if (freePageCount() < (LowWater / 2)) {
+    return 0;
+  }
+
+  size_t freed = 0;
+
+  // Address spaces first, because that is where the memory is and because it is the memory whose
+  // loss is felt by one process. A heap, a thread's stack and an anonymous mapping are spans of a
+  // reservation with no pageset behind them at all; a pageset is an object any number of processes
+  // can have a window onto, and compressing a page of one takes it out of every one of them.
+  //
+  // A cursor over the live list rather than a ranking, so that every process is swept in turn. The
+  // killer ranks -- it has one choice to make and has to make it well -- but a sweep that always
+  // began at the largest process would compress the same pages of the same process over and over
+  // while everything else kept all of its, which is the mistake reclaimableRotate avoids one level
+  // up.
+  //
+  // Bounded by how many processes it will look at as well as by what it wants, so that a machine
+  // with nothing compressible does not walk every address space on every sweep.
+  constexpr size_t kSweptProcesses = 8;
+
+  for (size_t looked = 0; (looked < kSweptProcesses) && (freed < wanted); ++looked) {
+    uint64_t next = 0;
+    auto space = Process::nextRunningSpace(CompressCursor, next);
+    if (!space) {
+      // Round again from the start, once. A cursor past the last process would otherwise sweep
+      // nothing for ever.
+      if (!CompressCursor) {
+        break;
+      }
+
+      CompressCursor = 0;
+      continue;
+    }
+
+    CompressCursor = next;
+    freed += space->compressSome(wanted - freed);
+  }
+
+  // Then the pagesets. Copied out and let go of, for the reason reclaimPages does it: compressSome
+  // reaches address spaces to take the right to write away, and the list's lock must not be held
+  // while it does.
   std::vector<PagesetRef> anonymous;
   compressibleCopy(anonymous);
 
-  size_t freed = 0;
+  auto before = freed;
   for (const auto &pageset : anonymous) {
     if (freed >= wanted) {
       break;
@@ -250,6 +313,7 @@ size_t compressPages(size_t wanted) {
     compressibleRotate(*pageset);
   }
 
+  fromPagesets = freed - before;
   return freed;
 }
 

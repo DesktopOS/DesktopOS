@@ -247,6 +247,7 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
       .residentPages = targetSpace.residentPages(),
       .privatePages = targetSpace.privatePages(),
       .tablePages = targetSpace.tablePages(),
+      .compressedPages = targetSpace.compressedPages(),
   };
 
   space.copyIn(info, &answer, sizeof(answer));

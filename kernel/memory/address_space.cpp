@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <kernel/compress.h>
 #include <kernel/pager.h>
 #include <kernel/trace.h>
 #include <kernel/vmar.h>
@@ -16,6 +17,15 @@
 namespace desktop::kernel {
 
 static AddressSpace *SystemAddressSpace;
+
+// How many pages one sweep of one address space looks at, whether or not it compresses them.
+//
+// Pages that are there, not addresses that could have been: the walk skips absent tables whole, so
+// empty address space costs a lookup per two megabytes of it and does not come out of this. That
+// is what makes the bound mean the same thing to a process holding sixteen megabytes low down and
+// to one holding it half a gigabyte up -- before the walk could skip, the second was never reached
+// at all, because a sweep spent its whole budget stepping through the nothing in between.
+constexpr size_t kCompressLook = 4096;
 
 AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {}
 
@@ -49,20 +59,23 @@ void AddressSpace::removePages(const PageRelease &release) {
   resident_.fetch_sub(release.pages, std::memory_order_relaxed);
   private_.fetch_sub(release.owned, std::memory_order_relaxed);
   compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
+  compressedBytes_.fetch_sub(release.compressedBytes, std::memory_order_relaxed);
 }
 
 void AddressSpace::adoptPage() { private_.fetch_add(1, std::memory_order_relaxed); }
 
-void AddressSpace::compressPage() {
+void AddressSpace::compressPage(size_t bytes) {
   resident_.fetch_sub(1, std::memory_order_relaxed);
   private_.fetch_sub(1, std::memory_order_relaxed);
   compressed_.fetch_add(1, std::memory_order_relaxed);
+  compressedBytes_.fetch_add(bytes, std::memory_order_relaxed);
 }
 
-void AddressSpace::decompressPage() {
+void AddressSpace::decompressPage(size_t bytes) {
   resident_.fetch_add(1, std::memory_order_relaxed);
   private_.fetch_add(1, std::memory_order_relaxed);
   compressed_.fetch_sub(1, std::memory_order_relaxed);
+  compressedBytes_.fetch_sub(bytes, std::memory_order_relaxed);
 }
 
 uint64_t AddressSpace::residentPages() const { return resident_.load(std::memory_order_relaxed); }
@@ -73,6 +86,10 @@ uint64_t AddressSpace::tablePages() const { return tables_.load(std::memory_orde
 
 uint64_t AddressSpace::compressedPages() const {
   return compressed_.load(std::memory_order_relaxed);
+}
+
+uint64_t AddressSpace::compressedBytes() const {
+  return compressedBytes_.load(std::memory_order_relaxed);
 }
 
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
@@ -106,12 +123,26 @@ void AddressSpace::copyIn(void *address, const void *source, size_t size) {
   // outside the reservation system, where there is nothing for a fault to resolve against, and a
   // copy into pages that are already there never asks.
   for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
-    if (copyToUserAddressSpace(root_, address, source, size)) {
-      return;
+    {
+      // Under the region lock, which is what makes the page stay still for the length of the copy.
+      // Producing it is not enough: reaching it through the direct map takes no lock at all, so a
+      // sweep could take the entry down, free the frame and have the allocator hand it to another
+      // processor while this was part way through writing into it. Everything that takes a page out
+      // of an address space -- reclaim, compression, a release -- goes through this lock, so
+      // holding it is the whole of the answer.
+      //
+      // The copy itself is a memcpy of what a system call is reporting, which is a few bytes for
+      // most callers and a message for the largest. Vmar::fault already copies a whole page under
+      // this lock to take a copy-on-write copy.
+      Spinlock::Region lock(regionLock_);
+      if (copyToUserAddressSpace(root_, address, source, size)) {
+        return;
+      }
     }
 
-    // Starting over recopies what the failed attempt already wrote, which costs a memcpy and
-    // changes nothing: the source is the caller's and has not moved.
+    // Outside it, because producing a page is what the lock is for and this is the one thing here
+    // that has to take it itself. Starting over recopies what the failed attempt already wrote,
+    // which costs a memcpy and changes nothing: the source is the caller's and has not moved.
     touch(address, size, true);
   }
 
@@ -122,8 +153,13 @@ bool AddressSpace::copyOut(void *destination, const void *address, size_t size) 
   // The same race in the other direction, and the same answer. False here reaches the caller as a
   // bad pointer, so a page that was merely reclaimed has to be produced again rather than reported.
   for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
-    if (copyFromUserAddressSpace(root_, destination, address, size)) {
-      return true;
+    {
+      // Held for the same reason, and it matters as much: a page freed under a read hands the
+      // caller whatever the allocator has since put there, which is somebody else's memory.
+      Spinlock::Region lock(regionLock_);
+      if (copyFromUserAddressSpace(root_, destination, address, size)) {
+        return true;
+      }
     }
 
     if (!touch(address, size, false)) {
@@ -276,6 +312,59 @@ bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
                              MemoryPermissions permissions) {
   Spinlock::Region lock(regionLock_);
   return vmar.protect(start, size, permissions);
+}
+
+size_t AddressSpace::compressSome(size_t wanted) {
+  // The system address space is the kernel's own and holds nothing a sweep may take.
+  if (!owned_) {
+    return 0;
+  }
+
+  size_t freed = 0;
+
+  // Bounded by what it looks at as well as by what it gets, because a reservation is as large as
+  // its owner asked for and is mostly empty address space: without this a sweep of a process that
+  // reserved a gigabyte and touched a page would walk the gigabyte.
+  size_t looked = kCompressLook;
+
+  // Whether the walk ran off the end of the reservations rather than stopping part way. Only then
+  // does the cursor go back to the beginning: one that was reset because the sweep had got what it
+  // wanted would start again from the same place every time, and the first spans of a process are
+  // its image -- copy-on-write pages it has not written, which are the pageset's and not its own.
+  // That is a sweep that walks the same unproductive addresses for ever and never reaches the heap.
+  auto wrapped = true;
+
+  {
+    Spinlock::Region lock(regionLock_);
+
+    for (const auto &region : regions_) {
+      if ((freed >= wanted) || !looked) {
+        wrapped = false;
+        break;
+      }
+
+      if (region.limit <= compressCursor_) {
+        continue;
+      }
+
+      freed += region.payload->compressSome(wanted - freed, compressCursor_, looked);
+    }
+
+    // Exhausting the budget on the last reservation ends the loop the same way running out of
+    // reservations does, and the two mean opposite things. Without this a process with one
+    // reservation -- which is every process, the C library placing every mapping in the one the
+    // Loader hands it -- would reset its cursor on every sweep and walk the same first pages of
+    // its heap for ever, never reaching anything mapped above them.
+    if (!looked) {
+      wrapped = false;
+    }
+
+    if (wrapped) {
+      compressCursor_ = 0;
+    }
+  }
+
+  return freed;
 }
 
 void AddressSpace::revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame) {

@@ -300,6 +300,16 @@ void releaseCompressedPage(CompressedHandle handle) {
   StorePages.fetch_sub(1, std::memory_order_relaxed);
 }
 
+size_t compressedBlockBytes(CompressedHandle handle) {
+  if (!handle || (handle == kZeroHandle)) {
+    return 0;
+  }
+
+  // No lock. The class of a store page is written when the page is taken and not touched again
+  // until it is given back, which cannot happen while a handle still names a block on it.
+  return blockSizeOf(headerOf(pageOf(handle))->sizeClass);
+}
+
 uint64_t compressedPageCount() { return CompressedPages.load(std::memory_order_relaxed); }
 
 uint64_t compressedStorePages() { return StorePages.load(std::memory_order_relaxed); }

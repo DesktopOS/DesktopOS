@@ -82,6 +82,10 @@ public:
   // invisible, which is a way to hide from it rather than a smaller process.
   uint64_t compressedPages() const;
 
+  // And what those pages occupy in the store, which is a fraction of what they would as memory.
+  // The number the killer ranks by, because it is what ending this would actually return.
+  uint64_t compressedBytes() const;
+
   // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
   // outside the reservation system; a process built through processCreate gets the whole of the
   // lower half, because a loader in user mode places everything as reservations and so leaves
@@ -111,6 +115,14 @@ public:
   //
   // Called from Pageset::revoke, which holds no pageset lock while it does: this takes regionLock_,
   // and regionLock_ is the outer of the two.
+  // Compresses up to `wanted` pages of this address space's own memory, answering how many frames
+  // that gave back. Takes regionLock_ and must not be called holding it.
+  //
+  // Where it starts is a cursor and not the beginning, which is what stops a sweep compressing the
+  // same first pages over and over. It is a clock and not an approximation of age: there is no page
+  // aging here, and services/files.md says why there cannot be until a per-page reverse map exists.
+  size_t compressSome(size_t wanted);
+
   void revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
 
   // The same, leaving the page where it is and taking away the right to write to it, which is what
@@ -170,8 +182,8 @@ private:
   // A page of this address space's own, given up in exchange for a block of the compressed store,
   // and the other way round. Resident and private both move, because the frame really did go back
   // to the machine and really did come from it again.
-  void compressPage();
-  void decompressPage();
+  void compressPage(size_t bytes);
+  void decompressPage(size_t bytes);
 
   // Releases a reservation: its pages, and then its addresses. Called only by ~Vmar.
   void unreserve(Vmar &vmar);
@@ -194,6 +206,11 @@ private:
   std::atomic<uint64_t> private_ = 0;
   std::atomic<uint64_t> tables_ = 0;
   std::atomic<uint64_t> compressed_ = 0;
+  std::atomic<uint64_t> compressedBytes_ = 0;
+
+  // Where the next compressing sweep of this address space begins. Under regionLock_, like every
+  // other question about where the reservations are.
+  uintptr_t compressCursor_ = 0;
 
   // Whether the destructor releases the tables. The system address space is the one boot built and
   // is only wrapped, never owned.

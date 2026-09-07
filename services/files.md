@@ -373,8 +373,10 @@ That structure would also have to answer the two machines differently. On x86-64
 *fault*, which is why `Pte` sets it to one and says outright that the kernel never ages a page this
 way -- so aging there costs a fault per swept page per sweep.
 
-**Only pager-sourced pages are evictable.** A zero-sourced page has nowhere to go and a
-fixed-source page was never the kernel's. Anonymous memory needs swap, and swap is not here.
+**Only pager-sourced pages are droppable.** A zero-sourced page has nowhere to go and a
+fixed-source page was never the kernel's. Anonymous memory is not dropped -- it is compressed in
+place, which gives the frame back and keeps the page, and is `kernel/memory/compression.md`. What is
+still not here is anywhere to write a page to.
 
 This is also what lets a file system collect. A cached file can be dropped when nothing holds a
 channel to it and the kernel has dropped its pages, and the second half of that is what does not
@@ -509,9 +511,10 @@ them all alike, and it is a small one.
 
 Named so that their absence is a decision rather than an oversight.
 
-**Swap.** Only pages that can be refetched can be dropped, so anonymous memory stays. Adding swap
-means a fourth source whose fetch goes to a swap device, which is the same shape as a file and is
-why this is a matter of writing it rather than of rethinking anything.
+**Swap.** Nothing writes a page anywhere. Anonymous memory is compressed in place instead, which is
+`kernel/memory/compression.md` and is not this: there is no device and nothing is written down. A
+real swap device is still a fourth source whose fetch goes to it, which is the same shape as a file
+and is why it stays a matter of writing it rather than of rethinking anything.
 
 **Zero-copy DMA.** A device reads and writes by physical address, there is no IOMMU on either
 machine, and an ordinary pageset's pages are neither contiguous nor knowable from user space. So a

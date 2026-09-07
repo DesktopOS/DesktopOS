@@ -76,13 +76,27 @@ public:
   // taken apart underneath it.
   static Process *system();
 
+  // The address space of the running process with the lowest identity above `after`, and in `id`
+  // that process's identity. Null when there is none.
+  //
+  // What a sweep walks the live list with. A cursor rather than a ranking, so that a process is
+  // swept because it is next and not because it is large -- and the same shape Process::list uses,
+  // so that walking the live list from a point is one idea here rather than two.
+  //
+  // The address space rather than the process, because that is what the caller wants and because
+  // asking a process for it afterwards is a race: a process still running when the list was read
+  // can have finished tearing down by the time it is asked, and addressSpace() throws when it has.
+  // Taken here under the live list's lock, where it is known to be there, and held -- so a sweep
+  // part way through an address space keeps the tables it is walking.
+  static AddressSpaceRef nextRunningSpace(uint64_t after, uint64_t &id);
+
   // The live process holding the most memory of its own, or null when there is nothing worth
   // killing. Skips the system process, which has no address space of its own and cannot be exited,
   // and anything already on its way out.
   //
-  // Ranked by private pages rather than resident ones, because what a killer wants to know is what
-  // it would actually get back: a shared page counts in every address space that maps it, and
-  // ending one of them returns none of it.
+  // Ranked by what ending it would actually return rather than by what it is using: a shared page
+  // counts in every address space that maps it and ending one of them returns none of it, and a
+  // page held compressed is one the process is not using at all and would still give back.
   static ProcessRef largest();
 
   // Every process, oldest first, beginning at identity `after` and stopping when `count` entries

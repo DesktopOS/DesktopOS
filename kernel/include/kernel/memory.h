@@ -38,7 +38,9 @@ size_t reclaimPages(size_t wanted);
 // And the rung above it: compresses up to `wanted` pages of anonymous memory in place, answering
 // how many frames that gave back. Ahead of the cache in the sweep because what it takes needs no
 // pager to bring it back. See kernel/memory/compression.md.
-size_t compressPages(size_t wanted);
+// `fromPagesets` receives how many of them came from pagesets rather than from address spaces,
+// which is the one number that says which of the two rungs is doing the work.
+size_t compressPages(size_t wanted, size_t &fromPagesets);
 
 // Ends the process holding the most memory of its own, and waits for it to be gone.
 //
@@ -183,6 +185,9 @@ struct PageRelease {
   // returns here is the block, and subtracting it from the resident count a second time would make
   // that count drift.
   uint64_t compressed;
+
+  // And what those blocks occupied, which is what the machine actually gets back for them.
+  uint64_t compressedBytes;
 };
 
 physaddr_t createUserAddressSpace();

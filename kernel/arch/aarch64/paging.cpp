@@ -583,6 +583,7 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
       auto handle = pte->compressedHandle();
       pte->update(Pte(Pte::Type::kInvalid));
       ++released.compressed;
+      released.compressedBytes += compressedBlockBytes(handle);
       releaseCompressedPage(handle);
       continue;
     }
@@ -673,6 +674,88 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
 
   pte->update(replacement);
   return true;
+}
+
+// The sweep's four operations on an entry. See kernel/include/kernel/compress.h for why none of
+// them invalidates anything and why reattaching rebuilds rather than restoring a saved entry.
+// The next address at or after `from` and below `limit` whose entry names something -- a page, a
+// page held behind kNoAccess, or a compressed page -- or `limit` when there is none.
+//
+// A table that is not there is skipped whole rather than a page at a time, which is what makes a
+// sweep of an address space cost a lookup per thing that is mapped instead of one per address it
+// could have mapped. A process with a few megabytes of memory placed a hundred megabytes up is
+// otherwise walked from the bottom every time and never reached.
+uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit) {
+  auto at = alignUp(from, kPageSize);
+
+  while (at < limit) {
+    auto table = static_cast<Pte *>(physicalAddressToVirtual(root));
+    auto missing = false;
+
+    for (int level = 4; level > 1; --level) {
+      auto entry = &table[indexAt(at, level)];
+      if (!entry->table()) {
+        // Past everything this level's entry could have covered, which is 512 to the power of one
+        // less than the level, in pages.
+        auto span = uintptr_t{kPageSize} << (9 * (level - 1));
+        at = alignUp(at + 1, span);
+        missing = true;
+        break;
+      }
+
+      table = tableBelow(entry);
+    }
+
+    if (missing) {
+      continue;
+    }
+
+    // The leaf table, scanned from where the address falls rather than re-walked for each entry.
+    auto index = indexAt(at, 1);
+    for (; index < 512; ++index) {
+      if (at >= limit) {
+        return limit;
+      }
+
+      if (!table[index].invalid()) {
+        return at;
+      }
+
+      at += kPageSize;
+    }
+  }
+
+  return limit;
+}
+
+bool detachUserPage(physaddr_t root, void *address, physaddr_t frame) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->present() || (pte->physicalAddress() != frame)) {
+    return false;
+  }
+
+  pte->update(Pte(Pte::Type::kInvalid));
+  return true;
+}
+
+void reattachUserPage(physaddr_t root, void *address, physaddr_t frame,
+                      MemoryPermissions permissions, MemoryCache cache, bool copied) {
+  auto pte = findUserPte(root, address);
+  assert(pte && pte->invalid());
+  pte->update(Pte(Pte::Type::kPhysical, frame, permissions, cache).user(true).copied(copied));
+}
+
+void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied) {
+  auto pte = findUserPte(root, address);
+  assert(pte && pte->invalid());
+  pte->update(Pte::compressedPage(handle, copied));
+}
+
+void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
+                        MemoryPermissions permissions, MemoryCache cache, bool copied) {
+  auto pte = findUserPte(root, address);
+  assert(pte && pte->compressed());
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(copied));
 }
 
 PageRelease unmapUserPages(physaddr_t root, void *address, size_t size) {

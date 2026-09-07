@@ -134,6 +134,24 @@ private:
   // -- and what follows that page is what the next fault will ask the pager for.
   void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit);
 
+  // Compresses up to `wanted` pages of this reservation's own memory, answering how many frames
+  // that gave back. `cursor` is where to start and where the walk left off, so that a reservation
+  // swept twice does not compress its first pages over and over and keep the rest.
+  //
+  // Only pages this address space owns: a span of anonymous memory, and the pages of a
+  // copy-on-write span that have been copied. A window onto a pageset shows memory that is not
+  // this reservation's, and Pageset::compressSome is what compresses that.
+  size_t compressSome(size_t wanted, uintptr_t &cursor, size_t &looked);
+
+  // How many pages one detach covers before the run is invalidated and read.
+  //
+  // The invalidation is an interprocessor interrupt on x86-64 that busy-waits for every processor
+  // to answer, so a run of one would pay that for every page. What bounds it the other way is that
+  // this whole walk holds the address space's region lock at dispatch level: eight pages is one
+  // interrupt and about eighty microseconds of a processor, and what waits on it is the threads of
+  // the process being swept rather than the machine.
+  static constexpr size_t kCompressRun = 8;
+
   // How far. Long enough to cover a fault's run, which is what makes the pair of them one trap per
   // run rather than one per page.
   static constexpr size_t kMapAhead = 16;

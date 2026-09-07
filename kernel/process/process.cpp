@@ -54,6 +54,29 @@ Process::~Process() {
   leaveLive(*this);
 }
 
+AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
+  AddressSpaceRef found;
+
+  Spinlock::Region lock(LiveLock);
+  for (auto &process : Live) {
+    if ((process.id_ <= after) || (process.state_ != State::kRunning)) {
+      continue;
+    }
+
+    auto space = process.addressSpace_;
+    if (!space || space->isSystem()) {
+      continue;
+    }
+
+    if (!found || (process.id_ < id)) {
+      id = process.id_;
+      found = space;
+    }
+  }
+
+  return found;
+}
+
 ProcessRef Process::largest() {
   ProcessRef victim;
   uint64_t most = 0;
@@ -70,7 +93,15 @@ ProcessRef Process::largest() {
       continue;
     }
 
-    auto held = space->privatePages();
+    // What ending it would return: the frames it owns outright, and the memory its compressed pages
+    // occupy -- which is what those pages cost the machine and not what they would cost if they
+    // were still pages.
+    //
+    // Both halves matter. Leaving compression out entirely would make it a way to hide from the
+    // killer rather than a way to be smaller. Counting a compressed page as a whole frame is worse
+    // in the other direction and was tried: a process whose memory had compressed ten to one looked
+    // ten times larger than it was, so the sweep saving it from being killed is what got it killed.
+    auto held = space->privatePages() + space->compressedBytes() / kPageSize;
     if (held > most) {
       most = held;
       victim = ProcessRef(&process);

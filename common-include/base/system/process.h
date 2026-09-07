@@ -29,6 +29,12 @@ struct ProcessMemoryInfo {
   // The tables that reach them, which are the address space's own and are never given back until it
   // is: a mapping that goes leaves the tables that carried it for the next one near it.
   uint64_t tablePages;
+
+  // Pages this process produced that are held compressed rather than as memory. Not part of the
+  // resident count -- their frames went back to the machine -- and not part of the private one
+  // either, but still something ending the process would return, which is why the killer ranks by
+  // the two together. See kernel/memory/compression.md.
+  uint64_t compressedPages;
 };
 
 // How far through dying a process is, as Process::State records it.

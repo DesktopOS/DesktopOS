@@ -97,8 +97,13 @@ struct PageTableChange {
 struct PageRelease {
   uint64_t pages;
   uint64_t owned;
+  uint64_t compressed;
 };
 ```
+
+`compressed` is counted apart from the other two rather than inside them, because a page held
+compressed gave its frame back when it was compressed: what a release returns for one is the block,
+and subtracting it from the resident count a second time would make that count drift.
 
 `owned` is what a release actually returned to the machine, which a range cannot be asked for as a
 whole: a copy-on-write span is mixed once some of its pages have been written, and the bit that says
@@ -110,6 +115,12 @@ approximate. Every caller of those operations is
 itself. The subtraction is not only `decommitPages`: `freePool` takes a whole block down through
 `releaseReservation` without passing through it, so `unmapPageRange` reports what it really detached
 and both paths use that. Counted the naive way the total only ever grew.
+
+**Kernel pages are not the only memory the kernel holds for itself.** `commitPages` is one funnel of
+three: the file cache's pages come straight from the allocator and are counted by `writeSlot` below,
+and the compressed store's are counted where it takes and gives them back. All three are memory that
+is in use and none of it is free, so the totals agree -- what having three buys is being able to say
+where it went.
 
 **The file cache is counted through one funnel.** `Pageset::writeSlot` is the only place a slot is
 written, so the size of the cache is maintained where a page arrives or leaves rather than at each
@@ -188,9 +199,12 @@ that needs something on `Process` that says so.
 **A per-process cap.** Likely on resident pages rather than on promises, which makes it a fault-time
 question and belongs with the priority policy above.
 
-**Swap.** Only pages that can be fetched again can be dropped, so anonymous memory stays.
-`services/files.md` describes what adding it would mean: a fourth pageset source whose fetch goes to
-a swap device, which is the same shape as a file.
+**Swap.** Still nothing writes a page anywhere. What anonymous memory does instead is compress in
+place: the frame goes back and the page comes back when the address is touched, which is a rung of
+the ladder above and is `kernel/memory/compression.md`. That is not swap and does not become it --
+there is no device, no writeback and no ordering against a volume -- and a page that will not
+compress is simply left alone. `services/files.md` still describes what a real swap device would
+mean: a fourth pageset source whose fetch goes to it, which is the same shape as a file.
 
 **A consumer of pressure.** Nothing in the tree gives memory back when asked yet. The compositor's
 surfaces and the volume layer's buffers are where to look first.
@@ -208,6 +222,7 @@ It is wrong only by what is dirty, and only while it is.
 | 4 | A program can offer memory it can rebuild | done |
 | 5 | Ending the process that holds the most of its own | done |
 | 6 | A priority policy, and what a process is allowed to hold | |
+| 7 | Anonymous memory compressed rather than kept whole, `kernel/memory/compression.md` | done |
 
 Phase 1 is first because it is the only one that fixes a bug rather than adding a number, and
 because everything after it is easier to trust on a system that stopped killing processes over

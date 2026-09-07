@@ -482,6 +482,243 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   return desktop::SystemCallError::kSuccess;
 }
 
+// The same for the memory that has no pageset behind it at all: a heap, a stack, an anonymous
+// mapping. These are spans of a reservation whose only record of a page is its page table entry,
+// which is what the compressed entry type exists for.
+//
+// This one can say the pages were *this* process's, which the pageset test cannot: a pageset is an
+// object several processes can map, and what it holds is counted once for the machine.
+static int compressesAnonymousMemory() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kChunkPages = 512;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+  constexpr size_t kHeldPages = 512;
+  constexpr uint64_t kOvershootPages = 2048;
+  constexpr size_t kPollPages = 8;
+
+  int failures = 0;
+
+  desktop::ProcessMemoryInfo mine = {};
+  if (auto error = desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("processMemoryInfo failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  desktop::SystemMemoryInfo before = {};
+  desktop::base::systemMemoryInfo(&before);
+
+  // The memory under test, filled with a function of its own offset so that checking it needs no
+  // second copy. Compressible, but not a page of zeroes: this has to exercise the codec.
+  auto held = mmap(nullptr, kHeldPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+  if (held == MAP_FAILED) {
+    debugf("Reserving the memory under test failed.\n");
+    return 1;
+  }
+
+  auto bytes = static_cast<volatile unsigned char *>(held);
+  for (size_t at = 0; at < kHeldPages * kPageSize; ++at) {
+    bytes[at] = static_cast<unsigned char>((at / 16) + (at >> 12));
+  }
+
+  // Then take the machine's memory the way reclaimUnderPressure does, and with the same care: past
+  // the point free memory runs out every fault costs the rest of the system something, so this asks
+  // after every few pages and stops as soon as the answer arrives.
+  // Where to stop, and this is the whole of what makes this test safe.
+  //
+  // Compression runs in a band: below the sweep's mark, so that there is something to do, and above
+  // a floor, because taking a page from a program that then cannot get it back is how a shortage
+  // becomes a machine full of dead processes. A twentieth of the machine lands inside it.
+  //
+  // Earlier versions of this took memory until a fault had to give the file cache back and then
+  // held it there, which is where reclaimUnderPressure stops -- but that one stops and lets go
+  // immediately, and this has to wait for a sweep. Waiting at the bottom got the test harness
+  // ended by the killer, correctly: it was the largest process on the machine.
+  auto band = before.totalPages / 20;
+  auto limit = before.freePages + kOvershootPages;
+  auto compressed = mine.compressedPages;
+  auto free = before.freePages;
+  std::vector<void *> chunks;
+  uint64_t taken = 0;
+
+  while ((taken < limit) && (compressed <= mine.compressedPages) && (free > band)) {
+    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+    if (chunk == MAP_FAILED) {
+      break;
+    }
+
+    chunks.push_back(chunk);
+
+    auto hog = static_cast<volatile char *>(chunk);
+    for (size_t page = 0; page < kChunkPages; ++page) {
+      hog[page * kPageSize] = 1;
+      ++taken;
+
+      if (page % kPollPages) {
+        continue;
+      }
+
+      desktop::SystemMemoryInfo now = {};
+      if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+        free = now.freePages;
+      }
+
+      desktop::ProcessMemoryInfo held = {};
+      if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &held) ==
+          desktop::SystemCallError::kSuccess) {
+        compressed = held.compressedPages;
+      }
+
+      if ((compressed > mine.compressedPages) || (free <= band)) {
+        break;
+      }
+    }
+  }
+
+  // Then wait for the sweep, still holding the memory. Taking it is what makes the machine short;
+  // what compresses is a thread that looks every quarter second, walks a few processes each time,
+  // and covers a bounded stretch of each one's addresses -- so the process that did the taking is
+  // neither the first one it reaches nor covered in one pass.
+  //
+  // Then held in the band for a while, taking a little more each time the sweep gives some back.
+  //
+  // One sweep is not enough. It asks for the shortfall below the mark, gets it, and the machine is
+  // no longer short -- so the next sweep does nothing and the cursor stops where it was, which for
+  // a process of this size is a few megabytes into its heap. What the addresses under test need is
+  // several sweeps in a row, and the only way to have those is to keep the machine just short.
+  //
+  // Safe for the reason the loop above stopped where it did: there are tens of megabytes free the
+  // whole time, so a service that faults while this runs gets its page.
+  constexpr int kSweepWaits = 20;
+  for (int attempt = 0; attempt < kSweepWaits; ++attempt) {
+    timespec pause = {0, 100 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) != desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    desktop::ProcessMemoryInfo held = {};
+    if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &held) ==
+        desktop::SystemCallError::kSuccess) {
+      compressed = held.compressedPages;
+    }
+
+    // Back down into the band, a chunk at a time and never below it.
+    while ((now.freePages > band) && (taken < limit)) {
+      auto chunk =
+          mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+      if (chunk == MAP_FAILED) {
+        break;
+      }
+
+      chunks.push_back(chunk);
+
+      auto hog = static_cast<volatile char *>(chunk);
+      for (size_t page = 0; page < kChunkPages; ++page) {
+        hog[page * kPageSize] = 1;
+        ++taken;
+      }
+
+      if (desktop::base::systemMemoryInfo(&now) != desktop::SystemCallError::kSuccess) {
+        break;
+      }
+    }
+  }
+
+  for (auto chunk : chunks) {
+    failures += munmap(chunk, kChunkPages * kPageSize) != 0;
+  }
+
+  if (compressed <= mine.compressedPages) {
+    desktop::base::logError("Taking %llu page(s) compressed none of this process's own.",
+                            static_cast<unsigned long long>(taken));
+    failures += munmap(held, kHeldPages * kPageSize) != 0;
+    return failures + 1;
+  }
+
+  desktop::base::logInfo("%llu page(s) of this process were compressed while %llu were taken.",
+                         static_cast<unsigned long long>(compressed),
+                         static_cast<unsigned long long>(taken));
+
+  // Every other page is read back, and the pages between them are left for the unmapping below --
+  // so that the two ways a compressed page stops being one, a fault that expands it and a release
+  // that throws it away, are each measured on pages the other did not touch.
+  //
+  // Alternating rather than a half each, because the sweep walks addresses in order and stops when
+  // the machine is no longer short: what it compressed is a run at the start of the region, and
+  // splitting that region in half would have given one of the two paths all of them and the other
+  // none. It did, which is how this is written this way.
+  //
+  // Every one of these reads that meets a compressed entry is a fault that has to expand a block
+  // back into a page and install it. A wrong handle, a wrong size class or a lost copied bit shows
+  // up here as a byte.
+  size_t wrong = 0;
+  for (size_t page = 1; page < kHeldPages; page += 2) {
+    for (size_t at = page * kPageSize; at < (page + 1) * kPageSize; ++at) {
+      if (bytes[at] != static_cast<unsigned char>((at / 16) + (at >> 12))) {
+        ++wrong;
+      }
+    }
+  }
+
+  if (wrong) {
+    desktop::base::logError("%zu byte(s) of %zu did not survive being compressed.", wrong,
+                            (kHeldPages / 2) * kPageSize);
+    ++failures;
+  }
+
+  // Written to as well, because a decompressed page has to come back writable: it is this process's
+  // own and there is nothing left to ask about a write to it.
+  for (size_t page = 1; page < kHeldPages; page += 2) {
+    bytes[page * kPageSize] = 0x5a;
+  }
+
+  for (size_t page = 1; page < kHeldPages; page += 2) {
+    if (bytes[page * kPageSize] != 0x5a) {
+      desktop::base::logError("A decompressed page did not come back writable.");
+      ++failures;
+      break;
+    }
+  }
+
+  desktop::ProcessMemoryInfo read = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &read);
+  if (read.compressedPages > compressed) {
+    desktop::base::logError("Reading %zu page(s) back raised the compressed count from %llu to "
+                            "%llu.",
+                            kHeldPages / 2, static_cast<unsigned long long>(compressed),
+                            static_cast<unsigned long long>(read.compressedPages));
+    ++failures;
+  }
+
+  // And the other way out. What the pages between them still hold goes back through the release
+  // path rather than through a fault, which is the path a process exiting takes for all of its
+  // memory.
+  failures += munmap(held, kHeldPages * kPageSize) != 0;
+
+  desktop::ProcessMemoryInfo after = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &after);
+  if (after.compressedPages > read.compressedPages) {
+    desktop::base::logError("Unmapping raised the compressed count from %llu to %llu.",
+                            static_cast<unsigned long long>(read.compressedPages),
+                            static_cast<unsigned long long>(after.compressedPages));
+    ++failures;
+  }
+
+  // Reported rather than asserted. What is left is this process's heap and stacks, which the sweep
+  // compresses along with everything else and which nothing here unmaps, so there is no number
+  // these can be compared against -- but a run where either of them is zero is a run that did not
+  // exercise the path it was measuring, and that is worth being able to see.
+  desktop::base::logInfo(
+      "Expanding gave back %llu page(s) and unmapping %llu.",
+      static_cast<unsigned long long>(compressed - read.compressedPages),
+      static_cast<unsigned long long>(read.compressedPages - after.compressedPages));
+
+  return failures;
+}
+
 // Anonymous memory that cannot be dropped, kept at a fraction of its size instead.
 //
 // The assertion that matters is the one in the middle: every byte of a pageset that was compressed
@@ -525,12 +762,23 @@ static int compressesPagesetMemory() {
   // The same way reclaimUnderPressure produces the condition, and with the same care: past the
   // point free memory runs out, every fault costs the rest of the system something, so this asks
   // after every few pages and stops the moment the answer arrives.
+  // Stopped by whichever comes first: something compressed, which is the answer being looked for,
+  // or free memory reaching the band compression works in. Never past that -- compression stops
+  // below a floor, so a test that waited for it at the bottom would wait for something that is not
+  // coming while holding every page on the machine, and be ended by the killer for it.
+  //
+  // The band runs from the sweep's mark, a sixteenth of what was free at boot, down to half of it.
+  // A twentieth of the whole machine lands between the two with room either side, which is what
+  // aiming at the mark itself does not: stopping a hundred pages above it compressed nothing at
+  // all, because the sweep had nothing to do yet.
+  auto band = before.totalPages / 20;
   auto limit = before.freePages + kOvershootPages;
   auto compressed = before.compressedPages;
+  auto free = before.freePages;
   std::vector<void *> chunks;
   uint64_t taken = 0;
 
-  while ((taken < limit) && (compressed <= before.compressedPages)) {
+  while ((taken < limit) && (compressed <= before.compressedPages) && (free > band)) {
     auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
     if (chunk == MAP_FAILED) {
       break;
@@ -550,11 +798,25 @@ static int compressesPagesetMemory() {
       desktop::SystemMemoryInfo now = {};
       if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
         compressed = now.compressedPages;
+        free = now.freePages;
       }
 
-      if (compressed > before.compressedPages) {
+      if ((compressed > before.compressedPages) || (free <= band)) {
         break;
       }
+    }
+  }
+
+  // And a moment for the sweep, still holding the memory -- which is safe here for the reason it is
+  // in compressesAnonymousMemory: the loop stopped in the band, so there are tens of megabytes free
+  // while this waits and a service that faults during it gets its page.
+  for (int attempt = 0; (attempt < 12) && (compressed <= before.compressedPages); ++attempt) {
+    timespec pause = {0, 100 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+      compressed = now.compressedPages;
     }
   }
 
@@ -13347,6 +13609,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("compressesPagesetMemory", compressesPagesetMemory)) {
+    return result;
+  }
+
+  if (auto result = runTest("compressesAnonymousMemory", compressesAnonymousMemory)) {
     return result;
   }
 

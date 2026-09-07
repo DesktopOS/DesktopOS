@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <cstring>
+#include <kernel/compress.h>
 #include <kernel/vmar.h>
 #include <vector>
 
@@ -154,6 +155,33 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     return {FaultAnswer::Kind::kResolved};
   }
 
+  // A page of this address space's own that a sweep put in the compressed store.
+  //
+  // Answered before the pageset is asked, and without consulting record.kind, because the entry is
+  // more specific than the record: a compressed page in a copy-on-write span is the copy, already
+  // taken, so there is nothing to copy from and the pageset must not be asked about it.
+  if (pte && pte->compressed()) {
+    auto handle = pte->compressedHandle();
+    auto copied = pte->copied();
+
+    // The page before anything changes. If this throws, the entry and the block are both still
+    // exactly as they were, and AddressSpace::fault's loop sweeps and retries onto the same state.
+    // Not zeroed, because expanding writes every byte of it.
+    auto physical = allocatePage(false);
+    expandCompressedPage(handle, physicalAddressToVirtual(physical));
+
+    // The mapping's permissions outright. There is no read-only stage here: a read-only entry
+    // exists to bring a first write back to be asked about, and this page is this address space's
+    // own with nothing left to ask. The copied bit goes back because freeCopiedUserPages reads it
+    // to decide whether the frame is ours to give back.
+    decompressUserPage(space_->root(), address, physical, record.permissions, record.cache, copied);
+    space_->decompressPage(compressedBlockBytes(handle));
+
+    // Last, so that nothing before it could have failed with the block already gone.
+    releaseCompressedPage(handle);
+    return {FaultAnswer::Kind::kResolved};
+  }
+
   // What the pageset has at this offset, which is what a pageset mapping shows and what a
   // copy-on-write mapping copies. Anonymous memory has no pageset to ask.
   physaddr_t shared = 0;
@@ -268,6 +296,114 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   return {FaultAnswer::Kind::kResolved};
+}
+
+size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
+  size_t freed = 0;
+
+  for (const auto &span : mappings_) {
+    if (!wanted || (freed >= wanted) || !looked) {
+      break;
+    }
+
+    // A window onto a pageset shows pages that are not this reservation's to compress. What
+    // compresses those is Pageset::compressSome, which reaches every mapping of them through the
+    // reverse map rather than one of them through its tables.
+    if (span.payload.kind == Kind::kPageset) {
+      continue;
+    }
+
+    if (span.limit <= cursor) {
+      continue;
+    }
+
+    auto at = std::max(span.start, cursor);
+    while ((at < span.limit) && (freed < wanted) && looked) {
+      physaddr_t frames[kCompressRun];
+      uintptr_t taken[kCompressRun];
+      bool wasCopied[kCompressRun];
+      size_t count = 0;
+
+      // Every entry of the run comes down before any page of it is read, and that is the whole of
+      // what makes this safe. A write to a page that is present and writable does not fault, so a
+      // sweep that read the page first would be racing a writer on another processor and would
+      // store half of each. After the invalidation below, a write faults and the faulter blocks on
+      // the region lock this walk is holding.
+      while ((count < kCompressRun) && (at < span.limit) && looked) {
+        // Straight to the next address that has anything at all. A reservation is as large as its
+        // owner asked for and mostly empty, so a walk that stepped a page at a time would spend its
+        // whole budget on addresses nothing has ever touched and never reach the memory above them.
+        at = nextUserPage(space_->root(), at, span.limit);
+        if (at >= span.limit) {
+          break;
+        }
+
+        auto address = reinterpret_cast<void *>(at);
+        auto pte = findUserPte(space_->root(), address);
+        at += kPageSize;
+        --looked;
+
+        if (!pte || !pte->present()) {
+          continue;
+        }
+
+        // A copy-on-write span holds the pages it has copied and the pages it is still showing
+        // from the pageset behind it. Only the first are this address space's, and the entry is
+        // what knows which -- the same bit freeCopiedUserPages reads.
+        auto copied = pte->copied();
+        if ((span.payload.kind == Kind::kCopyOnWrite) && !copied) {
+          continue;
+        }
+
+        auto frame = pte->physicalAddress();
+        if (!detachUserPage(space_->root(), address, frame)) {
+          continue;
+        }
+
+        frames[count] = frame;
+        taken[count] = at - kPageSize;
+        wasCopied[count] = copied;
+        ++count;
+      }
+
+      if (!count) {
+        continue;
+      }
+
+      // One for the run, which is what the run length is for. Over the addresses actually taken
+      // rather than everything the walk stepped past: the two are no longer the same span now that
+      // it skips whole tables, and a range that covered the skipped part could be enormous.
+      invalidateTlbRange(reinterpret_cast<void *>(taken[0]),
+                         (taken[count - 1] - taken[0]) / kPageSize + 1);
+
+      for (size_t i = 0; i < count; ++i) {
+        auto address = reinterpret_cast<void *>(taken[i]);
+        auto handle = compressPage(physicalAddressToVirtual(frames[i]));
+
+        // A page that would not compress small enough to be worth storing, or a store that could
+        // not grow because the machine has nothing to give it. Put back exactly as it was found:
+        // compression must never destroy a page it could not store.
+        if (!handle) {
+          reattachUserPage(space_->root(), address, frames[i], span.payload.permissions,
+                           span.payload.cache, wasCopied[i]);
+          continue;
+        }
+
+        compressUserPage(space_->root(), address, handle, wasCopied[i]);
+        space_->compressPage(compressedBlockBytes(handle));
+
+        // After the entry, and after the invalidation above: a frame given back while anything can
+        // still reach it is one the allocator can hand to another processor and zero underneath
+        // whoever is translating through a stale entry.
+        freePage(frames[i]);
+        ++freed;
+      }
+    }
+
+    cursor = at;
+  }
+
+  return freed;
 }
 
 void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
