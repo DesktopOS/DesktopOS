@@ -754,7 +754,14 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
   // Where everything goes, decided before anything is placed: a relocation in the first object can
   // name a symbol in the last, so every base has to be known before any of them is used.
-  for (auto &object : objects) {
+  //
+  // Reservations stay parallel to `objects`, because placeObject below pairs them by index. What
+  // the two passes change is only the order the addresses are claimed in.
+  reservations.resize(objects.size());
+
+  auto reserve = [&](size_t index) {
+    auto &object = objects[index];
+
     // An executable is placed where it says; a shared object wherever there is room, which is what
     // zero asks vmarReserve for.
     uintptr_t start = 0;
@@ -767,18 +774,41 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
       }
     }
 
-    // An executable says where it goes; a shared object is placed wherever there is room. Either
-    // way the reservation is what holds those addresses for as long as the process lives.
+    // Either way the reservation is what holds those addresses for as long as the process lives.
     auto reservation =
         desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start);
 
     start = reservation.start();
-    reservations.push_back(std::move(reservation));
     object.base = object.executable ? 0 : start;
+    reservations[index] = std::move(reservation);
 
     if (object.executable) {
       auto header = static_cast<const Elf64_Ehdr *>(object.payload.data);
       entryPoint = object.base + header->e_entry;
+    }
+  };
+
+  // The executable first, wherever it sits in the list.
+  //
+  // It is the only object with no choice about its address, and this list is in initialisation
+  // order -- dependencies first, the executable last -- so following it here would hand out address
+  // space from the bottom of the arena to every library before the one thing that cannot move got
+  // to ask. That works for exactly as long as the libraries are smaller than the address an
+  // executable is linked at, and stops working the moment they are not: the arena begins at 0x10000
+  // and a program is linked at 0x400000, so four megabytes of shared objects is the whole margin.
+  // What it fails as is "the specified object already exists" out of a reservation, which says
+  // nothing about libraries being large.
+  //
+  // Claiming the fixed address before the movable ones is what makes the margin irrelevant.
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (objects[i].executable) {
+      reserve(i);
+    }
+  }
+
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (!objects[i].executable) {
+      reserve(i);
     }
   }
 
