@@ -50,9 +50,15 @@ struct Delivery {
 };
 
 // A window and where it is, in the output's pixels, with the scale it was given.
+//
+// Two rectangles, because a window is two things to a pointer. `frame` is the whole of it, chrome
+// included, and is what decides which window is under the pointer -- the caption is part of the
+// window even though nothing of the client is there. `content` is what a client's coordinates are
+// measured against, and it is the only part of a window an event ever reaches it from.
 struct Placement {
   uint32_t window = 0;
-  Rectangle where;
+  Rectangle frame;
+  Rectangle content;
   uint32_t scale = kUnitScale;
 };
 

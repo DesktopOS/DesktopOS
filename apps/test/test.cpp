@@ -35,6 +35,7 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include "../../services/compositor/frame.h"
 #include "../../services/console/escape.h"
 #include "../../services/console/input.h"
 
@@ -7484,14 +7485,18 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // One window fills the screen, so its logical size is the display's pixels at that scale. Asked
-  // of the display rather than of the build, so that a screen somebody has resized still checks.
-  auto wantedWidth = desktop::window::logicalFor(displayWidth, scale);
-  auto wantedHeight = desktop::window::logicalFor(displayHeight, scale);
+  // One window fills the screen, and what a client is given of it is what the frame around it
+  // leaves. The compositor's own arithmetic, compiled in here rather than restated, so that this
+  // checks the two sides agree instead of checking a second copy of one of them. Asked of the
+  // display rather than of the build, so that a screen somebody has resized still checks.
+  desktop::compositor::Frame frame(scale);
+  auto content = frame.content({0, 0, displayWidth, displayHeight});
+  auto wantedWidth = desktop::window::logicalFor(content.width, scale);
+  auto wantedHeight = desktop::window::logicalFor(content.height, scale);
 
   if (width != wantedWidth || height != wantedHeight) {
-    debugf("  a %ux%u window on a %ux%u screen at %u/120, which should have been %ux%u.\n", width,
-           height, displayWidth, displayHeight, scale, wantedWidth, wantedHeight);
+    debugf("  a %ux%u window inside a %ux%u screen at %u/120, which should have been %ux%u.\n",
+           width, height, displayWidth, displayHeight, scale, wantedWidth, wantedHeight);
     ++failures;
   }
 

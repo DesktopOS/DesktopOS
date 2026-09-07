@@ -147,13 +147,15 @@ int main() {
     checkValue("nobody is typed at when there is nobody", seat.focus(), 0);
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
-    seat.place({Placement{1, {0, 0, 100, 100}, 120}}, out);
+    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
     checkValue("the first window is typed at", seat.focus(), 1);
     checkValue("and is told", static_cast<long>(out.size()), 1);
     checkDelivery("the first window", out, 0, 1, Input::kFocused);
 
     out.clear();
-    seat.place({Placement{1, {0, 0, 100, 100}, 120}, Placement{2, {0, 0, 100, 100}, 120}}, out);
+    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120},
+                Placement{2, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}},
+               out);
     checkValue("a newer window takes it", seat.focus(), 2);
     checkDelivery("the one that had it", out, 0, 1, Input::kUnfocused);
     checkDelivery("and the one that takes it", out, 1, 2, Input::kFocused);
@@ -183,7 +185,9 @@ int main() {
     seat.axes(true, 100, 100);
     std::vector<Delivery> out;
 
-    seat.place({Placement{1, {0, 0, 40, 40}, 120}, Placement{2, {60, 60, 40, 40}, 120}}, out);
+    seat.place({Placement{1, {0, 0, 40, 40}, {0, 0, 40, 40}, 120},
+                Placement{2, {60, 60, 40, 40}, {60, 60, 40, 40}, 120}},
+               out);
     out.clear();
 
     seat.pointer(kAbsolute, 10, 10, 0, 0, 0, 0, out);
@@ -208,7 +212,7 @@ int main() {
     // A window that goes away from under the pointer is a leave, though nothing moved. It arrives
     // among the focus changes the same call makes, so what matters is that it arrives at all.
     out.clear();
-    seat.place({Placement{1, {0, 0, 40, 40}, 120}}, out);
+    seat.place({Placement{1, {0, 0, 40, 40}, {0, 0, 40, 40}, 120}}, out);
     checkValue("the window under the pointer went", seat.over(), 0);
 
     auto told = false;
@@ -225,7 +229,7 @@ int main() {
     seat.axes(true, 200, 200);
     std::vector<Delivery> out;
 
-    seat.place({Placement{1, {20, 40, 100, 100}, 240}}, out);
+    seat.place({Placement{1, {20, 40, 100, 100}, {20, 40, 100, 100}, 240}}, out);
     out.clear();
 
     seat.pointer(kAbsolute, 60, 80, 0, 0, 0, 0, out);
@@ -241,7 +245,7 @@ int main() {
     seat.axes(true, 100, 100);
     std::vector<Delivery> out;
 
-    seat.place({Placement{1, {0, 0, 100, 100}, 120}}, out);
+    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
     out.clear();
 
     seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);

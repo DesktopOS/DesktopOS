@@ -55,9 +55,10 @@ int main() {
     layout.add(1);
     check("one window fills the screen", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
     check("and it is held", layout.holds(1), true);
+    check("and it arrives maximized", layout.maximized(1), true);
 
-    // Every window is given the whole screen and the most recent covers the rest, which is what
-    // monocle means. The order is what decides which one is seen, not the rectangles.
+    // A window arrives filling the screen and the most recent covers the rest. The order is what
+    // decides which one is seen, not the rectangles.
     layout.add(2);
     check("a second window fills it too", layout.areaOf(2), Rectangle{0, 0, 1280, 960});
     check("and the first still does", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
@@ -88,6 +89,71 @@ int main() {
 
     layout.resize(1920, 1080);
     check("a screen that changed size", layout.areaOf(1), Rectangle{0, 0, 1920, 1080});
+  }
+
+  // A window somebody dragged keeps what it was given, and stops following the screen.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    layout.add(1);
+
+    layout.place(1, {100, 80, 400, 300});
+    check("a window that was placed", layout.areaOf(1), Rectangle{100, 80, 400, 300});
+    check("is no longer maximized", layout.maximized(1), false);
+
+    // Held inside the screen rather than clipped by it: a window whose caption went off the top is
+    // a window nobody can take hold of again.
+    layout.place(1, {1200, 900, 400, 300});
+    check("a window dragged off the edge", layout.areaOf(1), Rectangle{880, 660, 400, 300});
+
+    // And never smaller than the minimum, whichever edge was pulled.
+    layout.place(1, {100, 80, 1, 1});
+    check("a window shrunk past the minimum", layout.areaOf(1),
+          Rectangle{100, 80, Layout::kMinimumWidth, Layout::kMinimumHeight});
+
+    // Nor larger than the screen.
+    layout.place(1, {0, 0, 5000, 5000});
+    check("a window larger than the screen", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
+
+    layout.place(1, {100, 80, 400, 300});
+    layout.resize(450, 350);
+    check("a screen that shrank holds it", layout.areaOf(1), Rectangle{50, 50, 400, 300});
+
+    layout.place(1, {100, 80, 400, 300});
+    check("placing a window nothing holds", layout.areaOf(2), Rectangle{});
+    layout.place(2, {0, 0, 100, 100});
+    check("changes nothing", layout.areaOf(2), Rectangle{});
+  }
+
+  // Maximizing fills the screen and remembers what to give back.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    layout.add(1);
+
+    layout.place(1, {100, 80, 400, 300});
+    layout.maximize(1, true);
+    check("a maximized window fills the screen", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
+    check("and says so", layout.maximized(1), true);
+
+    layout.maximize(1, false);
+    check("restoring gives back what it had", layout.areaOf(1), Rectangle{100, 80, 400, 300});
+
+    // A window that arrived maximized and was never moved still has something to restore to: a
+    // button that did nothing would be worse than one that picks a shape.
+    Layout fresh;
+    fresh.resize(1280, 960);
+    fresh.add(1);
+    fresh.maximize(1, false);
+    check("restoring one nobody moved is not maximized", fresh.maximized(1), false);
+    check("and it is somewhere inside the screen",
+          Rectangle{0, 0, 1280, 960}.holds(fresh.areaOf(1)), true);
+    check("and smaller than it", fresh.areaOf(1) != Rectangle{0, 0, 1280, 960}, true);
+
+    // A maximized window still follows the screen.
+    layout.maximize(1, true);
+    layout.resize(800, 600);
+    check("a maximized window follows the screen", layout.areaOf(1), Rectangle{0, 0, 800, 600});
   }
 
   if (failures) {

@@ -40,11 +40,18 @@ public:
   // written to can be assumed to hold what it held.
   void attach(const Output &output);
   const Output &output() const { return output_; }
+  const Frame &frame() const { return frame_; }
 
-  // Adds a window on top of the ones already there, or moves one that is already here. `where` is
-  // in the output's pixels.
-  void place(uint32_t window, const Rectangle &where);
+  // Adds a window on top of the ones already there, or moves one that is already here. Both
+  // rectangles are in the output's pixels: `frame` is the whole of the window, chrome included, and
+  // `content` is the part of it the client's buffer goes in. The same rectangle twice is a window
+  // with no chrome around it, which is what an undecorated one is.
+  void place(uint32_t window, const Rectangle &frame, const Rectangle &content);
   void forget(uint32_t window);
+
+  // What the chrome around a window says. Only the caption is marked, because the border does not
+  // change with the focus, the hover or the title.
+  void decorate(uint32_t window, const Chrome &chrome);
 
   // The frame a window is showing from now on. A window with none is not drawn and does not hide
   // what is under it.
@@ -81,10 +88,20 @@ public:
 private:
   struct Window {
     uint32_t identifier = 0;
+
+    // The whole of the window and the part of it the client draws. Two rather than one plus an
+    // inset, because the inset is the Frame's arithmetic and holding it twice is holding it twice.
+    // Equal means there is no chrome: everything of this window is the client's.
+    Rectangle frame;
     Rectangle where;
     Buffer buffer;
+    Chrome chrome;
 
-    bool shown() const { return buffer.pixels != nullptr && !where.empty(); }
+    bool decorated() const { return frame != where; }
+
+    // A window with no frame yet is not drawn and does not hide what is under it, which is the
+    // rule the chrome inherits: there is no empty frame on the screen waiting for a first commit.
+    bool shown() const { return buffer.pixels != nullptr && !where.empty() && !frame.empty(); }
   };
 
   Window *find(uint32_t window);
@@ -109,11 +126,18 @@ private:
   }
 
   Output output_;
+
+  // How wide the border is and what goes in the caption, which follows the output's scale: a frame
+  // is a physical size the way a glyph is.
+  Frame frame_{kUnitScale};
+
   // Bottom to top. A window drawn later covers one drawn earlier, and nothing here decides which
   // order that is -- Layout does.
   std::vector<Window> windows_;
   std::vector<Rectangle> damage_;
-  uint32_t background_ = 0x00101010;
+
+  // What Windows 2000 puts behind everything, which is what shows wherever no window covers.
+  uint32_t background_ = 0x003a6ea5;
 
   int32_t cursorX_ = 0;
   int32_t cursorY_ = 0;

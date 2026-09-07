@@ -5,6 +5,7 @@
  *   Compositor
  *   Desktop Core Program
  **********************************************************/
+#include "frame.h"
 #include "layout.h"
 #include "scene.h"
 #include "seat.h"
@@ -33,6 +34,7 @@
 #include <pointer.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <string>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -63,6 +65,7 @@ constexpr uint32_t kOutputScale = DESKTOP_DISPLAY_SCALE;
 constexpr uint32_t kMaximumExtent = 8192;
 constexpr size_t kMaximumBuffers = 4;
 
+using desktop::compositor::Chrome;
 using desktop::compositor::Delivery;
 using desktop::compositor::Layout;
 using desktop::compositor::Placement;
@@ -135,8 +138,9 @@ public:
   uint32_t scale() const { return scale_; }
   uint32_t generation() const { return generation_; }
 
-  // A window and its channel, or an invalid handle when one could not be made.
-  desktop::ChannelHandle createWindow();
+  // A window and its channel, or an invalid handle when one could not be made. The title is what
+  // the frame around it says; nothing else reads it.
+  desktop::ChannelHandle createWindow(std::string title);
 
   // Drops the windows whose channels have closed, which is what a client exiting does. Swept rather
   // than notified, exactly as the console sweeps its callers.
@@ -150,6 +154,10 @@ public:
 
   // Works out where every window goes, tells the ones whose answer changed, and marks what moved.
   void arrange();
+
+  // Says what the frame around each window should look like now. After the layout rather than
+  // inside it, because which window is being typed at is a question about where they all ended up.
+  void redecorate();
 
   // What the pointer device counts in, asked of it once at startup.
   void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
@@ -211,9 +219,11 @@ private:
 // the way it is everywhere else.
 class WindowService : public desktop::rpc::Window::Service {
 public:
-  WindowService(Screen &screen, uint32_t identifier) : screen_(screen), identifier_(identifier) {}
+  WindowService(Screen &screen, uint32_t identifier, std::string title)
+      : screen_(screen), identifier_(identifier), title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
+  const std::string &title() const { return title_; }
 
   // What this window was last told to be. The generation moves only when one of the other three
   // does, so a client that passes back what it drew for is asking about a real change.
@@ -508,6 +518,7 @@ private:
 
   Screen &screen_;
   uint32_t identifier_;
+  std::string title_;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;
@@ -529,7 +540,7 @@ Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow() {
+desktop::ChannelHandle Screen::createWindow(std::string title) {
   desktop::base::ChannelPair pair;
 
   try {
@@ -540,7 +551,7 @@ desktop::ChannelHandle Screen::createWindow() {
   }
 
   auto identifier = nextWindow_++;
-  auto service = std::make_unique<WindowService>(*this, identifier);
+  auto service = std::make_unique<WindowService>(*this, identifier, std::move(title));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
   server->start();
@@ -614,23 +625,26 @@ void Screen::arrange() {
   std::vector<Placement> placements;
 
   for (auto &entry : windows_) {
-    auto area = layout_.areaOf(entry.service->identifier());
+    auto identifier = entry.service->identifier();
+    auto area = layout_.areaOf(identifier);
 
-    // Logical on the way to the client and pixels on the way to the scene. Nothing in between holds
-    // both, which is what keeps the two spaces from being confused for one another.
-    scene_.place(entry.service->identifier(),
-                 {desktop::compositor::pixelsFor(area.x, scale_),
-                  desktop::compositor::pixelsFor(area.y, scale_),
-                  desktop::compositor::pixelsFor(area.width, scale_),
-                  desktop::compositor::pixelsFor(area.height, scale_)});
+    // Logical on the way in and the output's pixels from here on. The frame is inset in pixels
+    // rather than in logical units because pixelsFor(x) + pixelsFor(width) is not
+    // pixelsFor(x + width): a content rectangle worked out in logical units would be one whose
+    // edges miss the border drawn around it.
+    Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_),
+                    desktop::compositor::pixelsFor(area.y, scale_),
+                    desktop::compositor::pixelsFor(area.width, scale_),
+                    desktop::compositor::pixelsFor(area.height, scale_)};
+    auto content = scene_.frame().content(frame);
 
-    entry.service->reconfigure(area.width, area.height, scale_);
-    placements.push_back({entry.service->identifier(),
-                          {desktop::compositor::pixelsFor(area.x, scale_),
-                           desktop::compositor::pixelsFor(area.y, scale_),
-                           desktop::compositor::pixelsFor(area.width, scale_),
-                           desktop::compositor::pixelsFor(area.height, scale_)},
-                          scale_});
+    scene_.place(identifier, frame, content);
+
+    // And logical again on the way to the client, rounded down by logicalFor, so that a window is
+    // never told it is larger than the memory it is about to be given.
+    entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
+                               desktop::compositor::logicalFor(content.height, scale_), scale_);
+    placements.push_back({identifier, frame, content, scale_});
   }
 
   // The seat is told last, because which window is being pointed at is a question about where the
@@ -638,6 +652,22 @@ void Screen::arrange() {
   std::vector<Delivery> deliveries;
   seat_.place(std::move(placements), deliveries);
   deliver(deliveries);
+
+  // And the frames after that, because which one is active is what the seat has just decided.
+  redecorate();
+}
+
+void Screen::redecorate() {
+  for (auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+
+    Chrome chrome;
+    chrome.title = entry.service->title();
+    chrome.active = identifier == seat_.focus();
+    chrome.maximized = layout_.maximized(identifier);
+
+    scene_.decorate(identifier, chrome);
+  }
 }
 
 // The mode and the framebuffer, asked for once at startup. A free function because it is the only
@@ -793,7 +823,7 @@ public:
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
 
-    auto window = screen_.createWindow();
+    auto window = screen_.createWindow(context.params().getTitle().cStr());
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

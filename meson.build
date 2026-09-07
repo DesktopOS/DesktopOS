@@ -267,6 +267,11 @@ boot_archive_source = files('common/boot_archive.cpp')
 # well as into the Console, which is what makes both checkable without a keyboard or a screen.
 console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
 
+# What a window is wrapped in, which the Compositor draws and Test measures: the suite asks for a
+# window and checks it was given the screen less exactly this frame. Compiled into both for the
+# reason the line discipline above is -- one arithmetic, checked from both sides of it.
+compositor_frame_source = files('services/compositor/frame.cpp')
+
 # The printable ASCII subset of Terminus Bold, at the three sizes a glyph is: 8x16 at a scale of
 # 1.0, 12x24 at 1.5 and 16x32 at 2.0. A glyph is a physical size rather than a number of pixels, so
 # which of these is drawn follows from how dense the screen is -- which is what makes a fractional

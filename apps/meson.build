@@ -186,7 +186,9 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source,
+  # frame.cpp and the glyph tables are the Compositor's, compiled here too: the suite asks the
+  # compositor for a window and checks it was given the screen less exactly the frame this draws.
+  'Test': files('test/test.cpp') + console_input_source + compositor_frame_source + font_tables + boot_archive_source + device_table_source,
   'Hello': files('hello/hello.cpp'),
   # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
   # exercises libc's read path without waiting for somebody at the keyboard.

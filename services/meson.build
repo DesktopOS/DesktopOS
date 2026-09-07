@@ -38,8 +38,7 @@ program_sources += {
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
-    'compositor/frame.cpp',
-  ) + font_tables,
+  ) + compositor_frame_source + font_tables,
   # One program per format -- a directory each, as every service has -- because what a program can
   # read is declared in its manifest and matched by asking it. The reading, the caching and the
   # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
@@ -278,7 +277,7 @@ test('window placement', layout_test)
 # and none of the three needs a display to be checked.
 frame_test = executable(
   'frame-test',
-  files('compositor/frame_test.cpp', 'compositor/frame.cpp') + font_tables,
+  files('compositor/frame_test.cpp') + compositor_frame_source + font_tables,
   native: true,
   cpp_args: [
     '-std=gnu++23',

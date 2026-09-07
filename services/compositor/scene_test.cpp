@@ -78,7 +78,8 @@ size_t count(const Picture &screen, uint32_t color) {
   return found;
 }
 
-constexpr uint32_t kBackground = 0x00101010;
+// What Windows 2000 puts behind everything, which is the Scene's own default.
+constexpr uint32_t kBackground = 0x003a6ea5;
 constexpr uint32_t kRed = 0x00ff0000;
 constexpr uint32_t kGreen = 0x0000ff00;
 constexpr uint32_t kBlue = 0x000000ff;
@@ -145,7 +146,7 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
 
@@ -161,7 +162,7 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{8, 4, 32, 16});
+    scene.place(1, Rectangle{8, 4, 32, 16}, Rectangle{8, 4, 32, 16});
     scene.show(1, green.asBuffer(kUnitScale));
     (void)scene.composite();
 
@@ -181,9 +182,9 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
-    scene.place(2, Rectangle{0, 0, 16, 16});
+    scene.place(2, Rectangle{0, 0, 16, 16}, Rectangle{0, 0, 16, 16});
     scene.show(2, blue.asBuffer(kUnitScale));
     (void)scene.composite();
 
@@ -206,9 +207,9 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
-    scene.place(2, Rectangle{0, 0, 64, 32});
+    scene.place(2, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     (void)scene.composite();
 
     checkValue("a window that has not committed shows nothing", count(screen, kRed), 64u * 32);
@@ -221,7 +222,7 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{8, 4, 32, 16});
+    scene.place(1, Rectangle{8, 4, 32, 16}, Rectangle{8, 4, 32, 16});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
 
@@ -253,7 +254,7 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(240));
-    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, small.asBuffer(kUnitScale));
     (void)scene.composite();
 
@@ -315,18 +316,18 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{0, 0, 16, 16});
+    scene.place(1, Rectangle{0, 0, 16, 16}, Rectangle{0, 0, 16, 16});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
 
-    scene.place(1, Rectangle{32, 0, 16, 16});
+    scene.place(1, Rectangle{32, 0, 16, 16}, Rectangle{32, 0, 16, 16});
     auto shown = scene.composite();
     checkValue("two rectangles for a move", shown.size(), 2);
     checkValue("what it left is background", screen.at(0, 0), kBackground);
     checkValue("and what it took is the window", screen.at(32, 0), kRed);
 
     // Placing it where it already is changes nothing.
-    scene.place(1, Rectangle{32, 0, 16, 16});
+    scene.place(1, Rectangle{32, 0, 16, 16}, Rectangle{32, 0, 16, 16});
     check("a window placed where it is", !scene.dirty());
   }
 
@@ -339,7 +340,7 @@ int main() {
 
     Scene scene;
     scene.attach(screen.asOutput(kUnitScale));
-    scene.place(1, Rectangle{0, 0, 64, 32});
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
     checkValue("no cursor before anything placed one", count(screen, 0x00000000), 0);
@@ -369,6 +370,66 @@ int main() {
     shown = scene.composite();
     checkValue("hiding it damages where it was", shown.size(), 1);
     checkValue("and the window comes back", screen.at(30, 10), kRed);
+  }
+
+  // A decorated window is a frame with the client's buffer inside it. The chrome is the
+  // compositor's and the content is the client's, and neither writes over the other.
+  {
+    Picture screen(200, 200, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+
+    Rectangle frame{20, 20, 160, 160};
+    auto content = scene.frame().content(frame);
+    check("a frame this size has content in it", !content.empty());
+    check("and the frame holds it", frame.holds(content));
+
+    Picture red(content.width, content.height, kRed);
+    scene.place(1, frame, content);
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    checkValue("the client's buffer fills the content and no more", count(screen, kRed),
+               static_cast<size_t>(content.width) * content.height);
+    checkValue("its top left corner", screen.at(content.x, content.y), kRed);
+    check("the border is not the client's", screen.at(frame.x, frame.y) != kRed);
+    check("and neither is the caption", screen.at(content.x, frame.y + 1) != kRed);
+    checkValue("outside the frame is the desktop", screen.at(10, 10), kBackground);
+
+    // The frame is what hides what is under it, not the content: a window uncovered by another's
+    // caption has to be redrawn there too.
+    checkValue("nothing of the screen under the frame shows through", count(screen, kNothing), 0);
+
+    // Saying what the chrome looks like marks the caption and nothing else.
+    desktop::compositor::Chrome chrome;
+    chrome.title = "Console";
+    chrome.active = true;
+    scene.decorate(1, chrome);
+
+    auto shown = scene.composite();
+    checkValue("one rectangle for a caption", shown.size(), 1);
+    checkRectangle("and it is the caption", shown[0], scene.frame().captionOf(frame));
+
+    scene.decorate(1, chrome);
+    check("saying the same thing twice", !scene.dirty());
+  }
+
+  // An undecorated window is one whose frame is its content, and nothing is drawn around it.
+  {
+    Picture screen(200, 200, kNothing);
+    Picture red(160, 160, kRed);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{20, 20, 160, 160}, Rectangle{20, 20, 160, 160});
+    scene.show(1, red.asBuffer(kUnitScale));
+
+    desktop::compositor::Chrome chrome;
+    chrome.title = "Console";
+    scene.decorate(1, chrome);
+    (void)scene.composite();
+
+    checkValue("all of it is the client's", count(screen, kRed), 160u * 160);
   }
 
   // At a scale the arrow is bigger, because a cursor is a physical size the way a glyph is.

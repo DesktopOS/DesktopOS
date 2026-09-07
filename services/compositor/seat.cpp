@@ -55,7 +55,7 @@ uint32_t Seat::windowAt(int32_t x, int32_t y) const {
   auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
   for (auto index = windows_.size(); index > 0; --index) {
     const auto &placement = windows_[index - 1];
-    if (!placement.where.meet(point).empty()) {
+    if (!placement.frame.meet(point).empty()) {
       return placement.window;
     }
   }
@@ -66,9 +66,9 @@ uint32_t Seat::windowAt(int32_t x, int32_t y) const {
 void Seat::localTo(const Placement &placement, int32_t &x, int32_t &y) const {
   auto scale = placement.scale ? placement.scale : kUnitScale;
   x = static_cast<int32_t>(
-      (static_cast<int64_t>(x - static_cast<int32_t>(placement.where.x)) * kUnitScale) / scale);
+      (static_cast<int64_t>(x - static_cast<int32_t>(placement.content.x)) * kUnitScale) / scale);
   y = static_cast<int32_t>(
-      (static_cast<int64_t>(y - static_cast<int32_t>(placement.where.y)) * kUnitScale) / scale);
+      (static_cast<int64_t>(y - static_cast<int32_t>(placement.content.y)) * kUnitScale) / scale);
 }
 
 void Seat::leave(std::vector<Delivery> &into) {

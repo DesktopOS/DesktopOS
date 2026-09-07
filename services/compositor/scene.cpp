@@ -44,6 +44,7 @@ constexpr uint32_t kCursorFill = 0x00ffffff;
 
 void Scene::attach(const Output &output) {
   output_ = output;
+  frame_ = Frame(output_.scale);
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -58,22 +59,39 @@ Scene::Window *Scene::find(uint32_t window) {
   return nullptr;
 }
 
-void Scene::place(uint32_t window, const Rectangle &where) {
+void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content) {
   auto *existing = find(window);
   if (existing == nullptr) {
-    windows_.push_back(Window{window, where, {}});
-    damage(where);
+    windows_.push_back(Window{window, frame, content, {}, {}});
+    damage(frame);
     return;
   }
 
-  if (existing->where == where) {
+  if (existing->frame == frame && existing->where == content) {
     return;
   }
 
   // Both, because the pixels it has left are as much of a change as the ones it has taken.
-  damage(existing->where);
-  existing->where = where;
-  damage(where);
+  damage(existing->frame);
+  existing->frame = frame;
+  existing->where = content;
+  damage(frame);
+}
+
+void Scene::decorate(uint32_t window, const Chrome &chrome) {
+  auto *existing = find(window);
+  if (existing == nullptr || existing->chrome == chrome) {
+    return;
+  }
+
+  existing->chrome = chrome;
+  if (!existing->decorated()) {
+    return;
+  }
+
+  // Only the caption. The border is the same border whether a window is being typed at or a button
+  // under the pointer, so redrawing it would be redrawing what nothing changed.
+  damage(frame_.captionOf(existing->frame));
 }
 
 void Scene::forget(uint32_t window) {
@@ -82,7 +100,7 @@ void Scene::forget(uint32_t window) {
       continue;
     }
 
-    damage(entry->where);
+    damage(entry->frame);
     windows_.erase(entry);
     return;
   }
@@ -175,16 +193,29 @@ void Scene::fill(const Rectangle &what, uint32_t color) {
 }
 
 void Scene::draw(const Window &window, const Rectangle &what) {
+  // The chrome first, because it is what fills the part of a window the client's buffer does not
+  // reach. Nothing of it is drawn twice: the content is painted from the buffer below.
+  if (window.decorated()) {
+    frame_.paint(output_, window.frame, window.chrome, what);
+  }
+
   const auto &buffer = window.buffer;
   const auto &where = window.where;
+
+  // What is left after the chrome. A damage rectangle covers the frame, so the buffer is copied
+  // into the part of it the content reaches and nowhere else.
+  auto part = where.meet(what);
+  if (part.empty()) {
+    return;
+  }
 
   // The ordinary case, and the only one a client that drew at the scale it was told takes: the
   // buffer is the size of the place it goes, so a row of it is a row of the screen.
   if (buffer.width == where.width && buffer.height == where.height) {
-    for (uint32_t line = 0; line < what.height; ++line) {
-      const auto *from = rowOf(buffer, what.y + line - where.y) + (what.x - where.x);
-      auto *to = rowAt(what.y + line) + what.x;
-      std::memcpy(to, from, static_cast<size_t>(what.width) * sizeof(uint32_t));
+    for (uint32_t line = 0; line < part.height; ++line) {
+      const auto *from = rowOf(buffer, part.y + line - where.y) + (part.x - where.x);
+      auto *to = rowAt(part.y + line) + part.x;
+      std::memcpy(to, from, static_cast<size_t>(part.width) * sizeof(uint32_t));
     }
 
     return;
@@ -198,14 +229,14 @@ void Scene::draw(const Window &window, const Rectangle &what) {
     return;
   }
 
-  for (uint32_t line = 0; line < what.height; ++line) {
-    auto source = static_cast<uint32_t>(static_cast<uint64_t>(what.y + line - where.y) *
+  for (uint32_t line = 0; line < part.height; ++line) {
+    auto source = static_cast<uint32_t>(static_cast<uint64_t>(part.y + line - where.y) *
                                         buffer.height / where.height);
     const auto *from = rowOf(buffer, source);
-    auto *to = rowAt(what.y + line) + what.x;
+    auto *to = rowAt(part.y + line) + part.x;
 
-    for (uint32_t offset = 0; offset < what.width; ++offset) {
-      auto column = static_cast<uint32_t>(static_cast<uint64_t>(what.x + offset - where.x) *
+    for (uint32_t offset = 0; offset < part.width; ++offset) {
+      auto column = static_cast<uint32_t>(static_cast<uint64_t>(part.x + offset - where.x) *
                                           buffer.width / where.width);
       to[offset] = from[column];
     }
@@ -296,7 +327,7 @@ std::vector<Rectangle> Scene::composite() {
 
     for (size_t index = windows_.size(); index > 0; --index) {
       const auto &window = windows_[index - 1];
-      if (window.shown() && window.where.holds(what)) {
+      if (window.shown() && window.frame.holds(what)) {
         from = index - 1;
         background = false;
         break;
@@ -313,7 +344,7 @@ std::vector<Rectangle> Scene::composite() {
         continue;
       }
 
-      auto part = window.where.meet(what);
+      auto part = window.frame.meet(what);
       if (!part.empty()) {
         draw(window, part);
       }
