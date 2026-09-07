@@ -151,7 +151,6 @@ mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkboo
 mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdesktopfs.py')
 mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
-mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 write_qemu_command_tool = find_program(
   meson.project_source_root() / 'tools' / 'write-qemu-command.py',
@@ -273,38 +272,9 @@ console_input_source = files('services/console/input.cpp', 'services/console/esc
 # reason the line discipline above is -- one arithmetic, checked from both sides of it.
 compositor_frame_source = files('services/compositor/frame.cpp')
 
-# The printable ASCII subset of Terminus Bold, at the three sizes a glyph is: 8x16 at a scale of
-# 1.0, 12x24 at 1.5 and 16x32 at 2.0. A glyph is a physical size rather than a number of pixels, so
-# which of these is drawn follows from how dense the screen is -- which is what makes a fractional
-# scale something this system does rather than something its protocol merely allows. Keep the BDFs
-# as the source and derive the compact tables user-include/font/font.h indexes; the generator also
-# verifies that every selected glyph has the fixed geometry the renderer relies on.
-#
-# Two programs compile these now: the Console draws its cells with them and the Compositor draws a
-# window's caption, which is what made the console's private table a shared one.
-font_tables = []
-foreach font : [
-  ['ter-u16b.bdf', 8, 16, 'kFontAtOne'],
-  ['ter-u24b.bdf', 12, 24, 'kFontAtOneAndAHalf'],
-  ['ter-u32b.bdf', 16, 32, 'kFontAtTwo'],
-]
-  font_tables += custom_target(
-    'font-' + font[3] + '.cpp',
-    input: files('external/terminus-font' / font[0]),
-    output: 'font-' + font[3] + '.cpp',
-    command: [
-      mkfont_tool,
-      '@INPUT@',
-      '@OUTPUT@',
-      '--width',
-      font[1].to_string(),
-      '--height',
-      font[2].to_string(),
-      '--name',
-      font[3],
-    ],
-  )
-endforeach
+# The same arrangement for the device table, and for the same reason: the kernel writes it and a
+# program reads it, and they cannot share an object.
+device_table_source = files('common/device_table.cpp')
 
 # The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font.
 # Noto Sans for chrome and Cascadia Code for the console, each in a regular and a bold. Committed
@@ -316,10 +286,6 @@ font_files = [
   'CascadiaCode-Regular.ttf',
   'CascadiaCode-Bold.ttf',
 ]
-
-# The same arrangement for the device table, and for the same reason: the kernel writes it and a
-# program reads it, and they cannot share an object.
-device_table_source = files('common/device_table.cpp')
 
 #############################################################
 # Flag groups

@@ -83,7 +83,7 @@ is FreeType over a table and a vector, so it wants libc++ for the containers and
 `malloc`, `open` and `mmap`, and nothing else. Its 162 exports are its own two dozen and the API
 FreeType annotates `FT_EXPORT`; the rest of upstream is compiled `-fvisibility=hidden`, which is the
 one place a submodule is given that flag. See `library/font/meson.build` for why here and not in
-mlibc.
+mlibc, and `library/font/README.md` for what a face is and what is deliberately not in one.
 
 What is deliberately not a library:
 
