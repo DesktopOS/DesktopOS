@@ -190,17 +190,6 @@ struct Record {
   std::string name;
 };
 
-// Expands one LZ4 block into `length` bytes, which is what a compressed chunk holds.
-//
-// The format is LZ4's block format and nothing around it -- no frame, no magic, no checksum -- for
-// the reason tools/lz4.py gives: the volume already says how long a chunk is and already has a
-// checksum of the blocks it sits in.
-//
-// False for anything that does not expand to exactly `length` bytes, which covers a truncated
-// chunk, one that reaches back past its own start, and one that would run past the buffer. Every
-// byte of this comes off a disk, so none of it is trusted.
-bool expand(const uint8_t *from, size_t fromLength, uint8_t *into, size_t length);
-
 // Reads block zero. False for anything that is not a volume of this format, which is the ordinary
 // answer rather than a failure -- it is how a volume is matched to a format.
 bool readSuperblock(const uint8_t *block, Superblock &into);

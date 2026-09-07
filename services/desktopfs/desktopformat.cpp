@@ -9,6 +9,7 @@
 
 #include <base/log.h>
 #include <base/trace.h>
+#include <desktop/lz4.h>
 #include <filesystem/name.h>
 #include <string.h>
 #include <utility>
@@ -846,7 +847,7 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
       co_return false;
     }
 
-    if (!desktopfs::expand(packed.data(), stored, plain.data(), static_cast<size_t>(covers))) {
+    if (!desktop::lz4Expand(packed.data(), stored, plain.data(), static_cast<size_t>(covers))) {
       desktop::base::logError("A compressed chunk of object %llu would not expand.",
                               static_cast<unsigned long long>(file));
       co_return false;

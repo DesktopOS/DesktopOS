@@ -5,9 +5,18 @@ The format is LZ4's block format and nothing around it: no frame, no magic, no c
 volume already says how long a compressed chunk is and already has a checksum of the blocks it sits
 in, so a container would be saying both again.
 
-Chosen because the decompressor is fifty lines and the format is small enough to be sure of. What
-reads this is services/desktopfs/desktopfs.cpp, and the two are held together by the round trip in
-tools/lz4_test.py and by the running system reading a compressed install byte for byte.
+Chosen because the decompressor is fifty lines and the format is small enough to be sure of.
+
+There are two other implementations of this format and both are common/lz4.cpp, which is compiled
+into the kernel and into user space. DesktopFs expands what this writes with it, and the kernel's
+compressed page store both compresses and expands with it. The three are held together by the round
+trip in tools/lz4_test.py, by the one in common/lz4_test.cpp, and by the running system reading a
+compressed install byte for byte.
+
+The search here is keyed on the bytes themselves and so never collides, where common/lz4.cpp keys
+on a hash and sometimes does. The two therefore find slightly different matches and write slightly
+different blocks. That is allowed and is not drift: what has to agree is the format, and each
+expands what the other wrote.
 
 A sequence is a token byte, then literals, then a match:
 

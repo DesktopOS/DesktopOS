@@ -51,7 +51,7 @@ program_sources += {
     'desktopfs/desktopfs_service.cpp',
     'desktopfs/desktopfs.cpp',
     'desktopfs/desktopformat.cpp',
-  ),
+  ) + lz4_source,
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,

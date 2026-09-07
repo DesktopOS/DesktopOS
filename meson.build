@@ -276,6 +276,12 @@ compositor_frame_source = files('services/compositor/frame.cpp')
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')
 
+# And the same again for LZ4's block format, which both sides now produce as well as read: the
+# volume writer compresses in tools/lz4.py and DesktopFs expands what it wrote, while the kernel's
+# compressed page store does both within itself. One implementation on this side of the line rather
+# than the decompressor DesktopFs used to carry and no compressor at all.
+lz4_source = files('common/lz4.cpp')
+
 # The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font.
 # Noto Sans for chrome and Cascadia Code for the console, each in a regular and a bold. Committed
 # under fonts/ rather than taken from a submodule, and fonts/README.md says why and records where
@@ -599,6 +605,22 @@ test(
   libc_python,
   args: files('tools/lz4_test.py'),
 )
+
+# The same format from the other side. tools/lz4_test.py checks that the Python compressor and the
+# Python decompressor agree; this checks that the C++ pair do, and that the C++ decompressor refuses
+# input it should -- which the Python suite cannot ask, because nothing in Python is ever handed a
+# block it did not make. What holds the two implementations to one format is the running system
+# reading a compressed install volume byte for byte.
+lz4_native_test = executable(
+  'lz4-test',
+  files('common/lz4_test.cpp', 'common/lz4.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('block compression in C++', lz4_native_test)
 
 test(
   'toybox port generator',
