@@ -1,0 +1,145 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   What a window is wrapped in
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <cstdint>
+#include <string>
+#include <window/geometry.h>
+
+namespace desktop::compositor {
+
+// The geometry and the scale arithmetic are shared with whoever draws into a window, so they live
+// in <window/geometry.h> beside the client library rather than here. Named again inside this
+// namespace so that the rest of the compositor spells them the way it spells everything else.
+using desktop::window::kUnitScale;
+using desktop::window::logicalFor;
+using desktop::window::pixelsFor;
+using desktop::window::Rectangle;
+
+// Somewhere to put pixels: the display's framebuffer, or a plain allocation in a test. Here rather
+// than beside the Scene because both the Scene and the Frame write into one.
+struct Output {
+  uint32_t *pixels = nullptr;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0; // bytes between rows
+  uint32_t scale = kUnitScale;
+};
+
+// Where on a window a point is. The border and the caption are the compositor's; only kContent is
+// the client's, and a press anywhere else never reaches it.
+enum class Part {
+  kNone,
+  kContent,
+  kCaption,
+  kMinimize,
+  kMaximize,
+  kClose,
+  kLeft,
+  kRight,
+  kTop,
+  kBottom,
+  kTopLeft,
+  kTopRight,
+  kBottomLeft,
+  kBottomRight,
+};
+
+// Whether a part is one a drag resizes, which is every edge and every corner.
+bool resizes(Part part);
+
+// What a frame is told about the window inside it.
+struct Chrome {
+  std::string title;
+  bool active = false;
+  bool maximized = false;
+  Part hovered = Part::kNone;
+  Part pressed = Part::kNone;
+
+  bool operator==(const Chrome &) const = default;
+};
+
+// The border, the caption and the three buttons: everything of a window that is not the client's.
+//
+// The frame is the compositor's rather than the client's, and that is forced rather than chosen. A
+// client never asks to be anywhere and is never told where it is, so a client cannot resize itself
+// by an edge -- it does not know where its edges are. Drawing it here also means the protocol says
+// nothing about decorations at all: a client is configured with the content rectangle and never
+// learns there is anything around it.
+//
+// Everything is in the output's pixels, converted once in the constructor. That is what keeps the
+// insets exact: pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width), so a frame that
+// arrived in logical units and was inset in logical units would be a content rectangle whose edges
+// do not line up with the border drawn around it.
+//
+// No channel, no display and no allocation of the pixels it writes, which is what makes every rule
+// here a test on the build machine rather than something only a person at a screen can check.
+class Frame {
+public:
+  // The Windows 2000 metrics, in logical units at a scale of 1.0. The caption is the 16-unit glyph
+  // cell plus two units above and below it, so what a caption is tall follows the font in it the
+  // way the console's grid follows the same font.
+  static constexpr uint32_t kRing = 1;
+  static constexpr uint32_t kRings = 4;
+  static constexpr uint32_t kCaptionHeight = 20;
+  static constexpr uint32_t kButtonWidth = 16;
+  static constexpr uint32_t kButtonInset = 2;
+  static constexpr uint32_t kCloseGap = 4;
+  static constexpr uint32_t kCaptionPadding = 4;
+
+  // How far from a corner the grip that resizes both edges at once reaches along each of them.
+  static constexpr uint32_t kCorner = 16;
+
+  explicit Frame(uint32_t scale);
+
+  uint32_t border() const { return border_; }
+  uint32_t caption() const { return caption_; }
+
+  // What is left for the client, and the frame that would leave it. Empty for a frame with no room
+  // in it, which a caller has to have refused before it drew one.
+  Rectangle content(const Rectangle &frame) const;
+  Rectangle around(const Rectangle &content) const;
+
+  // The smallest frame with anything in it: the chrome, plus enough content to be worth showing.
+  uint32_t minimumWidth() const;
+  uint32_t minimumHeight() const;
+
+  // The strip the title and the buttons are drawn in, inside the border.
+  Rectangle captionOf(const Rectangle &frame) const;
+  Rectangle buttonOf(const Rectangle &frame, Part part) const;
+
+  Part hit(const Rectangle &frame, int32_t x, int32_t y) const;
+
+  // Draws the chrome into `into`, clipped to `what`. The content is not touched: what goes there is
+  // the client's buffer, which the Scene copies afterwards.
+  void paint(const Output &into, const Rectangle &frame, const Chrome &chrome,
+             const Rectangle &what) const;
+
+private:
+  void fill(const Output &into, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
+  void bevel(const Output &into, const Rectangle &what, const Rectangle &clip, uint32_t light,
+             uint32_t dark) const;
+  void paintCaption(const Output &into, const Rectangle &frame, const Chrome &chrome,
+                    const Rectangle &clip) const;
+  void paintButton(const Output &into, const Rectangle &where, Part part, const Chrome &chrome,
+                   const Rectangle &clip) const;
+  void paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
+                  const Rectangle &clip) const;
+
+  uint32_t scale_;
+  uint32_t ring_;
+  uint32_t border_;
+  uint32_t caption_;
+  uint32_t buttonWidth_;
+  uint32_t buttonHeight_;
+  uint32_t buttonInset_;
+  uint32_t closeGap_;
+  uint32_t padding_;
+  uint32_t corner_;
+  uint32_t art_;
+};
+} // namespace desktop::compositor

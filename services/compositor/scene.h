@@ -6,29 +6,12 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "frame.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#include <window/geometry.h>
 
 namespace desktop::compositor {
-
-// The geometry and the scale arithmetic are shared with whoever draws into a window, so they live
-// in <window/geometry.h> beside the client library rather than here. Named again inside this
-// namespace so that the rest of the compositor spells them the way it spells everything else.
-using desktop::window::kUnitScale;
-using desktop::window::logicalFor;
-using desktop::window::pixelsFor;
-using desktop::window::Rectangle;
-
-// Somewhere to put pixels: the display's framebuffer, or a plain allocation in a test.
-struct Output {
-  uint32_t *pixels = nullptr;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint32_t stride = 0; // bytes between rows
-  uint32_t scale = kUnitScale;
-};
 
 // The last frame a window committed. The compositor keeps it because uncovering a window has to be
 // a redraw out of something, and asking the client for it would mean a window is blank for as long

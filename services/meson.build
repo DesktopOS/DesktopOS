@@ -38,7 +38,8 @@ program_sources += {
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
-  ),
+    'compositor/frame.cpp',
+  ) + font_tables,
   # One program per format -- a directory each, as every service has -- because what a program can
   # read is declared in its manifest and matched by asking it. The reading, the caching and the
   # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
@@ -250,7 +251,7 @@ test('mount point naming', naming_test)
 # Scene composites into an ordinary allocation and the pixels are read back.
 scene_test = executable(
   'scene-test',
-  files('compositor/scene_test.cpp', 'compositor/scene.cpp'),
+  files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -263,7 +264,7 @@ test('compositing', scene_test)
 # And where a window goes, which is policy of the same kind and testable the same way.
 layout_test = executable(
   'layout-test',
-  files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp'),
+  files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -273,11 +274,25 @@ layout_test = executable(
 )
 test('window placement', layout_test)
 
-# And who an event goes to, which is the third rule of the same kind: a seat has no schema and no
-# display in it, so where a click lands is checked without either.
+# And what a window is wrapped in, which is the third: a frame is insets, a hit test and a picture,
+# and none of the three needs a display to be checked.
+frame_test = executable(
+  'frame-test',
+  files('compositor/frame_test.cpp', 'compositor/frame.cpp') + font_tables,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('window frames', frame_test)
+
+# And who an event goes to, which is the fourth: a seat has no schema and no display in it, so where
+# a click lands is checked without either.
 seat_test = executable(
   'seat-test',
-  files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp'),
+  files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp') + font_tables,
   native: true,
   cpp_args: [
     '-std=gnu++23',
