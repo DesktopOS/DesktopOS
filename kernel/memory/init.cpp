@@ -330,6 +330,10 @@ void initializeMemory() {
   // physical test has already been over.
   pagesetSelfTest();
   pagerSelfTest();
+
+  // After the physical allocator, whose pages the store is made of, and after the heap, since a
+  // failure here should not be the first thing either of those is asked to survive.
+  compressSelfTest();
 #endif
 }
 

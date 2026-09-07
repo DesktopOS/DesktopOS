@@ -163,6 +163,7 @@ void physicalSelfTest();
 void poolSelfTest();
 void pagesetSelfTest();
 void pagerSelfTest();
+void compressSelfTest();
 #endif
 
 // The pool's largest block is the whole of it, so its orders run further than the physical
