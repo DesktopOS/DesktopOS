@@ -72,14 +72,19 @@ because the alternative is a client that cannot be shown at all. When the two ag
 ordinary case, and the only case at first -- compositing is a copy and nothing is resampled.
 
 The screen this starts on is QEMU's, 2560 by 1920, at a scale of 2.0. That makes the console's
-window 1280 by 960 logical, which is the 160 by 60 grid of 16 by 32 glyphs it already draws. The
-model costs nothing to adopt here because the system was already at 2x without knowing it.
+window 1280 by 960 logical, and about a hundred and sixty columns of text. The model costs nothing
+to adopt here because the system was already at 2x without knowing it.
 
 **And the console follows it.** A cell is a physical size, not a number of pixels, so how many
-pixels it takes is what the scale decides: Terminus at 8x16 for 1.0, 12x24 for 1.5 and 16x32 for
-2.0, chosen when the window is configured. At 1.5 the same screen is 213 columns of 80 rows instead
-of 160 of 60, and the text is the same size to look at. That is what makes a fractional scale
+pixels it takes is what the scale decides. The cell is Cascadia Code at fourteen logical units, and
+the face is opened at that size through the scale when the window is configured: at 2.0 that is an
+em of 28 pixels, an advance of 16 and a line of 33. At 1.5 the same screen holds more columns of
+smaller cells, and the text is the same size to look at. That is what makes a fractional scale
 something this system does rather than something its protocol merely allows.
+
+There is no table of sizes to pick the nearest of any more. An outline is drawn at whatever size is
+asked for, so the scale is arithmetic rather than a choice between three fonts -- which is also why
+a scale nobody shipped a font for is no longer a slightly wrong picture. See `library/font`.
 
 ## The compositor mints the buffers
 
@@ -323,6 +328,11 @@ worth making when there is something whose frame rate it decides.
 **Blending, subsurfaces and popups.** One opaque format -- the display's -- and one role. A menu
 that overhangs its window is a second role and a second set of placement rules; translucency is a
 per-pixel alpha the scanout format does not carry.
+
+That is about a *window* being see-through, and it is not what a glyph does. Antialiased text is a
+coverage read out of the rasterizer and mixed into an opaque destination one pixel at a time; the
+buffer stays opaque and the format never grows a channel. `library/font`'s `mix` is that arithmetic
+and is the only place in the tree that reads a pixel before writing it.
 
 **A hardware cursor.** virtio-gpu's cursor queue is queue one and is unused. It needs a cursor to
 put on it, and there is no pointer yet.

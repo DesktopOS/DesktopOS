@@ -26,10 +26,7 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
-  # The glyphs still come from font_tables, which tools/mkfont.py writes out of the
-  # BDFs. The Compositor's caption has moved to libfont.so and this has not; when
-  # it does, the tables and the generator and the submodule under them all go.
-  'Console': files('console/console.cpp') + console_input_source + font_tables,
+  'Console': files('console/console.cpp') + console_input_source,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(
@@ -87,7 +84,8 @@ program_sources += {
 # Compositor is the other side of that interface and does not: it answers the
 # schema rather than calling it.
 program_libraries += {
-  'Console': ['window'],
+  # A cell is a glyph now, drawn from Cascadia Code off /Desktop/Fonts.
+  'Console': ['window', 'font'],
   # The caption is drawn with a real face now, read off /Desktop/Fonts. libfont.so
   # speaks no interface, so this is a link and nothing more.
   'Compositor': ['font'],
@@ -128,7 +126,18 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  'Console': ['console', 'window', 'keyboard', 'device', 'service_registry', 'logger'],
+  # vfs and filesystem are what opening a file takes, which the Console does once
+  # at startup for the font its cells are drawn in.
+  'Console': [
+    'console',
+    'window',
+    'keyboard',
+    'device',
+    'service_registry',
+    'logger',
+    'vfs',
+    'filesystem',
+  ],
   # vfs and filesystem are what opening a file takes, which the Compositor does
   # once at startup for the font its caption is drawn in.
   'Compositor': [

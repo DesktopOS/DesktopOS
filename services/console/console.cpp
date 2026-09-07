@@ -25,7 +25,7 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
-#include <font/bitmap.h>
+#include <font/font.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -61,6 +61,20 @@ constexpr uint32_t kDefaultBackground = 0x00000000;
 
 // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
 constexpr uint32_t kTabWidth = 8;
+
+// The font a cell is drawn in, and how big one is in logical units.
+//
+// Fourteen because of what it comes to: Cascadia Code at fourteen units is an advance of sixteen
+// pixels and a line of thirty-three at a scale of 2.0, so the screen is the same hundred and sixty
+// columns the bitmap font gave it and a row taller. A cell is a physical size -- the same text on
+// a denser screen is more pixels and not more characters -- so the units are what is written down
+// and the pixels follow from the scale.
+//
+// Cascadia Code rather than Cascadia Mono, which is the same outlines without the programming
+// ligatures. Nothing applies a ligature here: they are GSUB substitutions and this system does no
+// shaping, which is what a terminal grid wants anyway. See fonts/README.md.
+constexpr const char *kCellFont = "CascadiaCode-Regular";
+constexpr uint32_t kCellSize = 14;
 
 // One character on the screen, and the colors it was drawn in.
 //
@@ -137,8 +151,12 @@ public:
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
-  uint32_t cellWidth() const { return font_->width; }
-  uint32_t cellHeight() const { return font_->height; }
+  // A cell is the widest advance in the face and a whole line of it. The widest rather than a
+  // sample, because a glyph whose advance exceeded its cell would be a glyph that overhangs its
+  // neighbour -- which for a monospaced face is the same number and for anything else is the one
+  // that keeps a grid a grid.
+  uint32_t cellWidth() const { return cell_.width; }
+  uint32_t cellHeight() const { return cell_.height; }
 
   // Lays the grid out again on whatever the window is now. The buffer, its size and the scale all
   // come from the window, which has already taken memory to match its configuration.
@@ -191,9 +209,18 @@ private:
   desktop::window::Window *window_ = nullptr;
   uint8_t *pixels_ = nullptr;
 
-  // The glyphs a cell is drawn with, chosen by the scale the window was given. See
-  // <font/font.h>.
-  const desktop::font::Font *font_ = &desktop::font::kFontAtTwo;
+  // The font file, and the face at the size this window's scale asks for. The mapping outlives
+  // every face made from it, so the two are held in this order: a Face reads through the bytes and
+  // does not own them. See <font/font.h>.
+  std::unique_ptr<desktop::font::Font> font_;
+  std::unique_ptr<desktop::font::Face> face_;
+
+  // How big a cell is, taken from the face when it is opened rather than asked for per glyph.
+  struct {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t baseline = 0;
+  } cell_;
 
   // What is on the screen, one entry per cell, in reading order.
   std::vector<Cell> cells_;
@@ -289,20 +316,54 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 
 void Screen::paint(uint32_t column, uint32_t row) {
   const auto &cell = cellAt(column, row);
-
-  // Anything outside the printable range is drawn as a space rather than as nothing, so that a byte
-  // nobody expected takes a column and shows as a gap instead of vanishing. Font::glyph is where
-  // that rule lives, because the tables it picks between are three different sizes.
-  const auto *glyph = font_->glyph(cell.character);
   auto left = column * cellWidth();
   auto top = row * cellHeight();
 
+  // The background first and the whole cell of it, because the ink that follows is coverage mixed
+  // into what is there rather than a pixel that replaces it. It is also what erases the glyph that
+  // was in this cell before: a screen keeps its cells and repaints one, never a region.
   for (uint32_t line = 0; line < cellHeight(); ++line) {
     auto *pixels = rowAt(top + line) + left;
-    auto bits = glyph[line];
-
     for (uint32_t offset = 0; offset < cellWidth(); ++offset) {
-      pixels[offset] = (bits & (0x8000u >> offset)) ? cell.foreground : cell.background;
+      pixels[offset] = cell.background;
+    }
+  }
+
+  // Latin-1, which is what a byte is until the parser above learns to accumulate UTF-8. Cascadia
+  // covers it, so this is already more than the ninety-five characters the bitmap tables held. A
+  // codepoint the face has no outline for comes back as the marked box at index zero, which keeps
+  // the older rule: a byte nobody expected takes a column and shows as a mark instead of vanishing.
+  const auto *glyph =
+      face_->glyph(static_cast<char32_t>(static_cast<unsigned char>(cell.character)));
+  if (glyph == nullptr || glyph->coverage == nullptr) {
+    return;
+  }
+
+  // Clipped to the cell, and that is not belt and braces. A monospaced outline's ink can be wider
+  // than its advance -- an italic f, a box-drawing character meant to join its neighbours -- and a
+  // glyph allowed to overhang would be cut in half the next time the cell beside it was repainted.
+  auto baseline = static_cast<int32_t>(top + cell_.baseline);
+  auto originX = static_cast<int32_t>(left) + glyph->left;
+  auto originY = baseline - glyph->top;
+
+  for (uint32_t line = 0; line < glyph->height; ++line) {
+    auto y = originY + static_cast<int32_t>(line);
+    if (y < static_cast<int32_t>(top) || y >= static_cast<int32_t>(top + cellHeight()) ||
+        y >= static_cast<int32_t>(height_)) {
+      continue;
+    }
+
+    auto *pixels = rowAt(static_cast<uint32_t>(y));
+    const auto *coverage = glyph->coverage + static_cast<size_t>(line) * glyph->width;
+
+    for (uint32_t offset = 0; offset < glyph->width; ++offset) {
+      auto x = originX + static_cast<int32_t>(offset);
+      if (x < static_cast<int32_t>(left) || x >= static_cast<int32_t>(left + cellWidth()) ||
+          x >= static_cast<int32_t>(width_)) {
+        continue;
+      }
+
+      pixels[x] = desktop::font::mix(pixels[x], cell.foreground, coverage[offset]);
     }
   }
 }
@@ -625,13 +686,36 @@ bool Screen::resize() {
     return false;
   }
 
-  // The font first, because everything below measures itself in cells and how big a cell is in
+  // The face first, because everything below measures itself in cells and how big a cell is in
   // pixels is what the scale decides. A cell is a physical size: the same text on a denser screen
   // is more pixels and not more characters.
-  font_ = &desktop::font::fontFor(window_->configuration().scale);
+  //
+  // Remade rather than kept, because a face is one size. The file behind it is mapped once, so what
+  // this costs is a face and an empty cache.
+  face_ = font_ ? font_->at(desktop::window::pixelsFor(kCellSize, window_->configuration().scale))
+                : nullptr;
+  if (face_ == nullptr) {
+    desktop::base::logError("There is no face to draw cells with.");
+    return false;
+  }
+
+  const auto &metrics = face_->metrics();
+  cell_.width = metrics.advance;
+  cell_.height = metrics.lineHeight;
+
+  // Where the glyphs sit in the cell. Centred on the ink rather than on the line, so that a face
+  // whose designer asked for space between lines puts half of it above and half below instead of
+  // all of it under the letters.
+  auto ink = metrics.ascent + metrics.descent;
+  cell_.baseline = (cell_.height - ink) / 2 + metrics.ascent;
 
   auto width = surface.width;
   auto height = surface.height;
+  if (!cellWidth() || !cellHeight()) {
+    desktop::base::logError("The face has no cell to draw in.");
+    return false;
+  }
+
   auto columns = width / cellWidth();
   auto rows = height / cellHeight();
 
@@ -701,6 +785,15 @@ bool Screen::resize() {
 
 bool Screen::attach(desktop::window::Window &window) {
   window_ = &window;
+
+  // Once, here rather than per mode: what a resize remakes is the face, not the mapping. A console
+  // with no font has nothing to draw a cell with and says so, unlike a caption, which is a window
+  // that merely goes unnamed.
+  font_ = desktop::font::Font::open(kCellFont);
+  if (font_ == nullptr) {
+    return false;
+  }
+
   return resize();
 }
 

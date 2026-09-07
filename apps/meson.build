@@ -186,9 +186,9 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  # frame.cpp and the glyph tables are the Compositor's, compiled here too: the suite asks the
-  # compositor for a window and checks it was given the screen less exactly the frame this draws.
-  'Test': files('test/test.cpp') + console_input_source + compositor_frame_source + font_tables + boot_archive_source + device_table_source,
+  # frame.cpp is the Compositor's, compiled here too: the suite asks the compositor for a window
+  # and checks it was given the screen less exactly the frame this draws.
+  'Test': files('test/test.cpp') + console_input_source + compositor_frame_source + boot_archive_source + device_table_source,
   'Hello': files('hello/hello.cpp'),
   # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
   # exercises libc's read path without waiting for somebody at the keyboard.
@@ -197,8 +197,9 @@ program_sources += {
 }
 
 # Test draws into a window of its own, which is what makes the compositor's own
-# work checkable: two clients rather than one.
-program_libraries += {'Test': ['window']}
+# work checkable: two clients rather than one. font is not for that: it is what
+# compositor_frame_source above draws a caption with.
+program_libraries += {'Test': ['window', 'font']}
 
 # Both sides of an interface name it: the test service answers testservice, the
 # Loader answers loader and service_registry, the Device Manager answers device,

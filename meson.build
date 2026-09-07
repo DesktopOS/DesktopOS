@@ -195,8 +195,9 @@ display_height = 1920
 # And how dense it is taken to be, in 120ths of a logical pixel: 120 is 1.0, 180 is 1.5, 240 is
 # 2.0. There is nothing to ask -- virtio-gpu negotiates no EDID, so the device knows how many
 # pixels it has and nothing about how large they are -- so like the size above it is decided here,
-# once. 240 makes the numbers above a 1280 by 960 logical screen, which is the grid of 16 by 32
-# glyphs the console already draws. See services/windows.md.
+# once. 240 makes the numbers above a 1280 by 960 logical screen, on which the console's cell --
+# Cascadia Code at fourteen logical units -- comes to sixteen pixels across and thirty-three down,
+# so the screen is a hundred and sixty columns. See services/windows.md.
 display_scale = 240
 
 # And what boots. The test build starts the test suite, which runs everything and then starts a
