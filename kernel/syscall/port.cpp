@@ -49,7 +49,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   // caller left there, and so the same bytes come back to whoever waits.
   PortPacket local = {};
   if (!isReadable(space, packet, sizeof(*packet)) ||
-      !copyFromUserAddressSpace(space.root(), &local, packet, sizeof(*packet))) {
+      !space.copyOut(&local, packet, sizeof(*packet))) {
     return SystemCallError::kAccess;
   }
 
@@ -100,7 +100,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
   // its packet: another thread of the caller can write to that memory at any point, and a length
   // that changed after it was checked would be one this proved nothing about.
   size_t requested = 0;
-  if (!copyFromUserAddressSpace(space.root(), &requested, count, sizeof(requested))) {
+  if (!space.copyOut(&requested, count, sizeof(requested))) {
     return SystemCallError::kAccess;
   }
 

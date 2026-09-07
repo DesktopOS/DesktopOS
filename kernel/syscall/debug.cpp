@@ -21,7 +21,6 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   }
 
   auto &space = currentProcess()->addressSpace();
-  auto root = space.root();
 
   if (!isWritable(space, written)) {
     return SystemCallError::kAccess;
@@ -37,7 +36,7 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
     // said, and proving a terabyte of it readable -- which for a reservation means producing every
     // page of it -- would be the call doing the damage the check is there to prevent.
     if (!isReadable(space, addPtr(buffer, count), chunk) ||
-        !copyFromUserAddressSpace(root, local, addPtr(buffer, count), chunk)) {
+        !space.copyOut(local, addPtr(buffer, count), chunk)) {
       // A short write if some of the buffer made it out before the unmapped page, which is what a
       // caller passing a partly valid buffer should see, and the error only if none of it did.
       if (!count) {
@@ -51,7 +50,7 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
     count += chunk;
   }
 
-  copyToUserAddressSpace(root, written, &count, sizeof(count));
+  space.copyIn(written, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

@@ -36,8 +36,8 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   (void)argument;
 
   auto &creator = *currentProcess();
-  auto root = creator.getPageDirectory();
-  if (!isWritable(creator.addressSpace(), handle)) {
+  auto &space = creator.addressSpace();
+  if (!isWritable(space, handle)) {
     return SystemCallError::kAccess;
   }
 
@@ -60,7 +60,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // process, and throws InvalidParameterException -- which the dispatcher reports as kInvalid.
   auto thread = Thread::create(target, entryPoint, stackTop, argument);
   auto value = ThreadHandle(creator.handles().add(thread, ThreadRights::kAll));
-  copyToUserAddressSpace(root, handle, &value, sizeof(value));
+  space.copyIn(handle, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 

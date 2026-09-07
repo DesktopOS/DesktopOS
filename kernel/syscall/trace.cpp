@@ -29,7 +29,7 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
     return SystemCallError::kAccess;
   }
 
-  copyToUserAddressSpace(space.root(), previous, &was, sizeof(was));
+  space.copyIn(previous, &was, sizeof(was));
   return SystemCallError::kSuccess;
 }
 

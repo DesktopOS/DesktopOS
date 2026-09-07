@@ -27,7 +27,6 @@ SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   }
 
   auto &space = currentProcess()->addressSpace();
-  auto root = space.root();
   uint64_t whole = microseconds / 1000000;
   uint64_t rest = (microseconds % 1000000) * 1000;
 
@@ -37,8 +36,8 @@ SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
     return SystemCallError::kAccess;
   }
 
-  copyToUserAddressSpace(root, seconds, &whole, sizeof(whole));
-  copyToUserAddressSpace(root, nanoseconds, &rest, sizeof(rest));
+  space.copyIn(seconds, &whole, sizeof(whole));
+  space.copyIn(nanoseconds, &rest, sizeof(rest));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

@@ -49,7 +49,6 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 
   auto &creator = *currentProcess();
   auto &space = creator.addressSpace();
-  auto root = creator.getPageDirectory();
 
   // Both out parameters are proved writable before anything is created. The handles are the only
   // names for what this call makes, so a process that could not be reported is one nothing could
@@ -63,8 +62,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   }
 
   char local[kMaxNameLength];
-  if (!isReadable(space, name, nameLength) ||
-      !copyFromUserAddressSpace(root, local, name, nameLength)) {
+  if (!isReadable(space, name, nameLength) || !space.copyOut(local, name, nameLength)) {
     return SystemCallError::kAccess;
   }
 
@@ -72,7 +70,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   // gives: another thread of the caller can rewrite it at any point, and a handle that changed
   // after it was checked would be a different handle from the one that is taken.
   Handle named[kMaxHandles];
-  if (count && !copyFromUserAddressSpace(root, named, handles, count * sizeof(Handle))) {
+  if (count && !space.copyOut(named, handles, count * sizeof(Handle))) {
     return SystemCallError::kAccess;
   }
 
@@ -144,8 +142,8 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 
   auto processHandle = ProcessHandle(processValue);
   auto spaceHandle = AddressSpaceHandle(spaceValue);
-  copyToUserAddressSpace(root, process, &processHandle, sizeof(processHandle));
-  copyToUserAddressSpace(root, addressSpace, &spaceHandle, sizeof(spaceHandle));
+  space.copyIn(process, &processHandle, sizeof(processHandle));
+  space.copyIn(addressSpace, &spaceHandle, sizeof(spaceHandle));
 
   for (size_t i = 0; i < count; ++i) {
     named[i] = Handle(installed[i]);

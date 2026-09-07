@@ -34,7 +34,7 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .faultReclaims = faultReclaimCount(),
   };
 
-  copyToUserAddressSpace(space.root(), info, &answer, sizeof(answer));
+  space.copyIn(info, &answer, sizeof(answer));
   return SystemCallError::kSuccess;
 }
 

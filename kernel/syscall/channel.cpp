@@ -66,8 +66,8 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
 
   size_t maxSize;
   size_t maxHandles;
-  if (!copyFromUserAddressSpace(space.root(), &maxSize, bufferSize, sizeof(maxSize)) ||
-      !copyFromUserAddressSpace(space.root(), &maxHandles, numHandles, sizeof(maxHandles))) {
+  if (!space.copyOut(&maxSize, bufferSize, sizeof(maxSize)) ||
+      !space.copyOut(&maxHandles, numHandles, sizeof(maxHandles))) {
     return SystemCallError::kAccess;
   }
 
@@ -193,8 +193,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   // another thread of the caller can rewrite it at any point, and a handle that changed after it
   // was checked would be a different handle from the one that is taken.
   Handle named[Channel::kMaxMessageHandles];
-  if (numHandles &&
-      !copyFromUserAddressSpace(space.root(), named, handles, numHandles * sizeof(Handle))) {
+  if (numHandles && !space.copyOut(named, handles, numHandles * sizeof(Handle))) {
     return SystemCallError::kAccess;
   }
 
@@ -228,7 +227,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
 
     // The payload's one crossing. It lands in the storage it will wait in, so nothing copies it
     // again between here and the reader's buffer.
-    if (!copyFromUserAddressSpace(space.root(), message.data.get(), buffer, bufferSize)) {
+    if (!space.copyOut(message.data.get(), buffer, bufferSize)) {
       return SystemCallError::kAccess;
     }
   }

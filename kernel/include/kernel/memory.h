@@ -227,7 +227,12 @@ PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 // than asserting because a page validated a moment ago can be gone again: reclaim takes a pageset's
 // page out of every mapping without telling the address space. AddressSpace::copyIn is where that
 // is answered, by producing the page again and starting over.
-bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size);
+//
+// Marked so that ignoring the answer is an error. Every caller outside AddressSpace should be
+// reaching this through copyIn rather than directly, and the attribute is what says so at the one
+// place a new one would be written.
+[[nodiscard]] bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source,
+                                          size_t size);
 
 // The other direction, and the one a system call uses to take a pointer argument. Returns false,
 // having copied nothing, if any page of the range is unmapped.
