@@ -83,16 +83,20 @@ struct Chrome {
 // here a test on the build machine rather than something only a person at a screen can check.
 class Frame {
 public:
-  // The Windows 2000 metrics, in logical units at a scale of 1.0. The caption is the 16-unit glyph
-  // cell plus two units above and below it, so what a caption is tall follows the font in it the
-  // way the console's grid follows the same font.
+  // The Windows 2000 metrics, in logical units at a scale of 1.0, and they are that system's own
+  // numbers rather than numbers that look about right: an eighteen-unit caption, buttons sixteen
+  // across and fourteen down -- wider than they are tall -- inset two from the right, no gap
+  // between minimize and maximize and two before close, and a sixteen-unit icon at the left. The
+  // glyph cell is sixteen tall and sits inside the caption with a unit above and below it.
   static constexpr uint32_t kRing = 1;
   static constexpr uint32_t kRings = 4;
-  static constexpr uint32_t kCaptionHeight = 20;
+  static constexpr uint32_t kCaptionHeight = 18;
   static constexpr uint32_t kButtonWidth = 16;
+  static constexpr uint32_t kButtonHeight = 14;
   static constexpr uint32_t kButtonInset = 2;
-  static constexpr uint32_t kCloseGap = 4;
-  static constexpr uint32_t kCaptionPadding = 4;
+  static constexpr uint32_t kCloseGap = 2;
+  static constexpr uint32_t kIconSize = 16;
+  static constexpr uint32_t kCaptionPadding = 2;
 
   // How far from a corner the grip that resizes both edges at once reaches along each of them.
   static constexpr uint32_t kCorner = 16;
@@ -120,9 +124,10 @@ public:
   uint32_t minimumWidth() const { return minimumWidth_; }
   uint32_t minimumHeight() const { return minimumHeight_; }
 
-  // The strip the title and the buttons are drawn in, inside the border.
+  // The strip the title and the buttons are drawn in, inside the border, and what is in it.
   Rectangle captionOf(const Rectangle &frame) const;
   Rectangle buttonOf(const Rectangle &frame, Part part) const;
+  Rectangle iconOf(const Rectangle &frame) const;
 
   Part hit(const Rectangle &frame, int32_t x, int32_t y) const;
 
@@ -139,6 +144,7 @@ private:
                     const Rectangle &clip) const;
   void paintButton(const Output &into, const Rectangle &where, Part part, const Chrome &chrome,
                    const Rectangle &clip) const;
+  void paintIcon(const Output &into, const Rectangle &where, const Rectangle &clip) const;
   void paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
                   const Rectangle &clip) const;
 
@@ -151,6 +157,7 @@ private:
   uint32_t buttonInset_;
   uint32_t closeGap_;
   uint32_t padding_;
+  uint32_t icon_;
   uint32_t corner_;
   uint32_t art_;
   uint32_t minimumWidth_;

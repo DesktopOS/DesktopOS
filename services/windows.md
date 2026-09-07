@@ -200,11 +200,25 @@ never told it is larger than the memory it will be given.
 is what every case in `scene_test.cpp` places -- which is what keeps those tests about compositing
 rather than about decoration.
 
-The metrics are Windows 2000's, in logical units at 1.0: a four-ring border, a caption twenty units
-tall built around the sixteen-unit glyph cell, and three sixteen-unit buttons. They scale like a
-glyph does, because a border is a physical size. Minimize is drawn in the disabled style rather
-than left out: there is no taskbar for a window to become an entry in, and a gap where a button
-should be is harder to read than a button that says it cannot be pressed.
+The metrics are Windows 2000's own numbers rather than numbers that look about right, in logical
+units at 1.0: a four-ring border -- a raised outer edge, a raised inner one, and two rings of face
+to take hold of -- an eighteen-unit caption, an icon of sixteen at its left, and buttons sixteen
+across by fourteen down at its right, inset two, with no gap between minimize and maximize and two
+before close. They scale like a glyph does, because a border is a physical size.
+
+Three things in that are decisions rather than measurements. **The caption is one colour**, not a
+gradient: Windows 2000 shipped both, and a gradient across a caption as wide as a screen is a lot
+of picture to say the one thing a caption colour says, which is which window is being typed at.
+**The gap is before close alone**, which is what makes the one button with consequences the one
+hardest to press by accident. And **minimize is drawn like the other two** although it does
+nothing -- there is no taskbar for a window to become an entry in -- because a caption with one
+button missing, or with one drawn differently from its neighbours, reads as broken rather than as
+honest.
+
+**The icon is the same picture for every window**, the way there is one arrow for every pointer.
+Which program a window belongs to is not something this protocol carries, and an icon that stood
+for a particular one would be a promise nothing here can keep. What it is for is the left margin:
+a caption whose text begins hard against the frame has nothing holding it there.
 
 ## A press on the frame is a grab
 
@@ -283,8 +297,8 @@ decision.
 to know that a client has stopped answering rather than merely being slow, and nothing needs that
 yet -- a window nobody can close is a program somebody can still end.
 
-**Anything else on a frame.** No icon in the caption, no system menu, no double click to maximize --
-the seat has no clock in it -- and no cursor that changes over an edge, there being one arrow. No
+**Anything else on a frame.** No system menu behind the icon, no double click to maximize -- the
+seat has no clock in it -- and no cursor that changes over an edge, there being one arrow. No
 snapping, and no minimize, there being nowhere to minimize to.
 
 **Relative pointers.** `drivers/pointer.capnp` carries relative motion and `Seat` moves the cursor

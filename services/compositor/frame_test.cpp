@@ -99,7 +99,7 @@ struct Picture {
 constexpr uint32_t kFace = 0x00d4d0c8;
 constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kDarkShadow = 0x00000000;
-constexpr uint32_t kActiveLeft = 0x000a246a;
+constexpr uint32_t kActiveCaption = 0x000a246a;
 constexpr uint32_t kNothing = 0x00123456;
 
 // What is left over is the client's, and the frame must not have touched a pixel of it.
@@ -177,13 +177,31 @@ void hits() {
     check("a button is inside the caption", frame.captionOf(whole).holds(button));
   }
 
-  // The three do not overlap, and close is the rightmost of them.
+  // The three do not overlap, close is the rightmost of them, and the gap is before close alone --
+  // which is what makes the one button with consequences the one hardest to press by accident.
   auto minimize = frame.buttonOf(whole, Part::kMinimize);
   auto maximize = frame.buttonOf(whole, Part::kMaximize);
   auto close = frame.buttonOf(whole, Part::kClose);
-  check("minimize is left of maximize", minimize.right() <= maximize.x);
-  check("maximize is left of close", maximize.right() <= close.x);
+  check("minimize and maximize touch", minimize.right() == maximize.x);
+  check("and there is a gap before close", maximize.right() < close.x);
   check("close is inset from the right", close.right() < whole.right() - frame.border());
+  check("the three are the same size and shape",
+        minimize.width == close.width && minimize.height == close.height);
+  check("a button is wider than it is tall", close.width > close.height);
+  check("and they sit level with each other", minimize.y == close.y && maximize.y == close.y);
+
+  // Level in the caption, with as much above them as below.
+  auto strip = frame.captionOf(whole);
+  check("the buttons are centred in the caption",
+        close.y - strip.y == strip.bottom() - close.bottom());
+
+  // And the icon at the other end, centred the same way.
+  auto icon = frame.iconOf(whole);
+  check("there is an icon", !icon.empty());
+  check("it is inside the caption", strip.holds(icon));
+  check("at the left of it", icon.x < minimize.x);
+  check("centred in it", icon.y - strip.y == strip.bottom() - icon.bottom());
+  check("and the title starts after it", icon.right() < minimize.x);
 
   // A frame too narrow for three buttons has none, and every point in its caption is the caption.
   // Nothing may be dragged this small, but a frame is drawn for whatever it is given.
@@ -210,11 +228,15 @@ void painting() {
   check("the outer edge is the highlight", picture.at(0, 0) == kHighlight);
   check("the far edge is the dark shadow", picture.at(399, 299) == kDarkShadow);
   check("the sizing margin is the face", picture.at(4, 150) == kFace);
-  check("the black rule is inside the margin", picture.at(frame.border() - 1, 150) == kDarkShadow);
+  check("and it is face all the way to the caption", picture.at(frame.border() - 1, 150) == kFace);
+
+  // One colour across the whole of it, which is what the caption of the machine this is drawn after
+  // was. A gradient is what would make these two pixels differ.
+  auto caption = frame.captionOf(whole);
   check("the caption begins in the active colour",
-        picture.at(frame.border(), frame.border() + 1) == kActiveLeft);
-  check("the caption ends somewhere lighter",
-        picture.at(whole.width - frame.border() - 1, frame.border() + 1) != kActiveLeft);
+        picture.at(caption.x, caption.bottom() - 1) == kActiveCaption);
+  check("and ends in the same one",
+        picture.at(caption.right() - 1, caption.bottom() - 1) == kActiveCaption);
 
   checkContentUntouched("painting a frame", picture, frame.content(whole));
 
@@ -227,7 +249,7 @@ void painting() {
   frame.paint(other, whole, quiet, whole);
 
   check("an inactive caption is not the active colour",
-        inactive.at(frame.border(), frame.border() + 1) != kActiveLeft);
+        inactive.at(caption.x, caption.bottom() - 1) != kActiveCaption);
   check("an inactive border is the same border", inactive.at(0, 0) == kHighlight);
 
   // A pressed button is drawn differently from one that is not, which is the whole of what makes a

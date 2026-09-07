@@ -18,15 +18,18 @@ constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kShadow = 0x00808080;
 constexpr uint32_t kDarkShadow = 0x00000000;
 
-// A caption is a horizontal gradient, which is what says at a glance which window is being typed
-// at. The inactive pair is the same shape in grey rather than a flat fill, so that the two read as
-// the same object in two states.
-constexpr uint32_t kActiveLeft = 0x000a246a;
-constexpr uint32_t kActiveRight = 0x00a6caf0;
+// A caption is one colour and not a gradient. Windows 2000 shipped both and the machine this is
+// drawn after ran the flat one; a gradient across a caption as wide as a screen is also a lot of
+// picture to say one thing, which is which window is being typed at. The two states say it by
+// being different colours instead.
+constexpr uint32_t kActiveCaption = 0x000a246a;
 constexpr uint32_t kActiveText = 0x00ffffff;
-constexpr uint32_t kInactiveLeft = 0x00808080;
-constexpr uint32_t kInactiveRight = 0x00c0c0c0;
+constexpr uint32_t kInactiveCaption = 0x00808080;
 constexpr uint32_t kInactiveText = 0x00d4d0c8;
+
+// The caption of the little window in the icon. Light, because the icon sits on a caption of its
+// own colour and a title bar drawn in that is a title bar nobody can see.
+constexpr uint32_t kIconCaption = 0x00a6caf0;
 
 // The button glyphs, kept as the pictures they are rather than as bitmaps somebody has to decode to
 // read -- the same way the cursor is kept in scene.cpp. Eight columns each; a space is what the
@@ -63,6 +66,31 @@ constexpr const char *kMaximizeArt[] = {
     "XXXXXXXX", //
 };
 
+// What sits at the left of a caption. One picture for every window, the way there is one arrow for
+// every pointer: which program a window belongs to is not something this protocol carries, and an
+// icon that stood for a particular one would be a promise nothing here can keep. `o` is the
+// outline, `c` the caption of the little window and `w` its client.
+constexpr const char *kIconArt[] = {
+    "                ", //
+    "                ", //
+    "  oooooooooooo  ", //
+    "  occcccccccco  ", //
+    "  occcccccccco  ", //
+    "  oooooooooooo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  owwwwwwwwwwo  ", //
+    "  oooooooooooo  ", //
+    "                ", //
+    "                ", //
+};
+
+constexpr uint32_t kIconWidth = 16;
+
 // Two overlapping windows, which is what a maximized one offers instead: the button says what
 // pressing it does rather than what the window is.
 constexpr const char *kRestoreArt[] = {
@@ -76,25 +104,14 @@ constexpr const char *kRestoreArt[] = {
     "XXXXXX  ", //
 };
 
-// One column of a horizontal gradient. Each channel apart, because a gradient blended as one number
-// is a gradient that carries the red into the green.
-uint32_t blend(uint32_t from, uint32_t to, uint32_t step, uint32_t steps) {
-  if (steps <= 1) {
-    return from;
-  }
-
-  uint32_t mixed = 0;
-  for (uint32_t shift = 0; shift < 24; shift += 8) {
-    auto start = (from >> shift) & 0xffu;
-    auto end = (to >> shift) & 0xffu;
-    auto value = start + ((end - start) * static_cast<int64_t>(step)) / (steps - 1);
-    mixed |= static_cast<uint32_t>(value) << shift;
-  }
-
-  return mixed;
-}
-
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
+
+// One row of what is being drawn into. Named because every painter here walks rows, and the cast is
+// the same three lines each time.
+uint32_t *rowAt(const Output &into, uint32_t y) {
+  return reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(into.pixels) +
+                                      static_cast<size_t>(y) * into.stride);
+}
 } // namespace
 
 bool resizes(Part part) {
@@ -119,9 +136,10 @@ Frame::Frame(uint32_t scale) : scale_(scale ? scale : kUnitScale) {
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
   buttonInset_ = atLeastOne(pixelsFor(kButtonInset, scale_));
   buttonWidth_ = atLeastOne(pixelsFor(kButtonWidth, scale_));
-  buttonHeight_ = caption_ > 2 * buttonInset_ ? caption_ - 2 * buttonInset_ : caption_;
+  buttonHeight_ = atLeastOne(pixelsFor(kButtonHeight, scale_));
   closeGap_ = atLeastOne(pixelsFor(kCloseGap, scale_));
   padding_ = atLeastOne(pixelsFor(kCaptionPadding, scale_));
+  icon_ = atLeastOne(pixelsFor(kIconSize, scale_));
   corner_ = atLeastOne(pixelsFor(kCorner, scale_));
   art_ = atLeastOne((scale_ + kUnitScale / 2) / kUnitScale);
   minimumWidth_ = pixelsFor(kMinimumWidth, scale_);
@@ -163,18 +181,24 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
     return {};
   }
 
-  auto slot = buttonInset_ + buttonWidth_;
-  auto reach = slot + closeGap_ + 2 * buttonWidth_;
+  // Room for all three or none of them. Two buttons where there should be three is a caption whose
+  // close is somewhere different from every other window's.
+  auto reach = buttonInset_ + closeGap_ + 3 * buttonWidth_;
   if (strip.width <= reach) {
     return {};
   }
 
-  auto top = strip.y + buttonInset_;
-  auto close = strip.right() - slot;
+  // Centred in the caption rather than inset from its top, which is what keeps the two units above
+  // and below equal at every scale the caption is not exactly the height its metric asks for.
+  auto top = strip.y + (strip.height - buttonHeight_) / 2;
+  auto close = strip.right() - buttonInset_ - buttonWidth_;
 
   switch (part) {
   case Part::kClose:
     return {close, top, buttonWidth_, buttonHeight_};
+
+  // Minimize and maximize touch, and the gap is before close alone. That is what makes the one
+  // button with consequences the one hardest to press by accident.
   case Part::kMaximize:
     return {close - closeGap_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
   case Part::kMinimize:
@@ -182,6 +206,15 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
   default:
     return {};
   }
+}
+
+Rectangle Frame::iconOf(const Rectangle &frame) const {
+  auto strip = captionOf(frame);
+  if (strip.empty() || strip.height < icon_ || strip.width <= padding_ + icon_) {
+    return {};
+  }
+
+  return {strip.x + padding_, strip.y + (strip.height - icon_) / 2, icon_, icon_};
 }
 
 Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
@@ -254,8 +287,7 @@ void Frame::fill(const Output &into, const Rectangle &what, const Rectangle &cli
   }
 
   for (uint32_t line = 0; line < within.height; ++line) {
-    auto *pixels = reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(into.pixels) +
-                                                static_cast<size_t>(within.y + line) * into.stride);
+    auto *pixels = rowAt(into, within.y + line);
     for (uint32_t offset = 0; offset < within.width; ++offset) {
       pixels[within.x + offset] = color;
     }
@@ -307,8 +339,7 @@ void Frame::paintTitle(const Output &into, const Rectangle &where, const Chrome 
         continue;
       }
 
-      auto *pixels = reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(into.pixels) +
-                                                  static_cast<size_t>(row) * into.stride);
+      auto *pixels = rowAt(into, row);
       auto bits = glyph[line];
 
       for (uint32_t offset = 0; offset < font.width; ++offset) {
@@ -334,10 +365,9 @@ void Frame::paintButton(const Output &into, const Rectangle &where, Part part, c
   }
 
   // Minimize has nowhere to go: there is no taskbar for a window to become an entry in. It is drawn
-  // in the disabled style rather than left out, because the gap where a button should be is harder
-  // to read than a button that says it cannot be pressed.
-  auto disabled = part == Part::kMinimize;
-  auto pressed = !disabled && chrome.pressed == part;
+  // like the other two anyway -- the caption of a window with one button missing, or with one drawn
+  // differently from its neighbours, reads as broken rather than as honest.
+  auto pressed = chrome.pressed == part;
 
   fill(into, where, clip, kFace);
 
@@ -386,8 +416,7 @@ void Frame::paintButton(const Output &into, const Rectangle &where, Part part, c
         continue;
       }
 
-      auto *pixels = reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(into.pixels) +
-                                                  static_cast<size_t>(row) * into.stride);
+      auto *pixels = rowAt(into, row);
       const auto *line_art = art[line / art_];
 
       for (uint32_t offset = 0; offset < width; ++offset) {
@@ -401,15 +430,53 @@ void Frame::paintButton(const Output &into, const Rectangle &where, Part part, c
     }
   };
 
-  // The disabled pair, which is what Windows draws for a control that cannot be pressed: the shape
-  // in white behind the shape in shadow, offset by one ring so it reads as engraved.
-  if (disabled) {
-    stamp(left + ring_, top + ring_, kHighlight);
-    stamp(left, top, kShadow);
+  stamp(left, top, kDarkShadow);
+}
+
+void Frame::paintIcon(const Output &into, const Rectangle &where, const Rectangle &clip) const {
+  if (where.empty()) {
     return;
   }
 
-  stamp(left, top, kDarkShadow);
+  auto rows = static_cast<uint32_t>(sizeof(kIconArt) / sizeof(kIconArt[0]));
+  auto factor = where.height / rows;
+  if (factor == 0) {
+    return;
+  }
+
+  auto left = where.x + (where.width - kIconWidth * factor) / 2;
+  auto top = where.y + (where.height - rows * factor) / 2;
+
+  for (uint32_t line = 0; line < rows * factor; ++line) {
+    auto row = top + line;
+    if (row < clip.y || row >= clip.bottom()) {
+      continue;
+    }
+
+    auto *pixels = rowAt(into, row);
+    const auto *art = kIconArt[line / factor];
+
+    for (uint32_t offset = 0; offset < kIconWidth * factor; ++offset) {
+      auto column = left + offset;
+      if (column < clip.x || column >= clip.right()) {
+        continue;
+      }
+
+      switch (art[offset / factor]) {
+      case 'o':
+        pixels[column] = kDarkShadow;
+        break;
+      case 'c':
+        pixels[column] = kIconCaption;
+        break;
+      case 'w':
+        pixels[column] = kHighlight;
+        break;
+      default:
+        break;
+      }
+    }
+  }
 }
 
 void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrome &chrome,
@@ -419,20 +486,15 @@ void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrom
     return;
   }
 
-  auto from = chrome.active ? kActiveLeft : kInactiveLeft;
-  auto to = chrome.active ? kActiveRight : kInactiveRight;
-  auto within = strip.meet(clip);
+  fill(into, strip, clip, chrome.active ? kActiveCaption : kInactiveCaption);
 
-  for (uint32_t offset = 0; offset < within.width; ++offset) {
-    auto column = within.x + offset;
-    fill(into, {column, strip.y, 1, strip.height}, clip,
-         blend(from, to, column - strip.x, strip.width));
-  }
+  auto icon = iconOf(frame);
+  paintIcon(into, icon, clip);
 
-  // The title runs from the caption's padding to where the leftmost button starts, and is cut off
-  // rather than shortened with an ellipsis: a name that does not fit is a window whose frame is too
-  // narrow to say much either way.
-  auto left = strip.x + padding_;
+  // The title runs from whatever is at the left -- the icon, or the caption's own margin when there
+  // is no room for one -- to where the leftmost button starts, and is cut off rather than shortened
+  // with an ellipsis: a name that does not fit is a window too narrow to say much either way.
+  auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
 
   if (auto first = buttonOf(frame, Part::kMinimize); !first.empty()) {
@@ -451,8 +513,9 @@ void Frame::paint(const Output &into, const Rectangle &frame, const Chrome &chro
     return;
   }
 
-  // Outside in: a raised outer edge, a raised inner one, the sizing margin, and the black rule that
-  // separates the frame from everything it holds.
+  // Outside in: a raised outer edge, a raised inner one, and two rings of face which are the margin
+  // there is to take hold of. Nothing separates the frame from the caption -- a rule around it
+  // would box the caption in, and what is drawn around the client is the client's to draw.
   bevel(into, frame, clip, kHighlight, kDarkShadow);
 
   Rectangle inner{frame.x + ring_, frame.y + ring_, frame.width - 2 * ring_,
@@ -465,7 +528,7 @@ void Frame::paint(const Output &into, const Rectangle &frame, const Chrome &chro
 
   Rectangle rule{margin.x + ring_, margin.y + ring_, margin.width - 2 * ring_,
                  margin.height - 2 * ring_};
-  bevel(into, rule, clip, kDarkShadow, kDarkShadow);
+  bevel(into, rule, clip, kFace, kFace);
 
   paintCaption(into, frame, chrome, clip);
 
