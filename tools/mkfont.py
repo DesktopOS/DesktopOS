@@ -113,15 +113,15 @@ def generate(glyphs: dict[int, tuple[str, list[int]]], source: str, name: str, w
         "/**********************************************************",
         " *   Desktop Operating System",
         " *",
-        " *   Generated console glyphs",
-        " *   Desktop Console",
+        " *   Generated glyphs",
+        " *   Desktop User Library",
         " **********************************************************/",
         f"// Generated from Terminus Font 4.49.1 {source} by tools/mkfont.py.",
         "// Copyright (C) 2020 Dimitar Toshkov Zhekov.",
         "// Licensed under the SIL Open Font License 1.1; see external/terminus-font/OFL.TXT.",
-        '#include "services/console/font.h"',
+        "#include <font/font.h>",
         "",
-        "namespace desktop::console {",
+        "namespace desktop::font {",
         "namespace {",
         f"const uint16_t kRows[kFontGlyphs][{height}] = {{",
     ]
@@ -140,7 +140,7 @@ def generate(glyphs: dict[int, tuple[str, list[int]]], source: str, name: str, w
             "} // namespace",
             "",
             f"const Font {name} = {{{width}, {height}, &kRows[0][0]}};",
-            "} // namespace desktop::console",
+            "} // namespace desktop::font",
             "",
         ]
     )

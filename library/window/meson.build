@@ -14,9 +14,10 @@
 #   other side and does not link this: it serves the interface rather than calling
 #   it, and takes the schema archive on its own.
 #
-#   What is deliberately not here is drawing. There is one glyph renderer in this
-#   system and it is the Console's, beside the fonts it indexes; a second caller
-#   is what would make it a library.
+#   What is deliberately not here is drawing. The glyphs moved to
+#   user-include/font once the Compositor needed them for a caption, but a
+#   renderer over them has one caller each side and nothing to share yet: the
+#   Console draws cells and the Compositor draws chrome.
 #############################################################
 
 window_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [

@@ -267,19 +267,22 @@ boot_archive_source = files('common/boot_archive.cpp')
 # well as into the Console, which is what makes both checkable without a keyboard or a screen.
 console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
 
-# The printable ASCII subset of Terminus Bold, at the three sizes a cell is: 8x16 at a scale of
-# 1.0, 12x24 at 1.5 and 16x32 at 2.0. A cell is a physical size rather than a number of pixels, so
-# which of these the console draws follows from how dense the screen it was given is -- which is
-# what makes a fractional scale something this system does rather than something its protocol
-# merely allows. Keep the BDFs as the source and derive the compact tables the console indexes; the
-# generator also verifies that every selected glyph has the fixed geometry the renderer relies on.
-console_fonts = []
+# The printable ASCII subset of Terminus Bold, at the three sizes a glyph is: 8x16 at a scale of
+# 1.0, 12x24 at 1.5 and 16x32 at 2.0. A glyph is a physical size rather than a number of pixels, so
+# which of these is drawn follows from how dense the screen is -- which is what makes a fractional
+# scale something this system does rather than something its protocol merely allows. Keep the BDFs
+# as the source and derive the compact tables user-include/font/font.h indexes; the generator also
+# verifies that every selected glyph has the fixed geometry the renderer relies on.
+#
+# Two programs compile these now: the Console draws its cells with them and the Compositor draws a
+# window's caption, which is what made the console's private table a shared one.
+font_tables = []
 foreach font : [
   ['ter-u16b.bdf', 8, 16, 'kFontAtOne'],
   ['ter-u24b.bdf', 12, 24, 'kFontAtOneAndAHalf'],
   ['ter-u32b.bdf', 16, 32, 'kFontAtTwo'],
 ]
-  console_fonts += custom_target(
+  font_tables += custom_target(
     'font-' + font[3] + '.cpp',
     input: files('external/terminus-font' / font[0]),
     output: 'font-' + font[3] + '.cpp',

@@ -2,18 +2,18 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console glyphs
- *   Desktop Console
+ *   Glyphs
+ *   Desktop User Library
  **********************************************************/
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
-namespace desktop::console {
+namespace desktop::font {
 
-// The printable range, which is what a console draws. Everything outside it is drawn as the space
-// this begins with rather than as nothing, so that a byte nobody expected takes a column and is
-// visible as a gap instead of vanishing.
+// The printable range, which is what these tables hold. Everything outside it is drawn as the
+// space this begins with rather than as nothing, so that a byte nobody expected takes a column and
+// is visible as a gap instead of vanishing.
 inline constexpr char kFontFirst = 0x20;
 inline constexpr char kFontLast = 0x7e;
 inline constexpr uint32_t kFontGlyphs = kFontLast - kFontFirst + 1;
@@ -35,17 +35,18 @@ struct Font {
   }
 };
 
-// Three sizes, because a cell is a physical size rather than a number of pixels: how many pixels it
-// takes is how dense the screen is. These are 1.0, 1.5 and 2.0, which is what makes a fractional
-// scale something the console does rather than something the protocol merely allows.
+// Three sizes, because a glyph is a physical size rather than a number of pixels: how many pixels
+// it takes is how dense the screen is. These are 1.0, 1.5 and 2.0, which is what makes a fractional
+// scale something this system does rather than something its protocol merely allows.
 extern const Font kFontAtOne;
 extern const Font kFontAtOneAndAHalf;
 extern const Font kFontAtTwo;
 
-// A cell is 8 by 16 at a scale of 1.0, which is what the three sizes above are multiples of.
+// A glyph is 8 by 16 at a scale of 1.0, which is what the three sizes above are multiples of. The
+// console's cell is one of these, and so is the height a window's caption is built around.
 inline constexpr uint32_t kCellHeightAtOne = 16;
 
-// The one closest to the cell a scale asks for. Nearest rather than exact, because a screen is
+// The one closest to the size a scale asks for. Nearest rather than exact, because a screen is
 // whatever density it is and a scale nobody shipped a font for still has to be drawn at -- a
 // slightly wrong size being better than a picture at the wrong size altogether.
 inline const Font &fontFor(uint32_t scale) {
@@ -65,4 +66,4 @@ inline const Font &fontFor(uint32_t scale) {
 
   return *nearest;
 }
-} // namespace desktop::console
+} // namespace desktop::font

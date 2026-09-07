@@ -6,7 +6,6 @@
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
-#include "font.h"
 #include "input.h"
 
 #include <base/async.h>
@@ -26,6 +25,7 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
+#include <font/font.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -47,7 +47,7 @@
 //
 // The window is where its size comes from and where its density comes from. A cell is a physical
 // size rather than a number of pixels, so the scale the compositor gives it is what chooses between
-// the three fonts in font.h.
+// the three fonts in <font/font.h>.
 //
 // **Nothing here uses printf.** This is what printf reaches, so a line printed from inside it would
 // be a program writing to itself. What it has to say it says through the Logger, like every other
@@ -191,8 +191,9 @@ private:
   desktop::window::Window *window_ = nullptr;
   uint8_t *pixels_ = nullptr;
 
-  // The glyphs a cell is drawn with, chosen by the scale the window was given. See font.h.
-  const desktop::console::Font *font_ = &desktop::console::kFontAtTwo;
+  // The glyphs a cell is drawn with, chosen by the scale the window was given. See
+  // <font/font.h>.
+  const desktop::font::Font *font_ = &desktop::font::kFontAtTwo;
 
   // What is on the screen, one entry per cell, in reading order.
   std::vector<Cell> cells_;
@@ -627,7 +628,7 @@ bool Screen::resize() {
   // The font first, because everything below measures itself in cells and how big a cell is in
   // pixels is what the scale decides. A cell is a physical size: the same text on a denser screen
   // is more pixels and not more characters.
-  font_ = &desktop::console::fontFor(window_->configuration().scale);
+  font_ = &desktop::font::fontFor(window_->configuration().scale);
 
   auto width = surface.width;
   auto height = surface.height;

@@ -26,11 +26,11 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
-  # The glyphs come from console_fonts, which tools/mkfont.py writes out of the art
-  # it holds; font.h beside the console is what both of them agree on. Three of
-  # them, because which one a cell is drawn with follows from the scale the
-  # compositor gave the window.
-  'Console': files('console/console.cpp') + console_input_source + console_fonts,
+  # The glyphs come from font_tables, which tools/mkfont.py writes out of the BDFs;
+  # user-include/font/font.h is what both of them agree on. Three of them, because
+  # which one a cell is drawn with follows from the scale the compositor gave the
+  # window.
+  'Console': files('console/console.cpp') + console_input_source + font_tables,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(
@@ -146,12 +146,9 @@ program_schemas += {
 # include path rather than a relative include, so that adding an architecture
 # adds a directory and changes nothing else.
 program_extra_flags += {
-  # font.h is beside the console, and the generated glyph table that includes it
-  # is built into the build directory rather than next to it.
-  'Console': ['-I' + meson.current_source_dir() / 'console'],
-  # scene.h and layout.h are beside the compositor. The scale is what the build asks QEMU for,
-  # given here for the reason display_width is given to the test suite: there is no EDID and no
-  # other way to learn how dense a screen is.
+  # scene.h, layout.h and frame.h are beside the compositor. The scale is what the build asks QEMU
+  # for, given here for the reason display_width is given to the test suite: there is no EDID and
+  # no other way to learn how dense a screen is.
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
     '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
