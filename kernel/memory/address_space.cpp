@@ -48,15 +48,32 @@ void AddressSpace::addPages(const PageTableChange &change, bool owned) {
 void AddressSpace::removePages(const PageRelease &release) {
   resident_.fetch_sub(release.pages, std::memory_order_relaxed);
   private_.fetch_sub(release.owned, std::memory_order_relaxed);
+  compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
 }
 
 void AddressSpace::adoptPage() { private_.fetch_add(1, std::memory_order_relaxed); }
+
+void AddressSpace::compressPage() {
+  resident_.fetch_sub(1, std::memory_order_relaxed);
+  private_.fetch_sub(1, std::memory_order_relaxed);
+  compressed_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AddressSpace::decompressPage() {
+  resident_.fetch_add(1, std::memory_order_relaxed);
+  private_.fetch_add(1, std::memory_order_relaxed);
+  compressed_.fetch_sub(1, std::memory_order_relaxed);
+}
 
 uint64_t AddressSpace::residentPages() const { return resident_.load(std::memory_order_relaxed); }
 
 uint64_t AddressSpace::privatePages() const { return private_.load(std::memory_order_relaxed); }
 
 uint64_t AddressSpace::tablePages() const { return tables_.load(std::memory_order_relaxed); }
+
+uint64_t AddressSpace::compressedPages() const {
+  return compressed_.load(std::memory_order_relaxed);
+}
 
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
   // Every page of these is produced here and belongs to this address space, which is what the

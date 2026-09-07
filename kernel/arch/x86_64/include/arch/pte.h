@@ -20,7 +20,12 @@ public:
   // software types deliberately occupy encodings the hardware never inspects,
   // because it stops at the present bit. Do not add an odd-valued type that is
   // not a real hardware mapping.
-  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4 };
+  //
+  // kCompressed exhausts the even values three bits can hold. A fifth software
+  // type has to widen mType to four, which is free on both ports -- bit 3 is
+  // PWT here and AttrIndx[0] on aarch64, and neither is read on an entry the
+  // hardware does not walk.
+  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4, kCompressed = 6 };
 
   // Produces an invalid entry, and is constexpr so that the page table arrays
   // boot fills from assembly can be declared constinit. That matters: those
@@ -136,13 +141,13 @@ public:
   // mapping still names. Kept in a bit the processor ignores so that changing hardware
   // permissions does not erase the ownership decision.
   constexpr Pte &copied(bool copied) {
-    assert(present() || protectedPage());
+    assert(present() || protectedPage() || compressed());
     hardware.mCopied = copied;
     return *this;
   }
 
   constexpr bool copied() const {
-    assert(present() || protectedPage());
+    assert(present() || protectedPage() || compressed());
     return hardware.mCopied;
   }
 
@@ -204,6 +209,39 @@ public:
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
 
+  // An entry that says where a page went when it was compressed, rather than where it is.
+  //
+  // A factory rather than another Type the constructor handles, for the reason largePage() is one:
+  // what it carries is not a physical address and would not survive the alignment the constructor
+  // asserts. The handle occupies the frame number field because that is the widest run of bits an
+  // invalid entry has spare, and it is thirty-six on both ports -- see kernel/include/kernel/
+  // compress.h for what goes in them.
+  //
+  // The copied bit comes across because it has to: freeCopiedUserPages reads it to decide whether
+  // a page is this address space's to give back, and a compressed page in a copy-on-write span was
+  // necessarily copied before it was compressed. Carrying it through the entry rather than working
+  // it out again is what makes that impossible to get wrong.
+  static constexpr Pte compressedPage(uint64_t handle, bool copied) {
+    Pte pte;
+    pte.compressedEntry = {};
+    pte.compressedEntry.mType = static_cast<uint64_t>(Type::kCompressed);
+    pte.compressedEntry.mHandle = handle;
+    pte.compressedEntry.mCopied = copied;
+    return pte;
+  }
+
+  // Whether this names a compressed page. The processor sees an invalid entry either way; what
+  // separates this from kProtected is that there is no frame, so physicalAddress() must not be
+  // asked and every walk that frees what an entry names has to check this first.
+  constexpr bool compressed() const {
+    return software.mType == static_cast<uint64_t>(Type::kCompressed);
+  }
+
+  constexpr uint64_t compressedHandle() const {
+    assert(compressed());
+    return compressedEntry.mHandle;
+  }
+
   void update(Pte pte);
 
 private:
@@ -240,6 +278,18 @@ private:
       uint64_t mIgnored3 : 12;
     } protectedEntry;
 
+    // The handle sits inside the frame number field above, at bits 12 to 47, which is where the
+    // aarch64 port's own field is exactly. The copied bit is where hardware.mCopied is, so that
+    // copied() reads the same bit whatever kind of entry it is looking at.
+    struct {
+      uint64_t mType : 3;
+      uint64_t mIgnored : 6;
+      uint64_t mCopied : 1;
+      uint64_t mIgnored2 : 2;
+      uint64_t mHandle : 36;
+      uint64_t mIgnored3 : 16;
+    } compressedEntry;
+
     uint64_t mAsInt;
   };
 } Packed(8);
@@ -258,6 +308,11 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).p
 static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
+
+// What pins the compressed encoding is a run-time check in kernel/memory/compress_test.cpp and not
+// a static_assert here. Every assertion above reads back the same union member its constructor
+// wrote; a compressed entry is written through one member and read through two others, and reading
+// across a union is not something a constant expression may do. The checks are the same ones.
 // The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());

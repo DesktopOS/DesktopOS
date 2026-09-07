@@ -74,6 +74,14 @@ public:
   // freeing one of them returns nothing.
   uint64_t privatePages() const;
 
+  // The pages this address space produced that are now held compressed rather than as memory.
+  //
+  // Apart from the two above rather than inside either. A compressed page is not resident -- its
+  // frame went back to the machine -- but it is still something ending the process would return,
+  // so a killer ranking by private pages alone would find a process that had been compressed
+  // invisible, which is a way to hide from it rather than a smaller process.
+  uint64_t compressedPages() const;
+
   // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
   // outside the reservation system; a process built through processCreate gets the whole of the
   // lower half, because a loader in user mode places everything as reservations and so leaves
@@ -159,6 +167,12 @@ private:
   // changes -- one went out as the other came in -- and what changes is which of them are ours.
   void adoptPage();
 
+  // A page of this address space's own, given up in exchange for a block of the compressed store,
+  // and the other way round. Resident and private both move, because the frame really did go back
+  // to the machine and really did come from it again.
+  void compressPage();
+  void decompressPage();
+
   // Releases a reservation: its pages, and then its addresses. Called only by ~Vmar.
   void unreserve(Vmar &vmar);
 
@@ -179,6 +193,7 @@ private:
   std::atomic<uint64_t> resident_ = 0;
   std::atomic<uint64_t> private_ = 0;
   std::atomic<uint64_t> tables_ = 0;
+  std::atomic<uint64_t> compressed_ = 0;
 
   // Whether the destructor releases the tables. The system address space is the one boot built and
   // is only wrapped, never owned.

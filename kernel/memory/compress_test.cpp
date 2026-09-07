@@ -76,6 +76,29 @@ bool same(const uint8_t *left, const uint8_t *right) {
 // store took has gone back. A store that leaked a page would pass every round trip above and be
 // found only by a machine that ran out of memory a long time later.
 void compressSelfTest() {
+  // The entry encoding, pinned here rather than beside itself. Every static_assert in arch/pte.h
+  // reads back the same union member its constructor wrote; a compressed entry is written through
+  // one member and read through two others, which is not something a constant expression may do.
+  //
+  // Every bit of the handle field set, which is what catches a field declared too narrow, and the
+  // copied bit both ways, which is what freeCopiedUserPages depends on.
+  constexpr uint64_t kEveryBit = (uint64_t{1} << kCompressedHandleBits) - 1;
+  for (auto copied : {false, true}) {
+    auto entry = Pte::compressedPage(kEveryBit, copied);
+    if (!entry.compressed() || entry.present() || entry.protectedPage() || entry.reserved() ||
+        entry.invalid()) {
+      panic("A compressed page table entry is not distinct from the other kinds");
+    }
+
+    if ((entry.compressedHandle() != kEveryBit) || (entry.copied() != copied)) {
+      panic("A compressed page table entry did not carry what it was given");
+    }
+  }
+
+  // And that a handle really does fit in one. The store is what decides how wide a handle is; the
+  // entry is what has the least room for it, so this is the direction the check has to run.
+  static_assert(kCompressedHandleBits <= 36);
+
   if (compressedPageCount() || compressedStorePages()) {
     panic("The compressed page store was not empty before its own test");
   }

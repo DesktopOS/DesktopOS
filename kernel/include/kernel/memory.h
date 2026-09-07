@@ -177,6 +177,12 @@ struct PageTableChange {
 struct PageRelease {
   uint64_t pages;
   uint64_t owned;
+
+  // And how many of the entries named a compressed page rather than a frame. Counted apart from
+  // `owned` because a compressed page gave its frame back when it was compressed: what a release
+  // returns here is the block, and subtracting it from the resident count a second time would make
+  // that count drift.
+  uint64_t compressed;
 };
 
 physaddr_t createUserAddressSpace();

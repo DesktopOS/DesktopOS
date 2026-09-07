@@ -7,6 +7,7 @@
  **********************************************************/
 #include <arch/pte.h>
 #include <kernel/boot.h>
+#include <kernel/compress.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -255,7 +256,11 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
   }
 
   auto pte = &table[tableIndex(address, 1)];
-  assert(!pte->present());
+
+  // Not merely "not present". A protected page and a compressed one are both invalid to the
+  // hardware and both name something the kernel still owns, so mapping over either would lose it
+  // silently -- which is exactly the mistake this assert exists to catch.
+  assert(pte->invalid());
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
   return {1, tables};
 }
@@ -304,6 +309,10 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
     auto pte = findUserPte(root, page);
+
+    // A compressed page is skipped, and that is the answer rather than an omission: it stays
+    // compressed while the record refuses access and comes back the first time the addresses are
+    // touched after the protection is lifted. There is no entry to rewrite in between.
     if (!pte || (!pte->present() && !pte->protectedPage())) {
       continue;
     }
@@ -334,7 +343,14 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
 
     // A segment can begin part way into a page that the previous one already backed. Reusing that
     // page is the only correct answer: mapping a second one over it would discard what is there.
-    if (userPhysicalAddress(root, page)) {
+    //
+    // Asked of the entry rather than of userPhysicalAddress, which answers zero for a page that is
+    // there in a form with no frame -- a protected one, or a compressed one -- and would have this
+    // map over it. Nothing reaches here with either today, the kernel's own loader being the only
+    // caller and running before there is anything to protect or compress, but the question this
+    // wants answered is whether the address is spoken for and not whether it has a frame.
+    auto existing = findUserPte(root, page);
+    if (existing && !existing->invalid()) {
       continue;
     }
 
@@ -380,7 +396,18 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
 
     // Unmapping a range that was never mapped is not an error: the C library frees on paths where
     // it cannot know whether the mapping survived.
-    if (!pte || (!pte->present() && !pte->protectedPage())) {
+    if (!pte || (!pte->present() && !pte->protectedPage() && !pte->compressed())) {
+      continue;
+    }
+
+    // A compressed page has no frame to give back and is not resident, so it is counted on its own
+    // and its block goes here. There is nothing to shoot down: the entry the processor could have
+    // cached was already invalid.
+    if (pte->compressed()) {
+      auto handle = pte->compressedHandle();
+      pte->update(Pte(Pte::Type::kInvalid));
+      ++released.compressed;
+      releaseCompressedPage(handle);
       continue;
     }
 
@@ -437,6 +464,12 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
     return false;
   }
 
+  // Said rather than left to fall out of physicalAddress(). A compressed entry has no frame, so it
+  // cannot be the one the caller named, and reading one out of it would be reading a handle.
+  if (pte->compressed()) {
+    return false;
+  }
+
   if (pte->physicalAddress() != physical) {
     return false;
   }
@@ -448,7 +481,11 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
 
 bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   auto pte = findUserPte(root, address);
-  if (!pte || !pte->present() || (pte->physicalAddress() != physical)) {
+
+  // A compressed entry is not present, so it falls out here rather than at physicalAddress() --
+  // which must not be asked of one. Said explicitly because "not present" reads as "nothing is
+  // mapped here", and a compressed page is not nothing.
+  if (!pte || pte->compressed() || !pte->present() || (pte->physicalAddress() != physical)) {
     return false;
   }
 
@@ -543,6 +580,10 @@ void destroyUserAddressSpace(physaddr_t root) {
         for (unsigned i1 = 0; i1 < 512; ++i1) {
           if (level1[i1].present() || level1[i1].protectedPage()) {
             freePage(level1[i1].physicalAddress());
+          } else if (level1[i1].compressed()) {
+            // No frame to free -- that went back when the page was compressed. What this address
+            // space still owns is the block, and nothing else names it.
+            releaseCompressedPage(level1[i1].compressedHandle());
           }
         }
 
