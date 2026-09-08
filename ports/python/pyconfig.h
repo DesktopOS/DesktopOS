@@ -189,6 +189,12 @@
 #define HAVE_POLL 1
 #define HAVE_SELECT 1
 
+// Two descriptors over a buffer in this process, waited on with the descriptor table's lock let
+// go -- see services/files.md. pipe2() takes O_CLOEXEC and ignores it, because nothing here execs;
+// it refuses O_NONBLOCK, because F_SETFL cannot deliver it either.
+#define HAVE_PIPE 1
+#define HAVE_PIPE2 1
+
 /* ---- Time -------------------------------------------------------------------------------- */
 //
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns
@@ -299,7 +305,6 @@
 //   fork vfork execv fexecve posix_spawn posix_spawnp system     nothing here forks; mlibc traps
 //   wait wait3 wait4 waitid waitpid                              on all of these rather than
 //   kill killpg pause                                            failing
-//   pipe pipe2                                                   the Pipe sysdep returns ENOSYS
 //
 //   dlopen dladdr dl_iterate_phdr, RTLD_*                        __dlapi_open returns null;
 //                                                                library/loader.md names dlopen

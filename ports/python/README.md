@@ -143,8 +143,7 @@ because a test that hangs takes the whole run to its timeout and says nothing.
 
 | | Waiting on |
 |---|---|
-| `subprocess`, `os.fork`, `os.execv`, `os.system` | Process creation is the Loader's — `services/loader/loader.capnp` — and nothing here forks. The route in is a first-party `_posixsubprocess` over `Loader.launch`: CPython's own `subprocess.py` calls exactly that one function on POSIX, so supplying it would need no patched stdlib. It also needs a real `Pipe` sysdep and a `Waitpid`. |
-| `os.pipe` | The `Pipe` sysdep returns `ENOSYS` (`sysdeps.cpp:159`). `ports/zsh/launcher.cpp` builds pipelines out of a user-space `Stream` service with 64 KiB of buffering; a `Pipe` over the same service would serve everything, not only Python. |
+| `subprocess`, `os.fork`, `os.execv`, `os.system` | Process creation is the Loader's — `services/loader/loader.capnp` — and nothing here forks. The route in is a first-party `_posixsubprocess` over `Loader.launch`: CPython's own `subprocess.py` calls exactly that one function on POSIX, so supplying it would need no patched stdlib. `os.pipe()` is now there; what is left is a `Waitpid` over the process handle `Loader.launch` returns. |
 | `socket`, `ssl`, `http`, `urllib`, `asyncio` | There is no network stack in `services/` and no driver to put one on. |
 | `ctypes`, run-time extension loading | `dlopen`. `__dlapi_open` returns null; `library/loader.md` names it as the loader's one remaining piece. |
 | `os.kill`, `signal.raise_signal`, `signal.alarm` | `Kill`, and an itimer that fires. `SetItimer` is accepted and inert, so an alarm would never go off — which is why `HAVE_ALARM` is off rather than on and silent. |
@@ -160,8 +159,24 @@ because a test that hangs takes the whole run to its timeout and says nothing.
 
 ## What the port had to add to the system
 
-Two sysdeps, both of them system improvements rather than Python ones — the shape
-`ports/toybox/README.md` records for `Sleep` and `openat`:
+A lock, a pipe and three sysdeps — all of them system improvements rather than Python ones, which
+is the shape `ports/toybox/README.md` records for `Sleep` and `openat`.
+
+**The descriptor table was not thread-safe**, and CPython is the first program here with threads
+doing file I/O. One executor serves every operation and nothing took a lock, so two threads took
+each other's replies: four threads opening the same file got `FileNotFoundError` for a file that
+was there. There is now one lock at the boundary the C library enters through — see
+`services/files.md`.
+
+**`pipe()` is two descriptors over a buffer in this process**, not a round trip to a service:
+both ends begin here, so asking something else would be this process asking itself a question
+through the executor the caller is already inside. Its waiting happens with the table lock let go,
+which is the constraint the lock above leaves behind — a reader blocked while holding it would
+stop the writer that would have woken it. A blocking write writes *all* of it rather than what
+fits, because that is what POSIX says and because a short return looks to a caller like a pipe
+that quietly truncates.
+
+The sysdeps:
 
 - **`Pselect`**, so `select.select()` works. Written over the readiness loop `Poll` already has
   rather than beside it: the waiting, the timeout arithmetic and the readiness question are one

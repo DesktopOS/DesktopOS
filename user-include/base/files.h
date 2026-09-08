@@ -230,6 +230,19 @@ struct FileOperations {
   // Appended, like everything above it since this table was first written, for the reason the note
   // in the middle of it gives.
   int (*space)(int descriptor, const char *path, FileSpace *into);
+
+  // Two descriptors over one buffer: `descriptors[0]` is read and `descriptors[1]` is written.
+  //
+  // The buffer is in this process rather than in a service. Both ends begin here, so a round trip
+  // to something else would be this process asking itself a question, carried by the executor the
+  // caller is already inside. Handing an end to a child is the separate question, and the answer
+  // is the one ports/zsh/launcher.cpp already gives for a redirected file: serve a Stream over the
+  // descriptor.
+  //
+  // Reading one waits for bytes and writing a full one waits for room, which is the first thing
+  // here that waits on another thread rather than on a service. See services/files.md on why that
+  // waiting happens with the descriptor table's lock let go.
+  int (*pipe)(int descriptors[2]);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

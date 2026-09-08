@@ -5866,6 +5866,90 @@ static int usePython() {
           "[t.join() for t in ts]\n"
           "print(len(seen) == 80 and len(set(seen)) == 1)"},
          0, "True");
+
+  // Pipes: two descriptors over a buffer in this process, which is the first thing here that one
+  // thread waits on while another fills it.
+  //
+  // Round trip inside one thread first, which needs no waiting at all because five bytes fit.
+  expect({"python", "-c",
+          "import os\n"
+          "r, w = os.pipe()\n"
+          "os.write(w, b'hello')\n"
+          "print(os.read(r, 5))"},
+         0, "hello");
+
+  // What it is, which stdio asks of every descriptor it is handed: a fifo, not a terminal, and
+  // not seekable.
+  expect({"python", "-c",
+          "import os, stat\n"
+          "r, w = os.pipe()\n"
+          "print(stat.S_ISFIFO(os.fstat(r).st_mode), os.isatty(r))"},
+         0, "True False");
+
+  // End of file, which is the last writer closing rather than anything the reader is told.
+  expect({"python", "-c",
+          "import os\n"
+          "r, w = os.pipe()\n"
+          "os.close(w)\n"
+          "print(os.read(r, 16) == b'')"},
+         0, "True");
+
+  // A duplicate is another descriptor on the same end, so the pipe is not finished until both of
+  // them are closed. This is what the reference counting in files.cpp is for, and getting it wrong
+  // reports end of file while somebody can still write.
+  expect({"python", "-c",
+          "import os\n"
+          "r, w = os.pipe()\n"
+          "d = os.dup(w)\n"
+          "os.close(w)\n"
+          "os.write(d, b'still here')\n"
+          "print(os.read(r, 32))"},
+         0, "still here");
+
+  // More than the buffer holds, across two threads: the writer fills 64 KiB and then waits for the
+  // reader to make room. Nothing completes unless the waiting happens with the descriptor table's
+  // lock let go, which is the constraint services/files.md records.
+  expect({"python", "-c",
+          "import os, threading\n"
+          "r, w = os.pipe()\n"
+          "payload = bytes(range(256)) * 2048\n"
+          "def fill():\n"
+          "    os.write(w, payload)\n"
+          "    os.close(w)\n"
+          "t = threading.Thread(target=fill); t.start()\n"
+          "got = b''\n"
+          "while True:\n"
+          "    chunk = os.read(r, 4096)\n"
+          "    if not chunk: break\n"
+          "    got += chunk\n"
+          "t.join()\n"
+          "print(got == payload, len(got))"},
+         0, "True 524288");
+
+  // Writing with nobody left to read it. POSIX raises SIGPIPE as well; nothing here delivers a
+  // signal that a terminal read did not ask for, so the error is the whole of the answer -- which
+  // is what a caller that ignores SIGPIPE sees anywhere.
+  expect({"python", "-c",
+          "import os, errno\n"
+          "r, w = os.pipe()\n"
+          "os.close(r)\n"
+          "try:\n"
+          "    os.write(w, b'nobody')\n"
+          "    print('no error')\n"
+          "except OSError as error:\n"
+          "    print(error.errno == errno.EPIPE)"},
+         0, "True");
+
+  // Readiness without waiting, which is what makes a pipe pollable: empty is not readable, and
+  // written-to is.
+  expect({"python", "-c",
+          "import os, select\n"
+          "r, w = os.pipe()\n"
+          "before = select.select([r], [], [], 0)[0]\n"
+          "os.write(w, b'x')\n"
+          "after = select.select([r], [], [], 0)[0]\n"
+          "print(before == [] and after == [r])"},
+         0, "True");
   return failures;
 }
 

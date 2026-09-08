@@ -159,7 +159,19 @@ int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
   return 0;
 }
 
-int Sysdeps<Pipe>::operator()(int *, int) { return ENOSYS; }
+int Sysdeps<Pipe>::operator()(int *descriptors, int flags) {
+  // O_CLOEXEC is the only flag pipe2() is asked for that means anything, and it means nothing
+  // here: nothing execs, so there is no moment at which a descriptor would be closed. Accepted
+  // and ignored rather than refused, since a caller asking for it is asking for the behaviour it
+  // already has. O_NONBLOCK is refused instead, because a pipe that a caller believes will not
+  // block and that does is worse than one it was told it could not have.
+  if (flags & ~O_CLOEXEC) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->pipe) ? files->pipe(descriptors) : ENOSYS;
+}
 
 int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
   if (timeout < -1) {

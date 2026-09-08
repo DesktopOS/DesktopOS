@@ -23,6 +23,8 @@
 #include <base/system/debug.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
+#include <condition_variable>
+#include <deque>
 #include <dirent.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -125,6 +127,132 @@ struct MemoryDescription {
   uint64_t position = 0;
 };
 
+// The bytes in flight between the two ends of a pipe, and the only thing in this file that one
+// thread waits on while another fills it.
+//
+// It is in this process rather than in a service. A pipe made by pipe() has both ends here to
+// begin with, so a round trip to something else would be this process asking itself a question --
+// and the executor that would carry it is the one the caller is already inside. What a pipe needs
+// is a buffer and somewhere to wait, and both of those are cheaper here than anywhere else.
+// Handing an end to a child is a different question, answered by serving a Stream over the
+// descriptor; ports/zsh/launcher.cpp already does exactly that for a redirected file.
+//
+// Its own lock, and never the table's. services/files.md says why in full: a reader waiting for
+// bytes while holding the table lock would stop every other descriptor in the process, so the
+// boundary hands this object out and lets go before any waiting starts.
+struct PipeDescription {
+  // What ports/zsh/launcher.cpp gives a pipeline stage, so that a pipe made here and a pipe made
+  // by the shell hold the same amount before a writer has to wait.
+  static constexpr size_t kCapacity = 64 * 1024;
+
+  std::mutex lock;
+  std::condition_variable changed;
+  std::deque<uint8_t> bytes;
+
+  // How many descriptors are still open on each end. A read sees end-of-file when the buffer is
+  // empty and no writer is left; a write fails when no reader is.
+  size_t readers = 0;
+  size_t writers = 0;
+
+  int read(void *into, size_t count, long *transferred) {
+    std::unique_lock held(lock);
+    changed.wait(held, [this] { return !bytes.empty() || !writers; });
+
+    auto moved = (count < bytes.size()) ? count : bytes.size();
+    auto *out = static_cast<uint8_t *>(into);
+    for (size_t index = 0; index < moved; ++index) {
+      out[index] = bytes.front();
+      bytes.pop_front();
+    }
+
+    if (moved) {
+      // Room appeared, so a writer that had filled it can go on.
+      changed.notify_all();
+    }
+
+    // Zero with no writer left is end of file, which is what a caller reads as the pipe being
+    // finished rather than as an error.
+    *transferred = static_cast<long>(moved);
+    return 0;
+  }
+
+  // Everything, or as much as there was a reader for.
+  //
+  // **Not what fits.** A blocking write returns when it has written all of it -- POSIX says so in
+  // as many words -- and more than the buffer holds is the ordinary case rather than the odd one:
+  // half a megabyte through a 64 KiB pipe is four hundred waits for the reader to make room. A
+  // short return here instead looks to a caller like a pipe that quietly truncates, because
+  // os.write() and write(2) alike report the count and say nothing else.
+  int write(const void *from, size_t count, long *transferred) {
+    const auto *in = static_cast<const uint8_t *>(from);
+    size_t done = 0;
+
+    std::unique_lock held(lock);
+    while (done < count) {
+      changed.wait(held, [this] { return (bytes.size() < kCapacity) || !readers; });
+
+      // Nobody left to read it. POSIX raises SIGPIPE as well as answering EPIPE; nothing here
+      // delivers a signal that was not asked for by a terminal read, so the error is the whole of
+      // it -- which is what a caller that ignores SIGPIPE sees on any system. What was already
+      // written is reported instead when there is some, since those bytes are really in there.
+      if (!readers) {
+        if (!done) {
+          return EPIPE;
+        }
+        break;
+      }
+
+      auto room = kCapacity - bytes.size();
+      auto moved = ((count - done) < room) ? (count - done) : room;
+      bytes.insert(bytes.end(), in + done, in + done + moved);
+      done += moved;
+
+      changed.notify_all();
+    }
+
+    *transferred = static_cast<long>(done);
+    return 0;
+  }
+
+  // Both directions, without waiting for either. A pipe with no writer left is readable because
+  // the read that reports end of file completes at once, and one with no reader left is writable
+  // because the write that reports EPIPE does too.
+  void readiness(bool writer, bool *readable, bool *writable) const {
+    *readable = !writer && (!bytes.empty() || !writers);
+    *writable = writer && ((bytes.size() < kCapacity) || !readers);
+  }
+};
+
+// One more descriptor on an end, and one fewer. Both are called with the table lock held and take
+// the pipe's lock inside it, which is the only order these two are ever taken in -- reading and
+// writing take the pipe's alone, having let go of the table's.
+inline void attachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
+  if (!pipe) {
+    return;
+  }
+  std::lock_guard held(pipe->lock);
+  ++(writer ? pipe->writers : pipe->readers);
+}
+
+inline void detachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
+  if (!pipe) {
+    return;
+  }
+
+  {
+    std::lock_guard held(pipe->lock);
+    auto &count = writer ? pipe->writers : pipe->readers;
+    if (count) {
+      --count;
+    }
+  }
+
+  // The last writer closing is what turns a waiting read into end of file, and the last reader
+  // closing is what turns a waiting write into EPIPE. Both are somebody else's wait, so the wake
+  // has to happen here rather than being noticed later.
+  pipe->changed.notify_all();
+}
+
 struct DirectoryEntry {
   std::string name;
 
@@ -158,6 +286,11 @@ struct Descriptor {
   std::shared_ptr<DirectoryDescription> directory;
   std::shared_ptr<MemoryDescription> memory;
 
+  // One end of a pipe. Which end is not a property of the object -- both descriptors share it --
+  // so it is recorded here, and a duplicate carries it along with the pointer.
+  std::shared_ptr<PipeDescription> pipe;
+  bool writer = false;
+
   // The canonical path this was opened as, which is what makes openat() and fstatat() possible.
   //
   // A path rather than a handle, because the namespace resolves one component per message from a
@@ -181,6 +314,11 @@ public:
 
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
+  int makePipe(int descriptors[2]);
+
+  // The pipe behind a descriptor, or null. Handed out so that the waiting can happen with the
+  // table lock let go -- see the note on PipeDescription.
+  std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
   int read(int descriptor, void *buffer, size_t count, long *transferred);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
@@ -1304,6 +1442,57 @@ int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
+// pipe(), which is two descriptors over one buffer.
+//
+// Read end first, as pipe() reports them: descriptors[0] is read and descriptors[1] is written,
+// and a caller that has them the wrong way round is a caller whose pipe silently never delivers.
+int Files::makePipe(int descriptors[2]) {
+  auto shared = std::make_shared<PipeDescription>();
+
+  Descriptor reader;
+  reader.open = true;
+  reader.flags = O_RDONLY;
+  reader.pipe = shared;
+  reader.writer = false;
+
+  int read = -1;
+  if (auto error = place(std::move(reader), 0, &read)) {
+    return error;
+  }
+
+  Descriptor writer;
+  writer.open = true;
+  writer.flags = O_WRONLY;
+  writer.pipe = shared;
+  writer.writer = true;
+
+  int written = -1;
+  if (auto error = place(std::move(writer), 0, &written)) {
+    // The first one is already in the table, and a pipe with one end is not a pipe.
+    close(read);
+    return error;
+  }
+
+  // Counted only once both are placed, so that the failure above leaves nothing believing it has
+  // a reader.
+  shared->readers = 1;
+  shared->writers = 1;
+
+  descriptors[0] = read;
+  descriptors[1] = written;
+  return 0;
+}
+
+std::shared_ptr<PipeDescription> Files::pipeFor(int descriptor, bool *writer) {
+  auto *entry = find(descriptor);
+  if (!entry || !entry->pipe) {
+    return nullptr;
+  }
+
+  *writer = entry->writer;
+  return entry->pipe;
+}
+
 int Files::resolveAt(int directory, const char *path, std::string &normalized) {
   if (!path || !*path) {
     return ENOENT;
@@ -1589,6 +1778,9 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto *entry = find(descriptor);
+  if (entry && entry->pipe) {
+    return ESPIPE;
+  }
   if (!entry) {
     return EBADF;
   }
@@ -1674,6 +1866,8 @@ int Files::close(int descriptor) {
     (void)flush(*file->file);
   }
 
+  detachPipe(file->pipe, file->writer);
+
   *file = Descriptor{};
   return 0;
 }
@@ -1697,6 +1891,13 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     // watching and laid its output out for a screen nobody had.
     if (entry->stream >= 0) {
       into->kind = isTerminal(entry->stream) ? base::FileKind::kCharacter : base::FileKind::kFifo;
+      return 0;
+    }
+
+    // A pipe is the other thing isatty() has to say no to, and stdio has to be told it cannot be
+    // seeked. What it holds is bytes in flight rather than a length, so it reports none.
+    if (entry->pipe) {
+      into->kind = base::FileKind::kFifo;
       return 0;
     }
 
@@ -2224,7 +2425,14 @@ int Files::duplicate(int descriptor, int minimum, int *copy) {
     return EBADF;
   }
 
-  return place(Descriptor(*source), minimum, copy);
+  auto pipe = source->pipe;
+  auto writer = source->writer;
+  if (auto error = place(Descriptor(*source), minimum, copy)) {
+    return error;
+  }
+
+  attachPipe(pipe, writer);
+  return 0;
 }
 
 // The same, onto a number the caller chooses rather than the lowest free one. This is dup2(), and
@@ -2256,7 +2464,11 @@ int Files::duplicateTo(int descriptor, int copy) {
   if (replaced.open && replaced.file && (replaced.file.use_count() == 1)) {
     (void)flush(*replaced.file);
   }
+  if (replaced.open) {
+    detachPipe(replaced.pipe, replaced.writer);
+  }
 
+  attachPipe(duplicated.pipe, duplicated.writer);
   replaced = std::move(duplicated);
   return 0;
 }
@@ -2422,6 +2634,15 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
   if (!entry) {
     return EBADF;
   }
+
+  // The one descriptor here that can genuinely not be ready. Asked without waiting, which is the
+  // whole of what poll() and select() want, and answered under the pipe's own lock.
+  if (entry->pipe) {
+    std::lock_guard held(entry->pipe->lock);
+    entry->pipe->readiness(entry->writer, readable, writable);
+    return 0;
+  }
+
   if (!entry->file && !entry->memory) {
     return ENOSYS;
   }
@@ -2478,14 +2699,51 @@ int openFileAt(int directory, const char *path, int flags, int *descriptor) {
   return files().openAt(directory, path, flags, descriptor);
 }
 
+// The pipe behind a descriptor, taken with the table lock and returned without it.
+//
+// This is the whole of what services/files.md means by keeping a wait for bytes outside the lock:
+// the two functions below find out what they are reading or writing, let go, and only then wait.
+// A reader blocked inside the lock would stop every other descriptor in the process -- including
+// the writer that would have woken it, which is a deadlock rather than a delay.
+std::shared_ptr<PipeDescription> pipeOf(int descriptor, bool *writer) {
+  std::lock_guard held(tableLock());
+  return files().pipeFor(descriptor, writer);
+}
+
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
+  bool writer = false;
+  if (auto pipe = pipeOf(descriptor, &writer)) {
+    // Reading the end that is written is what a caller gets for handing on the wrong descriptor.
+    if (writer) {
+      return EBADF;
+    }
+    if (!count) {
+      *transferred = 0;
+      return 0;
+    }
+    return pipe->read(buffer, count, transferred);
+  }
+
   std::lock_guard held(tableLock());
   return files().read(descriptor, buffer, count, transferred);
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
+  bool writer = false;
+  if (auto pipe = pipeOf(descriptor, &writer)) {
+    if (!writer) {
+      return EBADF;
+    }
+    return pipe->write(buffer, count, transferred);
+  }
+
   std::lock_guard held(tableLock());
   return files().write(descriptor, buffer, count, transferred);
+}
+
+int makePipe(int descriptors[2]) {
+  std::lock_guard held(tableLock());
+  return files().makePipe(descriptors);
 }
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
@@ -2699,7 +2957,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .claimTerminalForeground = claimTerminalForeground,
                                               .releaseTerminalForeground =
                                                   releaseTerminalForeground,
-                                              .space = fileSpace};
+                                              .space = fileSpace,
+                                              .pipe = makePipe};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is
