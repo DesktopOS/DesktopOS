@@ -28,6 +28,7 @@
 #include <filesystem.rpc.h>
 #include <limits.h>
 #include <memory>
+#include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stdlib.h>
@@ -366,6 +367,31 @@ Files &files() {
   // opening a file makes no port and no executor.
   static Files instance;
   return instance;
+}
+
+// One lock over the whole of it, held for the length of an operation.
+//
+// Everything below drives `executor_`, and there is one of those for the process. Two threads
+// running it at once take each other's replies -- which is not a crash but a wrong answer: a
+// concurrent open() of a file that is there reports ENOENT, and two writes interleave mid-line.
+// Nothing had threads doing file I/O until CPython, which releases its interpreter lock around a
+// read, so nothing had found it.
+//
+// Taken here rather than inside Files, because two of its methods are written in terms of others
+// -- open() is openAt(), measureAt() is measure() -- and a plain mutex taken twice by one thread
+// is a deadlock. Every entry from the C library arrives through one of the functions at the
+// bottom of this file, so that boundary is where "one operation" is defined; recursion inside is
+// then free rather than something each method has to know about.
+//
+// Coarse on purpose. Each operation is already a round trip to a service, so this serialises what
+// was serial anyway, and the alternative -- an executor and a client per thread -- collides on
+// the transaction space a shared client hands out; see ports/zsh/launcher.cpp on why two servers
+// on one endpoint do not work. What must not be held across a wait is a wait for *bytes*: a
+// reader blocked on an empty stream would stop every other descriptor in the process. Nothing
+// here waits that way yet, and whatever does has to take its wait outside this.
+std::mutex &tableLock() {
+  static std::mutex lock;
+  return lock;
 }
 
 // The one message this library sends that is not about a file: which channel the namespace is on.
@@ -2408,85 +2434,124 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
 }
 
 int resizeFile(int descriptor, const char *path, uint64_t length) {
+  std::lock_guard held(tableLock());
   return files().resize(descriptor, path, length);
 }
 
 int removePath(int directory, const char *path, bool isDirectory) {
+  std::lock_guard held(tableLock());
   return files().remove(directory, path, isDirectory);
 }
 
 int makeDirectoryAt(int directory, const char *path) {
+  std::lock_guard held(tableLock());
   return files().makeDirectory(directory, path);
 }
 
 int renamePath(int fromDirectory, const char *from, int toDirectory, const char *to) {
+  std::lock_guard held(tableLock());
   return files().rename(fromDirectory, from, toDirectory, to);
 }
 
-int syncFile(int descriptor) { return files().sync(descriptor); }
+int syncFile(int descriptor) {
+  std::lock_guard held(tableLock());
+  return files().sync(descriptor);
+}
 
 int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
                  uint64_t modified) {
+  std::lock_guard held(tableLock());
   return files().setTimes(directory, path, follow, updateModified, modified);
 }
 
 int openFile(const char *path, int flags, int *descriptor) {
+  std::lock_guard held(tableLock());
   return files().open(path, flags, descriptor);
 }
 
 int openMemoryFile(const void *bytes, size_t length, int *descriptor) {
+  std::lock_guard held(tableLock());
   return files().openMemory(bytes, length, descriptor);
 }
 int openFileAt(int directory, const char *path, int flags, int *descriptor) {
+  std::lock_guard held(tableLock());
   return files().openAt(directory, path, flags, descriptor);
 }
 
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
+  std::lock_guard held(tableLock());
   return files().read(descriptor, buffer, count, transferred);
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
+  std::lock_guard held(tableLock());
   return files().write(descriptor, buffer, count, transferred);
 }
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
+  std::lock_guard held(tableLock());
   return files().seek(descriptor, offset, whence, position);
 }
 
-int closeFile(int descriptor) { return files().close(descriptor); }
+int closeFile(int descriptor) {
+  std::lock_guard held(tableLock());
+  return files().close(descriptor);
+}
 
 int measureFile(int descriptor, const char *path, bool follow, base::FileInformation *into) {
+  std::lock_guard held(tableLock());
   return files().measure(descriptor, path, follow, into);
 }
 
 int measureFileAt(int directory, const char *path, bool follow, base::FileInformation *into) {
+  std::lock_guard held(tableLock());
   return files().measureAt(directory, path, follow, into);
 }
 
 int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
+  std::lock_guard held(tableLock());
   return files().readLink(directory, path, buffer, capacity, used);
 }
 
 int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
+  std::lock_guard held(tableLock());
   return files().pages(descriptor, pages, offset, size);
 }
 
 int openDirectory(const char *path, int *descriptor) {
+  std::lock_guard held(tableLock());
   return files().openDirectory(path, descriptor);
 }
 
 int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
+  std::lock_guard held(tableLock());
   return files().readEntries(descriptor, buffer, capacity, used);
 }
 
-int accessPath(const char *path, int mode) { return files().access(path, mode); }
-int getCwd(char *buffer, size_t size) { return files().getCwd(buffer, size); }
-int changeDirectory(const char *path) { return files().chdir(path); }
+int accessPath(const char *path, int mode) {
+  std::lock_guard held(tableLock());
+  return files().access(path, mode);
+}
+int getCwd(char *buffer, size_t size) {
+  std::lock_guard held(tableLock());
+  return files().getCwd(buffer, size);
+}
+int changeDirectory(const char *path) {
+  std::lock_guard held(tableLock());
+  return files().chdir(path);
+}
 int duplicateFile(int descriptor, int minimum, int *copy) {
+  std::lock_guard held(tableLock());
   return files().duplicate(descriptor, minimum, copy);
 }
-int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
-int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
+int duplicateFileTo(int descriptor, int copy) {
+  std::lock_guard held(tableLock());
+  return files().duplicateTo(descriptor, copy);
+}
+int fileStatusFlags(int descriptor, int *flags) {
+  std::lock_guard held(tableLock());
+  return files().statusFlags(descriptor, flags);
+}
 // The mount a path is on, which is the longest mount point that covers it.
 //
 // Whole components, so "/Volumes/DataOther" is not taken to be under "/Volumes/Data". The root is
@@ -2565,26 +2630,36 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
 }
 
 int fileSpace(int descriptor, const char *path, base::FileSpace *into) {
+  std::lock_guard held(tableLock());
   return files().space(descriptor, path, into);
 }
 
-int fileStreamIndex(int descriptor, int *stream) { return files().streamIndex(descriptor, stream); }
+int fileStreamIndex(int descriptor, int *stream) {
+  std::lock_guard held(tableLock());
+  return files().streamIndex(descriptor, stream);
+}
 int terminalMode(int descriptor, base::TerminalSettings *mode) {
+  std::lock_guard held(tableLock());
   return files().terminalMode(descriptor, mode);
 }
 int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
+  std::lock_guard held(tableLock());
   return files().setTerminalMode(descriptor, mode);
 }
 int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
+  std::lock_guard held(tableLock());
   return files().windowSize(descriptor, columns, rows);
 }
 int fileReadiness(int descriptor, bool *readable, bool *writable) {
+  std::lock_guard held(tableLock());
   return files().readiness(descriptor, readable, writable);
 }
 int claimTerminalForeground(int descriptor, ChannelHandle controller) {
+  std::lock_guard held(tableLock());
   return files().claimTerminalForeground(descriptor, controller);
 }
 int releaseTerminalForeground(int descriptor) {
+  std::lock_guard held(tableLock());
   return files().releaseTerminalForeground(descriptor);
 }
 

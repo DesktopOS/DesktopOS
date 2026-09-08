@@ -5849,6 +5849,23 @@ static int usePython() {
   // EINVAL for it and lets that table stand. Here to catch the sysdep swallowing a question it
   // was meant to pass on.
   expect({"python", "-c", "import os; print(os.sysconf('SC_PAGESIZE'))"}, 0, "4096");
+
+  // Concurrent file I/O from several threads, which is the question phase 4 turns on: a pipe is
+  // one thread writing while another reads, and library/base-cpp/files.cpp holds one executor for
+  // every descriptor operation and takes no lock anywhere. CPython releases the GIL around a read,
+  // so this is four threads inside that library at once. If the file library is single-threaded by
+  // assumption, this is where it says so.
+  expect({"python", "-c",
+          "import threading\n"
+          "seen = []\n"
+          "def work():\n"
+          "    for _ in range(20):\n"
+          "        seen.append(len(open('/Desktop/Configuration/Log.json').read()))\n"
+          "ts = [threading.Thread(target=work) for _ in range(4)]\n"
+          "[t.start() for t in ts]\n"
+          "[t.join() for t in ts]\n"
+          "print(len(seen) == 80 and len(set(seen)) == 1)"},
+         0, "True");
   return failures;
 }
 

@@ -507,6 +507,32 @@ question of a descriptor that is not a file:
 A file library that answers for descriptors it does not own is the price of the C library treating
 them all alike, and it is a small one.
 
+## One thread at a time
+
+`library/base-cpp/files.cpp` holds one executor for the process and every operation drives it. Two
+threads running it at once take each other's replies, and the failure is not a crash: a concurrent
+`open()` of a file that is there reports `ENOENT`, and two writes interleave mid-line. Nothing had
+threads doing file I/O until the CPython port -- which releases its interpreter lock around a read
+-- so nothing had found it.
+
+There is now one lock over the whole of it, taken by each of the functions the `FileOperations`
+table names and held for the length of the operation. It is at that boundary rather than inside
+`Files`, because two of its methods are written in terms of others -- `open()` is `openAt()`,
+`measureAt()` is `measure()` -- and a plain mutex taken twice by one thread is a deadlock. Every
+entry from the C library arrives through exactly one of those functions, so that is where "one
+operation" is defined, and recursion inside it is then free rather than something each method has
+to know about.
+
+Coarse on purpose. Each operation is already a round trip to a service, so this serialises what was
+serial anyway; the alternative, an executor and a client per thread, collides on the transaction
+space a shared client hands out, which `ports/zsh/launcher.cpp` already documents for two servers
+on one endpoint.
+
+**What must not be held across a wait is a wait for bytes.** A reader blocked on an empty stream
+while holding this would stop every other descriptor in the process, so anything that waits for
+something to arrive -- a pipe, when there is one -- has to do its waiting outside the lock rather
+than inside it.
+
 ## What is not here
 
 Named so that their absence is a decision rather than an oversight.
