@@ -1,0 +1,37 @@
+# Which extension modules are built into the interpreter.
+#
+# Nothing here is loaded at run time. There is no dlopen -- library/loader.md names it as the one
+# remaining piece of the loader -- so every module a program can import is either frozen bytecode
+# or one of these, linked in. That is a configuration CPython supports outright, what upstream
+# calls a static build, rather than something this port works around.
+#
+# Only names appear below. What each is built from comes from upstream's own Modules/Setup
+# templates, the way tools/mlibc-sources.py takes mlibc's file lists from mlibc's meson.build
+# rather than copying them: `math` was `mathmodule.c _math.c` until 3.14 dropped the second file,
+# and a transcribed list would still be asking for it.
+#
+# The bootstrap set is not listed either. tools/python-port.py reads it out of
+# Modules/Setup.bootstrap.in, which is where CPython records what it takes to get a working
+# interpreter, so a submodule bump carries a new requirement forward instead of leaving it to be
+# found at link time. This file records only what this port does differently.
+#
+# Three directives:
+#
+#   exclude <name>            drop a module from the bootstrap set
+#   module  <name> [VAR...]   add one from Setup.stdlib.in, plus the expansion of each named
+#                             Makefile.pre.in object variable, which is where upstream keeps the
+#                             support code a Setup line does not mention
+
+# --- Removed from the bootstrap set -----------------------------------------------------------
+#
+# The name must still be in Setup.bootstrap.in; the script fails if one stops being there, so a
+# rename upstream cannot quietly turn into a module coming back unnoticed.
+
+# There is no getpwuid backing and no /etc/passwd. site._getuserbase() is the only bootstrap
+# caller and it falls back to $HOME, which meson.build already sets to /Home.
+exclude pwd
+
+# --- Added on top of it -----------------------------------------------------------------------
+#
+# Nothing yet. This is the first phase, whose whole claim is that the interpreter starts and runs
+# a statement; the stdlib's C modules come with the stdlib itself. See ports/python/README.md.

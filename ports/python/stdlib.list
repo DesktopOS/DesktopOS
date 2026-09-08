@@ -1,0 +1,72 @@
+# What of upstream's Lib/ goes into the standard library, stated as what is left out.
+#
+# By subtraction rather than by naming what to keep, because a Python module names its imports at
+# run time and nothing here can see them: `pathlib` reaches `fnmatch` reaches `functools` reaches
+# `types`, and a list of wanted modules is a list that is wrong in a way only an import discovers.
+# Subtracting whole subjects is a decision that can be read and checked; adding modules one at a
+# time is a chain that breaks at the far end.
+#
+# One entry per line, matched against the path below Lib/. A name with no slash excludes a
+# top-level module (`socket` excludes socket.py) or a package and everything under it.
+#
+# Everything not named here is included, compiled on the build machine to bytecode beside its
+# source -- see tools/python-port.py. The source goes in as well as the bytecode so that a
+# traceback can show the line it is talking about.
+
+# --- Not this system ---------------------------------------------------------------------------
+#
+# There is no network stack anywhere in services/ or drivers/, and no driver to put one on, so
+# every one of these is a module whose subject does not exist here. They are left out rather than
+# shipped to fail at import: a ModuleNotFoundError that says the module is not here is a better
+# answer than an ImportError from three levels down about a missing _socket.
+
+socket
+socketserver
+ssl
+asyncio
+selectors
+http
+urllib
+ftplib
+imaplib
+poplib
+smtplib
+xmlrpc
+wsgiref
+webbrowser
+mailbox
+uuid
+
+# Process creation is the Loader's, and nothing here forks -- services/loader/loader.capnp. These
+# come back when the port grows a _posixsubprocess over it; see ports/python/README.md.
+
+subprocess
+multiprocessing
+concurrent
+
+# No dlopen, so nothing loads a shared object at run time: library/loader.md names it as the
+# loader's one remaining piece.
+
+ctypes
+
+# No pty layer, no /dev/pts, and no terminal driver to put one behind.
+
+pty
+tty
+
+# No timezone database in the image, so this would read nothing.
+
+zoneinfo
+
+# --- Not this port -----------------------------------------------------------------------------
+#
+# Out of scope rather than impossible. test/ alone is 36 MB of the 52.
+
+test
+idlelib
+tkinter
+turtledemo
+ensurepip
+venv
+pydoc_data
+__phello__

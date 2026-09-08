@@ -1419,6 +1419,12 @@ if user_space_supported
     volume_inputs += program_bin_map[name]
   endforeach
 
+  # Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
+  # one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See
+  # apps/meson.build for why it is a zip and not a tree.
+  volume_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
+  volume_inputs += python_stdlib
+
   foreach name, file : system_libraries
     volume_command += ['--entry', '/Libraries/' + name, file]
     volume_inputs += file

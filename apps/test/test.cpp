@@ -5704,6 +5704,96 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   return captured.captured();
 }
 
+// CPython, run the way anything else in /Desktop/Apps is run.
+//
+// This is the whole of what the first phase of the port claims: that the interpreter starts,
+// evaluates, and exits with the status it was asked for. Starting is the part that is not a
+// formality -- Python/bootstrap_hash.c seeds the hash randomisation before anything else runs and
+// gives up if it cannot, so a working getentropy over the entropy device is what the first of
+// these checks really proves. The standard library is not here yet; every module named below is
+// either built in or frozen into the binary.
+//
+// runToybox launches whatever argv[0] names, as the note above useStatsUtilities says, so this
+// needs nothing of its own.
+static int usePython() {
+  int failures = 0;
+  long code = 0;
+
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    const char *wantedOutput) {
+    code = -1;
+    auto output = runToybox(command, code, failures);
+
+    // logError rather than debugf, for the reason useZle reports the same way: the logger boots at
+    // info and drops debugf, so a failing check here would otherwise say only that it failed. What
+    // the interpreter printed is the whole diagnosis when it is a traceback.
+    bool wrongCode = (code != wanted);
+    bool wrongOutput = wantedOutput && (output.find(wantedOutput) == std::string::npos);
+    if (wrongCode) {
+      desktop::base::logError("python %s exited %ld, wanted %ld", command[2].c_str(), code, wanted);
+      ++failures;
+    }
+
+    if (wrongOutput) {
+      desktop::base::logError("python %s printed no \"%s\"", command[2].c_str(), wantedOutput);
+      ++failures;
+    }
+
+    if (wrongCode || wrongOutput) {
+      size_t start = 0;
+      while (start < output.size()) {
+        auto end = output.find('\n', start);
+        end = (end == std::string::npos) ? output.size() : end;
+        desktop::base::logError("  python said: %.*s", static_cast<int>(end - start),
+                                output.data() + start);
+        start = end + 1;
+      }
+    }
+
+    return output;
+  };
+
+  // It starts, and arithmetic is the compiler, the evaluator and the object model in one line.
+  expect({"python", "-c", "print(1 + 1)"}, 0, "2");
+
+  // An exit status a caller can read, which is what makes the interpreter usable from a shell.
+  expect({"python", "-c", "raise SystemExit(3)"}, 3, nullptr);
+
+  // A traceback rather than a silent death, on the stream a traceback belongs on.
+  expect({"python", "-c", "raise ValueError('deliberate')"}, 1, "ValueError: deliberate");
+
+  // The frozen import system, reached through a module that is frozen rather than built in. This
+  // is Python/frozen_modules and zipimport's half of the loader working with no file system
+  // underneath it at all.
+  expect({"python", "-c", "import os, posixpath, stat; print(posixpath.join('a', 'b'))"}, 0, "a/b");
+
+  // Built-in extension modules, and the two the system had to supply something real for: time
+  // reaches the ClockGet sysdep and os.urandom reaches the entropy device.
+  expect({"python", "-c", "import time; print(time.time() > 0)"}, 0, "True");
+  expect({"python", "-c", "import os; print(len(set(os.urandom(64))) > 1)"}, 0, "True");
+
+  // Threads are real here rather than emulated, so the interpreter that needs them can have them.
+  // library/base/mlibc/thread.cpp is what this reaches.
+  expect({"python", "-c",
+          "import threading; r = []; t = threading.Thread(target=lambda: r.append(7)); t.start();"
+          " t.join(); print(r)"},
+         0, "[7]");
+
+  // Text, which on this system means the codecs that are compiled in rather than any locale: there
+  // is no locale archive in the image, so LC_CTYPE is C whatever the environment says. Written
+  // without an escape on either side, because an escape here would be read once by the C compiler
+  // and once by Python and the two do not agree about what it means.
+  expect({"python", "-c", "print(chr(233).encode('utf-8') == bytes([195, 169]))"}, 0, "True");
+
+  // Reading a file, which is the descriptor table in library/base-cpp/files.cpp reached through
+  // _io rather than through the C library's stdio.
+  expect(
+      {"python", "-c", "print(open('/Desktop/Configuration/Log.json').read().find('level') >= 0)"},
+      0, "True");
+
+  return failures;
+}
+
 // The statistics utilities, run as a shell would run them.
 //
 // runToybox launches whatever argv[0] names out of /Desktop/Apps, so it launches these as readily
@@ -13522,6 +13612,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStatsUtilities", useStatsUtilities)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePython", usePython)) {
     return result;
   }
 

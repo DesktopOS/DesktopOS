@@ -1,0 +1,159 @@
+# CPython port
+
+DesktopOS builds CPython 3.14 as `/Desktop/Apps/python`, one static image of about 5.3 MB with
+every extension module linked into it, and the standard library beside it as
+`/Desktop/Apps/python314.zip`, about 16 MB. Both are on the sealed system volume.
+
+It runs statements, scripts and modules:
+
+```
+python -c 'print(1 + 1)'
+python script.py
+python -m json.tool
+```
+
+`tools/python-port.py` supplies what Autoconf and a recursive make would otherwise generate, so
+the target build needs neither. The submodule is pinned to `v3.14.7`, which is also the version of
+the interpreter on the build machine — see "Why the two versions have to match" below.
+
+## Why the configuration is written by hand
+
+`ports/python/pyconfig.h` is written out rather than probed, and this is the one decision in the
+port that is not a matter of taste.
+
+configure decides what a C library has by **linking** test programs. This tree never links at
+configure time, and the answers would be the build machine's rather than this system's. That much
+is true of the zsh port too, whose `config.h` says the same thing more briefly.
+
+What makes it sharper here is what happens when the answer is wrong. mlibc reaches `fork()`,
+`execv()`, `wait()`, `system()` and `popen()` through `sysdep_or_panic`, so with no sysdep behind
+them they `__builtin_trap()` — the process dies, rather than the call failing. And every one of
+those is *declared* by this system's headers, along with `posix_spawn`, `pipe`, `kill`, `socket`
+and `dlopen`: a compile probe turns all of them on. So `os.fork()` under a probed configuration
+would not raise `OSError`, it would take the interpreter down.
+
+What can actually be called is what `library/base/mlibc/include/mlibc/sysdeps.hpp` implements, and
+no compiler can be asked that question. The file is therefore written positively — an entry that
+is absent is one CPython does not use — and the deliberate absences are listed at the bottom of it
+with what each is waiting on, so that a later reader can tell "not available" from "not yet looked
+at".
+
+The sizes and alignments in it were measured with the target compiler against these headers, and
+came out identical on x86_64 and aarch64. Only the x87 entries differ.
+
+## Why the standard library is a zip
+
+CPython's own `zipimport` reads it, so this costs nothing to support.
+
+A directory tree would cost a good deal. `tools/mkdesktopfs.py` writes the system volume one
+`--entry` at a time, and the library is 866 files — those would be 1732 arguments to that tool and
+1732 records in an image that is sealed the moment it is written and never changed again. One file
+is the right shape for something that is built once and read forever.
+
+The entries are **stored, not deflated**: there is no zlib in this build, so `zipimport` could not
+inflate one. That costs nothing either, because the volume itself is compressed — see `--compress`
+in `meson.build`'s `volume_command`.
+
+Bytecode goes in beside the source. The bytecode is what keeps start-up from being a compile of
+the whole import chain; the source is what lets a traceback show the line it names. Both are
+produced on the build machine, because `/Desktop` is sealed and nothing could write a
+`__pycache__` next to a module at run time — which is also why `write_bytecode` is off in
+`ports/python/main.c`.
+
+`ports/python/stdlib.list` says what is left out, and says it by subtraction. A Python module names
+its imports at run time and nothing in a build can see them: `pathlib` reaches `fnmatch` reaches
+`functools` reaches `types`, and a list of wanted modules is a list that turns out to be wrong at
+the far end of a chain. Subtracting whole subjects — networking, process creation, GUI, the test
+suite — is a decision that can be read and checked. The tool refuses a line in that file that no
+longer matches anything, which is how eight modules removed upstream before 3.14 were found rather
+than left sitting there looking like decisions.
+
+## Why the two versions have to match
+
+The frozen modules and the library's bytecode are compiled by the interpreter on the build
+machine, so its bytecode is what the target reads. `tools/python-port.py` compares
+`PYC_MAGIC_NUMBER` from `external/cpython` against the running interpreter's own and refuses to
+generate anything if they differ, rather than trusting that two version strings that look alike
+mean the same thing.
+
+## What the port does not reimplement
+
+Following `tools/toybox-port.py`, which builds and runs upstream's `kconfig.c` rather than
+transcribing what it does:
+
+- **The source lists** come from `Makefile.pre.in`'s object variables, expanded by the script.
+- **What each extension module is built from** comes from `Modules/Setup.bootstrap.in` and
+  `Modules/Setup.stdlib.in`. `math` was `mathmodule.c _math.c` until 3.14 dropped the second file,
+  and a transcribed list would still be asking for it.
+- **The built-in module table** is `Modules/config.c.in`, upstream's own template, with the two
+  marker comments filled in — which is what their `makesetup` shell script does to it.
+- **The frozen modules** are produced by running upstream's `Programs/_freeze_module.py`, a pure
+  Python freezer maintained beside the C one for exactly this case. Which modules are frozen comes
+  from the rules in `Makefile.pre.in`, because `Python/frozen.c` has a fixed include list and a
+  fixed table; that is upstream's decision and not this port's.
+
+`ports/python/modules.list` records only what this port does differently from
+`Setup.bootstrap.in` — currently one line, dropping `pwd`. A release that adds a module the
+interpreter cannot start without therefore brings it along, rather than leaving it to be
+discovered at link time.
+
+## The standard library is not a separate phase
+
+It looks like one and it is not. `Python/frozen.c` carries the import system, `zipimport` and
+about fifteen modules, but deliberately not the `encodings` package — upstream leaves it out on
+purpose, to keep the build's output quiet. An interpreter with nothing to import from therefore
+gets through core initialisation, reads its own configuration, prints it, and dies at
+
+```
+Fatal Python error: Failed to import encodings module
+```
+
+before evaluating a line. So there is no useful intermediate state between "no library" and "a
+library": the zip is part of having an interpreter at all.
+
+## What it does not do, and what each is waiting on
+
+| | Waiting on |
+|---|---|
+| `subprocess`, `os.fork`, `os.execv`, `os.system` | Process creation is the Loader's — `services/loader/loader.capnp` — and nothing here forks. The route in is a first-party `_posixsubprocess` over `Loader.launch`: CPython's own `subprocess.py` calls exactly that one function on POSIX, so supplying it would need no patched stdlib. It also needs a real `Pipe` sysdep and a `Waitpid`. |
+| `os.pipe` | The `Pipe` sysdep returns `ENOSYS` (`sysdeps.cpp:159`). `ports/zsh/launcher.cpp` builds pipelines out of a user-space `Stream` service with 64 KiB of buffering; a `Pipe` over the same service would serve everything, not only Python. |
+| `socket`, `ssl`, `http`, `urllib`, `asyncio` | There is no network stack in `services/` and no driver to put one on. |
+| `select.select` | The `Pselect` sysdep. `select.poll()` works today, over `Poll`. |
+| `ctypes`, run-time extension loading | `dlopen`. `__dlapi_open` returns null; `library/loader.md` names it as the loader's one remaining piece. |
+| `os.kill`, `signal.raise_signal`, `signal.alarm` | `Kill`, and an itimer that fires. `SetItimer` is accepted and inert, so an alarm would never go off — which is why `HAVE_ALARM` is off rather than on and silent. |
+| `gzip`, compressed `zipfile` | zlib, which is not built. |
+| `os.symlink`, `os.link`, `os.mkfifo` | Nothing creates a link or a node. Reading one works: `readlink` and `lstat` are real. |
+| `tempfile.TemporaryFile`, `NamedTemporaryFile(delete=True)` | An unlinked file gives its blocks back at once, so the unlink-while-open idiom is not a temporary file here — the same finding `ports/zsh/README.md` records for here-documents. `mkstemp` and explicit cleanup work, and `TMPDIR` is `/Home`. |
+| `zoneinfo`, aware `datetime` | Timezone data, of which the image has none. |
+| `pwd`, `grp`, `os.getlogin` beyond a constant | A passwd or group database. `expanduser` falls back to `$HOME`, which `meson.build` sets to `/Home`. |
+| `pty`, `tty`, `termios` beyond three flags | `services/terminal.md`: `ICANON`, `ECHO` and `ISIG` are the real `c_lflag` bits, plus `c_cc[VMIN]`. There is no pty layer. |
+| `time.sleep()` interrupted by Ctrl-C | `nanosleep` is a futex wait and never returns `EINTR`, so a sleep runs to completion. |
+| `os.times()`, `time.process_time()` reporting anything | `Times` and `GetRusage` answer with zeroed structures. There is no per-process CPU accounting. |
+| `os.cpu_count()` telling the truth | The `Sysconf` sysdep. Without it mlibc answers `_SC_NPROCESSORS_ONLN` with 1 and logs a warning, on a machine running four. |
+
+## What the port did *not* have to add to the system
+
+Worth recording, because it is the unusual half. Nothing in `library/` or `kernel/` was changed to
+make this run. The four things an interpreter needs that a coreutils suite does not were all
+already here:
+
+- **Threads.** CPython has required them since 3.7. `library/base/mlibc/thread.cpp` implements
+  `Clone`, `PrepareStack` and `ThreadExit` over real kernel futexes, with 2 MiB stacks and guard
+  pages, so `threading` is the system's threads rather than an emulation.
+- **A randomness source at start-up.** `Python/bootstrap_hash.c` seeds the hash randomisation
+  before anything else runs and gives up if it cannot. `GetEntropy` reaches the entropy device.
+- **`mmap`, anonymous and file-backed**, which is what obmalloc's arenas are built on.
+- **A signal that arrives.** `user-include/base/signal.h` records dispositions and delivers exactly
+  two, `SIGINT` and `SIGWINCH`, on the stack of a blocking terminal read before it returns
+  `EINTR`. That is the shape `PyErr_CheckSignals` is written for, so Ctrl-C raises
+  `KeyboardInterrupt` rather than doing nothing.
+
+## Building it
+
+```
+tools/run.py test x86_64 --headless
+```
+
+`usePython` in `apps/test/test.cpp` is the suite: it starts the interpreter as a child of the test
+process and checks that arithmetic, exit status, tracebacks, frozen imports, the built-in modules,
+threads, text and reading a file all do what they should.

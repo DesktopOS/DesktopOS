@@ -427,3 +427,143 @@ program_extra_flags += {'toybox': toybox_include_flags}
 program_generated_headers += {'toybox': [toybox_generated[0]]}
 
 app_programs += ['toybox']
+
+#############################################################
+#   CPython
+#
+#   The interpreter, built as one static image: /Desktop/Apps/python, with every
+#   extension module linked in and the standard library beside it as a zip.
+#
+#   Nothing is loaded after start-up, because there is nothing to load it with --
+#   see library/loader.md on dlopen. That is a configuration CPython supports
+#   outright rather than something this port works around.
+#
+#   ports/python/pyconfig.h is written by hand and says why: configure decides
+#   what a C library has by linking, this tree never links at configure time, and
+#   the answers would be the build machine's. tools/python-port.py supplies what
+#   the rest of upstream's build system would have generated.
+#############################################################
+
+python_source_root = src_root / 'external' / 'cpython'
+python_port_root = src_root / 'ports' / 'python'
+python_port_tool = find_program(src_root / 'tools' / 'python-port.py')
+
+if not fs.exists(python_source_root / 'Python' / 'ceval.c')
+  error(
+    'The CPython submodule is empty.\n' + 'Populate it with:  git submodule update --init external/cpython',
+  )
+endif
+
+# Which sources to compile is ports/python/modules.list's question, and it is answered against
+# upstream's own Makefile object lists and Setup templates -- so a release that moves a file or
+# splits a module carries that forward instead of drifting from a copy here. Asked for at
+# configure time the way toybox's list is.
+# The library is named after the version, so the version is read out of upstream's patchlevel.h
+# rather than written down. A submodule bump then renames the zip instead of leaving one called
+# after the release before it, which nothing would notice until an import failed.
+python_version = run_command(
+  python_port_tool,
+  python_source_root,
+  python_port_root,
+  '--version',
+  check: true,
+).stdout().strip()
+python_stdlib_name = 'python' + python_version.replace('.', '') + '.zip'
+python_stdlib_path = '/Desktop/Apps/' + python_stdlib_name
+
+python_sources_result = run_command(
+  python_port_tool,
+  python_source_root,
+  python_port_root,
+  '--sources',
+  check: true,
+)
+python_upstream_sources = files(python_sources_result.stdout().strip().split('\n'))
+
+# Python/frozen.c has a fixed include list, so which modules are frozen is upstream's decision
+# rather than this port's. Asked for rather than written down, so that a release which freezes one
+# more does not need the same list edited in two places.
+python_frozen_outputs = run_command(
+  python_port_tool,
+  python_source_root,
+  python_port_root,
+  '--frozen-outputs',
+  check: true,
+).stdout().strip().split('\n')
+
+# Flat, because meson forbids a path separator in an output name, while Python/frozen.c reaches
+# these as "frozen_modules/<name>.h" and Modules/getpath.c as "Python/frozen_modules/getpath.h".
+# The script writes both directories of one-line forwarders beside them, which is what the include
+# path below finds -- the arrangement tools/toybox-port.py uses, for the same reason.
+python_generated = custom_target(
+  'python-port-generated',
+  input: files(
+    python_port_root / 'modules.list',
+    src_root / 'tools' / 'python-port.py',
+    python_source_root / 'Makefile.pre.in',
+    python_source_root / 'Modules' / 'config.c.in',
+    python_source_root / 'Modules' / 'Setup.bootstrap.in',
+    python_source_root / 'Modules' / 'Setup.stdlib.in',
+    python_source_root / 'Programs' / '_freeze_module.py',
+  ),
+  output: ['config.c'] + python_frozen_outputs,
+  command: [python_port_tool, python_source_root, python_port_root, '@OUTPUT@'],
+)
+
+# The port and upstream's sources, split for the reason zsh's and toybox's are. config.c is
+# upstream's own template with the built-in module table filled in, so it goes with theirs.
+program_sources += {'python': files(python_port_root / 'main.c')}
+program_upstream_sources += {'python': python_upstream_sources + [python_generated[0]]}
+program_schemas += {
+  'python': ['service_registry', 'vfs', 'filesystem', 'console', 'logger', 'device', 'entropy'],
+}
+
+python_include_flags = [
+  '-I' + meson.current_build_dir(),
+  '-I' + python_port_root,
+  '-I' + python_source_root / 'Include',
+  '-I' + python_source_root / 'Include' / 'internal',
+  '-I' + python_source_root,
+]
+
+program_extra_c_flags += {
+  'python': python_include_flags + [
+    '-DPy_BUILD_CORE=1',
+    # Both come from upstream's patchlevel.h rather than from ports/python/pyconfig.h: the
+    # standard library is named after the version as well, and a version written down twice is
+    # one a submodule bump leaves half updated. Modules/getpath.c requires VERSION to exist.
+    '-DVERSION="' + python_version + '"',
+    '-DDESKTOP_PYTHON_STDLIB="' + python_stdlib_path + '"',
+    # The C library is reached through feature test macros rather than by declaring anything, the
+    # way toybox reaches it. _GNU_SOURCE would not be safe: it declares the glibc surface
+    # external/meson.build switches off, which turns a missing function from a compile error into
+    # a link error.
+    '-D_XOPEN_SOURCE=700',
+    '-D_DEFAULT_SOURCE',
+    '-D_BSD_SOURCE',
+  ],
+}
+program_extra_flags += {'python': python_include_flags}
+program_generated_headers += {'python': [python_generated[1]]}
+
+# The standard library, as one file. CPython cannot start without it -- Python/frozen.c carries
+# the import system and a handful of modules, but deliberately not the encodings package, so an
+# interpreter with nothing to import from fails at "Failed to import encodings module" before it
+# runs a line. It is not a separate phase from having an interpreter at all.
+#
+# meson.build puts this on the volume beside the binary, at the path main.c was told.
+python_stdlib = custom_target(
+  'python-stdlib',
+  input: files(python_port_root / 'stdlib.list', src_root / 'tools' / 'python-port.py'),
+  output: python_stdlib_name,
+  command: [
+    python_port_tool,
+    python_source_root,
+    python_port_root,
+    '--stdlib',
+    '@OUTPUT@',
+  ],
+  build_by_default: true,
+)
+
+app_programs += ['python']
