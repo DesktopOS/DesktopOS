@@ -15,10 +15,10 @@
 # interpreter, so a submodule bump carries a new requirement forward instead of leaving it to be
 # found at link time. This file records only what this port does differently.
 #
-# Three directives:
+# Two directives:
 #
 #   exclude <name>            drop a module from the bootstrap set
-#   module  <name> [VAR...]   add one from Setup.stdlib.in, plus the expansion of each named
+#   <name> [VAR...]           add one from Setup.stdlib.in, plus the expansion of each named
 #                             Makefile.pre.in object variable, which is where upstream keeps the
 #                             support code a Setup line does not mention
 
@@ -33,5 +33,42 @@ exclude pwd
 
 # --- Added on top of it -----------------------------------------------------------------------
 #
-# Nothing yet. This is the first phase, whose whole claim is that the interpreter starts and runs
-# a statement; the stdlib's C modules come with the stdlib itself. See ports/python/README.md.
+# The standard library's own C modules: the accelerators several of its pure-Python modules import
+# on the way up, and the ones that are only C. Nothing needing sockets, ssl, zlib, curses, sqlite3
+# or a shared object at run time -- see ports/python/README.md for which absence each waits on.
+
+array
+_bisect
+_csv
+_heapq
+_json
+_lsprof
+_pickle
+_queue
+_random
+_statistics
+_struct
+
+math
+cmath
+binascii
+unicodedata
+
+# select.poll() works, over the Poll sysdep. select.select() needs Pselect, which this system does
+# not have yet, so one of the module's two entry points raises and the other is the one to reach
+# for. A module that imports and is honest about which half works beats no module.
+select
+
+mmap
+fcntl
+termios
+
+# hashlib's fallbacks, which are upstream's bundled HACL* code and so need no library at all --
+# _hashlib and its OpenSSL backing are not here. Each module names the objects behind it; they
+# overlap, and tools/python-port.py keeps the first mention of each.
+_md5 LIBHACL_MD5_OBJS
+_sha1 LIBHACL_SHA1_OBJS
+_sha2 LIBHACL_SHA2_OBJS
+_sha3 LIBHACL_SHA3_OBJS
+_blake2 LIBHACL_BLAKE2_OBJS
+_hmac LIBHACL_HMAC_OBJS

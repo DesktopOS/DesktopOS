@@ -524,6 +524,10 @@ python_include_flags = [
   '-I' + python_source_root / 'Include',
   '-I' + python_source_root / 'Include' / 'internal',
   '-I' + python_source_root,
+  # hashlib's HACL* code, which upstream compiles with an include path of its own -- see
+  # LIBHACL_FLAG_I in configure.ac. Its headers reach each other unprefixed.
+  '-I' + python_source_root / 'Modules' / '_hacl',
+  '-I' + python_source_root / 'Modules' / '_hacl' / 'include',
 ]
 
 program_extra_c_flags += {

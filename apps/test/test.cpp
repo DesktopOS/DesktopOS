@@ -5791,6 +5791,37 @@ static int usePython() {
       {"python", "-c", "print(open('/Desktop/Configuration/Log.json').read().find('level') >= 0)"},
       0, "True");
 
+  // The standard library, out of the zip beside the binary. Everything above this point is either
+  // built into the image or frozen into it; everything below is zipimport reading
+  // /Desktop/Apps/python314.zip off a sealed volume.
+  expect({"python", "-c", "import json; print(json.loads(json.dumps({'a': [1, 2]})))"}, 0,
+         "{'a': [1, 2]}");
+  expect({"python", "-c", "import re; print(re.findall(r'[0-9]+', 'a12b345'))"}, 0,
+         "['12', '345']");
+  expect({"python", "-c", "import datetime; print(datetime.date(2026, 9, 8).isoformat())"}, 0,
+         "2026-09-08");
+  expect({"python", "-c", "import pathlib; print(pathlib.Path('/Desktop/Apps').name)"}, 0, "Apps");
+  expect({"python", "-c", "import collections; print(collections.Counter('aab')['a'])"}, 0, "2");
+  expect({"python", "-c", "import textwrap; print(textwrap.shorten('a b c d', 5))"}, 0, "[...]");
+
+  // A module whose pure-Python half imports a C accelerator on the way up, so this is both.
+  expect({"python", "-c", "import hashlib; print(hashlib.sha256(b'abc').hexdigest()[:8])"}, 0,
+         "ba7816bf");
+
+  // The library reading the file system rather than only itself, which is os.scandir over the
+  // dirent d_type that library/base-cpp/files.cpp fills in.
+  expect({"python", "-c", "import os; print('python' in os.listdir('/Desktop/Apps'))"}, 0, "True");
+
+  // Writing, which /Desktop is sealed against and /Home is not. meson.build sets HOME to /Home.
+  expect({"python", "-c",
+          "p = '/Home/python-test.txt'\n"
+          "open(p, 'w').write('written')\n"
+          "print(open(p).read())\n"
+          "import os; os.unlink(p)"},
+         0, "written");
+
+  // -m, which is runpy: a frozen module reaching into the zip for the module it was asked to run.
+  expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
   return failures;
 }
 

@@ -1,6 +1,6 @@
 # CPython port
 
-DesktopOS builds CPython 3.14 as `/Desktop/Apps/python`, one static image of about 5.3 MB with
+DesktopOS builds CPython 3.14 as `/Desktop/Apps/python`, one static image of about 6.6 MB with
 every extension module linked into it, and the standard library beside it as
 `/Desktop/Apps/python314.zip`, about 16 MB. Both are on the sealed system volume.
 
@@ -93,9 +93,16 @@ transcribing what it does:
   fixed table; that is upstream's decision and not this port's.
 
 `ports/python/modules.list` records only what this port does differently from
-`Setup.bootstrap.in` — currently one line, dropping `pwd`. A release that adds a module the
-interpreter cannot start without therefore brings it along, rather than leaving it to be
-discovered at link time.
+`Setup.bootstrap.in`: one exclusion, `pwd`, and the standard library's own C modules on top of it.
+A release that adds a module the interpreter cannot start without therefore brings it along,
+rather than leaving it to be discovered at link time.
+
+Where a module needs support code that its `Setup` line does not mention — the HACL\* hashes do,
+and their object lists overlap — the line names the `Makefile.pre.in` variable that holds it and
+the script keeps the first mention of each file. A variable whose whole value is its own `@NAME@`
+stands for nothing here, because it is one configure would have filled in: that is how
+`LIBHACL_BLAKE2_SIMD128_OBJS`, the BLAKE2 for a vector unit configure decided the target had,
+correctly compiles to nothing.
 
 ## The standard library is not a separate phase
 
@@ -155,5 +162,8 @@ tools/run.py test x86_64 --headless
 ```
 
 `usePython` in `apps/test/test.cpp` is the suite: it starts the interpreter as a child of the test
-process and checks that arithmetic, exit status, tracebacks, frozen imports, the built-in modules,
-threads, text and reading a file all do what they should.
+process and checks arithmetic, exit status, tracebacks, frozen imports, the built-in modules,
+threads, text and reading a file, and then the library itself — `json`, `re`, `datetime`,
+`pathlib`, `collections`, `textwrap`, `hashlib`, a directory listing, a file written to `/Home`,
+and `-m json.tool`. It reports failures with `logError` rather than `debugf`, because the logger
+boots at `info` and drops the latter, so a failing check would otherwise say only that it failed.

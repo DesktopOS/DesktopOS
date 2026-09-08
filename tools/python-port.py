@@ -95,6 +95,15 @@ def expand(variables: dict[str, str], text: str, seen: frozenset[str] = frozense
         name = reference.group(1) or reference.group(2)
         if name in EMPTY_VARIABLES:
             return ""
+
+        # A variable whose whole value is its own @NAME@ is one configure fills in and nothing
+        # else does -- LIBHACL_BLAKE2_SIMD128_OBJS is the BLAKE2 that needs a vector unit
+        # configure has decided the target has. There is no configure here, so it stands for
+        # nothing. Anything this build genuinely needs is set outright before expansion instead,
+        # the way DYNLOADFILE and MODOBJS are.
+        if variables.get(name, "").strip() == f"@{name}@":
+            return ""
+
         if name in seen:
             raise SystemExit(f"Makefile.pre.in: {name} expands through itself")
         if name not in variables:
@@ -161,8 +170,8 @@ def selected_modules(
         if not words:
             continue
 
-        directive, name = words[0], words[1]
-        if directive == "exclude":
+        if words[0] == "exclude":
+            name = words[1]
             if name not in bootstrap:
                 raise SystemExit(
                     f"modules.list excludes {name}, which is no longer in Setup.bootstrap.in."
@@ -170,22 +179,25 @@ def selected_modules(
                     " do nothing."
                 )
             names.remove(name)
-        elif directive == "module":
+        else:
+            name = words[0]
             if name in names:
                 raise SystemExit(f"modules.list adds {name}, which the bootstrap set already has")
             if name not in stdlib:
                 raise SystemExit(f"modules.list adds {name}, which is not in Setup.stdlib.in")
             names.append(name)
-            for variable in words[2:]:
+            for variable in words[1:]:
                 extra_objects.extend(expand(variables, f"$({variable})"))
-        else:
-            raise SystemExit(f"modules.list: {directive} is not a directive")
 
     for name in names:
         for source in (bootstrap | stdlib)[name]:
             sources.append(source_root / "Modules" / source)
 
-    sources.extend(objects_to_sources(source_root, extra_objects))
+    # Deduplicated, keeping the first mention. The support-code variables overlap on purpose --
+    # LIBHACL_HMAC_OBJS contains every hash's objects as well as its own -- so naming each module's
+    # own variable beside it, which is what makes modules.list readable, would otherwise compile
+    # the same file several times and collide at the link.
+    sources.extend(objects_to_sources(source_root, list(dict.fromkeys(extra_objects))))
     return names, sources
 
 
