@@ -13,7 +13,6 @@
 #include <kernel/compress.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
-#include <kernel/system.h>
 
 // The kernel side of common-include/base/system/system.h.
 namespace desktop::kernel::syscall {
@@ -35,40 +34,11 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .compressedPages = compressedPageCount(),
       .storePages = compressedStorePages(),
       .decompressions = decompressionCount(),
-      .compression = compressionEnabled() ? 1u : 0u,
       .pressure = memoryPressure(),
       .faultReclaims = faultReclaimCount(),
   };
 
   space.copyIn(info, &answer, sizeof(answer));
-  return SystemCallError::kSuccess;
-}
-
-SystemCallError systemCompressionControl(SystemHandle system, uint32_t wanted, uint32_t *previous) {
-  auto &caller = *currentProcess();
-
-  SystemRights rights;
-  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
-  if (!authority) {
-    return SystemCallError::kBadFile;
-  }
-
-  if (!hasRights(rights, SystemRights::kSetMemoryPolicy)) {
-    return SystemCallError::kAccess;
-  }
-
-  // The out parameter is proved writable before anything changes, so that a caller which cannot be
-  // told the old value is one that did not change it and has nothing to put back.
-  auto &space = caller.addressSpace();
-  if (previous && !isWritable(space, previous)) {
-    return SystemCallError::kAccess;
-  }
-
-  uint32_t was = setCompressionEnabled(wanted != 0) ? 1 : 0;
-  if (previous) {
-    space.copyIn(previous, &was, sizeof(was));
-  }
-
   return SystemCallError::kSuccess;
 }
 

@@ -181,10 +181,6 @@ std::string commandLine() {
 struct BootRequest {
   std::optional<std::string> log;
   std::optional<std::string> trace;
-
-  // Whether anonymous memory is compressed when the machine runs short. Absent leaves the kernel's
-  // own answer, which is yes; `compress=off` is what a comparison run against this one asks for.
-  std::optional<bool> compress;
 };
 
 // A word that is not `key=value`, and a key that is not one of these, is passed over rather than
@@ -215,10 +211,6 @@ BootRequest parseCommandLine(std::string_view line) {
       request.log = std::string(value);
     } else if (key == "trace") {
       request.trace = std::string(value);
-    } else if (key == "compress") {
-      // Anything but a word that plainly means no is yes, so that `compress=1` and `compress=on`
-      // both work and a typo leaves the machine as it was rather than quietly changing it.
-      request.compress = (value != "off") && (value != "no") && (value != "0");
     }
   }
 
@@ -712,20 +704,6 @@ public:
     // no program can produce -- but it answers to the same key, because "trace scheduling" should
     // not mean asking two things in two places.
     desktop::base::traceControl(categories, nullptr);
-  }
-
-  // Whether the machine compresses memory it would otherwise have to end a process over.
-  //
-  // A system call rather than a word the kernel reads, for the reason the trace mask is one:
-  // library/commandline.md says every word on that line is user space's, including the one the
-  // kernel acts on. The right this needs is one the Loader has and hands to nothing.
-  void setCompression(bool wanted) {
-    if (auto error = desktop::base::systemCompressionControl(desktop::base::systemHandle(),
-                                                             wanted ? 1 : 0, nullptr);
-        error != desktop::SystemCallError::kSuccess) {
-      desktop::base::logError("Setting memory compression failed with %ld.",
-                              static_cast<long>(error));
-    }
   }
 
   // And what the command line asked to be logged, which is passed on and not applied: the loader's
@@ -1678,13 +1656,6 @@ int main(int, char *argv[], char *[]) {
   // value is an answer rather than an absence -- `trace=` on the line turns off an install that
   // traces.
   service.setTraceCategories(request.trace.value_or(configuration.traceCategories));
-
-  // Only when the line said so. There is no Boot.json half for this: what an install wants is the
-  // kernel's own answer, and what the line is for is running the same workload the other way.
-  if (request.compress) {
-    service.setCompression(*request.compress);
-  }
-
   service.setLogSpecification(request.log.value_or(std::string()));
 
   executor.spawn(service.bootstrap(std::move(configuration.initialProgram),

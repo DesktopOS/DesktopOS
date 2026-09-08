@@ -65,7 +65,6 @@ environment, which is how one word on one line reaches every process.
 |---|---|---|
 | `log=<specification>` | `DESKTOP_LOG` | A default level, then any number of `tag=level` overrides, separated by commas: `log=debug`, `log=error,Vfs=trace`. |
 | `trace=<categories>` | `DESKTOP_TRACE` | Category names separated by commas, or `all`. `library/trace.md` lists them. |
-| `compress=<on\|off>` | -- | Whether the machine compresses anonymous memory when it runs short. Absent leaves the kernel's answer, which is on. `kernel/memory/compression.md`. |
 
 **The line wins over the file.** `Boot.json` and `Log.json` are what this install does every time,
 and the line is what somebody asked for this once. An empty value is an answer rather than an
@@ -94,9 +93,8 @@ tools/run.py test x86_64 --headless --command-line "log=debug"
 tools/run.py test x86_64 --headless --trace=loader,rpc
 ```
 
-`--trace` and `--compress` are second spellings of one word each: they append `trace=` and
-`compress=` to whatever `--command-line` said, after it, so the two together are the more specific
-request rather than a contradiction.
+`--trace` is the second spelling of one word: it appends `trace=` to whatever `--command-line` said,
+after it, so the two together are the more specific request rather than a contradiction.
 
 Neither machine needs a rebuild for it and neither carries it the same way.
 
@@ -117,15 +115,14 @@ first symptom of a run that is quietly still tracing is a test that times out.
 
 ## What is not here
 
-**A key the kernel reads.** Every word on the line is user space's, including the ones the kernel
-acts on: the trace mask and the compression switch both reach it from the Loader, for the reason
-above. The cost is that the kernel's records do not start, and its compression does not stop, until
-the Loader runs -- which for the records was already true, and for compression is a few milliseconds
-before anything has allocated enough to be worth compressing.
+**A key the kernel reads.** Every word on the line is user space's, including the one the kernel
+acts on: the mask reaches it from the Loader, for the reason above. The cost is that the kernel's
+records do not start until the Loader runs, which was already true.
 
-`compress=` differs from the other two in one way and it is worth saying why: it changes what the
-machine does rather than what it reports, so the call behind it is gated on a right the Loader has
-and passes to nothing. A word on this line is not authority.
+**A word that changes what the machine does rather than what it says about itself.** Both of these
+are observation. A line that could turn a piece of the memory manager off would be a line that
+changes how the machine behaves under load, and then a boot that had one and a boot that did not
+would be two systems -- which is a thing to have deliberately or not at all.
 
 **A way to change it while the machine is running.** This is a decision made once per boot. The
 Logger's `setLevel` is the run-time half for log levels and there is no equivalent for the trace

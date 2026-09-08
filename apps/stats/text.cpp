@@ -140,8 +140,6 @@ constexpr Named kNames[] = {
      [](const Snapshot &from) { return decimal(summarise(from.memory).storeBytes); }},
     {"memory.decompressions",
      [](const Snapshot &from) { return decimal(from.memory.decompressions); }},
-    {"memory.compression",
-     [](const Snapshot &from) { return std::string(from.memory.compression ? "on" : "off"); }},
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
     {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
     {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},

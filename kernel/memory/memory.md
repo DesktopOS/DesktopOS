@@ -223,7 +223,7 @@ It is wrong only by what is dirty, and only while it is.
 | 5 | Ending the process that holds the most of its own | done |
 | 6 | A priority policy, and what a process is allowed to hold | |
 | 7 | Anonymous memory compressed rather than kept whole, `kernel/memory/compression.md` | done |
-| 8 | What that costs and saves, reported and traced, and a boot that can turn it off | done |
+| 8 | What that costs and saves, reported and traced | done |
 
 Phase 1 is first because it is the only one that fixes a bug rather than adding a number, and
 because everything after it is easier to trust on a system that stopped killing processes over

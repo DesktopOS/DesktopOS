@@ -107,14 +107,6 @@ std::atomic<uint64_t> StorePages;
 // says whether the clock is picking pages that were in use -- see kernel/memory/compression.md.
 std::atomic<uint64_t> Decompressions;
 
-// Whether the sweep compresses at all. On, and turned off only by a boot that asked for it -- which
-// exists so that the same workload can be run both ways and the difference read off, which is the
-// only way to know whether this is paying for itself on a given machine.
-//
-// Nothing expands differently when it is off: pages already in the store still come back when they
-// are touched, because a page that could not be reached would be a page that was lost.
-std::atomic<bool> Enabled = true;
-
 StorePage *headerOf(physaddr_t page) {
   return static_cast<StorePage *>(physicalAddressToVirtual(page));
 }
@@ -333,10 +325,4 @@ uint64_t compressedPageCount() { return CompressedPages.load(std::memory_order_r
 uint64_t compressedStorePages() { return StorePages.load(std::memory_order_relaxed); }
 
 uint64_t decompressionCount() { return Decompressions.load(std::memory_order_relaxed); }
-
-bool compressionEnabled() { return Enabled.load(std::memory_order_relaxed); }
-
-bool setCompressionEnabled(bool wanted) {
-  return Enabled.exchange(wanted, std::memory_order_relaxed);
-}
 } // namespace desktop::kernel

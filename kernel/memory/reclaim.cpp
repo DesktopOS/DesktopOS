@@ -247,10 +247,6 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
     return 0;
   }
 
-  if (!compressionEnabled()) {
-    return 0;
-  }
-
   // Compression needs room to work in, and below this it does not have it.
   //
   // What it does to give a page back is take one first: a store page has to be there before a block

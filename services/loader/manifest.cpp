@@ -48,11 +48,6 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
-  if (name == "memory-policy") {
-    right = desktop::SystemRights::kSetMemoryPolicy;
-    return true;
-  }
-
   return false;
 }
 } // namespace

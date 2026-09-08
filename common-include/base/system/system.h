@@ -55,12 +55,6 @@ struct SystemMemoryInfo {
   // compresses is paying for the same pages twice.
   uint64_t decompressions;
 
-  // Whether the machine compresses at all, which a boot can turn off. Reported rather than only
-  // set, because it is machine state like the rest of this and because a program that finds nothing
-  // compressed should be able to tell a machine that was asked not to from one where something is
-  // wrong. Non-zero is on.
-  uint32_t compression;
-
   // How much room the machine has left, measured against free memory plus the cache. What a program
   // should do about each level is in the enumeration's own description.
   MemoryPressure pressure;
@@ -175,21 +169,6 @@ SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
 // Unprivileged, for the reason systemMemoryInfo is. A program that would give memory back if it
 // were asked should not have to be granted a right to be asked.
 SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressure);
-
-// Turns memory compression on or off, answering with what it was.
-//
-// Non-zero is on. It is a boot decision and not a knob: what the Loader does with it is read
-// `compress=` off the command line once and apply it, which is the arrangement `trace=` uses and
-// library/commandline.md requires -- the kernel reads no word of that line itself.
-//
-// Answering with the previous value is what lets a caller scope the change and put back what it
-// found, the way traceControl does.
-//
-// Gated, where traceControl is not, because this changes what the machine does rather than what it
-// reports: compression is the rung of the reclaim ladder above ending a process, and a program that
-// could turn it off could make the machine start killing things. See kernel/memory/compression.md.
-SystemCall SystemCallError systemCompressionControl(desktop::SystemHandle system, uint32_t wanted,
-                                                    uint32_t *previous);
 
 // The processors, what each has done with the time since boot, and how long that is.
 //

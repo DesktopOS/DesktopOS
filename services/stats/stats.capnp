@@ -98,10 +98,6 @@ struct MemoryInfo {
   # Pages expanded back out of the store since boot. The counterpart of faultReclaims: a machine
   # expanding as fast as it compresses is paying for the same pages twice.
   decompressions @9 :UInt64;
-
-  # Whether the machine compresses at all, which a boot can turn off. What tells a machine that was
-  # asked not to from one where something is wrong.
-  compression @10 :Bool;
 }
 
 enum PressureLevel {

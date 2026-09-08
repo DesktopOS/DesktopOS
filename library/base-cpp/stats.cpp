@@ -94,7 +94,6 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.compressedPages = memory.getCompressedPages();
   into.storePages = memory.getStorePages();
   into.decompressions = memory.getDecompressions();
-  into.compression = memory.getCompression();
   into.pressure = pressureOf(memory.getPressure());
 
   ok = true;

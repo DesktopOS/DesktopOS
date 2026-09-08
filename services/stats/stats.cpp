@@ -145,7 +145,6 @@ public:
     answer.setCompressedPages(info.compressedPages);
     answer.setStorePages(info.storePages);
     answer.setDecompressions(info.decompressions);
-    answer.setCompression(info.compression != 0);
 
     context.reply();
     co_return;

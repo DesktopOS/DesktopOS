@@ -212,8 +212,7 @@ what got it killed instead. It took the test harness with it.
 Three numbers reach `sysctl`, and they only mean anything together: `memory.compressed` is what is
 held as it would be if it were pages, `memory.store` is what holds it, and `memory.decompressions`
 is how many have been expanded again since boot. `free` prints the first two on a machine that has
-compressed something and stays quiet on one that has not. `memory.compression` says whether the
-machine was asked to do this at all.
+compressed something and stays quiet on one that has not.
 
 The ratio of the first two is the question. Below about two to one it is not paying for its
 processor time, and the largest size class exists to make that arithmetic hold. A run of the test
@@ -239,22 +238,13 @@ which on the suite reports a `compress` span of about 44 microseconds over nine 
 for believing -- but the first is what sizes `kCompressRun`, and at eight pages a run it is close
 enough to the eighty microseconds budgeted for it to be worth measuring again on real hardware.
 
-## Turning it off
-
-`compress=off` on the boot command line, or `--compress=off` to `tools/run.py`. Its use is running
-the same workload both ways: nothing else here says whether compression is worth what it costs on a
-given machine, and a number without something to compare it against is not an answer.
-
-The kernel does not read that word. `library/commandline.md` says every word on the line is user
-space's, so the Loader reads it and calls `systemCompressionControl`, which is the arrangement
-`trace=` already uses. Unlike `trace=` the call is gated on a right, because this changes what the
-machine does rather than what it reports: compression is the rung above ending a process, and a
-program that could turn it off could make the machine start killing things.
-
-Only compressing stops. Pages already in the store still come back when they are touched, because a
-page nothing could reach would be a page that was lost.
-
 ## What is not here
+
+**A way to turn it off.** There is no boot word and no system call that stops compression: it is
+what this machine does when it runs short, always. What that costs is the one measurement this
+document cannot offer -- running the same workload both ways and reading the difference. What is
+left is the counters below, which say what compression is achieving but not what the machine would
+have done instead.
 
 **Compaction.** The store never moves a block. A long-running machine can end up holding size-class
 pages with a few blocks used each, and a page comes back only when its last block goes -- which has

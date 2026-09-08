@@ -515,15 +515,6 @@ static int compressesAnonymousMemory() {
   desktop::SystemMemoryInfo before = {};
   desktop::base::systemMemoryInfo(&before);
 
-  // A boot can turn compression off, and then there is nothing here to check. Said rather than
-  // passed over in silence, and it is not a way for a regression to hide: what makes this test
-  // stand down is the machine reporting that it was asked not to compress, which only a word on the
-  // command line produces.
-  if (!before.compression) {
-    desktop::base::logInfo("Compression is off on this boot; nothing to check.");
-    return failures;
-  }
-
   // The memory under test, filled with a function of its own offset so that checking it needs no
   // second copy. Compressible, but not a page of zeroes: this has to exercise the codec.
   auto held = mmap(nullptr, kHeldPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
@@ -755,15 +746,6 @@ static int compressesPagesetMemory() {
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
     return 1;
-  }
-
-  // A boot can turn compression off, and then there is nothing here to check. Said rather than
-  // passed over in silence, and it is not a way for a regression to hide: what makes this test
-  // stand down is the machine reporting that it was asked not to compress, which only a word on the
-  // command line produces.
-  if (!before.compression) {
-    desktop::base::logInfo("Compression is off on this boot; nothing to check.");
-    return failures;
   }
 
   // Every byte written rather than one a page, because a page holding a single byte and four
