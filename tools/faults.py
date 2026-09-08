@@ -20,7 +20,7 @@ FAULT = re.compile(
 )
 
 # What the test suite faults on purpose, which is most of what a passing run prints. Each is a child
-# the suite starts to watch it die: see apps/test/test.cpp. Anything else is worth looking at.
+# the suite starts to watch it die: see apps/testsuite/testsuite.cpp. Anything else is worth looking at.
 EXPECTED = (
     ("Child", "0x10000"),
     ("Doomed", "0x10000"),
@@ -32,7 +32,7 @@ EXPECTED = (
 KILLED = re.compile(r"Out of memory: ending process (\d+)")
 
 # And the rest of them, recognised by what they are running rather than by where they are. The suite
-# gives every child it means to see fault a name ending in Child -- see apps/test/test.cpp -- so the
+# gives every child it means to see fault a name ending in Child -- see apps/testsuite/testsuite.cpp -- so the
 # symbol is what says whether a fault was the point of the test or the reason it failed.
 DELIBERATE = re.compile(r"Child\(\)")
 

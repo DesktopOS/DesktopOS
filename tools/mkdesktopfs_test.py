@@ -152,6 +152,41 @@ class ImageTest(unittest.TestCase):
         self.assertIsNone(writer.place(root, "/a", self.file(b"1")))
         self.assertIsNotNone(writer.place(root, "/a", self.file(b"2")))
 
+    def test_names_that_differ_only_in_case_are_refused(self) -> None:
+        # The runtime folds ASCII case when it matches a name, so a directory holding both would
+        # leave the second unreachable. Nothing on a sealed volume reaches the create path that
+        # refuses this at run time, which is why the tool has to.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        self.assertIsNone(writer.place(root, "/Apps/Echo", self.file(b"1")))
+        self.assertIsNotNone(writer.place(root, "/Apps/echo", self.file(b"2")))
+        self.assertIsNotNone(writer.place(root, "/Apps/ECHO", self.file(b"3")))
+
+        # Including a directory along the way, which would otherwise be made a second time under
+        # the other spelling.
+        self.assertIsNotNone(writer.place(root, "/apps/Hello", self.file(b"4")))
+        self.assertEqual(sorted(root.children), ["Apps"])
+        self.assertEqual(sorted(root.children["Apps"].children), ["Echo"])
+
+    def test_an_image_holding_a_case_collision_is_caught(self) -> None:
+        # Placed past place(), which is the only way to build one, so that --check is known to
+        # catch an image this tool did not write.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        root.children["Echo"] = self.file(b"1")
+        root.children["echo"] = self.file(b"2")
+
+        image, occupancy = writer.build(
+            self.SIZE // desktopfs.BLOCK_SIZE, root, "T", writer.uuidlib.UUID(int=1), 0, None
+        )
+        image, _ = writer.build(self.SIZE // desktopfs.BLOCK_SIZE, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy)
+
+        complaints = writer.Volume(bytes(image)).check()
+        self.assertTrue(any("differ only in case" in complaint for complaint in complaints), complaints)
+
+    def test_folding_leaves_everything_but_ascii_letters_alone(self) -> None:
+        self.assertEqual(writer.fold("Echo"), writer.fold("echo"))
+        self.assertEqual(writer.fold("a-z_0.9"), "A-Z_0.9")
+        self.assertEqual(writer.fold("\u00e9"), "\u00e9")
+
     def test_a_file_cannot_also_be_a_directory(self) -> None:
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
         self.assertIsNone(writer.place(root, "/a", self.file(b"1")))

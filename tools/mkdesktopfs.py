@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import string
 import sys
 import uuid as uuidlib
 
@@ -102,23 +103,59 @@ def path_error(path: str) -> str | None:
     return None
 
 
+_FOLD = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+
+
+def fold(name: str) -> str:
+    """A name as the runtime compares it: ASCII letters upper cased, any other byte unchanged.
+
+    The same rule as desktop::filesystem::foldName in user-include/filesystem/name.h, which is
+    deliberately not Unicode case folding.
+    """
+    return name.translate(_FOLD)
+
+
+def matching(children: dict[str, Entry], name: str) -> str | None:
+    """The child that `name` names, in whatever case it was written down, or None.
+
+    Names are matched the way the runtime matches them, so a directory may not hold two that
+    differ only in case. Nothing on a sealed volume goes through the create path that enforces
+    this at run time, so this tool is where it is enforced instead.
+    """
+    folded = fold(name)
+    for existing in children:
+        if fold(existing) == folded:
+            return existing
+
+    return None
+
+
 def place(root: Entry, path: str, entry: Entry) -> str | None:
     """Puts `entry` at `path`, making the directories above it."""
     components = path.split("/")[1:]
     at = root
+    walked = ""
 
     for component in components[:-1]:
-        below = at.children.get(component)
-        if below is None:
+        existing = matching(at.children, component)
+        if existing is None:
             below = Entry(TYPE_DIRECTORY)
             at.children[component] = below
-        elif below.kind != TYPE_DIRECTORY:
-            return f"{component} is a file and a directory"
+        else:
+            below = at.children[existing]
+            if below.kind != TYPE_DIRECTORY:
+                return f"{walked}/{existing} is a file and a directory"
+            if existing != component:
+                return f"{walked}/{component} and {walked}/{existing} differ only in case"
+        walked += "/" + component
         at = below
 
     name = components[-1]
-    if name in at.children:
+    existing = matching(at.children, name)
+    if existing == name:
         return f"duplicate path: {path}"
+    if existing is not None:
+        return f"{path} and {walked}/{existing} differ only in case"
 
     at.children[name] = entry
     return None
@@ -619,7 +656,16 @@ class Volume:
                 self.complain(f"{path} is nested deeper than this will follow")
                 return
 
+            # Two names in one directory that differ only in case. The runtime matches names case
+            # insensitively, so the second is unreachable: every lookup answers with the first
+            # record that folds to what was asked for. See user-include/filesystem/entry.h.
+            spelled: dict[str, str] = {}
+
             for name, obj, kind, _ in self.entries(number, seen):
+                already = spelled.setdefault(fold(name), name)
+                if already != name:
+                    self.complain(f"{path}/{name} and {path}/{already} differ only in case")
+
                 if obj >= self.next_object:
                     self.complain(f"{path}/{name} names object {obj}, past the last one")
                     continue

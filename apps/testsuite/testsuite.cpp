@@ -5973,9 +5973,9 @@ static int useStatsUtilities() {
   expect({"free"}, 0, {"total", "used", "free", "cached", "memory:", "pressure:"});
   expect({"uptime"}, 0, {"up ", "processor", "cpu "});
 
-  // The Test process is running this, so ps has to be able to see it -- and Vfs is running because
-  // the program was loaded off a volume.
-  expect({"ps"}, 0, {"PID", "PPID", "STATE", "NAME", "Test", "Vfs"});
+  // The TestSuite process is running this, so ps has to be able to see it -- and Vfs is running
+  // because the program was loaded off a volume.
+  expect({"ps"}, 0, {"PID", "PPID", "STATE", "NAME", "TestSuite", "Vfs"});
 
   // The kernel is left out by default and -a is what shows it.
   auto plain = expect({"ps"}, 0, {});
@@ -6524,20 +6524,21 @@ static int useToybox() {
   return failures;
 }
 
-// Launches Echo with independent input and output streams, then waits until every byte it printed
-// has arrived back at this process.
+// Launches cat with independent input and output streams, then waits until every byte it printed
+// has arrived back at this process. Asked for by the name the link carries rather than through the
+// multicall binary, so argv[0] is what tells toybox which command it is.
 static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
                                          desktop::rpc::Loader::Client &loader,
                                          desktop::ChannelHandle input,
                                          desktop::ChannelHandle output, int &failures) {
   auto request = loader.launchRequest();
-  request.setName("Echo");
+  request.setName("cat");
   request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
-    debugf("  launching Echo with redirected input failed with %ld.\n",
+    debugf("  launching cat with redirected input failed with %ld.\n",
            static_cast<long>(launched.status()));
     ++failures;
     executor.stop();
@@ -6547,20 +6548,22 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
   desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
   auto ended = co_await desktop::base::Awaitable(executor, child.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
-    debugf("  waiting for Echo failed with %ld.\n", static_cast<long>(ended));
+    debugf("  waiting for cat failed with %ld.\n", static_cast<long>(ended));
     ++failures;
   } else if (child.exitCode() != 0) {
-    debugf("  Echo exited with %ld.\n", child.exitCode());
+    debugf("  cat exited with %ld.\n", child.exitCode());
     ++failures;
   }
 
   executor.stop();
 }
 
-// Exercises fd 0 all the way through libc. The input is fixed so the system test never waits for a
-// person, while the console's real keyboard path can be exercised independently in QEMU.
+// Exercises fd 0 all the way through libc: a program that reads standard input until it ends and
+// writes what it read to standard output, with both descriptors served by this process. The input
+// is fixed so the system test never waits for a person, while the console's real keyboard path can
+// be exercised independently in QEMU.
 static int useInputRedirection() {
-  debugf("Launching Echo with input and output pointed back at this program:\n");
+  debugf("Launching cat with input and output pointed back at this program:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
@@ -6593,12 +6596,10 @@ static int useInputRedirection() {
   executor.run();
   desktop::base::handleClose(channel);
 
-  std::string expected = "Echo: ";
-  expected += kLine;
-  if (captured.captured() != expected) {
-    debugf("  Echo returned %llu bytes instead of the expected %llu.\n",
+  if (captured.captured() != kLine) {
+    debugf("  cat returned %llu bytes instead of the expected %llu.\n",
            static_cast<unsigned long long>(captured.captured().size()),
-           static_cast<unsigned long long>(expected.size()));
+           static_cast<unsigned long long>(strlen(kLine)));
     ++failures;
   }
 
@@ -7215,7 +7216,7 @@ static int useLogging() {
   // The tag a program logs under is its own name, set from argv[0] before main.
   const auto *tag = desktop::base::logTag();
   debugf("  Lines are tagged \"%s\".\n", tag ? tag : "<none>");
-  if (!tag || strcmp(tag, "Test")) {
+  if (!tag || strcmp(tag, "TestSuite")) {
     debugf("  The tag is not this program's name.\n");
     ++failures;
   }
@@ -10228,12 +10229,12 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
   }
 
-  // /Desktop is the system FAT volume. A FAT file has a pageset of its own and therefore begins at
+  // /Desktop is the system volume. A file on it has a pageset of its own and therefore begins at
   // offset zero, unlike an archive file, which is a window into the one archive pageset.
   struct {
     const char *path;
     bool folded;
-  } const images[] = {{"/Desktop/Apps/Test", false}, {"/desktop/apps/test", true}};
+  } const images[] = {{"/Desktop/Apps/TestSuite", false}, {"/desktop/apps/testsuite", true}};
 
   for (const auto &want : images) {
     auto opened = co_await desktop::vfs::openPath(executor, root, want.path, rootDevice);
@@ -13050,9 +13051,9 @@ static int exhaustMemoryChild() {
 static desktop::base::Task killerClient(desktop::base::Executor &executor,
                                         desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.launchRequest();
-  request.setName("Test");
+  request.setName("TestSuite");
   auto arguments = request.initArguments(2);
-  arguments.set(0, "Test");
+  arguments.set(0, "TestSuite");
   arguments.set(1, "--exhaust-memory");
 
   auto response = co_await request.send();
@@ -13400,9 +13401,9 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   }
 
   auto childRequest = loader.launchRequest();
-  childRequest.setName("Test");
+  childRequest.setName("TestSuite");
   auto arguments = childRequest.initArguments(2);
-  arguments.set(0, "Test");
+  arguments.set(0, "TestSuite");
   arguments.set(1, "--usb-stale-map");
   auto childAnswer = co_await childRequest.send();
   if (!childAnswer.ok() ||

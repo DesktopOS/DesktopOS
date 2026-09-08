@@ -188,26 +188,22 @@ program_upstream_sources += {
 program_sources += {
   # frame.cpp is the Compositor's, compiled here too: the suite asks the compositor for a window
   # and checks it was given the screen less exactly the frame this draws.
-  'Test': files('test/test.cpp') + console_input_source + compositor_frame_source + boot_archive_source + device_table_source,
+  'TestSuite': files('testsuite/testsuite.cpp') + console_input_source + compositor_frame_source + boot_archive_source + device_table_source,
   'Hello': files('hello/hello.cpp'),
-  # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
-  # exercises libc's read path without waiting for somebody at the keyboard.
-  'Echo': files('echo/echo.cpp'),
   'zsh': zsh_sources,
 }
 
-# Test draws into a window of its own, which is what makes the compositor's own
-# work checkable: two clients rather than one. font is not for that: it is what
-# compositor_frame_source above draws a caption with.
-program_libraries += {'Test': ['window', 'font']}
+# TestSuite draws into a window of its own, which is what makes the compositor's
+# own work checkable: two clients rather than one. font is not for that: it is
+# what compositor_frame_source above draws a caption with.
+program_libraries += {'TestSuite': ['window', 'font']}
 
 # Both sides of an interface name it: the test service answers testservice, the
 # Loader answers loader and service_registry, the Device Manager answers device,
-# and Test calls all of them.
+# and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
-  'Echo': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
-  'Test': [
+  'TestSuite': [
     'testservice',
     'loader',
     'service_registry',
@@ -248,7 +244,7 @@ program_extra_flags += {'zsh': zsh_include_flags}
 # same thing. Passed in rather than written down here, because a second copy of the resolution is
 # what this whole arrangement exists to be rid of.
 program_extra_flags += {
-  'Test': [
+  'TestSuite': [
     '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
     '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
@@ -256,7 +252,7 @@ program_extra_flags += {
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
-app_programs += ['Test', 'Hello', 'Echo', 'zsh']
+app_programs += ['TestSuite', 'Hello', 'zsh']
 
 #############################################################
 #   The statistics utilities

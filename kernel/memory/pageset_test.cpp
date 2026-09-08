@@ -102,9 +102,9 @@ void checkScatter(size_t size, physaddr_t limit) {
 //
 // pagesetCreateContiguous stands behind the same gate pagesetCreatePhysical does, and a pageset
 // over memory that is not RAM cannot be made by an ordinary program at all -- so neither the
-// allocation below nor the answer directMapped gives for a device aperture has a caller in apps/
-// test that could ask for it. What apps/test does check is the other side: that a mapping asking
-// for a cache attribute over pages the direct map reaches is refused.
+// allocation below nor the answer directMapped gives for a device aperture has a caller in
+// apps/testsuite that could ask for it. What the suite does check is the other side: that a
+// mapping asking for a cache attribute over pages the direct map reaches is refused.
 void pagesetSelfTest() {
   // One before the count is taken, because making the first pageset can grow the kernel's own pool
   // by a page that is never given back -- which is the pool doing its job and not a leak, but is

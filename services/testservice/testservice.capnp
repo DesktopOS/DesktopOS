@@ -1,5 +1,5 @@
 @0xad58abdd7bdb05a7;
-# The schema for the exercises in apps/test. The struct reaches every part of
+# The schema for the exercises in apps/testsuite. The struct reaches every part of
 # the encoding a message crossing a channel will touch -- a fixed field, a
 # pointer field, a list, an enum and a union -- and the interface below is what
 # tools/capnpc-desktop.py describes.

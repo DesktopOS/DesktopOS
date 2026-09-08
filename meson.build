@@ -191,7 +191,7 @@ display_scale = 240
 # shell of its own with an environment it chooses; the product starts the shell directly, so the
 # environment a shell needs has to come from here instead. Both are properties of an install, which
 # is why they are configuration rather than constants in the Loader.
-initial_program = testing ? 'Test' : 'zsh'
+initial_program = testing ? 'TestSuite' : 'zsh'
 initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
@@ -257,12 +257,12 @@ endforeach
 boot_archive_source = files('common/boot_archive.cpp')
 
 # The two halves of what the console is when it is a terminal, and the two things in it that are
-# rules rather than devices: what a key means, and what a sequence means. Compiled into Test as
-# well as into the Console, which is what makes both checkable without a keyboard or a screen.
+# rules rather than devices: what a key means, and what a sequence means. Compiled into TestSuite
+# as well as into the Console, which is what makes both checkable without a keyboard or a screen.
 console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
 
-# What a window is wrapped in, which the Compositor draws and Test measures: the suite asks for a
-# window and checks it was given the screen less exactly this frame. Compiled into both for the
+# What a window is wrapped in, which the Compositor draws and TestSuite measures: the suite asks for
+# a window and checks it was given the screen less exactly this frame. Compiled into both for the
 # reason the line discipline above is -- one arithmetic, checked from both sides of it.
 compositor_frame_source = files('services/compositor/frame.cpp')
 

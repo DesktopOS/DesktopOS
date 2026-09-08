@@ -73,8 +73,8 @@ Authority inspectAuthority() {
           arrived.type};
 }
 
-// What this actually answers, which is deliberately the interface apps/test already exercises. The
-// point being demonstrated is the reaching, not the talking.
+// What this actually answers, which is deliberately the interface apps/testsuite already
+// exercises. The point being demonstrated is the reaching, not the talking.
 class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
   explicit TestServiceImplementation(desktop::SystemHandle system) : system_(system) {}

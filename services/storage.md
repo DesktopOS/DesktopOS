@@ -35,6 +35,12 @@ removed record. Listings skip removed records and references to absent objects.
 Mutations rewrite packed directory contents. Lookup is a scan of a cached listing,
 without an on-disk name index.
 
+Names are matched with ASCII case folded, so a directory may not hold two that
+differ only in case; listings report the spelling that was stored. `Directory.create`
+refuses such a name, and the host writer enforces the same rule when it places an
+entry and when `--check` reads an image back, since nothing on a sealed volume takes
+the runtime path.
+
 ## Transactions and free space
 
 Changes allocate replacement data and pointer blocks. The prior checkpoint remains
