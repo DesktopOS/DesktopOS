@@ -1,132 +1,42 @@
-# The boot command line
+# Boot command line
 
-`user-include/base/log.h` says what a log level is for: it lets somebody who is not the author
-decide, later and without rebuilding, how much of what a program has to say they want to hear. The
-trace mask in `library/trace.md` wants exactly the same thing for the same reason. Both need
-somewhere to be said at the moment of booting, or the answer lives in a file inside the boot archive
-and changing it means rebuilding an image.
+The boot loader passes a command line to the kernel, which stores it for user-space
+configuration. The Loader interprets `log=` and `trace=` and propagates them to
+child environments.
 
-This is that place: a line of words the boot loader hands the kernel, which the kernel carries and
-user space reads.
-
-```
-  grub.cfg: multiboot2 /Desktop/System/Kernel log=debug     qemu -append "log=debug"
-        │                                                              │
-        ▼                                                              ▼
-  a Multiboot2 command line tag                          /chosen/bootargs in the devicetree
-        │                                                              │
-        └────────────────► setCommandLine ◄────────────────────────────┘
-                                 │
-                                 ▼
-                          systemCommandLine
-```
-
-## The kernel carries it and does not read it
-
-`kernel/kernel/commandline.cpp` is a buffer and two functions. Machine startup copies the line into
-it and nothing in the kernel ever looks at what the words say -- the words are given their meaning
-in user space, by whoever the key belongs to.
-
-**Copied, into .bss.** Both machines hand it over inside memory that is about to stop being
-reachable: the PC's is in the Multiboot2 structure, which is unmapped once the modules have been
-read, and the virt board's is in the devicetree blob, which is only reachable through the block
-descriptors `start.S` came up on. Both are read before there is an allocator, so the buffer is a
-fixed 512 bytes and a longer line keeps as much of itself as fits. A truncated line is more use to
-whoever typed it than none at all.
-
-**Copied early.** On both machines this is the first thing read out of the firmware handoff, before
-the memory map, because it is what says how much of the rest of boot is worth hearing about.
-
-## Reaching it
-
-```c++
-SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length);
-```
-
-`length` always answers how long the line is; `capacity` may be zero, which is how a caller asks
-only for that before sizing a buffer. What is written is always terminated, so a caller that asked
-for less than there is gets a shorter string rather than an unterminated one and learns from
-`length` that it saw only part.
-
-There is no shared constant for the longest line, deliberately. How much room the kernel keeps is
-the kernel's business, and a caller that reads the length has no need to know it.
-
-Unprivileged, on the argument `debugWrite` and `systemMemoryInfo` are unprivileged by: what this
-machine was booted with is not a secret from the programs running on it.
-
-## The words
-
-The Loader reads the line, because it is the one program that cannot be told anything through its
-environment -- the kernel starts it and hands it none -- and because everything else in the system
-is something it started. What it recognises it applies to itself and puts in every child's
-environment, which is how one word on one line reaches every process.
-
-| | | |
+| Boot option | Environment | Meaning |
 |---|---|---|
-| `log=<specification>` | `DESKTOP_LOG` | A default level, then any number of `tag=level` overrides, separated by commas: `log=debug`, `log=error,Vfs=trace`. |
-| `trace=<categories>` | `DESKTOP_TRACE` | Category names separated by commas, or `all`. `library/trace.md` lists them. |
+| `log=info,Vfs=debug` | `DESKTOP_LOG` | Default level and comma-separated `tag=level` overrides |
+| `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 
-**The line wins over the file.** `Boot.json` and `Log.json` are what this install does every time,
-and the line is what somebody asked for this once. An empty value is an answer rather than an
-absence: `trace=` turns off an install that traces.
+Command-line values override boot configuration. An empty `trace=` disables
+configured tracing. Unknown keys and words without `=` are ignored. The shared
+`logWalkSpecification` parser keeps Logger and fallback log filtering consistent.
+The Loader also applies trace settings to the kernel through `traceControl`.
 
-**A word the Loader does not recognise is passed over.** So is a word that is not `key=value` at
-all. The line is where a person types, and a machine that would not boot over a misspelling is the
-wrong answer to a misspelling -- and the wrong answer, too, to a key some later part of the system
-claims for itself.
+## Passing options
 
-**`log=` reaches three places from one word.** The Logger's filter applies it over `Log.json`; the
-base library's fallback threshold reads the same variable, so a line that never reaches the Logger
-is kept on the same terms; and the Loader sets its own before it says anything, because it is the
-program that starts the Logger and everything it says takes the fallback. The syntax has one parser,
-`logWalkSpecification` in `<base/log.h>`, because a syntax with two parsers is a syntax with two
-dialects.
-
-**`trace=` reaches the kernel too.** The Loader passes what it resolved to `traceControl`, which is
-where the records no program can produce are turned on. "Trace scheduling" should not mean asking two
-things in two places.
-
-## Setting it
-
-```
+```sh
 tools/run.py test x86_64 --headless --command-line "log=debug"
-tools/run.py test x86_64 --headless --trace=loader,rpc
+tools/run.py test aarch64 --headless --trace=loader,rpc
 ```
 
-`--trace` is the second spelling of one word: it appends `trace=` to whatever `--command-line` said,
-after it, so the two together are the more specific request rather than a contradiction.
+`--trace` appends a `trace=` option after the supplied command line. On QEMU virt,
+`-append` becomes `/chosen/bootargs` in the devicetree. On the PC, the runner uses
+`mcopy` to update `grub.cfg` in the boot image after building it. It writes the
+configuration on every run, including an empty command line, so options from a
+previous run do not persist. Changing these options requires no recompilation.
 
-Neither machine needs a rebuild for it and neither carries it the same way.
+## Kernel interface
 
-**The virt board takes it from QEMU.** `-append` is written into `/chosen/bootargs` in the
-devicetree QEMU builds, which is the same node `-initrd` is recorded in and is already being read.
-A Raspberry Pi arrives at the same property from `cmdline.txt`, so the board port needs nothing of
-its own.
+[commandline.cpp](../kernel/kernel/commandline.cpp) copies the firmware string into
+a fixed 512-byte buffer before its source memory becomes unavailable. Longer
+strings are truncated. The kernel stores the text without parsing the options.
 
-**The PC has no such channel.** Its command line is what GRUB puts after the kernel's path in
-`grub.cfg`, and that file lives on the FAT partition of the boot disk. So `run.py` rewrites it
-inside the image the build just produced, with `mcopy` -- the same `mtools` the image was made with.
-That is a few milliseconds and no compilation, which is what makes the line a property of the run
-rather than of the build.
+`systemCommandLine(buffer, capacity, length)` is unprivileged. It reports the full
+stored length and copies a NUL-terminated string when capacity is nonzero. Callers
+can query the length with zero capacity and need not depend on the kernel's limit.
+See [system.h](../common-include/base/system/system.h) for the declaration.
 
-**It is written on every run, the empty line included.** Nothing in the build knows the image was
-touched, so a line left behind by an earlier run would boot again with nothing saying so, and the
-first symptom of a run that is quietly still tracing is a test that times out.
-
-## What is not here
-
-**A key the kernel reads.** Every word on the line is user space's, including the one the kernel
-acts on: the mask reaches it from the Loader, for the reason above. The cost is that the kernel's
-records do not start until the Loader runs, which was already true.
-
-**A word that changes what the machine does rather than what it says about itself.** Both of these
-are observation. A line that could turn a piece of the memory manager off would be a line that
-changes how the machine behaves under load, and then a boot that had one and a boot that did not
-would be two systems -- which is a thing to have deliberately or not at all.
-
-**A way to change it while the machine is running.** This is a decision made once per boot. The
-Logger's `setLevel` is the run-time half for log levels and there is no equivalent for the trace
-mask; `library/trace.md` says why a service for it is not worth what it costs.
-
-**A syntax the kernel enforces.** `setCommandLine` takes bytes. What a word means is settled where
-it is read.
+[trace.md](trace.md) lists trace categories. [output.md](../services/output.md)
+describes Logger configuration and the debug-port fallback.

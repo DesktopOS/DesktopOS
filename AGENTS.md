@@ -24,5 +24,5 @@
 - `tools/trace-report.py <log>` reports on a console already captured. `--tree <span>` breaks one span into what it is made of, and `--mode compare --against <log>` diffs two runs. See `library/trace.md`.
 
 ## Architecture
-- Flag gaps or potential improvements in archtecture over the course of planning and executing. It's better to fix the architecture to cleanly support what we're trying to accomplish.
-- Document interesting archtectural decisions and plans in markdown files that live in appropriate locations within the code base. Likewise, feel free to modify existing documentation if you find it to be out of date.
+- Flag gaps or potential improvements in architecture over the course of planning and executing. It's better to fix the architecture to cleanly support what we're trying to accomplish.
+- Document interesting architectural decisions and plans in markdown files that live in appropriate locations within the code base. Likewise, feel free to modify existing documentation if you find it to be out of date.
