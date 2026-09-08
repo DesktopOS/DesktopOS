@@ -465,6 +465,28 @@ void Vmar::rememberMapping(const PagesetRef &pageset) {
   mapped_.push_back(std::move(entry));
 }
 
+bool Vmar::futexKey(uintptr_t address, FutexKey &key) const {
+  auto mapping = mappings_.find(pageAlign(address));
+  if (!mapping) {
+    return false;
+  }
+
+  const auto &record = mapping->payload;
+  if (!writable(record.permissions)) {
+    return false;
+  }
+
+  // `base` is the offset address zero would name, so the offset of a word is the word's address
+  // plus it -- the same expression wherever in the span the word is.
+  if (record.kind == Kind::kPageset) {
+    key = {reinterpret_cast<uintptr_t>(record.pageset.get()), record.base + address};
+    return true;
+  }
+
+  key = {reinterpret_cast<uintptr_t>(space_.get()), address};
+  return true;
+}
+
 void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
   for (const auto &span : mappings_) {
     const auto &record = span.payload;

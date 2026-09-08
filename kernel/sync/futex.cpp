@@ -30,42 +30,50 @@ struct FutexBucket {
 constexpr size_t kBuckets = 256;
 FutexBucket Buckets[kBuckets];
 
-// The word is what distinguishes one futex from another, and words are eight bytes apart at their
-// furthest -- so the low bits of the address carry no information and shifting them out is what
-// keeps two adjacent locks off one queue.
-FutexBucket &bucketOf(physaddr_t key) { return Buckets[(key >> 2) % kBuckets]; }
+// Both halves of the key have to reach the bucket number: one owner's words are spread across the
+// table, and so are one offset's owners. Their low bits carry no information -- words are four
+// bytes apart at their closest and an owner is an aligned pointer -- and they are mixed rather than
+// added so that two adjacent locks of one owner do not land together.
+FutexBucket &bucketOf(const FutexKey &key) {
+  auto hash = ((key.owner >> 4) ^ (key.offset >> 2)) * 0x9e3779b97f4a7c15UL;
+  return Buckets[(hash >> 32) % kBuckets];
+}
 } // namespace
 
-SystemCallError futexWait(physaddr_t key, const int *value, int expected, int64_t timeout) {
-  auto thread = currentThread();
-  FutexWaiter waiter;
+SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int *value,
+                             int expected, int64_t timeout) {
   waiter.key = key;
-  waiter.thread = thread;
+  waiter.thread = currentThread();
 
   auto &bucket = bucketOf(key);
+  Spinlock::Region lock(bucket.lock);
 
-  {
-    Spinlock::Region lock(bucket.lock);
-
-    // Read under the bucket lock, which is what closes the window this call exists to close: a
-    // waker changes the word and then takes this lock, so a value that still matches here is one
-    // whose wake has not happened yet and which this is therefore in time to be queued for.
-    if (__atomic_load_n(value, __ATOMIC_ACQUIRE) != expected) {
-      return SystemCallError::kNotReady;
-    }
-
-    if (!timeout) {
-      return SystemCallError::kTimedOut;
-    }
-
-    bucket.waiters.push_front(waiter);
+  // Read under the bucket lock, which is what closes the window this call exists to close: a
+  // waker changes the word and then takes this lock, so a value that still matches here is one
+  // whose wake has not happened yet and which this is therefore in time to be queued for.
+  if (__atomic_load_n(value, __ATOMIC_ACQUIRE) != expected) {
+    return SystemCallError::kNotReady;
   }
 
+  // Answered before the queue is joined rather than by parking for no time. A wake takes a stated
+  // number of threads off, and one taken by a thread that was only asking whether the word had
+  // changed is one the thread that has to be woken never gets.
+  if (!timeout) {
+    return SystemCallError::kTimedOut;
+  }
+
+  bucket.waiters.push_front(waiter);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
   // Counting rather than broadcast, and the thread's own rather than the futex's, because a waker
   // signals with the bucket lock already given up: a signal that arrives before this reaches the
   // wait is remembered by the count and the wait comes straight back. That is the same reason
   // Port::send announces outside its own lock.
-  bool woken = thread->futex().wait(timeout);
+  bool woken = waiter.thread->futex().wait(timeout);
+
+  auto &bucket = bucketOf(waiter.key);
 
   {
     Spinlock::Region lock(bucket.lock);
@@ -81,13 +89,13 @@ SystemCallError futexWait(physaddr_t key, const int *value, int expected, int64_
   // Taken off by a waker, so the count is this thread's whether or not the wait above saw it in
   // time. Left unclaimed it would satisfy the next park this thread makes without anyone waking it.
   if (!woken) {
-    thread->futex().wait(0);
+    waiter.thread->futex().wait(0);
   }
 
   return SystemCallError::kSuccess;
 }
 
-void futexWake(physaddr_t key, size_t count) {
+void futexWake(const FutexKey &key, size_t count) {
   auto &bucket = bucketOf(key);
   boost::intrusive::slist<FutexWaiter> taken;
 

@@ -9,6 +9,7 @@
 #include <base/system/handle.h>
 #include <cstdint>
 #include <kernel/address_space.h>
+#include <kernel/futex.h>
 #include <kernel/object.h>
 #include <kernel/pageset.h>
 #include <kernel/range_allocator.h>
@@ -160,6 +161,16 @@ private:
   // where the pageset's pages appear, and the first touch of one is what fetches it.
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                 MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+
+  // The name of the futex queue the word at `address` belongs to. False when this reservation does
+  // not cover the address or does not let the process write it.
+  //
+  // A window onto a pageset is named by the pageset and the offset, which is what makes every
+  // mapping of one word reach one queue. Everything else is this address space's own memory, which
+  // no other address space can reach, and is named by the address it is at. A copy-on-write span
+  // counts as its own: only a page that has been copied can be written, and only a writable word
+  // is ever named here.
+  bool futexKey(uintptr_t address, FutexKey &key) const;
 
   // Takes one page of a pageset out of this reservation's tables, wherever it shows it. Runs with
   // AddressSpace::regionLock_ held, like everything else here.

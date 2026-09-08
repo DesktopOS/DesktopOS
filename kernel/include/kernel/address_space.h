@@ -8,8 +8,10 @@
 #pragma once
 #include <atomic>
 #include <base/system/handle.h>
+#include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
+#include <kernel/futex.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/pageset.h>
@@ -120,6 +122,39 @@ public:
   void writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
+  // A user word resolved for a futex: the queue it belongs to, and the kernel mapping to read it
+  // through.
+  //
+  // Constructing one takes the region lock and holds it until it goes out of scope, which is what
+  // keeps the frame behind the mapping in place. Everything that takes a page out of an address
+  // space takes that lock, so a direct-map pointer into user memory means nothing without it --
+  // the same contract copyIn relies on. Let it go as soon as the word has been read.
+  //
+  // False when the address is not a four-byte-aligned writable page that is already present.
+  // Writable rather than readable, though nothing here writes the word: a futex is the contended
+  // path of a lock, and a caller handing over memory it could not have changed is one whose word
+  // nobody was ever going to be able to move. Present rather than produced, because producing a
+  // page takes this same lock -- so the caller touches the address first and asks again if
+  // reclaim took it away in between.
+  class FutexWord : private boost::noncopyable {
+  public:
+    FutexWord(AddressSpace &space, void *address);
+
+    explicit operator bool() const { return value_; }
+    const FutexKey &key() const { return key_; }
+    const int *value() const { return value_; }
+
+  private:
+    Spinlock::Region lock_;
+    FutexKey key_ = {};
+    const int *value_ = nullptr;
+  };
+
+  // The same name without the word, for a waker. A page of a reservation need not be present: a key
+  // says what the word is rather than where it is being kept, so a wake reaches a thread without
+  // faulting in memory that reclaim or compression has taken away.
+  bool futexKey(void *address, FutexKey &key);
+
   struct FaultResult {
     bool resolved;
     SystemCallError error;
@@ -149,7 +184,6 @@ public:
   // produced and has nothing useful to do with a failure.
   void copyIn(void *address, const void *source, size_t size);
   bool copyOut(void *destination, const void *address, size_t size);
-  physaddr_t physicalAddress(void *address);
 
 private:
   friend class Vmar;
@@ -164,6 +198,9 @@ private:
   // against a total. Not under regionLock_ either: a count read a moment ago is what a count is.
   void addPages(const PageTableChange &change, bool owned);
   void removePages(const PageRelease &release);
+
+  // The above with regionLock_ already held, which is what FutexWord resolves through.
+  bool futexKeyLocked(void *address, FutexKey &key);
 
   // A page that was a pageset's and is now a copy of its own. Nothing about how many pages are here
   // changes -- one went out as the other came in -- and what changes is which of them are ours.

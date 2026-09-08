@@ -378,8 +378,57 @@ void AddressSpace::writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t off
   vmar.writeProtect(pageset, offset, frame);
 }
 
-physaddr_t AddressSpace::physicalAddress(void *address) {
-  return userPhysicalAddress(root_, address);
+AddressSpace::FutexWord::FutexWord(AddressSpace &space, void *address) : lock_(space.regionLock_) {
+  // Four byte alignment, because a word straddling two pages is on two frames and the direct-map
+  // pointer below would only reach the first of them.
+  if (!isUserRange(address, sizeof(int)) || (reinterpret_cast<uintptr_t>(address) % sizeof(int))) {
+    return;
+  }
+
+  auto page = pageAlign(address);
+  auto pte = findUserPte(space.root_, page);
+  if (!pte || !pte->present() || !pte->writable()) {
+    return;
+  }
+
+  if (!space.futexKeyLocked(address, key_)) {
+    return;
+  }
+
+  // The kernel's own mapping of the word, because the compare it is read for has to happen under
+  // the queue lock a waker takes, and reaching user memory through the caller's mapping can fault.
+  value_ = static_cast<const int *>(physicalAddressToVirtual(
+      pte->physicalAddress() + (reinterpret_cast<uintptr_t>(address) % kPageSize)));
+}
+
+bool AddressSpace::futexKey(void *address, FutexKey &key) {
+  if (!isUserRange(address, sizeof(int)) || (reinterpret_cast<uintptr_t>(address) % sizeof(int))) {
+    return false;
+  }
+
+  Spinlock::Region lock(regionLock_);
+  return futexKeyLocked(address, key);
+}
+
+bool AddressSpace::futexKeyLocked(void *address, FutexKey &key) {
+  auto page = pageAlign(address);
+
+  if (auto region = regions_.find(reinterpret_cast<uintptr_t>(page))) {
+    return region->payload->futexKey(reinterpret_cast<uintptr_t>(address), key);
+  }
+
+  // The image and the entry stack of the process the kernel starts itself, which loadInitialProcess
+  // places outside the arena and so outside the reservation system: there is no record here saying
+  // what backs them. They are that address space's own -- an image is written straight into one set
+  // of tables and no handle names it -- so they are named the way anonymous memory is, and the
+  // entry says whether the process may write them because there is no record to ask.
+  auto pte = findUserPte(root_, page);
+  if (!pte || !pte->present() || !pte->writable()) {
+    return false;
+  }
+
+  key = {reinterpret_cast<uintptr_t>(this), reinterpret_cast<uintptr_t>(address)};
+  return true;
 }
 
 uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &vmar) {

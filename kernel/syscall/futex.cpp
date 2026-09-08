@@ -12,21 +12,13 @@
 namespace desktop::kernel::syscall {
 namespace {
 
-// The word's physical address, or zero if the caller did not name one it may use.
+// How many times a wait that lost the word's page between touching it and locking it starts over.
 //
-// Writable rather than readable, though nothing here writes it: a futex is the contended path of a
-// lock, and a caller handing over memory it could not have changed is one whose word nobody was
-// ever going to be able to move. Asking also produces the page a reservation promised, which is
-// what makes the address below one that exists.
-physaddr_t keyOf(AddressSpace &space, int *address) {
-  // Four byte alignment, because a word straddling two pages has two physical addresses and neither
-  // of them names the whole of it.
-  if ((reinterpret_cast<uintptr_t>(address) % sizeof(int)) || !isWritable(space, address)) {
-    return 0;
-  }
-
-  return space.physicalAddress(address);
-}
+// More than one because reclamation taking a page away is ordinary and the page has to be produced
+// again before the word can be read. A bound because a page that keeps going away is one something
+// is taking apart as fast as this puts it back, and reporting the pointer is then the honest
+// answer. The same shape as AddressSpace::copyIn's retry, for the same reason.
+constexpr unsigned kResolveAttempts = 4;
 } // namespace
 
 SystemCallError futexWait(int *address, int expected, int64_t timeout) {
@@ -35,21 +27,43 @@ SystemCallError futexWait(int *address, int expected, int64_t timeout) {
   }
 
   auto &space = currentProcess()->addressSpace();
-  auto key = keyOf(space, address);
-  if (!key) {
+  FutexWaiter waiter;
+  auto queued = false;
+
+  for (unsigned attempt = 0; !queued && (attempt < kResolveAttempts); ++attempt) {
+    // Outside the lock the word is read under, because producing the page takes that same lock.
+    // Asking also produces the page a reservation promised, which is what makes the word below one
+    // that exists.
+    if (!isWritable(space, address)) {
+      return SystemCallError::kAccess;
+    }
+
+    AddressSpace::FutexWord word(space, address);
+    if (!word) {
+      continue;
+    }
+
+    if (auto error = futexEnqueue(waiter, word.key(), word.value(), expected, timeout);
+        error != SystemCallError::kSuccess) {
+      return error;
+    }
+
+    queued = true;
+  }
+
+  if (!queued) {
     return SystemCallError::kAccess;
   }
 
-  // The kernel's own mapping of the page, because the check has to happen under the lock a waker
-  // takes and reaching user memory through the caller's mapping can fault.
-  auto *value = static_cast<const int *>(physicalAddressToVirtual(key));
-  return kernel::futexWait(key, value, expected, timeout);
+  // Parked with the region lock given up: the page the word is on matters only until the word has
+  // been read, and the key the waiter carries names the word rather than the frame it was read
+  // from.
+  return futexPark(waiter, timeout);
 }
 
 SystemCallError futexWake(int *address, size_t count) {
-  auto &space = currentProcess()->addressSpace();
-  auto key = keyOf(space, address);
-  if (!key) {
+  FutexKey key;
+  if (!currentProcess()->addressSpace().futexKey(address, key)) {
     return SystemCallError::kAccess;
   }
 

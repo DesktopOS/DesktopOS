@@ -78,13 +78,28 @@ See [compression.md](compression.md) for anonymous-page compression,
 [stats.md](../../services/stats.md) for user-visible reporting. Pressure-aware
 cache trimming, victim priorities and swap remain possible extensions.
 
-## Futex frame lifetime
+## Futex keys
 
-Futex queues use a physical-address key so different mappings of shared memory
-reach the same wait queue. [The syscall path](../syscall/futex.cpp) resolves the
-writable page but does not retain a pin. Compression can replace the frame while
-a waiter still uses its old key. This needs a stable backing-object key or a page
-pin held through the wait, coordinated with reclamation and unmapping.
+A futex queue is named by what backs the word's page rather than by the frame the
+page is on: the pageset and byte offset for a mapping others can share, the address
+space and user address for memory that is private to one — which includes the image
+and entry stack `loadInitialProcess` places outside the reservation system, where
+there is no mapping record to ask. Compression, reclamation
+and expansion move a page between frames without changing either name, so a waiter
+and its waker cannot miss each other, and a freed frame handed out again cannot make
+two unrelated words share a queue. No page pin is held.
+
+The word itself is read once, before parking, through the direct map. That read runs
+under `AddressSpace::regionLock_` — `AddressSpace::FutexWord` takes it — for the
+reason `copyIn` holds it: everything that takes a page out of an address space takes
+that lock first. The page must already be present, since producing one takes the same
+lock, so [the syscall path](../syscall/futex.cpp) touches the address, locks, and
+starts over if reclamation took the page away in between. Waking needs no page at
+all, only the key.
+
+Two cases still leave a waiter to its timeout: unmapping the word while a thread is
+parked on it, and `vmarAlloc` over a pageset mapping, which renames a shared word as
+a private one. Both are the program taking apart memory it is using as a lock.
 
 ## Test limitation
 
