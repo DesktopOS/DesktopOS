@@ -5822,6 +5822,33 @@ static int usePython() {
 
   // -m, which is runpy: a frozen module reaching into the zip for the module it was asked to run.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
+
+  // The two sysdeps this port added to the system, checked from the side that wanted them.
+  //
+  // select() is the Pselect sysdep, written over the same readiness loop poll() uses. Both are
+  // asked about a regular file, which is always ready, so what is being checked is the conversion
+  // between a bitmap and a list rather than any waiting.
+  expect({"python", "-c",
+          "import select\n"
+          "f = open('/Desktop/Configuration/Log.json')\n"
+          "print(select.select([f], [], [], 0)[0] == [f])"},
+         0, "True");
+  expect({"python", "-c",
+          "import select\n"
+          "f = open('/Desktop/Configuration/Log.json')\n"
+          "p = select.poll(); p.register(f.fileno(), select.POLLIN)\n"
+          "print(len(p.poll(0)) == 1)"},
+         0, "True");
+
+  // sysconf, which without the Sysconf sysdep answered one processor and logged a warning in red
+  // for every call. meson.build starts QEMU with -smp 4 on both architectures, so this is the
+  // machine the test is running on and not a constant that happens to match.
+  expect({"python", "-c", "import os; print(os.cpu_count())"}, 0, "4");
+
+  // The page size still comes from mlibc's own table rather than from the sysdep, which answers
+  // EINVAL for it and lets that table stand. Here to catch the sysdep swallowing a question it
+  // was meant to pass on.
+  expect({"python", "-c", "import os; print(os.sysconf('SC_PAGESIZE'))"}, 0, "4096");
   return failures;
 }
 

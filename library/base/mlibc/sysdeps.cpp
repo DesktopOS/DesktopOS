@@ -15,6 +15,7 @@
 #include <base/system/debug.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
+#include <base/system/system.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
 #include <base/system/vmar.h>
@@ -30,6 +31,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -37,6 +39,7 @@
 #include <sys/utsname.h>
 #include <tcb.h>
 #include <termios.h>
+#include <unistd.h>
 
 // The bottom of mlibc. Every one of these is reached through mlibc::sysdep<Tag>, and each returns
 // zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
@@ -235,6 +238,164 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
     if (auto error = sysdep<Sleep>(&seconds, &waitNanos)) {
       return error;
     }
+  }
+}
+
+// select(), which is poll() with the descriptors written down as bitmaps rather than as a list.
+//
+// Implemented over the sysdep above rather than beside it: the waiting, the timeout arithmetic and
+// the readiness question are all one loop, and a second copy of them is a second thing to get
+// wrong. What is left here is the conversion, which is what the two calls actually differ by.
+//
+// The signal mask is ignored. Nothing here delivers a signal asynchronously -- see
+// user-include/base/signal.h -- so there is no window between unblocking and waiting for one to
+// arrive in, which is the whole reason pselect takes a mask.
+int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, fd_set *exceptSet,
+                                 const struct timespec *timeout, const sigset_t *, int *numEvents) {
+  if ((count < 0) || (count > FD_SETSIZE)) {
+    return EINVAL;
+  }
+
+  // One entry per descriptor named in any of the three sets. Bounded by FD_SETSIZE, which is what
+  // an fd_set can hold, so this cannot be asked for more than it has room for.
+  struct pollfd entries[FD_SETSIZE];
+  int descriptors[FD_SETSIZE];
+  nfds_t used = 0;
+
+  for (int descriptor = 0; descriptor < count; ++descriptor) {
+    short events = 0;
+    if (readSet && FD_ISSET(descriptor, readSet)) {
+      events |= POLLIN;
+    }
+    if (writeSet && FD_ISSET(descriptor, writeSet)) {
+      events |= POLLOUT;
+    }
+
+    // An exception is something no file here can report, so a descriptor named only in the third
+    // set is watched for nothing and simply never fires. Being in the set still has to make it a
+    // descriptor that exists, though, which is what POLLNVAL below answers.
+    if (!events && !(exceptSet && FD_ISSET(descriptor, exceptSet))) {
+      continue;
+    }
+
+    entries[used] = {.fd = descriptor, .events = events, .revents = 0};
+    descriptors[used] = descriptor;
+    ++used;
+  }
+
+  // poll() counts in milliseconds and rounds a shorter wait up to one, so that a timeout small
+  // enough to truncate to zero does not silently become a poll that never waits.
+  int milliseconds = -1;
+  if (timeout) {
+    if ((timeout->tv_sec < 0) || (timeout->tv_nsec < 0) || (timeout->tv_nsec >= 1000000000l)) {
+      return EINVAL;
+    }
+
+    auto total = static_cast<int64_t>(timeout->tv_sec) * 1000ll + (timeout->tv_nsec / 1000000l);
+    if (!total && timeout->tv_nsec) {
+      total = 1;
+    }
+    milliseconds = (total > INT_MAX) ? INT_MAX : static_cast<int>(total);
+  }
+
+  int polled = 0;
+  if (auto error = sysdep<Poll>(entries, used, milliseconds, &polled)) {
+    return error;
+  }
+
+  // Rebuilt rather than cleared in place: select reports by leaving only the ready descriptors
+  // set, and a caller's sets are its input as well as its output.
+  fd_set readReady;
+  fd_set writeReady;
+  fd_set exceptReady;
+  FD_ZERO(&readReady);
+  FD_ZERO(&writeReady);
+  FD_ZERO(&exceptReady);
+
+  int ready = 0;
+  for (nfds_t index = 0; index < used; ++index) {
+    auto revents = entries[index].revents;
+    auto descriptor = descriptors[index];
+    bool counted = false;
+
+    // POLLHUP and POLLERR are readable as far as select is concerned: a caller told a descriptor
+    // has ended has to read it to find that out.
+    if (readSet && FD_ISSET(descriptor, readSet) && (revents & (POLLIN | POLLHUP | POLLERR))) {
+      FD_SET(descriptor, &readReady);
+      counted = true;
+    }
+    if (writeSet && FD_ISSET(descriptor, writeSet) && (revents & (POLLOUT | POLLERR))) {
+      FD_SET(descriptor, &writeReady);
+      counted = true;
+    }
+
+    // A descriptor that is not one is an error for select rather than a report about it, which is
+    // the one place the two calls disagree about more than spelling.
+    if (revents & POLLNVAL) {
+      return EBADF;
+    }
+
+    if (counted) {
+      ++ready;
+    }
+  }
+
+  if (readSet) {
+    *readSet = readReady;
+  }
+  if (writeSet) {
+    *writeSet = writeReady;
+  }
+  if (exceptSet) {
+    *exceptSet = exceptReady;
+  }
+
+  *numEvents = ready;
+  return 0;
+}
+
+// What sysconf() answers, for the numbers this system knows better than mlibc's table does.
+//
+// EINVAL is not a failure here: mlibc reads it as "the sysdep has nothing to say about this one"
+// and falls through to its own static values. So this answers the few questions the kernel can
+// answer properly and leaves the rest alone, rather than reimplementing a table that already
+// exists.
+//
+// Without it mlibc says one processor and logs a warning in red for every call, on a machine that
+// may be running four.
+int Sysdeps<Sysconf>::operator()(int number, long *result) {
+  switch (number) {
+  case _SC_NPROCESSORS_CONF:
+  case _SC_NPROCESSORS_ONLN: {
+    // The whole array, because `reported` comes back capped at `count`: asking about one processor
+    // is answered with one however many there are.
+    desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+    uint64_t upMicroseconds = 0;
+    size_t reported = 0;
+    auto queried = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
+                                                      &upMicroseconds, &reported);
+    if (failed(queried)) {
+      return errorOf(queried);
+    }
+
+    *result = static_cast<long>(reported);
+    return 0;
+  }
+
+  case _SC_PHYS_PAGES:
+  case _SC_AVPHYS_PAGES: {
+    desktop::SystemMemoryInfo memory{};
+    auto queried = desktop::base::systemMemoryInfo(&memory);
+    if (failed(queried)) {
+      return errorOf(queried);
+    }
+
+    *result = static_cast<long>((number == _SC_PHYS_PAGES) ? memory.totalPages : memory.freePages);
+    return 0;
+  }
+
+  default:
+    return EINVAL;
   }
 }
 

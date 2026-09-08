@@ -125,7 +125,6 @@ library": the zip is part of having an interpreter at all.
 | `subprocess`, `os.fork`, `os.execv`, `os.system` | Process creation is the Loader's — `services/loader/loader.capnp` — and nothing here forks. The route in is a first-party `_posixsubprocess` over `Loader.launch`: CPython's own `subprocess.py` calls exactly that one function on POSIX, so supplying it would need no patched stdlib. It also needs a real `Pipe` sysdep and a `Waitpid`. |
 | `os.pipe` | The `Pipe` sysdep returns `ENOSYS` (`sysdeps.cpp:159`). `ports/zsh/launcher.cpp` builds pipelines out of a user-space `Stream` service with 64 KiB of buffering; a `Pipe` over the same service would serve everything, not only Python. |
 | `socket`, `ssl`, `http`, `urllib`, `asyncio` | There is no network stack in `services/` and no driver to put one on. |
-| `select.select` | The `Pselect` sysdep. `select.poll()` works today, over `Poll`. |
 | `ctypes`, run-time extension loading | `dlopen`. `__dlapi_open` returns null; `library/loader.md` names it as the loader's one remaining piece. |
 | `os.kill`, `signal.raise_signal`, `signal.alarm` | `Kill`, and an itimer that fires. `SetItimer` is accepted and inert, so an alarm would never go off — which is why `HAVE_ALARM` is off rather than on and silent. |
 | `gzip`, compressed `zipfile` | zlib, which is not built. |
@@ -136,13 +135,32 @@ library": the zip is part of having an interpreter at all.
 | `pty`, `tty`, `termios` beyond three flags | `services/terminal.md`: `ICANON`, `ECHO` and `ISIG` are the real `c_lflag` bits, plus `c_cc[VMIN]`. There is no pty layer. |
 | `time.sleep()` interrupted by Ctrl-C | `nanosleep` is a futex wait and never returns `EINTR`, so a sleep runs to completion. |
 | `os.times()`, `time.process_time()` reporting anything | `Times` and `GetRusage` answer with zeroed structures. There is no per-process CPU accounting. |
-| `os.cpu_count()` telling the truth | The `Sysconf` sysdep. Without it mlibc answers `_SC_NPROCESSORS_ONLN` with 1 and logs a warning, on a machine running four. |
 
-## What the port did *not* have to add to the system
 
-Worth recording, because it is the unusual half. Nothing in `library/` or `kernel/` was changed to
-make this run. The four things an interpreter needs that a coreutils suite does not were all
-already here:
+## What the port had to add to the system
+
+Two sysdeps, both of them system improvements rather than Python ones — the shape
+`ports/toybox/README.md` records for `Sleep` and `openat`:
+
+- **`Pselect`**, so `select.select()` works. Written over the readiness loop `Poll` already has
+  rather than beside it: the waiting, the timeout arithmetic and the readiness question are one
+  loop, and a second copy is a second thing to get wrong. What is left is the conversion between a
+  bitmap and a list, which is what the two calls actually differ by. The signal mask is ignored,
+  because nothing here delivers a signal asynchronously and so there is no window between
+  unblocking and waiting for one to arrive in — which is the whole reason `pselect` takes a mask.
+- **`Sysconf`**, so `os.cpu_count()` answers with the machine. Without it mlibc says one processor
+  and logs a warning in red on every call, on a machine running four. It answers only the questions
+  the kernel can answer properly — the processor counts from `systemProcessorInfo` and the page
+  totals from `systemMemoryInfo` — and returns `EINVAL` for the rest, which mlibc reads as "the
+  sysdep has nothing to say about this one" and falls through to its own table. Note that
+  `systemProcessorInfo` reports how many entries it *wrote*, capped by the count it was given, so
+  asking about one processor is answered with one however many there are; the call has to pass the
+  whole array.
+
+## What the port did *not* have to add
+
+Worth recording, because it is the larger half. Nothing in the kernel changed at all. The four
+things an interpreter needs that a coreutils suite does not were already here:
 
 - **Threads.** CPython has required them since 3.7. `library/base/mlibc/thread.cpp` implements
   `Clone`, `PrepareStack` and `ThreadExit` over real kernel futexes, with 2 MiB stacks and guard

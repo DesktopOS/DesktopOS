@@ -182,6 +182,13 @@
 // mapping is vmarMap of the file's own pageset. See the VmMap sysdep.
 #define HAVE_MMAP 1
 
+// Readiness, both spellings. poll() walks the descriptor table asking each file whether it is
+// ready; select() is the Pselect sysdep, which converts the bitmaps and then calls that same loop.
+// The header macros above are not these: without HAVE_POLL, selectmodule.c compiles without
+// select.poll at all, which is the one of the two that costs nothing to answer.
+#define HAVE_POLL 1
+#define HAVE_SELECT 1
+
 /* ---- Time -------------------------------------------------------------------------------- */
 //
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns

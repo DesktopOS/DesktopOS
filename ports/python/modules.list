@@ -54,9 +54,8 @@ cmath
 binascii
 unicodedata
 
-# select.poll() works, over the Poll sysdep. select.select() needs Pselect, which this system does
-# not have yet, so one of the module's two entry points raises and the other is the one to reach
-# for. A module that imports and is honest about which half works beats no module.
+# Both halves work: poll() over the Poll sysdep, and select() over the Pselect one this port added
+# beside it, which converts the bitmaps and then calls the same readiness loop.
 select
 
 mmap

@@ -93,6 +93,7 @@ struct DesktopSysdepTags : LibcPanic,
                            Fcntl,
                            Pipe,
                            Poll,
+                           Pselect,
                            Tcgetattr,
                            Tcsetattr,
                            Ttyname,
@@ -102,6 +103,7 @@ struct DesktopSysdepTags : LibcPanic,
                            Sigprocmask,
                            SetItimer,
                            Times,
+                           Sysconf,
                            Uname {};
 
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
