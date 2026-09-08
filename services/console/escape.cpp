@@ -23,6 +23,22 @@ Erase eraseFor(unsigned parameter) {
   }
 }
 
+// The control characters a screen has no cell for. Newline, carriage return, tab and backspace are
+// the four it draws with, and escape starts a sequence rather than a character; everything else
+// below a space, and delete, is consumed. A bell is the one that matters: it is what a line editor
+// sends when a completion has nothing to offer, and drawing it puts the font's missing-glyph box on
+// the line where a terminal has always shown nothing.
+bool isDiscarded(char byte) {
+  auto value = static_cast<unsigned char>(byte);
+  if (value == 0x7f) {
+    return true;
+  }
+  if (value >= ' ') {
+    return false;
+  }
+  return (byte != '\n') && (byte != '\r') && (byte != '\t') && (byte != '\b');
+}
+
 Color indexedColor(unsigned index) {
   constexpr Color kAnsi[] = {
       {0x00, 0x00, 0x00}, {0x80, 0x00, 0x00}, {0x00, 0x80, 0x00}, {0x80, 0x80, 0x00},
@@ -150,6 +166,9 @@ void Escape::write(char byte) {
   case State::kText:
     if (byte == '\33') {
       state_ = State::kEscape;
+      return;
+    }
+    if (isDiscarded(byte)) {
       return;
     }
     surface_.put(byte);

@@ -119,6 +119,13 @@ what the keyboard already produces.
 and that is all. Nothing translates on the way out, and nothing is buffered on the way out beyond
 the one flush per write the console already does.
 
+**Control characters the screen has no cell for.** Newline, carriage return, tab and backspace are
+the four it draws with, and escape begins a sequence; every other byte below a space, and delete,
+is consumed by the parser. The bell is the one programs actually send -- ZLE rings it when a
+completion has nothing to offer -- and there is no speaker to ring, so it does nothing. Drawing it
+is the alternative, and a face with an outline for every codepoint draws its missing-glyph box:
+that is a square in the middle of the line every time a completion comes up empty.
+
 **Taking the wrap where the glyph was drawn.** A glyph in the last column leaves the cursor on it
 and owes a line break, which is taken when the next glyph arrives rather than when the column was
 filled. A line ends because something follows it, not because it reached the edge: a program that

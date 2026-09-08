@@ -7167,6 +7167,16 @@ static int useConsoleEscapes() {
   write("\33[2J");
   expect("erase the display", "        ", "        ", 2, 1);
 
+  // A control character the screen has no cell for is consumed rather than drawn. The bell is the
+  // one a program actually sends -- a line editor rings it when a completion has nothing to offer
+  // -- and a screen that drew it would put the font's missing-glyph box in the middle of the line.
+  write("\33[H\7v\1w\177x\33[K");
+  expect("control characters nothing draws", "vwx     ", "        ", 3, 0);
+
+  // The four it does know still move the cursor rather than take a column.
+  write("\33[H\33[Kab\bc\rd");
+  expect("the control characters a screen draws with", "dc      ", "        ", 1, 0);
+
   auto expectColor = [&](const char *what, unsigned row, unsigned column,
                          desktop::console::Color foreground, desktop::console::Color background) {
     if ((surface.foreground(row, column) != foreground) ||

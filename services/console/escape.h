@@ -33,7 +33,9 @@ public:
   virtual ~Surface() = default;
 
   // One character, which is a glyph or one of the control characters a screen has always known:
-  // newline, carriage return, tab and backspace. Backspace moves and does not erase.
+  // newline, carriage return, tab and backspace. Backspace moves and does not erase. No other
+  // control character arrives -- the parser consumes those, so nothing has to decide what a bell
+  // looks like.
   virtual void put(char character) = 0;
 
   // Relative and absolute cursor motion, clamped at the edges by whoever implements this. Rows and
