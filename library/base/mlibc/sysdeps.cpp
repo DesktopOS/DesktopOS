@@ -382,6 +382,15 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
     return 0;
   }
 
+  case _SC_CLK_TCK:
+    // What the unit of times() is. The kernel counts in microseconds -- getMonotonicTicks and
+    // every uptime beside it -- so this is the machine's rate rather than a number picked to fill
+    // the gap, which is what mlibc's own table calls it while logging a warning in red for each
+    // call. Python asks once per process_time(), so a prompt sitting in a loop makes a wall of
+    // them.
+    *result = 1000000;
+    return 0;
+
   case _SC_PHYS_PAGES:
   case _SC_AVPHYS_PAGES: {
     desktop::SystemMemoryInfo memory{};
