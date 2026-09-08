@@ -39,18 +39,8 @@ bool haltIsr(void *) {
   return true;
 }
 
-// The interrupts every processor raises on itself or is raised on by another, at the levels they
-// are serviced at.
-//
-// Deferred calls and the scheduler are both at dispatch level, and the scheduler's is deliberately
-// not above it: raising to dispatch has to keep the scheduler out as well as deferred calls,
-// because the scheduler's own lock is a dispatch level lock -- an interrupt that preempts the code
-// holding it and then asks for it again is a deadlock on one processor. The x86-64 port arranges
-// the same thing by giving the two adjacent vectors in one priority class.
-//
-// The enables are per processor, because a software generated interrupt lives in the redistributor
-// and every processor has one of those. The handlers are not: the list is shared, so they are
-// attached once.
+// Enable per-CPU interrupts. Scheduler and DPC interrupts share dispatch level so
+// neither can preempt code holding a dispatch-level lock. Attach shared handlers once.
 void enableProcessorInterrupts() {
   enableInterrupt(kDpcInterrupt, Irql::kDispatch);
   enableInterrupt(kSchedulerInterrupt, Irql::kDispatch);

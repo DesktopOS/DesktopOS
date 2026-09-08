@@ -134,8 +134,7 @@ long long sendfile_len(int in, int out, long long bytes, long long *consumed) {
   return total;
 }
 
-// Renaming is a write, and the file system is read-only. RENAME_EXCHANGE is the atomic swap
-// Linux added; there is not even a plain rename() underneath it yet.
+// Atomic name exchange is unsupported; this stub returns EROFS.
 int rename_exchange(char *file1, char *file2) {
   errno = EROFS;
 
@@ -149,10 +148,8 @@ int personality(int persona) {
   return -1;
 }
 
-// The signals this system names. It is the POSIX set: the kernel delivers none of them yet, so
-// what this table says is which names a program may write and read back, not which of them can
-// ever arrive. Nothing beyond SIGCHLD terminates, which is the ordering xsignal_all_killers
-// relies on -- see the note in upstream's copy of this table.
+// Signal-name table used by Toybox. Entries after SIGCHLD must remain nonterminating
+// for upstream xsignal_all_killers. Names do not imply kernel signal delivery.
 #define SIGNIFY(x) {SIG##x, #x}
 
 static const struct signame signames[] = {

@@ -9,31 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 
-// LZ4's block format and nothing around it: no frame, no magic, no checksum. Both callers already
-// know how long a compressed block is and already have a checksum of what it sits in, so a
-// container would be saying both again.
+// LZ4 block encoding shared by the kernel and user space; tools/lz4.py is the host encoder.
+// There is no frame header or checksum. Callers supply input bounds and integrity checks.
 //
-// Chosen because the decompressor is fifty lines and the format is small enough to be sure of.
-//
-// Compiled into both the kernel and user space, which is why it lives here. The volume writer
-// compresses in tools/lz4.py and DesktopFs expands what it wrote; the compressed page store
-// compresses and expands within the kernel. One format, and now one implementation of it on this
-// side -- the two halves used to be a decompressor in DesktopFs and a compressor in Python, with
-// nothing in C++ able to produce a block at all.
-//
-// A sequence is a token byte, then literals, then a match:
-//
-//     token       high nibble is the literal count, low nibble is the match length less four
-//                 either nibble of fifteen means more bytes follow, each adding itself, a byte of
-//                 255 meaning "and more"
-//     literals    copied out as they are
-//     offset      two bytes, little endian: how far back in what has been written the match starts
-//     match       copied byte at a time, because it may overlap what it is being copied into
-//
-// The last sequence is literals with no match, and the format requires the last five bytes of the
-// input to be literals and any match to end at least twelve bytes before the end. Those two rules
-// are what let a decompressor copy in wide steps without reading past its input, and are why the
-// search stops early.
+// A sequence contains a token, literals, a two-byte little-endian match offset and a match.
+// The token's high nibble is literal length; its low nibble is match length minus four.
+// A nibble of 15 uses extension bytes, with 255 continuing the length. Matches may overlap.
+// The final sequence has no match. The encoder keeps the final five bytes literal and
+// starts the last match at least twelve bytes before the end, as required by the format.
 namespace desktop {
 
 // The largest input compress() will look at, and the reason for it: the greatest offset the format

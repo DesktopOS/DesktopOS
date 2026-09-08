@@ -12,23 +12,9 @@
 #include <string.h>
 #include <unistd.h>
 
-// This replaces upstream's Modules/_posixsubprocess.c, which forks.
-//
-// It is the whole of what had to be written for subprocess to work, and that is the point of
-// doing it here rather than anywhere else: CPython's own Lib/subprocess.py calls exactly one
-// function to start a child on POSIX -- `_posixsubprocess.fork_exec` -- and everything above it,
-// the pipes, the encoding, communicate(), the timeouts, Popen's whole interface, is written in
-// Python on top of that one call. Supply it and the standard library works unmodified, with no
-// patched copy of subprocess.py in the zip.
-//
-// The name and the signature are upstream's, down to the argument order, because subprocess.py is
-// what calls it and subprocess.py is not ours. What differs is underneath: there is no fork here
-// and no exec, so the child is *built* -- see services/loader/loader.capnp -- rather than being
-// this process after a divide. library/base-cpp/spawn.cpp does that part.
-//
-// What that costs is written down in the guards below. Everything a caller can ask for that only
-// means something between a fork and an exec is refused rather than ignored, because a
-// subprocess whose preexec_fn silently did not run is worse than one that would not start.
+// Loader-based implementation of upstream _posixsubprocess.fork_exec, preserving its Python
+// signature so subprocess.py needs no patch. Reject unsupported fork/exec-specific options
+// before launching. library/base-cpp/spawn.cpp creates the child and serves its streams.
 
 extern "C" char **environ;
 

@@ -146,21 +146,10 @@ interface DeviceManager {
 # its manifest declares, the Loader starts it if it was not running, and this is what the manager
 # speaks on the channel that comes back.
 interface DriverProvider {
-  # Takes a device, or says this driver does not serve it.
-  #
-  # kNotFound is a decline rather than a failure, and the manager goes on to the next driver that
-  # claims one of the device's identifiers. It is not an edge case: every virtio-mmio transport on
-  # the virt board carries the same compatible string and most of the thirty-two slots are empty,
-  # and which device is in one can only be learned by mapping it and reading the register that says.
-  #
-  # A driver that declines closes what it was handed. Nothing else will: the handles moved into its
-  # table when the message arrived, and the line the interrupt holds stays held until it does.
-  #
-  # The channel that comes back is how callers reach the device. It speaks DeviceProvider, and the
-  # manager holds it for as long as the device exists.
-  #
-  # `manager` is how a bus driver says what is on its bus, and is absent for everything else. A
-  # driver that was given one is being told it may publish; one that was not has no way to.
+  # Attempts to bind a device. kNotFound declines it and lets the manager try another
+  # matching driver. A declining driver must close the transferred handles.
+  # The returned channel speaks DeviceProvider and is retained by the manager.
+  # Bus drivers receive a `manager` channel granting permission to publish devices.
   bind @0 (device     :Device,
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),

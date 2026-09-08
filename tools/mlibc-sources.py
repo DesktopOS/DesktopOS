@@ -1,23 +1,8 @@
 #!/usr/bin/env python3
-"""Extracts mlibc's source lists from its own meson.build files.
-
-mlibc is built from this tree's Meson rather than its own, for the reasons in the mlibc section of
-external/meson.build. Its source lists are four hundred files long and grow with every release, so
-they are read out of upstream's build definition here instead of being transcribed. A submodule bump
-then picks up added and removed files by itself, and a file that moves produces a "no such file"
-from Meson rather than being silently dropped.
-
-This is deliberately a parser for the handful of literal `files(...)` and `static_library(...)`
-statements mlibc actually uses, not for the Meson language. Anything it does not recognise is a hard
-error: guessing would produce a libc that links and is missing pieces.
-
-Groups, matching the flag groups they are compiled with:
-
-  rtld    The static dynamic linker, which mlibc compiles with -DMLIBC_BUILDING_RTLD.
-  libc    Everything else in the C library proper -- C++, and the bulk of it.
-  math    musl's generic math routines, which are C and come from ansi/musl-generic-math.
-  regex   musl's regex routines, which are C and come from posix/musl-generic-regex.
-"""
+"""Extract mlibc sources from its upstream Meson definitions.
+Parse the supported literal files() and static_library() forms, rejecting
+unrecognized expressions. Return rtld, libc, math and regex groups so callers
+can apply their respective build flags."""
 
 import argparse
 import pathlib

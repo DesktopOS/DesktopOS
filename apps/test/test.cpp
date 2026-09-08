@@ -104,20 +104,8 @@
 #include <window/geometry.h>
 #include <window/window.h>
 
-// What the system runs to prove it works. It is statically linked against the base library, which
-// supplies the entry point, the C library and everything under it; there is no dynamic loader.
-// Returning from main exits the process with the returned value.
-//
-// It is not the first program any more. The Loader is -- the kernel starts that one -- and this is
-// the first thing the Loader starts, which means everything below runs in a process built entirely
-// out of system calls made from user mode. A fault anywhere in the first few lines is as likely to
-// be the Loader's placement of this image as it is anything here.
-//
-// What it does is deliberately five different things rather than five greetings, so that a boot
-// exercises each piece the C library rests on: the arguments come off the initial stack the kernel
-// laid out, printf goes through buffered output and thread local errno, malloc exercises the
-// anonymous memory system call the heap is built on, clock_gettime is the one call that reads
-// something back out of the kernel, and handleClose is the one that reaches the handle table.
+// System integration tests, running in a dynamically linked process built by Loader.
+// Failures and suite results use the captured debug console.
 
 // The checks below say considerably more than a person watching a test run needs to see. Keep that
 // detail available when Test's debug logging is enabled without turning the program's output into
@@ -424,19 +412,8 @@ static int useCommandLine() {
   return failures;
 }
 
-// A fault that cannot get a page gives the file cache back rather than killing the process.
-//
-// The cache is the only memory in the system that can be reclaimed, and a process that faulted
-// while the allocator was empty used to be destroyed at the faulting instruction with megabytes of
-// droppable pages sitting there. Allocating past what is free is what makes a fault ask for them.
-//
-// It stops at the first fault that had to reclaim rather than going on to exhaustion. That fault is
-// the whole of what this is testing, and everything past it would only be memory taken from the
-// rest of the system to prove the same point again.
-// One anonymous pageset, filled with a pattern so that losing it can be told from keeping it.
-//
-// The reservation is made on the first call and reused by the second, so that both caches sit in
-// one and the caller has one handle to close.
+// Creates and fills a pageset with a recognizable pattern. Reuses the reservation
+// on subsequent calls so the caller can release all mappings together.
 static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
                                                   desktop::PagesetHandle *pageset,
                                                   desktop::VmarHandle *vmar, uintptr_t *at,
@@ -528,19 +505,8 @@ static int compressesAnonymousMemory() {
     bytes[at] = static_cast<unsigned char>((at / 16) + (at >> 12));
   }
 
-  // Then take the machine's memory the way reclaimUnderPressure does, and with the same care: past
-  // the point free memory runs out every fault costs the rest of the system something, so this asks
-  // after every few pages and stops as soon as the answer arrives.
-  // Where to stop, and this is the whole of what makes this test safe.
-  //
-  // Compression runs in a band: below the sweep's mark, so that there is something to do, and above
-  // a floor, because taking a page from a program that then cannot get it back is how a shortage
-  // becomes a machine full of dead processes. A twentieth of the machine lands inside it.
-  //
-  // Earlier versions of this took memory until a fault had to give the file cache back and then
-  // held it there, which is where reclaimUnderPressure stops -- but that one stops and lets go
-  // immediately, and this has to wait for a sweep. Waiting at the bottom got the test harness
-  // ended by the killer, correctly: it was the largest process on the machine.
+  // Leave one twentieth of RAM free: below the sweep threshold, but above the
+  // compression floor, with headroom for other processes to fault pages in.
   auto band = before.totalPages / 20;
   auto limit = before.freePages + kOvershootPages;
   auto compressed = mine.compressedPages;
@@ -582,20 +548,8 @@ static int compressesAnonymousMemory() {
     }
   }
 
-  // Then wait for the sweep, still holding the memory. Taking it is what makes the machine short;
-  // what compresses is a thread that looks every quarter second, walks a few processes each time,
-  // and covers a bounded stretch of each one's addresses -- so the process that did the taking is
-  // neither the first one it reaches nor covered in one pass.
-  //
-  // Then held in the band for a while, taking a little more each time the sweep gives some back.
-  //
-  // One sweep is not enough. It asks for the shortfall below the mark, gets it, and the machine is
-  // no longer short -- so the next sweep does nothing and the cursor stops where it was, which for
-  // a process of this size is a few megabytes into its heap. What the addresses under test need is
-  // several sweeps in a row, and the only way to have those is to keep the machine just short.
-  //
-  // Safe for the reason the loop above stopped where it did: there are tens of megabytes free the
-  // whole time, so a service that faults while this runs gets its page.
+  // Keep memory below the compression threshold across several sweeps so the bounded
+  // scan reaches the pages under test. Retain enough free memory for service faults.
   constexpr int kSweepWaits = 20;
   for (int attempt = 0; attempt < kSweepWaits; ++attempt) {
     timespec pause = {0, 100 * 1000 * 1000};
@@ -649,18 +603,8 @@ static int compressesAnonymousMemory() {
                          static_cast<unsigned long long>(compressed),
                          static_cast<unsigned long long>(taken));
 
-  // Every other page is read back, and the pages between them are left for the unmapping below --
-  // so that the two ways a compressed page stops being one, a fault that expands it and a release
-  // that throws it away, are each measured on pages the other did not touch.
-  //
-  // Alternating rather than a half each, because the sweep walks addresses in order and stops when
-  // the machine is no longer short: what it compressed is a run at the start of the region, and
-  // splitting that region in half would have given one of the two paths all of them and the other
-  // none. It did, which is how this is written this way.
-  //
-  // Every one of these reads that meets a compressed entry is a fault that has to expand a block
-  // back into a page and install it. A wrong handle, a wrong size class or a lost copied bit shows
-  // up here as a byte.
+  // Read alternating pages to test decompression, leaving their neighbors compressed
+  // for the release path. Alternating covers both paths within the sweep's initial run.
   size_t wrong = 0;
   for (size_t page = 1; page < kHeldPages; page += 2) {
     for (size_t at = page * kPageSize; at < (page + 1) * kPageSize; ++at) {
@@ -766,18 +710,8 @@ static int compressesPagesetMemory() {
     bytes[at] = static_cast<unsigned char>((at / 16) + (at >> 12));
   }
 
-  // The same way reclaimUnderPressure produces the condition, and with the same care: past the
-  // point free memory runs out, every fault costs the rest of the system something, so this asks
-  // after every few pages and stops the moment the answer arrives.
-  // Stopped by whichever comes first: something compressed, which is the answer being looked for,
-  // or free memory reaching the band compression works in. Never past that -- compression stops
-  // below a floor, so a test that waited for it at the bottom would wait for something that is not
-  // coming while holding every page on the machine, and be ended by the killer for it.
-  //
-  // The band runs from the sweep's mark, a sixteenth of what was free at boot, down to half of it.
-  // A twentieth of the whole machine lands between the two with room either side, which is what
-  // aiming at the mark itself does not: stopping a hundred pages above it compressed nothing at
-  // all, because the sweep had nothing to do yet.
+  // Stop when compression occurs or free memory reaches one twentieth of total RAM.
+  // That target lies between the sweep threshold and its compression floor.
   auto band = before.totalPages / 20;
   auto limit = before.freePages + kOvershootPages;
   auto compressed = before.compressedPages;
@@ -3984,21 +3918,7 @@ static int useChannel() {
   return 0;
 }
 
-// Exercises process and thread creation. There is no way to put a program into the child yet --
-// that needs memory calls that take an address space handle, which is what the address space object
-// exists to make possible -- so what is checked here is the shape of the calls rather than a child
-// that runs: two handles come back from a table that had nothing in it, a thread can be created in
-// a process that is not this one, and closing the handles is what destroys both.
-//
-// The thread is deliberately started with an entry point that is not mapped. It faults in ring
-// three, which is the child's problem and not the system's, and the fault is the only evidence
-// available that the thread really did begin executing where it was told to.
-// Two coroutines waiting on different things at once, on one thread that is never blocked in more
-// than one place.
-//
-// This is what the whole arrangement is for. Each of these suspends where it would otherwise have
-// had to block, and the thread underneath them is in a single wait -- so waiting on two things
-// costs one thread rather than two, and would cost one for a hundred.
+// Waits for a timer without blocking the executor's other coroutines.
 static desktop::base::Task awaitTimer(desktop::base::Executor &executor, desktop::TimerHandle timer,
                                       int *finished) {
   auto status = co_await desktop::base::Awaitable(executor, timer);
@@ -4926,19 +4846,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
       "print -- /Desktop/Apps/H*; "
       "Hello; print -- external:$?; "
-      // A child starts where its parent is. There is no kernel record of a working
-      // directory, so this is the launcher putting getcwd() into the child's PWD and
-      // the file library reading it back: the name below is relative, and only a
-      // child that inherited the directory can resolve it.
-      //
-      // Nothing here is written with $(...). Command substitution reads a child's
-      // output through a pipe, and there are no pipes -- the port refuses the whole
-      // construct rather than half-doing it. A command's output goes to the shell's
-      // own stdout, which is what the capture is.
-      // Both commands here are reached by their own names, off PATH: /Desktop/Apps
-      // holds a link per toybox command, and the binary works out which one it is from
-      // the name it was entered under. Nothing is sourced and no function is defined,
-      // which is why -f costs this script nothing.
+      // Checks shell path handling: relative paths use inherited PWD, and PATH lookup
+      // finds the installed Toybox applet symlinks.
       "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
       "basename /one/two/three; "
       // Every pipeline stage is an independently launched program. Absolute names are
@@ -8776,18 +8685,7 @@ static int useDisplay() {
   return failures;
 }
 
-// Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
-// types RTTI makes available, and an exception whose unwind crosses the C library.
-//
-// The throw through qsort is the part worth having. Reaching the catch below means the unwinder
-// walked back out through mlibc's frames, which have no landing pads of their own and are only
-// walkable because everything in user mode is compiled with unwind tables. Without them the walk
-// stops inside qsort and std::terminate runs instead.
-// Asks the partition layer what it cut out of the disks.
-//
-// Opening "volumes" is what starts it, and starting it is what makes it read a master boot record
-// off every block device the Device Manager bound -- so, as with the Device Manager itself, the
-// first list() sees a finished answer rather than one halfway through.
+// Opens the volume registry and checks the partitions discovered from block devices.
 static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executor,
                                                 desktop::rpc::VolumeRegistry::Client &volumes,
                                                 int &failures) {

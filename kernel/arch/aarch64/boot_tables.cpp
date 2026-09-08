@@ -31,18 +31,9 @@ constinit Pte KernelPageDirectory[512] Aligned(kPageSize) = {};
 
 namespace boot {
 
-// The kernel's level 1 table, covering everything from kernel_mapping_addr up.
-//
-// Slot 511 is the gigabyte the kernel image was loaded into, mapped as normal memory. Slot 510 is
-// the gigabyte below it, mapped as Device -- on the virt board every byte of physical memory below
-// RAM is MMIO or flash, so there is nothing there that wants to be cached, and one block descriptor
-// buys the whole of it. That is what makes the PL011 at physical 0x09000000 readable at
-// 0xffffffff89000000 from the first instruction after the MMU comes on, with no page table work and
-// no mapIoSpace -- which is what lets a panic before the memory manager exists still say so.
-//
-// Both are global: they outlive every address space switch, and there is nothing to switch them
-// with in any case.
-// The Pte operations used here are noexcept; clang-tidy does not model them through std::array.
+// Early global 1 GiB mappings: slot 511 covers kernel RAM; slot 510 maps Device
+// memory for PL011 access before mapIoSpace is available.
+// Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 constinit std::array<Pte, 512> KernelL1 Aligned(kPageSize) = []() noexcept {
   std::array<Pte, 512> table{};

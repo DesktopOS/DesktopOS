@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the LZ4 compressor and the chunked stream the volume writer stores.
-
-The compressor here and the decompressor in services/desktopfs/desktopfs.cpp are two
-implementations of one format, and nothing about a volume can catch them disagreeing: a chunk that
-expands wrongly is a file that reads wrongly, with every checksum and the seal intact. What catches
-that is the running system reading a compressed install byte for byte. What is here is the half that
-can be checked on the build machine -- that what this produces is what the format says, and that the
-round trip holds for the shapes a compressor gets wrong.
-"""
+"""Test LZ4 block compression and desktopfs chunk streams, including boundary cases
+and round trips. Running-system tests also read compressed install files."""
 
 from __future__ import annotations
 

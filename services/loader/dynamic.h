@@ -104,39 +104,17 @@ bool isDynamic(const Payload &payload);
 bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
                   std::vector<Object> &objects);
 
-// Places a resolved graph in an address space and relocates it.
-//
-// Each object is given somewhere to live, its read-only and read-execute segments become mappings
-// of the pageset it came in -- shared by every process built from the same image, and correct
-// unrelocated because none of these objects has TEXTREL -- and its writable segments become
-// pagesets of their own that this process fills.
-//
-// The relocations are applied here rather than in the process being built. Every relocation offset
-// in these objects falls inside a writable segment, so the pages that need patching are exactly the
-// ones already mapped here in order to be filled. That is what makes an interpreter inside the
-// process unnecessary: by the time the first instruction runs, everything is bound.
-//
-// `reservations` receives what holds the addresses, which the caller keeps for as long as the
-// process does -- a reservation lives exactly as long as a handle names it. `entryPoint` receives
-// where the executable begins, biased by wherever it was placed.
-//
-// Raises on anything that stops the graph being placed. Whatever was reserved before that is in
-// `reservations` by then and is the caller's to drop, which releasing it is.
+// Places and relocates a resolved graph. Read-only segments share source pages; writable
+// segments use private pagesets filled here. Relocations must target writable staging
+// segments, so the child needs no interpreter for startup binding.
+// reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
+// On exception, the caller releases reservations already accumulated.
 void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
                std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint);
 
-// Writes the table describing a loaded graph into the process it was loaded into, and says where it
-// landed.
-//
-// Everything the process cannot work out for itself is in it: which objects exist, where each was
-// placed, what has to run before main, and how thread-local storage is laid out. The initial stack
-// names it, which is how the first thing that runs finds it.
-//
-// A page of its own rather than more of the stack. It is read for the life of the process -- every
-// thread made after the first reads the thread-local part of it -- and a stack is not where to
-// leave something that outlives the call that put it there.
-//
-// What comes back is the reservation holding it, which belongs with the ones the objects went in.
+// Places loaded-object metadata in a separate reservation and returns ownership.
+// The initial stack points to it; runtime startup and later thread creation use
+// its object locations, constructors and TLS layout. Retain it for the process lifetime.
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
                                  const std::vector<Object> &objects, uintptr_t &address);
 } // namespace loader

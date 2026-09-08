@@ -24,20 +24,8 @@ if not meson.is_cross_build()
   )
 endif
 
-#############################################################
-# Architecture and machine selection
-#
-# The cross file is the single source of truth. `arch` is its cpu_family, and
-# everything that varies between architectures is derived from it here: the
-# target triple and the flag groups below, the cross tool prefix, the
-# kernel/arch/ directory, the linker script and the QEMU command line.
-#
-# The `machine` option names the board only, and defaults to the one board that
-# goes with the architecture, so that selecting an architecture is a matter of
-# naming a cross file and nothing else. An explicit machine that belongs to a
-# different architecture is a configuration error rather than something that
-# fails later in the compiler.
-#############################################################
+# Derive architecture from the cross file and select its default board.
+# Reject an explicit board that belongs to another architecture.
 
 arch = host_machine.cpu_family()
 
@@ -303,40 +291,11 @@ font_files = [
 # Flag groups
 #############################################################
 
-# -flto=thin makes every object a bitcode module and moves code generation to
-# the link, where inlining and constant propagation can cross a translation
-# unit. It applies to both sides of the system: the kernel links libc++,
-# libc++abi, libunwind and llvm-libc into one image, and a program links the
-# whole of mlibc, so in both cases the C and C++ libraries are inside the LTO
-# unit rather than opaque archives.
-#
-# ThinLTO rather than full LTO because the link stays parallel and incremental.
-#
-# -ffunction-sections and -fdata-sections are what --gc-sections needs to work
-# at anything finer than object granularity, and both links pass it. They matter
-# more here than in a hosted build: the kernel takes every archive with
-# --whole-archive, so nothing is dropped at the archive level and dead code
-# leaves the image only by being collected.
-#
-# -fwhole-program-vtables turns a virtual call whose type has exactly one
-# implementation in the LTO unit into a direct one, which then becomes an
-# inlining candidate. It records the class hierarchy as type metadata on each
-# vtable, and both links pass --lto-whole-program-visibility to say that the
-# hierarchy the metadata describes is the whole of it -- true for an image that
-# is statically linked and loads no code into itself.
-#
-# It belongs here, applied to every translation unit, rather than beside the
-# other C++ flags. A derived class compiled without it carries no type metadata,
-# so the devirtualisation pass cannot see that it overrides anything, and is
-# free to conclude that a call has one target when it has two. Uniform is what
-# makes it correct, not just what makes it effective.
-#
-# The target triple and the processor baseline are the only architecture
-# specific entries, and this is the only place either appears. Each -march is
-# the lowest thing this build is willing to run on, and each is matched by the
-# -cpu on the QEMU command line at the bottom of this file, so that the VM
-# implements what the compiler is entitled to emit: core2/core2duo and
-# armv8-a/cortex-a72.
+# ThinLTO enables optimization across translation units while retaining parallel,
+# incremental links. Function/data sections permit dead-section removal after
+# whole-archive links. Apply vtable metadata flags consistently across participating
+# C++ objects. Whole-program visibility is appropriate only for closed static links.
+# Architecture baselines must agree with the selected QEMU CPU.
 arch_target_flags = {
   'x86_64': ['-target', 'x86_64-pc-elf', '-march=core2'],
   'aarch64': ['-target', 'aarch64-unknown-elf', '-march=armv8-a'],
@@ -352,29 +311,10 @@ standard_flags = [
   '-fwhole-program-vtables',
 ] + arch_target_flags[arch]
 
-# _LIBCPP_HAS_MUSL_LIBC and _LIBCPP_HAS_THREAD_API_PTHREAD used to be set here.
-# They are #cmakedefine01 booleans in libc++ 22 and now come from the generated
-# __config_site (external/meson.build) instead; setting them here as well would
-# be a -Wmacro-redefined conflict with it.
-# __LLVM_LIBC__ identifies the C library to libc++, which keys two things on it:
-# _LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE (without which <__locale> stops at
-# "unknown rune table for this platform") and the _LIBCPP_ELAST value in
-# src/include/config_elast.h. llvm-libc defines the macro itself, in
-# __llvm-libc-common.h -- but libc++ tests for it in <__config>, which is
-# included long before any C header, so on its own it is always still undefined
-# at the point that matters. Defining it here is not a claim about the target
-# beyond the one this build already makes everywhere else.
-# -D__CLANG_MAX_ALIGN_T_DEFINED and -D__need_size_t are gone with musl. Both
-# existed to stop clang's own <stddef.h> from defining things musl's headers
-# also defined: the first suppresses max_align_t, the second cuts stddef.h down
-# to size_t alone. llvm-libc does not define either -- it expects the compiler
-# to -- so leaving them in left libc++ with an unresolved max_align_t, which
-# surfaces as "reference to unresolved using declaration" from <memory_resource>
-# rather than as anything that names the real problem.
-# -mno-red-zone is x86-64 only, and not merely unnecessary elsewhere: clang
-# rejects the flag outright for aarch64. The red zone is a property of the
-# System V x86-64 ABI, and an interrupt that lands on a kernel stack would
-# otherwise scribble on it. AAPCS64 has no equivalent.
+# libc++ configuration booleans come from generated __config_site. __LLVM_LIBC__
+# must also be defined before libc++ headers select locale and errno support.
+# Disable the x86-64 red zone because interrupts use the kernel stack; AAPCS64
+# has no red zone and does not accept that compiler flag.
 arch_preproc_flags = {
   'x86_64': ['-mno-red-zone'],
   'aarch64': [],
@@ -392,37 +332,11 @@ c_flags = preproc_flags + [
   '-fvisibility=hidden',
 ]
 
-# Applied to the kernel proper.
-#
-# -D_LIBUNWIND_IS_NATIVE_ONLY is what upstream's libunwind/CMakeLists.txt adds
-# for every real build, and it is not optional here. Without it,
-# _LIBUNWIND_HIGHEST_DWARF_REGISTER is the maximum across every architecture
-# libunwind supports -- 287, from ARM -- rather than x86_64's 32, so
-# CFI_Parser::PrologInfo carries a savedRegisters[288] array and the four
-# frames of the unwind path add up to roughly 18 KB. The kernel stack is four
-# pages, so the first throw ran off the end of it and double-faulted on the
-# guard page. It also has to be defined for every kernel translation unit
-# rather than just libunwind's own, because it changes the size of
-# unw_cursor_t in <libunwind.h>, which kernel/kernel/panic.cpp includes.
-#
-# The code model differs by architecture. x86-64 needs -mcmodel=large because
-# the kernel is linked at 0xffffffff80000000 and the small model's 32-bit
-# displacements cannot reach across the image from there; that model is also
-# what puts code and data in .ltext/.lrodata/.ldata/.lbss, which is why the
-# linker script is per-architecture.
-#
-# aarch64 needs no code model flag at all. Its default small model addresses
-# +/-4 GB PC-relative through ADRP, which covers a kernel image wherever the
-# high half puts it, and absolute addresses in data are R_AARCH64_ABS64 with no
-# reach limit. aarch64's own -mcmodel=large is a different thing -- movz/movk
-# sequences for absolute addressing -- and would cost size and speed for nothing.
-#
-# Deliberately no -mgeneral-regs-only, tempting as it is: these flags reach
-# kernel_libc as well as kernel_main, and llvm-libc's math functions cannot be
-# compiled without floating point. Applying it to only some of the archives
-# would be worse than not applying it -- an interrupt handler compiled without
-# FP is no protection when the libc code it interrupts uses NEON freely. The
-# trap frame saves the full FP state instead, as it does on x86-64.
+# Kernel flags. Keep _LIBUNWIND_IS_NATIVE_ONLY consistent across libunwind and
+# its callers: it controls unwind cursor size and limits kernel stack use.
+# x86-64 uses the large code model; aarch64 uses its default PC-relative model.
+# Runtime math code uses FP/SIMD, so the trap frame saves those registers instead
+# of applying -mgeneral-regs-only to only part of the kernel.
 arch_kernel_flags = {
   'x86_64': ['-mcmodel=large'],
   'aarch64': [],
@@ -435,45 +349,12 @@ kernel_flags = arch_kernel_flags[arch] + [
   '-DKERNEL',
 ]
 
-# What everything in ring three is compiled with -- the libraries in library/
-# and the programs in services/ and apps/ -- less the choice about position independence,
-# which is below because the two differ on it.
-#
-# Built on standard_flags rather than c_flags because user mode's C library is
-# mlibc and the kernel's is llvm-libc; they share no header and no object.
-#
-# No -mcmodel=large: nothing in ring three is linked above the low four
-# gigabytes, so the small model reaches everything.
-#
-# -fno-stack-protector because the canary lives in the thread control block, at
-# a fixed offset from the thread pointer. mlibc allocates that block and sets
-# fs on the way to main, so a program is entitled to a canary -- but the C
-# library itself is not, since it is what does the allocating, and the flag is
-# applied uniformly here rather than being turned back on for programs alone.
-#
-# -funwind-tables is not implied by this target: without it nothing here emits
-# .eh_frame at all. It is separate from -fexceptions, and is needed by code that
-# cannot throw as much as by code that can -- an exception raised in a program
-# has to unwind *through* the C library frames between it and its handler, and a
-# frame with no unwind information is where the unwinder stops and terminate
-# runs. So it belongs here, applied to mlibc and to programs alike, rather than
-# beside the C++ flags.
-#
-# Link time optimisation and the vtable flags are inherited from
-# standard_flags, so user mode and the kernel are compiled the same way. They
-# were off here for as long as the compiler was whichever clang PATH turned up:
-# that was Apple's, an LLVM older than the ld.lld reading its bitcode, and a
-# coroutine was enough to break the pairing, because llvm.coro.end had gained an
-# argument between the two. The cross file now names Homebrew's clang and the
-# top-level check enforces the match, so the reason is gone.
-#
-# -D_LIBUNWIND_IS_NATIVE_ONLY is applied to every translation unit rather than to
-# libunwind's own, for the reason the kernel applies it everywhere: it changes
-# the size of unw_cursor_t in <libunwind.h>, so a caller that includes that
-# header without it disagrees with the library about how large a cursor is.
-# Without it _LIBUNWIND_HIGHEST_DWARF_REGISTER is the maximum across every
-# architecture libunwind supports rather than x86_64's, which is several
-# kilobytes of stack per unwind frame.
+# User-space flags use mlibc headers rather than the kernel's llvm-libc headers.
+# Stack protection is disabled here because early libc startup initializes the TCB
+# that would hold the canary. Unwind tables are needed even for C frames crossed by
+# exceptions. ThinLTO requires a matching compiler and linker version.
+# _LIBUNWIND_IS_NATIVE_ONLY must match in libunwind and every caller because it
+# changes unw_cursor_t's layout.
 user_flags = standard_flags + [
   '-ffreestanding',
   '-nostdlibinc',
@@ -482,60 +363,18 @@ user_flags = standard_flags + [
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]
 
-# Position independence is where the two sides of user mode part company, and it
-# is stated as the `pic` kwarg on each target rather than as a flag here: Meson
-# emits the compiler's own PIC option for it, and warns if it finds -fPIC passed
-# by hand as well.
-#
-# A library is position independent because a shared object has to be: it is
-# mapped wherever the loader puts it, and code that named an address at link time
-# would be code that only works at one. The static archives come out of those
-# same objects rather than a second build of mlibc and libc++ -- a non-PIE
-# executable links a position independent archive perfectly well, and the price
-# is an indirection through the global offset table that nothing here is
-# measuring.
-#
-# A program is not, and says so, because b_staticpic and a compiler default are
-# two ways of not deciding. An image is loaded at the address it was linked for,
-# so ordinary small-model absolute addressing is what it wants, and there is no
-# loader yet that could place one anywhere else.
+# Libraries use PIC and share those objects with static archives. Program images
+# are linked at fixed addresses, so explicitly disable compiler-default PIC here.
 user_program_flags = user_flags + ['-fno-pic']
 
-# Applied to first party user mode code -- the two base libraries and the
-# programs -- and deliberately not to mlibc, which is why it is separate from
-# user_flags rather than part of it.
-#
-# Hiding by default and marking the exports is what keeps the list of them
-# finite: desktop/export.h has the macro, and a symbol that is not marked is one
-# nothing outside its own library can resolve. It costs nothing while a program
-# is one static image, since visibility describes a dynamic symbol table and
-# there is not one yet.
-#
-# mlibc is left as upstream compiles it because the flag cannot tell its public
-# names from its internals, and roughly two thirds of what it defines is the C
-# API the base library exists to provide. Separating those two is a version
-# script at the link, not a compiler flag. Its rtld group is the exception and
-# already carries both of these, from upstream's own build.
-#
-# -fvisibility-inlines-hidden goes with it: an inline member emitted in a caller
-# is not something anything should be resolving across a library boundary.
+# Hide first-party symbols unless marked Export. Inline definitions are hidden
+# as well. mlibc's public/internal distinction is handled by the link version
+# script rather than applying this flag to all of its source.
 user_visibility_flags = ['-fvisibility=hidden', '-fvisibility-inlines-hidden']
 
-# -ftype-visibility=default undoes the above for vtables and RTTI alone, and is
-# the same decision library/capnp/meson.build makes about upstream's headers,
-# seen from the other side. A class an upstream header declares without an export
-# annotation -- kj::Exception is the one that matters -- has vague linkage, so
-# hidden visibility leaves one object holding a private copy of its type_info
-# while libbase-cpp.so holds another. A catch clause compares type_info by
-# address, so catch (const kj::Exception &) then matches nothing. Functions stay
-# hidden: this is about identity, not surface.
-#
-# Everything that catches such a type carries it -- the programs, the schema
-# archives, and every library above the encoding. The alternative was dropping
-# user_visibility_flags from all of them, which answers the same question by
-# making every symbol preemptible.
-#
-# -Xclang because clang exposes this to the front end only.
+# Export vtables and RTTI so exception types such as kj::Exception retain one
+# identity across shared libraries. Functions keep hidden visibility.
+# Clang exposes this option only through -Xclang.
 user_type_visibility_flags = ['-Xclang', '-ftype-visibility=default']
 
 # Exceptions and RTTI, now that library/cxx supplies libc++abi and libunwind to
@@ -556,25 +395,9 @@ user_cxx_flags = ['-std=gnu++23', '-Wall', '-fexceptions', '-frtti']
 # the constexpr page table construction in kernel/memory depends on.
 cxx_flags = ['-std=gnu++23', '-Wall']
 
-# A warning in first party code is a build failure. Separate from the -Wall in
-# the two groups above rather than part of them, because those groups also
-# compile the submodules -- mlibc, Cap'n Proto, libunwind, ACPICA -- and
-# upstream code is warning clean against its own build flags rather than
-# against this tree's. Making a submodule bump able to fail the build over a
-# warning nobody here can fix is the thing this separation avoids.
-#
-# It carries its own -Wall rather than relying on the C++ groups above for one,
-# because those groups are C++ only: a first party C or assembly source took
-# -Werror against the default warning set alone, which is most of the useful
-# diagnostics switched off. It goes last on the command line for the same
-# reason -- after any -Wno- an upstream flag group contributed, since a port
-# compiled with the C library's flags is held to this tree's standard and not
-# to mlibc's.
-#
-# It is named at each first party target instead, which is also what decides
-# where the line between the two runs: a target that mixes upstream sources
-# with ours does not get it, so kernel/meson.build compiles ACPICA and
-# libunwind in an archive of their own.
+# Apply -Wall -Werror to first-party targets after inherited warning flags.
+# Compile upstream sources separately so their warning policy does not suppress
+# ours or make dependency updates fail on unrelated diagnostics.
 first_party_warning_flags = ['-Wall', '-Werror']
 
 src_root = meson.project_source_root()
@@ -681,28 +504,10 @@ kernel_include = [
 # same header, and none of them shadows anything in the roots above.
 kernel_include += boost_include
 
-# The whole of what user mode sees. common-include supplies the system call
-# interface it shares with the kernel, under base/system/, together with the
-# generated part of it; user-include supplies the base library's own headers,
-# under base/; libc++ supplies the C++ standard library; and mlibc_c_include
-# supplies the C library. None of them shadows a header in another -- which is
-# why the shared interface sits one level down, in base/system/, rather than
-# beside <base/console.h> and <base/process.h>.
-#
-# libc++ precedes the C library rather than following it. libc++ ships its own
-# <wchar.h> and <math.h> which reach the C library's underneath with #include_next,
-# so being second would make them include themselves; and __mbstate_t.h finds
-# mbstate_t by that same path, which is how libc++ gets it from a C library it
-# does not recognise by name.
-#
-# mlibc_c_include rather than mlibc_include: the latter carries frigg and the
-# freestanding C++ header set, which are how mlibc is compiled without a standard
-# library. Above mlibc there is one, and the two must not both be reachable.
-#
-# There is still no kernel_include here, and the C library is not the kernel's:
-# the kernel uses llvm-libc and user mode uses mlibc, they share no header and
-# no object, and from the kernel's side of the trap a program is still just an
-# image with an entry point.
+# User-space includes: shared syscall ABI, generated headers, base headers,
+# libc++ and mlibc. libc++ precedes mlibc for its #include_next wrappers.
+# Use mlibc_c_include, excluding the freestanding C++ headers used to build mlibc.
+# Kernel and user-space C library headers must remain separate.
 user_include = [
   '-I' + src_root / 'common-include',
   '-I' + generated_include,
@@ -758,18 +563,8 @@ if user_space_supported
   capnp_schemas = {}
   service_manifests = []
 
-  #############################################################
-  # The same thing for the build machine
-  #
-  # What a face measures and what a glyph covers is arithmetic over memory, so it is checked here
-  # rather than only on a screen -- which is the arrangement services/compositor already has for
-  # compositing, placement, frames and seats. It is also what lets those four keep drawing a real
-  # caption in their own native tests.
-  #
-  # FreeType is compiled a second time for the host rather than shared with the target: the two have
-  # different C libraries and a different pointer to a different malloc, which is the same reason
-  # common/boot_archive.cpp is compiled twice.
-  #############################################################
+  # Build FreeType for native font and compositor tests as well as the target.
+  # The host build uses its own C library and allocator.
 
   freetype_native_library = static_library(
     'freetype-native',
@@ -808,19 +603,9 @@ if user_space_supported
     '-fmacro-prefix-map=../apps/=',
   ]
 
-  # Schemas are compiled by the host tool into a header and a source, both of
-  # which the program compiles. capnp writes them next to the schema's path
-  # relative to --src-prefix, so the prefix is what keeps them at the top of the
-  # output directory rather than under a copy of the source tree.
-  #
-  # capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
-  # header as well as by the runtime: a consumer that disagrees with the library
-  # about it gets declarations for an API that was not built.
-  #
-  # Keyed by schema rather than by program, and named by program_schemas, because an
-  # interface has two sides: loader.capnp is the Loader's to answer and a client's to
-  # call, and generating it once per program that mentioned it would be two targets
-  # writing the same header.
+  # Generate each schema once, shared by its clients and server. --src-prefix keeps
+  # outputs at the target directory root. Consumers need the same CAPNP_LITE define
+  # as the runtime so declarations match the built API.
   capnp_generated = {}
   capnp_rpc_generated = {}
 
@@ -874,18 +659,8 @@ if user_space_supported
     }
   endforeach
 
-  # One archive per schema, rather than the generated source compiled again into
-  # every program that names the interface. Both sides of an interface link the
-  # same object, and so does every library that speaks it, which is what makes an
-  # interface one thing in the build as well as one file on disk.
-  #
-  # Compiled as a library rather than with program_flags, because this is linked
-  # into shared objects as well as into programs and so is position independent.
-  #
-  # No user_visibility_flags, for the reason library/capnp does without them: a
-  # program includes the generated header, so what it declares has to be
-  # reachable -- and libbase-cpp.so exports the seven schemas it carries to the
-  # programs that would otherwise each hold a copy.
+  # One PIC archive per schema, shared by all consumers. Keep declarations exported
+  # because generated headers are also included across shared-library boundaries.
   schema_flags = user_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
 
   schema_libraries = {}
@@ -998,31 +773,9 @@ if user_space_supported
       pic: false,
     )
 
-    # ld defaults its entry point to the symbol _start, which the start-up archive
-    # defines. --undefined is what makes it pull that member out of the archive:
-    # nothing in the program itself refers to _start, and leaving the extraction
-    # to the entry symbol alone is how an image comes to enter at zero.
-    #
-    # The program's own archive is taken whole, having no undefined symbol for the
-    # linker to find it by. Nothing after it is, so a program carries only the
-    # parts of each that it reaches -- the interfaces included: a schema a program
-    # names but half uses costs it half.
-    #
-    # The schema archives sit between what refers to them and the encoding they
-    # call. In a dynamic link that is immediately after the program; in the
-    # Loader's it is after libbase-cpp's archive too, since the descriptor table
-    # and the namespace walk in there speak an interface as well.
-    #
-    # The order is the dependency order: start-up calls mlibc's own start-up path
-    # and the C library, base-rpc calls the executor and the encoding, base-cpp
-    # calls libc++ and the base library, capnp calls kj, kj calls libc++ and the
-    # base library, libc++ calls the base library, and the base library calls
-    # nobody. compiler-rt is last: it answers calls the compiler emitted and makes
-    # none of its own. A dynamic link says the same thing with fewer names, the
-    # middle of that list having become one shared object.
-    # An archive only answers the undefined symbols outstanding when the linker
-    # reaches it, so a library placed before the one that needs it contributes
-    # nothing.
+    # Force extraction of _start and include all program objects. Resolve dependencies
+    # in order, placing schema archives before their encoding libraries and compiler-rt
+    # last. Dynamic programs use shared libraries; the Loader uses static archives.
     if static_programs.contains(name)
       # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
       # kj are still built as archives at all.
@@ -1107,38 +860,11 @@ if user_space_supported
     program_bin_map += {name: target[0]}
   endforeach
 
-  #############################################################
-  # Boot archive
-  #
-  # Everything the system needs before it can read a file system, packed into one
-  # blob by tools/mkbootarchive.py. The PC gets it as a single Multiboot2 module;
-  # a machine whose firmware has no module concept gets the same bytes as a
-  # ramdisk. See the docstring in that script for the format.
-  #
-  # Loader is what the kernel starts, from /Desktop/Services. What goes in beside it
-  # is the one rule this list follows: a program belongs here if the system volume
-  # cannot be mounted without it. Mounting is the Loader's first act, and every
-  # image the machine runs afterwards comes off the volume -- so an entry that is
-  # not on the path to a mounted volume is a file duplicated into the archive for
-  # no reason, and the Test in apps/test/test.cpp asserts that there are none.
-  #
-  # The Logger is the exception, and is here as the system's own voice during the
-  # one phase that has no other way to be watched.
-  #
-  # The manifests are a separate question and every driver's is here, including the
-  # drivers that are not. The Device Manager matches devices against the manifests
-  # it read out of the archive, so it needs virtiogpu.json to know what VirtioGpu
-  # claims even though VirtioGpu itself is read off the volume afterwards. What is
-  # deferred is the image, not the declaration. archivefs.json is deliberately not
-  # among them: Vfs would try to open filesystem.archive at boot, and no archive
-  # this small can answer that.
-  #
-  # The shared objects are here because every program but the Loader is bound
-  # against them, and the archive is how anything reaches the machine before there
-  # is a file system. They are named by their sonames, which is both what a
-  # DT_NEEDED entry in one of them says about another and what the Loader looks
-  # them up by, within /Desktop/Libraries.
-  #############################################################
+  # Boot archive: Loader, libraries and services needed to mount the system volume,
+  # plus Logger for bootstrap diagnostics. Later programs load from the volume.
+  # All driver manifests are included so Device Manager can defer non-bootstrap
+  # images until the volume is mounted. ArchiveFs is excluded from this catalog.
+  # Shared libraries are stored under their sonames in /Desktop/Libraries.
 
   boot_service_programs = [
     'Loader',
@@ -1288,19 +1014,8 @@ if user_space_supported
     )
   endif
 
-  #############################################################
-  # Boot disk
-  #
-  # What firmware reads before anything of ours runs, and the one volume that has to be FAT: the
-  # Pi's boot ROM reads FAT and nothing else, and a UEFI system partition is FAT by definition.
-  # GRUB's own files go here, and so do the kernel and the boot archive, at the paths
-  # binaries/boot/grub/grub.cfg names.
-  #
-  # A disk of its own, and so are the two volumes below. One file holding all three would be a
-  # second copy of every partition on the host for no gain here -- QEMU is as happy with three
-  # drives as with one -- and assembling the medium a real machine boots from is a step that
-  # belongs where that medium is made rather than in every build.
-  #############################################################
+  # FAT boot disk containing GRUB, the kernel and boot archive at grub.cfg's paths.
+  # QEMU attaches this and the system/data volumes as separate disks.
 
   boot_disk_command = [
     mkfatimage_tool,
@@ -1380,28 +1095,10 @@ if user_space_supported
     build_by_default: true,
   )
 
-  #############################################################
-  # Volume
-  #
-  # The disk the system reads files off, as against the one above, which exists to be read rather
-  # than to hold anything. One MBR partition holding a desktopfs volume: tools/mkdesktopfs.py writes
-  # both, and tools/mkdesktopfs.py --check reads the result back and verifies every hash in it.
-  #
-  # A disk with one partition rather than a bare volume, because that is what the partition layer
-  # is for: block zero of a volume is not block zero of the disk it is on, and a volume written at
-  # nothing would never say so.
-  #
-  # desktopfs rather than FAT because this is the install, and what an install wants is what the
-  # format was written for: every file laid down contiguously so that reading one is arithmetic, and
-  # a tree of checksums whose root covers every byte of it. See services/storage.md.
-  #
-  # This is the complete system install rooted at the eventual /Desktop: applications, services,
-  # libraries, package manifests, and boot configuration. Its bootstrap subset is duplicated in the
-  # boot archive so the Loader can reach and hand its catalog over to this install. Sectors.txt is
-  # beside them because a file of one block cannot show that a tree is walked correctly; it is the
-  # same self-describing sectors Disk.img is made of, so a wrong block reads as a wrong sector
-  # number rather than as plausible bytes.
-  #############################################################
+  # System image: one MBR partition containing the complete /Desktop install.
+  # The boot archive duplicates only bootstrap dependencies. Sectors.txt exercises
+  # multi-block reads with self-identifying data. tools/mkdesktopfs.py --check
+  # validates the generated image; see services/storage.md.
 
   volume_command = [
     mkdesktopfs_tool,
@@ -1502,20 +1199,8 @@ if user_space_supported
     build_by_default: true,
   )
 
-  #############################################################
-  # Data
-  #
-  # A second desktopfs volume, mounted under /Volumes, and the one thing on the machine that can be
-  # written to: the volume above is /Desktop, the system's own install, and it is mounted read-only,
-  # so without this there would be no writable file system to test writing against, or to use.
-  #
-  # It is also the home volume, which Boot.json names by the same identity it names the other two
-  # by, and /Home is a link to the directory below. The shell's startup file is seeded here rather
-  # than installed beside the binary: everything under a home is the user's to change, so it goes
-  # on the volume that can be changed and is written once, when the image is made.
-  #
-  # One file beside it, so that a test has something to overwrite as well as something to create.
-  #############################################################
+  # Writable Data volume, including the home directory named by Boot.json.
+  # Seed the user's .zshrc when creating the image, plus a file for write tests.
 
   data_image = custom_target(
     'Data.img',
@@ -1649,26 +1334,9 @@ if machine == 'pc'
 else
   qemu_binary = 'qemu-system-aarch64'
 
-  # The host processor, where it is the same processor. Hypervisor.framework runs
-  # aarch64 guest code on Apple silicon outright rather than translating it, which
-  # is what the port is checked against real hardware with short of booting a
-  # board: caches, memory ordering and speculation become the machine's rather
-  # than an emulator's idea of them, and the two bugs the timer and Pte::update
-  # comments describe are what that found.
-  #
-  # Off by default all the same, because it is not faster here: a test run takes
-  # 25 seconds against 17. Guest code runs faster, so what costs more is
-  # everything that leaves the guest -- a device register is a trap here and a
-  # function call under emulation. Which device work is not settled; the volume
-  # is ruled out, since removing 97% of the block transfers left the ratio
-  # unmoved. README.md in kernel/arch/aarch64 has the numbers.
-  #
-  # Two things follow from asking for it and neither is a preference. -cpu host,
-  # because a hypervisor cannot present a processor the host is not; the kernel
-  # targets armv8-a, which every Apple core is. And msi=gicv2m, because the
-  # interrupt controller is the host's own and has no translation service to
-  # offer: QEMU refuses "ITS not supported on HVF when using the hardware vGIC"
-  # and answers with a GICv2m frame instead, which arch/aarch64/v2m.cpp drives.
+  # HVF on Apple silicon runs guest instructions directly. Use the host CPU and
+  # GICv2m because the hardware vGIC does not provide ITS. Keep acceleration
+  # optional: device exits can outweigh faster guest execution for this workload.
   qemu_accelerated = (
     get_option('qemu_hardware_acceleration')
     and build_machine.system() == 'darwin'
@@ -1771,19 +1439,8 @@ endif
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
 
 if qemu.found()
-  # The window, on the one host this is developed on.
-  #
-  # QEMU's Cocoa display creates its window without a resize control and only ever adds one under
-  # "Zoom To Fit" -- zoomToFit: exclusive-ors NSWindowStyleMaskResizable onto the style mask, and
-  # nothing else sets it -- so without this there is no corner to drag, and a display driver that
-  # asks the device its mode has nothing that would ever change the answer.
-  #
-  # Only on macOS: cocoa is not a display type a QEMU built for another host has, and naming one it
-  # does not have is a run target that refuses to start.
-  #
-  # Before qemu_extra_args and not after, because the last -display QEMU is given is the one it
-  # uses. That is what lets -Dqemu_extra_args name a different one, and what lets tools/run.py add
-  # "-display none" for a headless run.
+  # Enable a resizable Cocoa window on macOS. Place this before qemu_extra_args so
+  # callers, including headless tools/run.py, can override the display.
   qemu_display_arguments = (
     build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=off'] : []
   )

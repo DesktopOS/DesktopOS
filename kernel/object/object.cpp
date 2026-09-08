@@ -251,20 +251,9 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       // If the thread was not in WaitProcessing, the wait must have been aborted.
       assert(expected == Thread::State::kWaitAborted);
 
-      // Clear the wait blocks. Whether every one of them is abandoned turns on why the abort
-      // happened, and the two reasons are opposite.
-      //
-      // With an early abort, the object that satisfies this wait was found already signalled in the
-      // loop above and its count taken there. It has no wait block, and every block that does exist
-      // belongs to an object this thread is not taking -- so all of them are abandoned, and the
-      // index recorded at the time is the answer.
-      //
-      // Otherwise the abort is a signaller's doing: it took this thread out of WaitProcessing
-      // precisely because it was handing it one of these objects. That block is the wait being
-      // satisfied and its object is kept, exactly as on the committed path. Abandoning it would
-      // give the count back to an object this thread is about to report having acquired, which
-      // leaves the count one too high and the next waiter is let through on a signal that never
-      // happened.
+      // An early abort consumed an already-signalled object without a wait block, so
+      // abandon every block. Otherwise retain the block satisfied by the signaller;
+      // abandoning it would return a count the thread has already acquired.
       int ret = thread->processWaitBlocks(earlyAbort != -1);
       if (earlyAbort != -1) {
         ret = earlyAbort;

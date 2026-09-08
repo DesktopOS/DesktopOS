@@ -134,18 +134,9 @@ struct SystemProcessorInfo {
   // threads report zero, which is the kernel's identity and is what they are.
   uint64_t runningProcessId;
 
-  // When the quantum it is in began, on the clock upMicroseconds is measured on.
-  //
-  // What a reader needs in order to be right about a thread that is running now. Time is charged
-  // when a thread gives a processor up, so a thread nothing has preempted has been charged nothing
-  // at all -- which, for the one compute-bound program on an otherwise idle machine, is every
-  // microsecond it has ever used. Adding `upMicroseconds - quantumStart` to whatever
-  // runningProcessId names is the correction.
-  //
-  // This and runningProcessId are read one after the other rather than together, so a reader can
-  // pair a new identity with an old start. The error that costs is bounded by one quantum, and
-  // what is being measured is a statistic; taking the two atomically would mean a lock on the
-  // switch path to answer a question nothing is waiting on.
+  // Start of the running quantum on the upMicroseconds clock. Add elapsed time to
+  // runningProcessId's charged CPU time. These fields are sampled separately, so the
+  // identity and start time may come from different scheduling states.
   uint64_t quantumStart;
 };
 } // namespace desktop
@@ -204,6 +195,5 @@ SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
 SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

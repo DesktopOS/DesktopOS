@@ -2,42 +2,19 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# A stream of bytes somebody is writing to.
-#
-# This is the interface services/files.md reserved for the things that are not files: *"A terminal, a
-# pipe and a socket are not files and are not mappable. When they exist they get a Stream interface,
-# and a Directory will hand out either."* This is the first of them.
-#
-# The channel a caller gets from opening "console" speaks this directly. There is no interface above
-# it handing one out, because a channel is already one per caller and a caller is already an
-# identity -- a second object to ask for the first would be a second name for what the caller is
-# holding.
-#
-# So a descriptor is a Stream, and redirecting one is a matter of which Stream a process was given.
+# Byte-stream interface used by Console and redirected input/output.
+# Opening Console returns a Stream channel for that client.
 
 interface Stream {
-  # Writes bytes. A short write is an ordinary answer and the caller sends the rest, which is what
-  # write(2) has always meant.
-  #
-  # Not one way, unlike a log line. A program's output is the answer somebody asked for, and a
-  # caller that carried on without knowing whether it was written would be a caller whose output can
-  # silently go missing -- which is the trade a log makes deliberately and a program's output must
-  # not.
+  # Writes bytes and reports the count. Retry after a short write.
   write @0 (data :Data) -> (written :UInt32);
 
-  # Reads up to count bytes. An empty result is end of stream; a stream with nothing available yet
-  # keeps the call pending rather than answering with an empty result.
-  # A terminal may answer with an event instead of bytes. This is not asynchronous delivery: the
-  # read was already waiting on the terminal, and the event is its answer. Non-terminal streams
-  # always leave this as none.
+  # Reads up to count bytes, waiting if none are available. Empty data with no event
+  # means end of stream. Terminals may return a synchronous read event instead.
   read @1 (count :UInt32) -> (data :Data, event :ReadEvent);
 
-  # What kind of stream this is, and how it is reading if it is a terminal.
-  #
-  # Asking what a descriptor is has to be a question a caller can put to the thing it is holding, so
-  # these are methods on Stream rather than a second interface somebody would have to be handed. A
-  # stream that is not a terminal -- a pipe, a captured stream in a test -- answers false and refuses
-  # to be set, which is what ENOTTY has always meant.
+  # Reports terminal status and mode. Non-terminal streams return false and reject
+  # setMode, allowing callers to report ENOTTY.
   mode @2 () -> (terminal :Bool, mode :TerminalMode);
 
   # Sets it. The mode belongs to the terminal and not to this stream: there is one keyboard and one
@@ -72,11 +49,7 @@ enum ReadEvent {
   interrupt     @2;
 }
 
-# What the line discipline is doing, for the streams that have one. See services/terminal.md.
-#
-# Four fields because four is what is implemented. The first two are the ones a line editor changes;
-# the other two are carried so that a caller's read, edit and write of the mode round-trips -- a
-# program restores the mode it found, and a field dropped here is a field it cannot put back.
+# Terminal line-discipline settings. See services/terminal.md.
 struct TerminalMode {
   # Whether the console buffers and edits a line before a reader sees it. False is a key at a time.
   canonical @0 :Bool;
@@ -84,9 +57,9 @@ struct TerminalMode {
   # Whether the console echoes what is typed. A line editor draws its own line and turns this off.
   echo @1 :Bool;
 
-  # Whether a key would raise a signal. Carried and ignored: nothing delivers a signal yet.
+  # Enables Ctrl-C interrupt handling through the foreground controller or a read event.
   signals @2 :Bool;
 
-  # How many bytes a read waits for, which is termios' VMIN.
+  # Retained VMIN value; the line discipline does not enforce it.
   minimum @3 :UInt8;
 }

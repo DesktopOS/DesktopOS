@@ -42,11 +42,7 @@ namespace {
 
 constexpr std::string_view kConfiguration = "/Desktop/Configuration/Log.json";
 
-// One target: the kernel's debug port, reached the way anything below the RPC stack reaches it.
-//
-// A second one that writes a file is what the target list is shaped for and is not here, because
-// writing a file needs writing to work -- phase 9 of services/files.md. When it arrives this is
-// where it goes, and the interface above does not change.
+// Logger output target: the kernel debug port. File logging is unsupported.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
   // logToPort and not logTagged, which would be a second filter on terms that are not this
   // program's: by the time a line reaches here the filter above has already decided to keep it.

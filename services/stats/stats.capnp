@@ -1,28 +1,9 @@
 @0xa4efce7c847355c6;
 
-# What the machine says about itself.
-#
-# Every answer here already exists somewhere -- in the kernel, in the namespace, in the Device
-# Manager, in a file system -- and this is the one place that knows where. Without it, each of those
-# would grow a method meaning nearly the same thing as one of these, and a program printing one
-# screen would be written against four schemas.
-#
-# **It is typed rather than textual, and that is the whole of why there is no /System to read.** A
-# mounted tree of generated files is an unversioned interface: the first script to take the third
-# column becomes the reason the third column cannot move. Here the fields are the interface, capnp's
-# ordinals are the compatibility rule, and text is one program's rendering of them rather than the
-# thing being served. A file would also have to say how long it is before anything reads it, so
-# listing such a directory would mean generating every file in it.
-#
-# **Nothing here is cached.** The service holds its channels to the services below it open, which is
-# connection reuse, but it holds no answers: a cached answer has an age nobody asked about, and the
-# calls a cache would most distort are the expensive ones a caller most wants to be current.
-#
-# **And there is deliberately no watch.** Nothing here is edge-triggered -- a process's time changes
-# continuously, so a watch on it would be a timer with a round trip added -- so a program that
-# refreshes holds the timer itself. Membership is the exception, and both DeviceRegistry and
-# VolumeRegistry already publish that shape; a mount watch belongs beside those and would be relayed
-# through here rather than invented here.
+# Typed system statistics collected from the kernel and owning services.
+# Connections are reused, but results are not cached. Clients that refresh own their timers;
+# device and volume membership watches remain in their respective registries.
+# See services/stats.md for accounting semantics.
 interface Stats {
   # What the machine has and what is left of it.
   memory @0 () -> (memory :MemoryInfo);

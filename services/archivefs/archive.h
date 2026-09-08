@@ -14,18 +14,8 @@
 #include <string_view>
 #include <vector>
 
-// The boot archive as a directory tree.
-//
-// The archive is the one file system that is already in memory: the kernel hands it over as a
-// pageset and <desktop/boot_archive.h> is a view over it that owns nothing. So nothing here reads,
-// waits or allocates a buffer -- opening a file is finding an index and reading one is a memcpy out
-// of a mapping that was made once at mount.
-//
-// **The archive has no directories.** Its entries are a flat table of absolute paths, and
-// BootArchive::filesIn yields only the immediate *files* of a directory -- a subdirectory is never
-// yielded, because there is no record of one to yield. filesIn("/Desktop") therefore returns
-// nothing at all. That is what this file exists to fix: it walks the table once and builds the tree
-// the paths imply, so that everything above it can treat the archive as a file system.
+// Builds a directory tree from the boot archive's flat table of absolute paths.
+// File data is already mapped; reads need no device I/O.
 namespace desktop::filesystem::archive {
 
 // One name in one directory. Deliberately the same three fields fat::Entry carries, so that the

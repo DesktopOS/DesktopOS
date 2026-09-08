@@ -19,22 +19,10 @@ namespace desktop::kernel::boot {
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
-// The level 3 table boot runs on, built at compile time because both of its
-// entries are literals. Entry 0 identity maps the first LargePageSize bytes so
-// the 32-bit code keeps executing after paging comes on; entry 510 maps the
-// same physical memory again at kernel_mapping_addr, which is what start64
-// jumps through. Everything is global, because these mappings outlive every
-// address space switch.
-//
-// Read-execute for the identity mapping and read-write-execute for the kernel
-// one matches what boot.asm set when it built this table by hand: P|PS|G and
-// P|PS|RW|G respectively. Neither sets NX, because the kernel image is in here.
-//
-// std::array rather than a plain array only because C++ has no array
-// designated initializers and this table is sparse. The mangled symbol name is
-// unchanged either way -- variable manglings do not encode the type -- so
-// boot.asm still resolves it, and nothing in C++ indexes this table.
-// The Pte operations used here are noexcept; clang-tidy does not model them through std::array.
+// Initial L3 table: entry 0 identity-maps LargePageSize for the 32-bit boot path; entry 510
+// maps it at kernel_mapping_addr for start64. Both are global and executable; only the
+// kernel alias is writable. std::array permits sparse initialization with C++.
+// Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
   std::array<Pte, 512> table{};

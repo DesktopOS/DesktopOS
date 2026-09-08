@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-"""Inline arch/asmoffsets.h into an assembly source, producing the file that is
-actually assembled.
-
-The offsets header describes structure layouts, so it changes whenever a member
-is added to Object, Thread or TrapFrame. Leaving the .S files to #include it
-does not survive that: Meson gives a generated header an order-only edge to the
-objects built from it, and an order-only edge never makes anything dirty. The
-real dependency is the compiler's depfile, which Ninja reads when it plans the
-build -- at which point the header still holds the previous layout, because
-regenerating it is part of the same build. The assembly is rebuilt one
-invocation later, and in between there is a kernel whose context switch reads
-Thread::kernelStackPointer_ at an offset from some earlier layout. It does not
-fail to build. It triple faults on the first switch, a long way from the change
-that caused it.
-
-Substituting the values into the source makes the content change when the
-layout changes, so the ordinary source-to-object edge carries it and one build
-is enough.
-"""
+"""Inline arch/asmoffsets.h into assembly sources.
+Generated assembly then has a content dependency on structure offsets, ensuring
+layout changes rebuild the assembly in the same Ninja invocation."""
 
 from __future__ import annotations
 

@@ -15,20 +15,9 @@
 
 namespace desktop::filesystem {
 
-// desktopfs, said in the terms library/filesystem asks for.
-//
-// The decoding is all in desktopfs.cpp and does no reading; this does the reading and no decoding,
-// which is the split fat.h states and the reason a second format is a second file of this shape
-// rather than a second copy of everything above it.
-//
-// An inode here is an object number, which is what a directory record holds and what the object
-// table is indexed by. It is stable for the life of the object, which is what the cache in
-// library/filesystem keys on.
-//
-// Nothing is overwritten. A change writes new blocks for the bytes, new blocks for every node that
-// pointed at them, and a new root, and none of it is on the volume until commit() writes one
-// checkpoint -- so a crash is the previous checkpoint still being the newest one. See
-// services/storage.md.
+// desktopfs I/O adapter for library/filesystem; desktopfs.cpp handles decoding.
+// Inodes are stable object numbers used as cache keys. Writes use copy-on-write
+// blocks and publish a new root through a checkpoint. See services/storage.md.
 class DesktopFormat : public Format {
 public:
   const char *name() const override { return "desktopfs"; }

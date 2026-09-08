@@ -1,34 +1,9 @@
-#############################################################
-#   Desktop C++ Runtime Library
-#
-#   libc++ itself, for ring three. The runtime ABI underneath it -- libc++abi
-#   and libunwind -- is in library/cxxabi and is folded into library/base, for
-#   the reason given there.
-#
-#   It sits above library/base and below library/base-cpp. libc++ needs a C
-#   library and mlibc is it; nothing here calls a system call directly.
-#
-#   The site configuration is generated in external/libcxx-user, which explains
-#   each switch. Anything compiled against these headers has to see that same
-#   __config_site, which is why it is on user_include rather than named here.
-#
-#   Sources come from external/meson.build so that the kernel and user mode
-#   build the same list from one place. The one addition is iostream.cpp, which
-#   user mode has stdio to back and the kernel does not.
-#############################################################
+# User-space libc++, above libbase and below libbase-cpp. All callers use the
+# same generated __config_site. Source lists come from external/meson.build;
+# iostream support is enabled for user space. libc++abi/libunwind live in libbase.
 
-# -w for the reason kernel_runtime gets it: this code is warning clean against
-# its own build flags rather than against -Wall on a target its CMake has never
-# heard of.
-#
-# The three BUILDING macros switch the libraries into building-the-library mode.
-# LIBCXX_BUILDING_LIBCXXABI is what libcxx/src/exception.cpp keys on to route
-# std::exception through libc++abi rather than through a fallback.
-#
-# -fvisibility=hidden is not optional here and is not merely this tree's policy:
-# libc++ annotates its own boundary with _LIBCPP_EXPORTED_FROM_ABI and
-# _LIBCPP_HIDE_FROM_ABI, and those say nothing unless the default is hidden.
-# Built any other way it would export every inline function it has.
+# Build libc++ against libc++abi with its library-build macros and explicit ABI
+# visibility annotations. Suppress warnings from external sources under our flags.
 cxx_library_flags = user_flags + user_visibility_flags + user_include + [
   '-w',
   '-D_LIBCPP_BUILDING_LIBRARY',

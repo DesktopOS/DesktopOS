@@ -43,26 +43,15 @@
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
 
-// What open, read, seek, close, stat and mmap are built on.
-//
-// **There is nothing here that a file system had to be told about.** A file is a pageset, so
-// opening one is a walk and a map, reading one is a memcpy out of that mapping, and seeking is
-// arithmetic. Only open and stat send a message at all; the calls a program makes in a loop send
-// none. See services/files.md.
-//
-// This is above the RPC stack and libbase is below it, so what connects the two is the table in
-// <base/files.h>: this installs itself into it before a program's own code runs. It is in
-// libbase-cpp rather than in libbase because reaching a file means a Cap'n Proto client on an
-// executor, and both are above the C library.
+// Descriptor operations installed into libbase through <base/files.h>. Regular-file
+// reads use mapped pager pages; metadata and stream operations use RPC. See services/files.md.
 namespace desktop::files {
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// How many streams a process is given when it is built: standard input, output and error. It is a
-// count of the streams and no longer the lowest descriptor a file may have -- descriptors 0, 1 and
-// 2 are ordinary entries in the table below, which is what lets dup2() put a file at 1 and is the
-// whole of what makes redirection possible. See phase 5 of services/output.md.
+// Initial stdin, stdout and stderr slots. They are ordinary descriptors and may
+// be closed or replaced by dup2(). See services/output.md.
 constexpr int kStandardStreams = 3;
 
 // As many descriptors as one process may hold. There is nothing below this to run out of, so the
@@ -127,19 +116,9 @@ struct MemoryDescription {
   uint64_t position = 0;
 };
 
-// The bytes in flight between the two ends of a pipe, and the only thing in this file that one
-// thread waits on while another fills it.
-//
-// It is in this process rather than in a service. A pipe made by pipe() has both ends here to
-// begin with, so a round trip to something else would be this process asking itself a question --
-// and the executor that would carry it is the one the caller is already inside. What a pipe needs
-// is a buffer and somewhere to wait, and both of those are cheaper here than anywhere else.
-// Handing an end to a child is a different question, answered by serving a Stream over the
-// descriptor; ports/zsh/launcher.cpp already does exactly that for a redirected file.
-//
-// Its own lock, and never the table's. services/files.md says why in full: a reader waiting for
-// bytes while holding the table lock would stop every other descriptor in the process, so the
-// boundary hands this object out and lets go before any waiting starts.
+// Process-local pipe buffer with its own lock and wait state. Descriptor lookup
+// releases the table lock before waiting, so a blocked pipe leaves other descriptors
+// usable. Stream servers expose pipe ends to child processes.
 struct PipeDescription {
   // What ports/zsh/launcher.cpp gives a pipeline stage, so that a pipe made here and a pipe made
   // by the shell hold the same amount before a writer has to wait.
@@ -461,18 +440,9 @@ private:
   Stream streams_[kStandardStreams];
 };
 
-// Where a process starts.
-//
-// There is no kernel record of a working directory -- it is the string below and nothing else --
-// so a child cannot inherit one the way it inherits a handle. What it inherits is its environment,
-// and PWD is what a shell has always put the answer in; ports/zsh/launcher.cpp sets it from
-// getcwd() on the way out. A program launched by something that sets nothing starts at the root,
-// which is what every program did before this.
-//
-// It is not checked against the namespace. Doing so would mean opening it, and reach() is
-// deliberately lazy so that a program which never touches a file never starts the storage stack.
-// A PWD naming nothing costs a relative path ENOENT, which is what a Unix process whose directory
-// was removed underneath it also gets.
+// Initial working directory comes from PWD, defaulting to root. Do not resolve it
+// until file access is needed, so constructing the descriptor table stays independent
+// of storage startup. An invalid PWD causes relative-path lookup to fail.
 Files::Files() {
   // The three a process was built holding. Ordinary entries, so that closing one closes it and
   // dup2() may put a file where one of them was -- which is what a shell does to redirect. What
@@ -507,26 +477,9 @@ Files &files() {
   return instance;
 }
 
-// One lock over the whole of it, held for the length of an operation.
-//
-// Everything below drives `executor_`, and there is one of those for the process. Two threads
-// running it at once take each other's replies -- which is not a crash but a wrong answer: a
-// concurrent open() of a file that is there reports ENOENT, and two writes interleave mid-line.
-// Nothing had threads doing file I/O until CPython, which releases its interpreter lock around a
-// read, so nothing had found it.
-//
-// Taken here rather than inside Files, because two of its methods are written in terms of others
-// -- open() is openAt(), measureAt() is measure() -- and a plain mutex taken twice by one thread
-// is a deadlock. Every entry from the C library arrives through one of the functions at the
-// bottom of this file, so that boundary is where "one operation" is defined; recursion inside is
-// then free rather than something each method has to know about.
-//
-// Coarse on purpose. Each operation is already a round trip to a service, so this serialises what
-// was serial anyway, and the alternative -- an executor and a client per thread -- collides on
-// the transaction space a shared client hands out; see ports/zsh/launcher.cpp on why two servers
-// on one endpoint do not work. What must not be held across a wait is a wait for *bytes*: a
-// reader blocked on an empty stream would stop every other descriptor in the process. Nothing
-// here waits that way yet, and whatever does has to take its wait outside this.
+// Serializes the descriptor table and its executor at FileOperations entry points.
+// Internal Files methods may call each other without recursively taking this lock.
+// Local pipe waits release it so another descriptor operation can make progress.
 std::mutex &tableLock() {
   static std::mutex lock;
   return lock;

@@ -12,25 +12,11 @@
 
 namespace desktop {
 
-// What the kernel found on this machine, in terms that say nothing about which firmware described
-// it. A device out of an ACPI namespace and a device out of a flattened devicetree are the same
-// kind of thing here, and a program that reads this cannot tell which machine it is on except by
-// looking at the identifiers.
-//
-// Built once during boot and handed out through pagesetDeviceTable, the way the boot archive is
-// handed out through pagesetBootArchive: one pageset, read only, for every caller. The hardware on
-// these machines does not change, so this is a snapshot and not an interface.
-//
-// The layout is the boot archive's, for the same reasons. Sizes are stored rather than assumed, so
-// a field appended later does not break a reader that steps through an array; every section is
-// eight-byte aligned; and everything is native byte order, because both architectures are little
-// endian and the blob never leaves the machine that wrote it.
-//
-//     Header      magic, version, the size of itself and of a node, and where each section is
-//     Nodes       one per device, naming its strings and its ranges within the sections below
-//     Registers   the register windows of every node, in node order
-//     Interrupts  the interrupts of every node, in node order
-//     Strings     NUL terminated, and referenced by offset from the start of the section
+// Normalized firmware devices, built at boot and exposed read-only by pagesetDeviceTable.
+// Dynamic bus publication is handled separately by Device Manager.
+// Sections are eight-byte aligned and use native little-endian fields. Stored header/node
+// sizes allow readers to step over extended records. Sections contain nodes, register ranges,
+// interrupt descriptions and NUL-terminated strings referenced by section-relative offsets.
 
 // Why a blob could not be read as a device table. The reader has no failure policy of its own: the
 // kernel builds this and can fail loudly, while a program that is handed one can report it and go
@@ -81,18 +67,11 @@ public:
   // whose they are, and a parent that has to be added later is a parent nothing recorded.
   static constexpr uint32_t kNoNode = 0xffffffff;
 
-  // One identifier of a device: a namespaced string, so that a devicetree compatible string and an
-  // ACPI hardware identifier cannot collide.
-  //
-  //     dt:virtio,mmio          a devicetree compatible string
-  //     acpi:PNP0501            an ACPI _HID or _CID
-  //     pci:1af4:1001           a PCI vendor and device
-  //     pci-class:01:80:00      a PCI class, subclass and interface
-  //
-  // A node lists them most specific first, because that is the order the firmware gave them in:
-  // a devicetree compatible property is ordered that way by the binding that defines it, and _HID
-  // precedes any _CID. Matching walks them in order and takes the first a driver claims, which is
-  // why nothing here needs a score or a priority.
+  // Namespaced device identifiers, in matching order. Examples:
+  //   dt:virtio,mmio       devicetree compatible
+  //   acpi:PNP0501         ACPI _HID or _CID
+  //   pci:1af4:1001        PCI vendor/device
+  //   pci-class:01:80:00   PCI class/subclass/interface
   class IdentifierIterator {
   public:
     std::string_view operator*() const;

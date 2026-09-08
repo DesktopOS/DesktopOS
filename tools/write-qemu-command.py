@@ -1,14 +1,6 @@
 #!/usr/bin/env python3
-"""Write the QEMU command line the build assembled, one argument per line.
-
-The machine, the devices and the disks behind `ninja run` are decided in meson.build, and they are
-long enough that a second copy of them drifts -- tools/qemu-debug.py is what that looks like. This
-writes the assembled argv into the build directory instead, so a script that wants to run the same
-machine with one thing changed reads it rather than rebuilding it.
-
-Arguments are written one per line and are not quoted: a line is an argument whatever is in it,
-spaces and all. Run them from the build directory, which is where ninja runs the same command.
-"""
+"""Write the build's QEMU arguments to a file, one unquoted argument per line.
+Consumers run them from the build directory, matching ninja run."""
 
 from __future__ import annotations
 

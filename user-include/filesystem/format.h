@@ -38,9 +38,7 @@ struct Entry {
   uint64_t size = 0;
   Kind kind = Kind::kFile;
 
-  // Whether this is a program. No read or write bit beside it: isolation here is a process being
-  // handed a different root rather than a comparison of who is asking, so a permission bit would
-  // describe a question nothing asks. See services/storage.md.
+  // Executable attribute. Per-user permission bits are unsupported.
   bool executable = false;
 
   // Whether this file's bytes have to be produced rather than located -- see Format::fetch. A
@@ -58,24 +56,9 @@ struct Entry {
   bool symlink() const { return kind == Kind::kSymlink; }
 };
 
-// Where a run of a file's bytes lives on the volume.
-//
-// This is the whole of the contract, and it is enough: given a range of a file to fetch, the
-// library asks for the extents covering it, turns them into block reads, and supplies the pages.
-// A format whose bytes are not laid out on a volume at all -- a compressed one, a network one --
-// would need a second entry point that produces bytes rather than locations, and that is a real
-// extension rather than something to design in now.
-// How much room a volume has, in the format's own blocks.
-//
-// **Free blocks is not bytes a caller can write, and on some formats it is not close.** A
-// copy-on-write volume spends new blocks for the data, for every pointer node on the path down to
-// it, and for a page of the object table -- so writing one byte of an existing file costs more than
-// one block. A block a snapshot still points at is not free after the file that used it is deleted,
-// either. See services/storage.md.
-//
-// A number that is right about the wrong question is still worth reporting, because "how full is
-// this volume" is a real question and this is the honest answer to it. What it is not is a promise
-// about the next write.
+// Volume capacity in format blocks. Free blocks exclude allocated metadata and retained
+// snapshot data; they do not promise an equivalent number of writable file bytes.
+// See services/storage.md for copy-on-write and deferred-free costs.
 struct Space {
   // The format's own block, which is not always the device's.
   uint64_t blockSize = 0;
@@ -87,8 +70,8 @@ struct Space {
 };
 
 struct Extent {
-  // The device block holding the byte that was asked about, and how many bytes from it are
-  // consecutive on the device. Zero length is a hole or the end of the file.
+  // Device block and consecutive byte length. Block zero with nonzero length is a hole;
+  // zero length marks the end of the file.
   uint64_t block = 0;
   uint64_t length = 0;
 };

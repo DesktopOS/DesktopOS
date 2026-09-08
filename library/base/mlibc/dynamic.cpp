@@ -29,21 +29,9 @@
 #include <string.h>
 #include <tcb.h>
 
-// What a dynamically linked program begins in, in place of the C library's own start-up path.
-//
-// A statically linked program enters mlibc's rtld, which relocates the image and then starts the C
-// library. Nothing here relocates anything: the loader binds every relocation from outside the
-// process before its first instruction runs, so by the time this is reached every symbol is already
-// resolved and every GOT slot already filled.
-//
-// What is left is the part that cannot happen out there. Thread-local storage has to be laid out
-// per thread and the thread pointer is a register; constructors have to run in this address space;
-// and an unwinder looking for frame descriptions has to ask something in here where the objects
-// are. Those, plus the calls the C library expects a dynamic linker to answer, are the whole of
-// this file.
-//
-// The twelve names below are exactly what libbase.so leaves undefined. There is nothing else it
-// wants from a loader.
+// Runtime startup for dynamically linked programs. The Loader has already applied
+// relocations. This file initializes TLS, runs constructors, exposes program headers
+// to the unwinder, and supplies the dynamic-linker hooks expected by mlibc.
 
 // The canary a compiled-in stack check compares against, which the C library owns and every control
 // block carries a copy of.

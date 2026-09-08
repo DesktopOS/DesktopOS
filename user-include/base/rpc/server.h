@@ -17,23 +17,9 @@ namespace desktop::base::rpc {
 
 class Server;
 
-// A handler's coroutine.
-//
-// Distinct from Task for one reason: an exception escaping a Task calls std::terminate, and
-// decoding a message from another process is exactly where one comes from. Cap'n Proto checks every
-// pointer as it follows it and throws when one is out of bounds, so a payload a client made up is a
-// throw inside a handler -- and a service that a client can stop by writing nonsense at it is not a
-// service.
-//
-// What escapes here becomes an error reply instead. The promise is constructed from the same
-// arguments the handler was called with, which is where it gets the server and the transaction to
-// answer on.
-// Where an error reply goes when a handler does not get as far as sending one.
-//
-// A handler is a member coroutine of a service, so its promise is constructed with the service as
-// well as the context -- the implicit object argument comes first, as it does for any member
-// function. Rather than knowing what a service or a context is, the promise asks each argument for
-// one of these and takes the first that has one.
+// Error-reply destination captured by a handler coroutine's promise. The promise finds it
+// among the handler arguments, including the implicit service argument. Unhandled decode
+// or handler exceptions become error replies instead of terminating a detached Task.
 struct ReplyTarget {
   Server *server = nullptr;
   uint32_t txid = 0;
@@ -86,39 +72,12 @@ struct Export Handled {
   };
 };
 
-// The service's end of a channel: reads messages, checks them, and hands each to a handler.
+// Serves one caller's channel. Handlers own their messages, so requests can overlap while
+// sharing a service object and its single-threaded executor. New connections arrive through
+// Provider::connect; the channel identifies the connection without peer credentials.
 //
-// The handler owns the message it is given, so the loop is free to read the next one while an
-// earlier handler is still waiting on something. That is the whole reason a handler is a coroutine
-// rather than a function returning a reply.
-//
-// One of these per caller, and that is not the same as a server per caller. What is shared by all
-// of them is everything that would be expensive: one thread, one Executor, one port, and one
-// service object, which every connection's handler is called on. What a caller adds is this --
-// forty-odd bytes -- a coroutine frame, and one binding in the kernel. That is an event loop with
-// per-connection state, which is what a server serving many clients has always been; the name here
-// says listener and means connection, which is the one misleading thing about it.
-//
-// It could not be otherwise. Serving several callers over one channel needs each message to say who
-// sent it, and there is nowhere truthful to say that: MessageHeader has no such field, and the
-// kernel supplies none -- channelRead hands back bytes and handles and says nothing about the
-// writer. An identifier in the envelope would be one the caller wrote, so any caller could claim to
-// be any other. What is attested is which channel a message arrived on, so the channel is the
-// identity, and one per caller is what having identities at all consists of. Servers elsewhere that
-// do multiplex a socket rely on SO_PEERCRED or its equivalent, which is exactly the thing this
-// system does not have.
-//
-// New connections arrive through Provider::connect in services/loader/service_registry.capnp -- the
-// accept() of this system. A service is told about a caller and given that caller's channel; it
-// builds one of these on it and goes back to waiting.
-//
-// This should outlive every Executor::run that could resume its loop. The loop is a detached
-// coroutine holding a reference to this, and stop() is read where the loop next wakes rather than
-// where it is called -- so a server destroyed while its executor still has the binding is one the
-// loop would resume into. It ends the loop instead, see alive_ below, but that is a frame that has
-// not run and a message that will not be answered. An executor per service, torn down together, is
-// the arrangement that cannot get this wrong; finished() below is what a service holding many of
-// these asks instead, since it cannot tear its executor down for each one.
+// The detached receive loop can outlive stop(). Keep the server and its dependencies alive
+// until the loop finishes or its executor is torn down; finished() reports loop completion.
 class Export Server {
 public:
   // Called once per message that survived the framing checks. It takes the message by value

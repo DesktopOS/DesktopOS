@@ -14,21 +14,9 @@
 
 namespace desktop::virtio {
 
-// One split virtqueue, laid out in memory a device can reach.
-//
-// Three rings that the driver and the device pass buffers between. The driver fills a descriptor
-// and puts its index in the available ring; the device takes it, does whatever the device does, and
-// puts the index back in the used ring. Everything in all three is read by hardware, which is why
-// the addresses in them are physical and why every step is fenced.
-//
-// This is the split layout rather than the packed one. Packed is newer and denser and QEMU
-// implements it, but split is what every device offers and it is one ring layout rather than a
-// negotiation, so it is the one to have first.
-//
-// Buffers are offered as a chain, because that is the shape a device expects a request in: a block
-// read is a header the device reads, a payload it writes and a status byte it writes, and the three
-// are one request precisely because they are chained. A device with nothing to say beyond "fill
-// this" is a chain of one, which is what an entropy read is.
+// A split virtqueue in DMA-accessible memory: descriptor table, available ring and
+// used ring. Requests use descriptor chains containing physical buffer addresses.
+// Memory barriers order access shared with the device. Packed queues are unsupported.
 class Export Queue {
 public:
   // The three rings, at the offsets this lays them out at within the memory it was given.

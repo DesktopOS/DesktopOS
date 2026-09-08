@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-"""Generate arch/asmoffsets.h from arch/<arch>/asmoffsets.cpp.
-
-This replaces the shell pipeline that used to live in kernel/Makefile:
-
-    $(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - \
-        | awk '$1 == "->" { print "#define " $2 " " substr($3, 2) }' > $@
-
-asmoffsets.cpp emits markers through inline asm:
-
-    asm volatile("\n-> " #sym " %0 " #val : : "i"(val))
-
-which the compiler renders into the assembly output as, e.g.:
-
-    -> SapGdt $48 offsetof(Desktop::Kernel::Boot::ApStartupData, Gdt)
-
-The immediate operand carries a leading '$' that has to be stripped.
-
-Doing this in Python rather than a shell pipeline also means a compiler failure
-is a hard error: the old pipeline's exit status came from awk, so a failed
-compile silently produced an empty (but "successful") header.
-"""
+"""Generate arch/asmoffsets.h from constants emitted by arch/<arch>/asmoffsets.cpp.
+Compile to assembly, extract the -> markers and strip immediate-operand prefixes.
+A compiler failure stops generation."""
 
 from __future__ import annotations
 

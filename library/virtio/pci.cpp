@@ -135,18 +135,8 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
 
   needed_ |= pci_.neededRegisters();
 
-  // What the function is, out of configuration space rather than out of any virtio structure.
-  //
-  // Two rules, because there are two kinds of virtio function on this bus. A *transitional* one
-  // carries a device identifier in 0x1000..0x103f and says what it is in its subsystem identifier,
-  // which is the arrangement legacy drivers had to use and which virtio-blk and virtio-rng still
-  // present. A *modern only* one -- virtio-gpu is the first of them here -- carries 0x1040 plus the
-  // device kind, and its subsystem identifier is whatever the implementation felt like: QEMU's GPU
-  // says 0x1100 there, which is not a device kind at all and which read as one made this driver
-  // decline the only device it exists for.
-  //
-  // The device identifier is preferred where it is meaningful, because it is the one the
-  // specification says is authoritative for a 1.0 device.
+  // Modern PCI IDs encode the virtio device kind as ID - 0x1040.
+  // Transitional IDs (0x1000..0x103f) use the subsystem ID instead.
   vendorId_ = read16(configuration_, 0x00);
 
   auto function = read16(configuration_, 0x02);

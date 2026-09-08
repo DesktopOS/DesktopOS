@@ -800,13 +800,7 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   return 0;
 }
 
-// The file creation mask, which is process state and nothing more.
-//
-// Nothing consumes it: creating a file is phase 9 of services/files.md and does not exist, so
-// there is no mode for this to be subtracted from yet. It is held rather than refused because
-// toybox's main.c calls umask(0) and then puts back what it got for *every* command it runs, and
-// a C library that answers ENOSYS to that logs two warnings per command about a question whose
-// answer it could perfectly well have remembered. When creation arrives the value is already here.
+// Retained creation mask for umask(). File creation does not apply POSIX mode bits.
 mode_t currentUmask = 022;
 
 int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
@@ -815,20 +809,8 @@ int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
   return 0;
 }
 
-// Sleeping, which is a futex wait on a word nothing ever wakes.
-//
-// It has to exist rather than be left out. mlibc's nanosleep() and sleep() do not fall back to
-// ENOSYS the way most of the optional surface does -- they reach
-// __ensure(!"Cannot continue without sys_sleep()") and abort the process, so a missing sysdep here
-// is a program that dies rather than one that reports it cannot wait.
-//
-// The word is on this thread's stack and its address goes nowhere, so no futexWake can name it and
-// only the timeout ends the wait. The kernel counts microseconds, so a request shorter than one is
-// rounded up to it: a sleep that returns immediately is not a shorter sleep, it is no sleep.
-//
-// The loop is for the spurious wakeups common-include/base/system/futex.h says are possible. There
-// are no signals, so a wait is never cut short by one and the remaining time mlibc would report on
-// EINTR is never needed.
+// Sleep on a private futex word until the deadline. Round sub-microsecond delays
+// up and retry spurious wakeups. Signals do not interrupt this wait.
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
   if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000l) {
     return EINVAL;

@@ -1,27 +1,12 @@
 #!/usr/bin/env python3
-"""Format and lint the Desktop tree.
+"""Format first-party C/C++ with clang-format, Python with Ruff, and Meson files
+with meson format. Vendored sources are excluded (see VENDORED).
 
-One entry point for three tools, so that nobody has to remember which one owns
-which file type:
-
-    C / C++ / headers    clang-format   (.clang-format)
-    Python               ruff           (ruff.toml)
-    meson.build          meson format   (meson.format)
-
-Usage:
-
-    tools/format.py                  reformat everything that is out of shape
-    tools/format.py --check          report only, non-zero exit -- for CI
-    tools/format.py --staged         reformat staged files, then restage them
-    tools/format.py --lint           run clang-tidy over changed C/C++ files
-    tools/format.py --lint --all     lint all configured first-party sources
-
-Vendored third-party source is excluded (see VENDORED below). Those trees also
-carry a `.clang-format` with `DisableFormat: true`, so an editor formatting on
-save will not touch them either. Note that `.clang-format-ignore` does NOT work
-in clang-format 22 -- it is parsed and then silently disregarded -- which is why
-the exclusion is expressed twice rather than in one ignore file.
-"""
+    tools/format.py                 format the tree
+    tools/format.py --check         report formatting errors without edits
+    tools/format.py --staged        format and restage staged files
+    tools/format.py --lint          clang-tidy on changed C/C++ files
+    tools/format.py --lint --all    clang-tidy on all configured first-party sources"""
 
 from __future__ import annotations
 

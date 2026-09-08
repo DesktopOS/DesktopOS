@@ -1,29 +1,7 @@
 #!/usr/bin/env python3
-"""Extracts compiler-rt's builtin source list from its own CMakeLists.
-
-The builtins are the runtime the compiler assumes exists. Clang lowers some operations into calls
-rather than instructions -- complex multiplication, 128-bit division, conversions to and from the
-x87 80-bit format -- and those calls have to land somewhere. Nothing in this tree provided them
-until now, which showed up as __muldc3, __mulsc3 and __mulxc3 undefined in libbase.so.
-
-The list is read out of upstream's build definition for the reason tools/mlibc-sources.py reads
-mlibc's: it is long, it changes between releases, and a submodule bump should pick that up rather
-than leave a transcribed copy quietly wrong.
-
-One configuration is produced per architecture, from the parts of the CMake that configuration
-reaches:
-
-    x86_64   GENERIC_SOURCES + GENERIC_TF_SOURCES + x86_ARCH_SOURCES + the x86_64/ files
-    aarch64  GENERIC_SOURCES + GENERIC_TF_SOURCES + the aarch64/ files
-
-An architecture file replaces the generic one of the same name rather than joining it. That is what
-upstream's filter_builtin_sources does, and skipping it is a duplicate definition of __fe_getround,
-__floatdidf and six others.
-
-This is a parser for the literal `set(NAME ...)` blocks compiler-rt actually uses, not for the CMake
-language. A name it cannot resolve is a hard error: guessing would produce a runtime that links and
-is missing pieces.
-"""
+"""Extract compiler-rt builtin sources from upstream's literal CMake set() blocks.
+Combine generic, quad-precision and architecture sources, preferring architecture
+implementations with matching names. Reject unresolved lists."""
 
 from __future__ import annotations
 
@@ -44,18 +22,8 @@ X86_64_SOURCES = [
     "x86_64/floatundixf.S",
 ]
 
-# aarch64_SOURCES is GENERIC_TF_SOURCES + GENERIC_SOURCES + these two, and then a long tail of SME
-# and pointer-authentication routines this target does not want:
-#
-#   cpu_model/aarch64.c reads the CPU feature bits for function multiversioning out of the auxiliary
-#   vector, so every branch of it is #if'd on an operating system -- Linux, the BSDs, Windows,
-#   Darwin. There is no freestanding branch, and nothing in the kernel resolves an ifunc.
-#
-#   aarch64/emupac.cpp emulates PAC on cores without it, and is the only C++ file in the builtins.
-#   The kernel is not built with -mbranch-protection, so nothing calls it.
-#
-#   The aarch64/sme-* files are behind COMPILER_RT_HAS_AARCH64_SME, which is a probe of the host
-#   compiler rather than a property of the target. SME is not in the -mcpu this build names.
+# Use generic builtins plus aarch64/fp_mode.c. Exclude OS-specific CPU discovery,
+# PAC emulation and SME routines, which this target does not use.
 AARCH64_SOURCES = [
     "aarch64/fp_mode.c",
 ]

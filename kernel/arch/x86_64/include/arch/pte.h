@@ -209,18 +209,9 @@ public:
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
 
-  // An entry that says where a page went when it was compressed, rather than where it is.
-  //
-  // A factory rather than another Type the constructor handles, for the reason largePage() is one:
-  // what it carries is not a physical address and would not survive the alignment the constructor
-  // asserts. The handle occupies the frame number field because that is the widest run of bits an
-  // invalid entry has spare, and it is thirty-six on both ports -- see kernel/include/kernel/
-  // compress.h for what goes in them.
-  //
-  // The copied bit comes across because it has to: freeCopiedUserPages reads it to decide whether
-  // a page is this address space's to give back, and a compressed page in a copy-on-write span was
-  // necessarily copied before it was compressed. Carrying it through the entry rather than working
-  // it out again is what makes that impossible to get wrong.
+  // Encodes a 36-bit compressed handle in an invalid entry's frame field.
+  // Preserve `copied` so release still identifies privately owned COW pages.
+  // See <kernel/compress.h>.
   static constexpr Pte compressedPage(uint64_t handle, bool copied) {
     Pte pte;
     pte.compressedEntry = {};

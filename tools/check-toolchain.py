@@ -1,31 +1,8 @@
 #!/usr/bin/env python3
-"""Check that everything that touches bitcode here is one LLVM.
-
-Four things meet in this build: the clang named by the cross file compiles,
-llvm-ar indexes, Homebrew's ld.lld links, and the sources under
-external/llvm-project supply libc++, libc++abi, libunwind and llvm-libc.
-Because the build is compiled -flto=thin, every object any of them handles is
-LLVM bitcode rather than machine code, so they are not merely cooperating tools
--- they are pieces of one code generator, and the bitcode between them is a
-version-bound interface.
-
-Skew there does not fail like a version mismatch usually does. Bitcode carries
-no version its reader enforces, so a stale module is read, auto-upgraded as far
-as the reader knows how, and only rejected if what it names has changed shape
-in the meantime. That is exactly what Apple clang 21 plus Homebrew ld.lld 22
-did: fine until a coroutine appeared, at which point llvm.coro.end had gained
-an argument and the link failed in the verifier, pointing at a program that
-compiled cleanly. Everything else about that pairing worked, which is why it
-survived as long as it did.
-
-So the rule enforced here is the major version, which is the granularity at
-which intrinsics and bitcode records are allowed to change. Differences below
-it are reported but not fatal: Homebrew upgrades llvm and lld as separate
-formulae and one can land days before the other.
-
-Prints a one-line summary on success. On failure, says which of the four
-disagrees and how to fix it.
-"""
+"""Check LLVM version compatibility for the ThinLTO build.
+Require matching major versions of clang, llvm-ar, ld.lld and the vendored
+llvm-project sources. Report minor/patch differences without failing.
+Print a summary on success or identify the mismatch on failure."""
 
 from __future__ import annotations
 

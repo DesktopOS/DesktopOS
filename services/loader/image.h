@@ -98,19 +98,9 @@ struct Bootstrap {
   uint64_t modules = 0;
 };
 
-// Places an image's loadable segments in an address space, which is not this process's.
-//
-// The read-only and read-execute segments become mappings of the pageset the image lives in, so the
-// bytes are never copied and every process built from the same image shares them. The writable ones
-// become mappings of it that vmarAlloc turns copy-on-write, so a process writing to its own data is
-// the thing that gives it a page of its own.
-//
-// What comes back is the reservation the image was placed in, which the caller holds for as long as
-// the process does -- a reservation lives exactly as long as a handle names it, so dropping this is
-// releasing the image.
-//
-// Raises on anything that stops the image being placed, and places nothing when it does: the
-// reservation is only handed over once every segment is in it.
+// Maps an image into the target address space. Read-only segments share its pageset;
+// writable segments use copy-on-write. Retain the returned reservation while the
+// process needs these mappings. Failure releases the partially populated reservation.
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
                                Layout &layout);
 

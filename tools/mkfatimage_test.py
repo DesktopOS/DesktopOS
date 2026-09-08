@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the volume image writer's partition table and path rules.
-
-The FAT interior is mtools' to get right and is not tested here. What is tested is everything this
-writer decides for itself: the master boot record, the sector arithmetic that places the partition,
-and which paths it will accept.
-"""
+"""Test the image writer's partition table, sector arithmetic and accepted paths.
+Filesystem construction is delegated to mtools."""
 
 from __future__ import annotations
 

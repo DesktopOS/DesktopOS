@@ -49,18 +49,9 @@
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
 
-// The first user mode program. The kernel starts this one, having copied it into a fresh address
-// space itself, and it starts everything else: given a name in the bootstrap archive or installed
-// system it makes a process, places the image's segments in that process's memory, builds the stack
-// the C library expects and lets the first thread go.
-//
-// The kernel is not involved in any of that. kernel/process/loader.cpp knows how to start exactly
-// one static image and is meant to stay that way; everything here is ordinary system calls made
-// against handles to somebody else's process.
-//
-// Starting a program is also what this offers to programs it has started, over the channel each of
-// them is created holding. That is the whole of the arrangement: a process can ask for another one
-// because it was given a way to ask, and a process given nothing can ask for nothing.
+// First user-mode process, started by the kernel's static ELF loader.
+// Builds subsequent processes through syscalls and serves launch requests over RPC.
+// See library/loader.md.
 namespace {
 
 using desktop::SystemCallError;
@@ -292,19 +283,8 @@ bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
   return true;
 }
 
-// A process the loader started, and everything the loader has to go on holding for it.
-//
-// The reservations are the point. A reservation lives exactly as long as a handle names it, and the
-// mappings placed in one are part of it, so these are not leftovers from building the process --
-// they are what its memory is. Closing them is what taking a process apart means, and doing it
-// while the process still runs takes the ground out from under it.
-//
-// The address space handle goes with them, and is what a later phase reaches for when it wants to
-// place something else in a process that is already running.
-// The boot archive as a source of images.
-//
-// One mapping holding every file the system booted with, so finding one is arithmetic in the table
-// at its front and every object of every graph shares the one pageset.
+// Image source backed by one mapping of the boot archive. Graph objects share its
+// pageset; file lookup uses the archive's entry table.
 class ArchiveSource : public loader::Source {
 public:
   ArchiveSource(const Archive &archive, std::string_view directory)
@@ -520,21 +500,8 @@ struct Session {
   bool ended = false;
 };
 
-// Builds a process out of an image and starts it.
-//
-// `image` is the program's bytes and the pages they live in, and `libraries` is where anything it
-// says it needs will be looked for. Both come from the caller, which is what makes this the same
-// path whether the program came out of the boot archive or off a volume.
-//
-// The handles it is built holding are the caller's to have prepared: the service registry every
-// process gets, and for a service the channel its callers will arrive on, and an optional narrowed
-// System handle. They are taken by reference because processCreate moves what it is given, which is
-// a thing the caller has to be told about.
-//
-// Raises on anything that stops the process being built, and leaves what it had got as far as in
-// `launched` -- which the caller drops, and dropping is what gives it back.
-// The streams a process is built holding, which for almost every process is none at all: a program
-// nobody chose an output for opens the console itself. See services/output.md.
+// Optional initial stream channels. Processes without redirected streams open Console.
+// See services/output.md.
 struct Streams {
   desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;

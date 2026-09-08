@@ -1,31 +1,9 @@
 #!/usr/bin/env python3
-"""Generate CPython's source list, its built-in module table, and its frozen modules.
-
-Upstream builds these with Autoconf and a recursive make. Neither can run here: configure decides
-what the C library has by *linking* test programs, which this tree can never do, and it would be
-answering about the host rather than about DesktopOS. Worse than useless, in this case -- mlibc
-reaches fork(), execv(), wait(), system() and popen() through sysdep_or_panic, so those calls
-__builtin_trap() rather than failing, and a HAVE_ that configure guessed right for macOS is a
-crash here. So ports/python/pyconfig.h is written by hand, and this script supplies the three
-things configure and make would otherwise generate.
-
-None of the hard parts are reimplemented:
-
-  * The source lists come out of upstream's Makefile.pre.in object variables, expanded here.
-    tools/mlibc-sources.py gives the same reasoning for parsing mlibc's own file lists.
-  * What each extension module is built from comes out of Modules/Setup.bootstrap.in and
-    Modules/Setup.stdlib.in, upstream's own answer to that question.
-  * The frozen modules are produced by running upstream's Programs/_freeze_module.py, which is a
-    pure-Python freezer maintained beside the C one for exactly this case. The build machine's
-    interpreter and external/cpython are pinned to the same version, so the bytecode it emits is
-    the bytecode the target reads. The script checks that rather than trusting it.
-
-Two modes:
-
-    --sources   print the .c files to compile, one per line, for meson's run_command at configure
-                time. The set depends on ports/python/modules.list, so it cannot be a literal.
-    (default)   write the generated files named on the command line.
-"""
+"""Generate CPython source lists, built-in module tables and frozen modules.
+Read upstream Makefile.pre.in and Modules/Setup files, using the target choices
+in ports/python. Run upstream _freeze_module.py with a matching host Python
+version, checked before generating bytecode.
+--sources prints source paths; the default mode writes the requested outputs."""
 
 from __future__ import annotations
 

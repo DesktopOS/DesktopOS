@@ -40,22 +40,9 @@ kernel_file_prefix = [
 # names are used up here because they are also the include roots below.
 #############################################################
 
-# The three include roots the kernel's own headers are reached through, and the
-# whole of what is on the path: <kernel/...> is portable, <arch/...> is the
-# instruction set, <machine/...> is the board. Both selected directories are
-# named by the same options that select their sources, so a port adds
-# directories rather than entries here.
-#
-# `-I kernel_src` itself is deliberately absent. It used to be on the list, from
-# the old Makefile's -I., and nothing resolved through it -- but while it was
-# there, <kernel/...> was searched against the kernel/kernel/ *source* directory
-# first, which would silently shadow an interface header the day anything put a
-# header in there.
-#
-# Anything a subsystem shares only with its own sources is not on the path at
-# all: it is a <name>_int.h beside them, included as "name_int.h". That is what
-# makes reaching one from another directory impossible rather than merely
-# discouraged.
+# Kernel include roots: portable <kernel/...>, architecture <arch/...>, and board
+# <machine/...>. Keep the source root off this path to avoid shadowing headers.
+# Subsystem-private headers live beside their sources and use quoted includes.
 kernel_local_include = [
   '-I' + kernel_src / 'include',
   '-I' + kernel_src / 'arch' / arch / 'include',
@@ -234,31 +221,8 @@ kernel_malloc = static_library(
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
 )
 
-#############################################################
-# libc++ and libc++abi
-#
-# Their own archive, for two reasons.
-#
-# -std=gnu++23: upstream sets CXX_STANDARD 23 on both libraries, and their
-# sources genuinely use it. The kernel proper stays on gnu++1z. This is the
-# ordinary arrangement -- a distribution's libc++.a is built at C++23 and
-# consumed by C++17 programs -- and not something the headers object to.
-#
-# The gnu rather than plain c++23 used to be load bearing: musl's features.h
-# only enabled _BSD_SOURCE and _XOPEN_SOURCE when __STRICT_ANSI__ was absent, so
-# a strict-ANSI dialect hid its entire POSIX surface and cost libc++ nanosleep,
-# locale_t and uselocale. llvm-libc has no such gate, so this is now consistency
-# with the rest of the build rather than a requirement.
-#
-# -D_LIBCXXABI_BUILDING_LIBRARY: new since the 2018 copy, which only knew
-# _LIBCPP_BUILDING_LIBRARY and LIBCXX_BUILDING_LIBCXXABI. All three are needed;
-# the first two switch the libraries into build-the-library mode, and the third
-# is what libcxx/src/exception.cpp keys on to route std::exception through
-# libc++abi rather than a fallback.
-#
-# -w: these are warning-clean against their own build flags, not against the
-# kernel's -Wall on a freestanding target. Same treatment as kernel_libc.
-#############################################################
+# Kernel libc++/libc++abi archives use upstream's C++23 dialect and runtime build
+# macros. Keep upstream warnings separate from first-party warning policy.
 
 kernel_runtime_flags = [
   '-D_LIBCXXABI_BUILDING_LIBRARY',
@@ -297,21 +261,8 @@ kernel_runtime = static_library(
   ] + kernel_runtime_flags,
 )
 
-#############################################################
-# llvm-libc
-#
-# Replaces the kernel_musl archive that was built from kernel/stdc. The source
-# list, the entry points and the flags all come from external/meson.build,
-# which documents the choice of each.
-#
-# -std=gnu++23 for the same reason libc++ gets it: llvm-libc is C++ and upstream
-# builds it at C++23. The gnu dialect is no longer load-bearing the way it was
-# for musl -- there is no features.h gating POSIX behind __STRICT_ANSI__ any
-# more -- but there is nothing to gain from diverging from upstream here.
-#
-# -w matches the treatment kernel_runtime already gets: this code
-# is warning-clean against its own build flags, not against -Wall on a target
-# its CMake does not know exists.
+# llvm-libc uses upstream's C++23 dialect. Its source list is in external/meson.build.
+# Suppress warnings from external sources built with our target flags.
 kernel_libc = static_library(
   'kernel_libc',
   libc_sources,

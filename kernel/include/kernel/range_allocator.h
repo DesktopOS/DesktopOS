@@ -15,19 +15,10 @@
 
 namespace desktop::kernel {
 
-// What is occupied within one bounded range of addresses, and where there is room for more.
-//
-// Two of these describe a process's memory. The address space has one over its arena, whose spans
-// are reservations; each reservation has one over itself, whose spans say what backs the addresses.
-// The two differ only in what they carry, which is what Payload is for.
-//
-// The spans are held sorted and non-overlapping, with adjacent spans carrying equal payloads
-// merged, so that allocating a page at a time does not grow the vector a page at a time. A vector
-// rather than a map because find is called from the page fault handler, which may not allocate: a
-// map's lookup would not, but every insertion into one would, and the two are not far enough apart
-// to be worth the risk. Growth happens here only from a system call.
-//
-// Everything is in bytes and nothing is rounded. Callers align to whole pages before arriving.
+// Sorted, non-overlapping spans within a bounded address range. Adjacent spans with
+// equal payloads merge. Address spaces use these for reservations; reservations
+// use them for backing spans. Lookup does not allocate; vector growth occurs on
+// mutation. Units are bytes, with alignment handled by callers.
 template <typename Payload> class RangeAllocator {
 public:
   struct Span {

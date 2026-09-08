@@ -64,19 +64,9 @@ using ReclaimHook = boost::intrusive::list_base_hook<boost::intrusive::tag<Recla
 struct CompressTag;
 using CompressHook = boost::intrusive::list_base_hook<boost::intrusive::tag<CompressTag>>;
 
-// One entry of a pageset's reverse map: a reservation that maps it, and the pageset it maps.
-//
-// **Per reservation rather than per page or per span.** A span is a payload of a range allocator
-// that splits and merges it as neighbouring addresses change, so a hook inside one would be a hook
-// inside something that gets copied; and a hook per page would be the fine reverse map that page
-// aging wants and this is not. What this is for is finding the address spaces that could be showing
-// a page, which is a question one entry per reservation answers exactly.
-//
-// Never removed until the reservation goes. A reservation that has stopped mapping the pageset
-// costs a walk of its spans that finds nothing, which is cheaper than following every split.
-//
-// Owned by the reservation and holding a reference to the pageset, so that the order they are
-// destroyed in is settled: the entry cannot outlive the list it is on.
+// Reverse-map entry owned by a reservation, holding a reference to its pageset.
+// One entry per reservation avoids attaching hooks to spans that split and merge.
+// Keep it until reservation destruction, even if no remaining span maps the pageset.
 struct PagesetMapping : public PagesetMappingHook {
   Vmar *vmar = nullptr;
   PagesetRef pageset;
@@ -158,22 +148,9 @@ private:
   std::atomic<SystemCallError> error_ = SystemCallError::kSuccess;
 };
 
-// A container of physical pages, which vmarMap places in a reservation.
-//
-// It is not memory that belongs to a process. It exists on its own, and any number of reservations
-// in any number of address spaces can have a window onto the same pages. That is what makes it an
-// object rather than another kind of Vmar mapping: the pages have to outlive every mapping of them,
-// and a reference from each mapping is what says so.
-//
-// A handle is the only way to reach one, and it may belong to several processes at once.
-//
-// **One class and three sources.** What separates a pageset of the kernel's own memory, one over
-// memory that was already at an address, and one a program outside the kernel fills is the answer
-// to a single question -- what a page that is not there yet becomes -- and nothing else. The
-// extent, the table of what is claimed, the lock, the sharing and the lifetime are the same in all
-// of them. Four classes meant two copies of that table and two state machines over it, and would
-// have meant two of everything the page cache goes on to need: the reverse mappings, the reclaim
-// states, the dirty bit. See services/files.md.
+// Physical pages shared by mappings in one or more address spaces. Each mapping
+// holds a reference to the pageset. Missing pages are supplied by its source:
+// zero-filled memory, a fixed physical range, or a user-mode pager.
 class Pageset : public Object, public PagerPagesetHook, public ReclaimHook, public CompressHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
@@ -260,20 +237,9 @@ public:
   // nothing to it.
   void allocate(size_t offset, size_t size);
 
-  // The page at an offset, produced if this is the first time anything has asked for it.
-  //
-  // kAbsent when the offset names no page of this pageset or one that is not claimed, which a
-  // mapping reports as a fault it could not resolve: a pageset says which of its pages exist, and a
-  // mapping only says where they appear. kWait when a pager has been asked and has not answered.
-  //
-  // The page is kept, so every mapping of that offset -- in this address space or any other, now or
-  // later -- is handed the same page. That is the whole of what sharing means here.
-  //
-  // `write` says the access that brought this here means to write, which for a pager's page that
-  // nothing has written yet is a second question: a page arrives read-only however the mapping was
-  // set up, and asking the pager where the bytes will go is what makes it writable. The answer is
-  // kWait again, on a request of its own, and the page is already there while it is outstanding --
-  // so a reader never waits for a writer.
+  // Gets or produces the shared page at `offset`. Returns kAbsent for an unclaimed
+  // or out-of-range offset, and kWait while a pager request is pending.
+  // A write may need a separate pager grant; readers can use the page while it waits.
   PagesetFault fault(size_t offset, bool write, bool allowPager = true);
 
   // Whether a page of this arrives read-only in a writable mapping, and so whether its first write
@@ -569,18 +535,9 @@ private:
   // Where the pages are, for a fixed pageset. Nothing to the others.
   const physaddr_t base_;
 
-  // One slot per page, and empty for a fixed pageset whose pages are arithmetic. Resized only by
-  // resize(), which builds the replacement outside the lock and swaps it in under one.
-  //
-  // Flat and eager because the page fault handler writes into it and may not allocate: a slot it
-  // can index is a slot it can fill without asking anyone for memory. A structure that grew as
-  // pages arrived would allocate on exactly that path, and the range allocator the reservations use
-  // would allocate on every page besides -- it earns its keep by merging neighbouring spans that
-  // carry equal payloads, and a per-page physical address is a payload no two spans can ever share.
-  //
-  // The price is eight bytes per page of the pageset, spent at creation whether or not the pages
-  // ever are. When that stops being affordable the answer is a second level whose leaves allocate()
-  // allocates, which keeps the fault path allocation free for the same reason.
+  // One slot per page, allocated before faults need it; fixed ranges need no slots.
+  // resize() prepares replacement storage outside the lock and swaps it under the lock.
+  // Metadata costs sizeof(physaddr_t) per page, including pages not yet resident.
   std::vector<physaddr_t> slots_;
 
   // Its own lock rather than Object::lock_, for the reason AddressSpace::regionLock_ is its own:

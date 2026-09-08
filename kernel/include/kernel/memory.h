@@ -21,18 +21,9 @@ typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
                  MemoryCache cache = MemoryCache::kWriteBack);
 
-// Gives back up to `wanted` pages of what the system may reclaim, and answers how many it gave.
-//
-// See kernel/memory/memory.md for what this system does instead of refusing an allocation, and for
-// why offered memory is spent before the file cache is.
-//
-// The cache is every pageset a pager fills, and a page of one can be dropped because it can be
-// asked for again -- which is what makes it the only memory in the system that can be reclaimed at
-// all. A page given back leaves its offset claimed and empty, so the next touch of it is a fault
-// the pager answers exactly as it answered the first.
-//
-// Takes no lock of its caller's, and must not be called holding one: it reaches address spaces to
-// take pages out of their tables, which is the outer of the two locks a fault takes.
+// Reclaims up to `wanted` pages from eligible pagesets and returns the count.
+// Reclaimed offsets remain claimed and can fault pages back in. Call without holding
+// locks: reclamation acquires address-space locks. See kernel/memory/memory.md.
 size_t reclaimPages(size_t wanted);
 
 // And the rung above it: compresses up to `wanted` pages of anonymous memory in place, answering
@@ -78,19 +69,9 @@ constexpr unsigned kPageSize = 0x1000;
 // direct map below is built entirely out of them.
 constexpr uint64_t kLargePageSize = 0x40000000;
 
-// The direct map. Every byte of physical RAM is permanently readable and
-// writable at kDirectMapBase plus its physical address, so reaching physical
-// memory costs an addition rather than a temporary mapping.
-//
-// It occupies level 4 entry 510 -- the slot the per-processor hyperspace
-// window used to hold -- which is 512 GB of address space, laid out with 1 GB
-// pages. The mappings are global and no-execute, and they outlive every
-// address space switch.
-//
-// Only the part of it that covers real memory is present; see
-// initializeDirectMap. Nothing may ask for a virtual address here without
-// having got the physical address from the page database first, because the
-// map deliberately does not distinguish RAM from the holes inside it.
+// Global, non-executable direct map at kDirectMapBase + physical address, using
+// 1 GiB mappings in level-4 slot 510. Only ranges covering RAM are mapped;
+// holes within them are not distinguished. Use addresses from the page database.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
 inline void *physicalAddressToVirtual(physaddr_t address) {
@@ -112,19 +93,10 @@ inline bool isUserRange(const void *address, size_t length) {
   return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
 }
 
-// The kernel's own address space, a buddy allocator over one gigabyte at kPoolBase.
-//
-// A reservation is a block of 2^order pages, so a request is rounded up to a power of two. The
-// rounding is paid in address space and nowhere else: the pages of a block past the ones asked for
-// are reserved rather than mapped, and cost a page table entry each.
-//
-// `reserveMapping` takes address space alone and `commitPages` puts memory behind part of it, which
-// is how a kernel stack gets a guard page. `allocatePool` does both in one step.
-//
-// Freeing is by address, as freePage is: the order was recorded when the block was handed out, so
-// the caller does not have to remember a size. An address that is not the start of a reservation is
-// a kernel bug with no caller in a position to do anything about it, so it panics rather than
-// throwing.
+// Kernel virtual pool: reservations round up to a power of two within a 1 GiB arena.
+// reserveMapping reserves addresses; commitPages backs a portion with physical memory.
+// allocatePool does both. Free by the reservation's starting address; its size is
+// recorded by the allocator. Freeing an interior or invalid address panics.
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);
 void decommitPages(void *address, size_t size);
@@ -134,19 +106,8 @@ void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
 void initializePool();
 
-// User address spaces.
-//
-// An address space is named by the physical address of its level 4 table. The upper half of that
-// table is shared with the kernel and mapped global, so switching between address spaces neither
-// disturbs nor has to shoot down anything the kernel relies on. The lower half belongs to the
-// process, is never global, and is what these functions build.
-//
-// The tables are edited through the direct map, so an address space can be populated before it is
-// ever loaded.
-//
-// Where the initial user stack goes. The top page of the lower half is left unmapped as a guard,
-// which also keeps the initial stack pointer canonical: kUserAddressLimit itself is the first
-// non-canonical address, and iretq faults rather than loading one into rsp.
+// Initial user stack. Leave the highest user page unmapped as a guard and keep
+// the stack pointer below kUserAddressLimit (non-canonical on x86-64).
 constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
 constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 
@@ -289,19 +250,10 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
 // reach a user page's contents through the direct map without switching address spaces.
 physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 
-// The page frame allocator, a buddy allocator over the runs of physical memory the firmware
-// reported.
-//
-// `order` asks for 2^order pages, contiguous and aligned to their own size. The ceiling is four
-// megabytes, which clears a two megabyte mapping and any ring a device is likely to want with a
-// doubling in hand; asking for more is a bug rather than a shortage, and panics.
-//
-// `limit` bounds where the pages may come from, for a device that cannot address all of memory.
-// The bound is honoured a region at a time, and regions are cut at four gigabytes precisely so
-// that the only bound anyone passes lands on a cut and the answer is exact.
-//
-// `zeroed` asks for the pages to arrive cleared. The clearing happens after the block has left
-// the allocator, so no other processor waits on it.
+// Physical buddy allocator. An order requests 2^order contiguous pages aligned to
+// that size, up to 4 MiB. Larger orders panic. `limit` is enforced per region;
+// regions split at 4 GiB to support that DMA boundary. Zeroing occurs after the
+// block leaves the allocator lock.
 constexpr unsigned kMaxAllocationOrder = 10;
 constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 

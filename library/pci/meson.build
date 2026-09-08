@@ -1,15 +1,5 @@
-#############################################################
-#   Desktop PCI Library
-#
-#   The small part every bus-mastering PCI driver otherwise gets subtly
-#   differently wrong: enabling memory and DMA, finding MSI-X or MSI, and
-#   programming one vector. Its header is in user-include/pci.
-#
-#   A library rather than a file each of six drivers compiled. It speaks no
-#   interface and reaches nothing but the C++ library, which is why it is the
-#   one object here with no schema in it and nothing below it but libc++ and
-#   libbase.
-#############################################################
+# Shared PCI helpers for memory/DMA enablement and MSI-X/MSI programming.
+# Public headers are in user-include/pci.
 
 pci_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',

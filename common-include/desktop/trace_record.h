@@ -154,21 +154,9 @@ inline constexpr uint8_t kTraceUnknownProcessor = 0xff;
 // rather than data, so this is not a limit anything should reach.
 inline constexpr unsigned kMaxTraceNameLength = 255;
 
-// How a block of records reaches the host: one line on the debug port per block, base64 so that it
-// survives a stream that is otherwise text.
-//
-//     TRACE <processId> <threadId> <sequence> <base64>
-//
-// **A block is independently decodable: a record never straddles two of them.** A flush cuts at
-// record boundaries rather than at a fixed length, which costs a few unused bytes at the end of
-// each line and buys the only property that matters on this transport -- a line that is lost or
-// truncated loses its own records and nothing else. Joining a thread's lines into one stream and
-// walking that was tried first, and one dropped line in the middle of it turned every record after
-// it into garbage.
-//
-// The thread is in the line as well as in the records because two threads flushing at once
-// interleave their lines, and a reader has to know which stream a line belongs to. The sequence is
-// per thread and counts blocks, so a gap says a line was lost.
-//
+// Debug-port line format: TRACE <processId> <threadId> <sequence> <base64>.
+// Each block contains whole records and is independently decodable. Lost/truncated lines
+// therefore do not corrupt later blocks. Per-thread sequence numbers identify missing lines;
+// process/thread fields distinguish interleaved flushes.
 inline constexpr const char *kTraceLinePrefix = "TRACE ";
 } // namespace desktop

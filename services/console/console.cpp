@@ -38,20 +38,8 @@
 #include <window.rpc.h>
 #include <window/window.h>
 
-// Where a program's output goes.
-//
-// It renders glyphs into a window and it does nothing else. The pixels are a pageset the compositor
-// handed out, so drawing a character is writing to memory and the only message is the one that says
-// which rectangles changed -- which is what makes a console affordable as a program rather than as
-// something in the kernel.
-//
-// The window is where its size comes from and where its density comes from. A cell is a physical
-// size rather than a number of pixels, so the scale the compositor gives it is what chooses between
-// the three fonts in <font/font.h>.
-//
-// **Nothing here uses printf.** This is what printf reaches, so a line printed from inside it would
-// be a program writing to itself. What it has to say it says through the Logger, like every other
-// service.
+// Terminal service: parses output, handles input and draws into compositor windows.
+// Use Logger for diagnostics; printf would send output back to this service.
 namespace {
 
 // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
@@ -88,21 +76,8 @@ struct Cell {
   uint32_t background = kDefaultBackground;
 };
 
-// A window's pixels, as the escape parser asks things of it.
-//
-// Everything here is arithmetic on the memory a window handed out. What decides which of these is
-// called is services/console/escape.cpp, which has no pixels in it -- so what a sequence means is
-// checked there, and what a cell looks like is checked by looking at it.
-//
-// The grid sits at the top left of the window, and a window is rarely a whole number of cells. What
-// is left over is a strip down the right and along the bottom that no cell covers, and the rule for
-// it is that **the last cell in a direction owns the strip beyond it** -- painted with it, and
-// committed with it. Anything else is a border that changes color at a different time from the
-// screen it borders.
-//
-// How big a cell is in pixels is not a constant here. A cell is a physical size, and how many
-// pixels that takes is the scale the compositor gave the window -- so the font is chosen when the
-// window is configured and everything below measures itself against it.
+// Renders the terminal grid into a window buffer using the configured font and scale.
+// The final row and column also paint and damage the unused strips beyond the grid.
 class Screen : public desktop::console::Surface {
 public:
   // Takes the window this draws into, and lays a grid on the buffer it is holding.

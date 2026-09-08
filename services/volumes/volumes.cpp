@@ -30,21 +30,9 @@
 #include <volume.capnp.h>
 #include <volume.rpc.h>
 
-// The partition layer.
-//
-// This owns one idea: that a disk is divided, and that a caller given a division of it must not be
-// able to address anything outside that division. It reads the master boot record of every block
-// device the Device Manager bound and serves each partition as a Block of its own, adding the
-// partition's first block to every request and refusing one that would run past its end.
-//
-// It is a service and not a driver. It drives no hardware, holds no System authority and claims no
-// device: everything it can reach, it reached by opening "devices" and being handed a channel. Nor
-// does it publish into the device registry, because that registry names devices a driver bound and
-// a partition is not one.
-//
-// A volume speaks the Block class rather than something new, which is what having a device class is
-// for -- whatever reads a filesystem off a volume reads one off a whole disk unchanged, and this
-// layer is invisible to it except in where block zero is.
+// Exposes MBR partitions as Block services. Requests are checked against the partition
+// bounds and translated by its starting block. Devices come from Device Manager;
+// this service needs no System authority or direct hardware access.
 namespace desktop::volumes {
 namespace {
 

@@ -31,24 +31,9 @@ kernel_asm_sources += files(
   'port.S',
 )
 
-#############################################################
-# Generated offsets
-#
-# asmoffsets.h is produced by compiling asmoffsets.cpp to assembly and
-# extracting "-> symbol $value" markers, which is how the assembly here learns
-# where a structure keeps its members.
-#
-# The depfile is what makes the offsets track the structures they describe.
-# asmoffsets.cpp is one line per member and almost never changes; the headers it
-# takes offsetof against change constantly, and without the depfile Ninja has no
-# reason to rerun this when one of them does.
-#
-# The values are then substituted into the assembly rather than included by it,
-# which is what makes a layout change reach the assembler in the same build that
-# regenerated them. tools/inline-offsets.py says what goes wrong otherwise; the
-# short of it is that a generated header reaches an object file through an
-# order-only edge, and an order-only edge never makes anything dirty.
-#############################################################
+# Generate structure offsets from compiled asmoffsets.cpp markers. The depfile
+# tracks layout headers. Substitute offsets into assembly so layout changes
+# create normal rebuild dependencies, not only order-only header edges.
 
 asmoffsets = custom_target(
   'asmoffsets.h',

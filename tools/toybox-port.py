@@ -1,31 +1,10 @@
 #!/usr/bin/env python3
-"""Generate toybox's build headers, its source list, and the names it is installed under.
-
-Upstream builds these with scripts/make.sh, which cannot be used here: it probes the host for
-libraries by *linking* against them, which this tree can never do, and its sed pipelines need GNU
-sed -- scripts/portability.sh looks for `gsed` and a Homebrew host need not have one. So the sed
-is reimplemented below, where it is deterministic Python rather than dialect-dependent shell.
-
-The two genuinely hard parts are *not* reimplemented. scripts/kconfig.c resolves `depends on` and
-`default` across the whole symbol graph, and scripts/mkflags.c turns an option string into the
-FLAG_x bit assignments the commands index by. Both are self-contained C files that compile on the
-build machine with no configuration, so they are built and run rather than transcribed -- the same
-reasoning tools/mlibc-sources.py gives for parsing upstream's own file lists instead of copying
-them. A submodule bump then carries its own semantics forward instead of drifting from a copy.
-
-Sources are read as latin-1 rather than UTF-8. Several toybox files are not valid UTF-8 (author
-names in Latin-1), and every transformation here slices lines and writes them back, so a
-byte-transparent codec round-trips them exactly where a strict one fails.
-
-Three modes:
-
-    --sources   print the .c files to compile, one per line, for meson's run_command at
-                configure time. The set depends on the resolved config, so it cannot be a
-                literal list.
-    --commands  print the command names the binary answers to, one per line. The install links
-                each of them to it, and the set comes from the same resolved config.
-    (default)   write the generated headers named on the command line.
-"""
+"""Generate Toybox headers, source lists and installed command names.
+Use upstream kconfig.c and mkflags.c for configuration and flag assignments;
+implement the remaining source transformations in Python. Read upstream sources
+as Latin-1 to preserve their bytes.
+--sources prints compile inputs; --commands prints applet names; the default
+mode writes generated headers."""
 
 from __future__ import annotations
 

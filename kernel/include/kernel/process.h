@@ -76,18 +76,9 @@ public:
   // taken apart underneath it.
   static Process *system();
 
-  // The address space of the running process with the lowest identity above `after`, and in `id`
-  // that process's identity. Null when there is none.
-  //
-  // What a sweep walks the live list with. A cursor rather than a ranking, so that a process is
-  // swept because it is next and not because it is large -- and the same shape Process::list uses,
-  // so that walking the live list from a point is one idea here rather than two.
-  //
-  // The address space rather than the process, because that is what the caller wants and because
-  // asking a process for it afterwards is a race: a process still running when the list was read
-  // can have finished tearing down by the time it is asked, and addressSpace() throws when it has.
-  // Taken here under the live list's lock, where it is known to be there, and held -- so a sweep
-  // part way through an address space keeps the tables it is walking.
+  // Returns the running address space with the lowest process ID above `after`,
+  // setting `id`, or null at the end. Takes its reference under the live-list lock
+  // to prevent teardown between selection and acquisition.
   static AddressSpaceRef nextRunningSpace(uint64_t after, uint64_t &id);
 
   // The live process holding the most memory of its own, or null when there is nothing worth
@@ -244,18 +235,9 @@ public:
 
   ~Thread();
 
-  // Whether this thread is answering a pager request, which is the one thing that must not wait for
-  // one.
-  //
-  // A system call handed a pointer into a page a pager has not supplied waits for it, the same as a
-  // load from that address does -- a program that maps a file and passes part of it to a system
-  // call is doing nothing the hardware would refuse. But a thread that took a pager packet off a
-  // port is the thread expected to answer it, so one that waited here would be waiting for itself.
-  //
-  // Set where portWait hands over a pager packet and cleared where that thread next asks for one,
-  // which is a pager loop's own shape. It is conservative in the one direction that is safe: a
-  // thread holding a packet is refused even for a pageset that has nothing to do with it, and gets
-  // the kAccess it would have got before any of this.
+  // Marks a thread that received a pager packet, cleared on its next portWait.
+  // Such threads cannot wait for pager-backed user memory during syscalls, avoiding
+  // self-deadlock. The restriction applies even to unrelated pagesets.
   bool servicingPager() const { return servicingPager_; }
   void setServicingPager(bool servicing) { servicingPager_ = servicing; }
 

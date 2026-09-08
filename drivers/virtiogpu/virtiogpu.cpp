@@ -51,18 +51,9 @@ constexpr uint16_t kControlQueue = 0;
 // of them is a round trip the caller waits for -- so the ring exists to be a ring.
 constexpr uint16_t kQueueSize = 8;
 
-// The picture. Taken from the device rather than fixed, because the mode is not this driver's to
-// choose: QEMU's window is whatever size it is, and a person may drag it. What is fixed here is a
-// ceiling, not a size.
-//
-// The framebuffer is allocated once at that ceiling and never again. A pageset handle frame() has
-// handed out cannot be taken back -- the caller has duplicated it and mapped it, and there is
-// nothing that says stop -- so a resize moves the mode within this memory instead of replacing it.
-// The memory between the mode and the ceiling is what that costs.
-//
-// Its pages are scattered rather than one allocator block. At four bytes per pixel the ceiling is
-// over thirty megabytes, which would otherwise require an order thirteen allocation from an
-// allocator deliberately capped at order ten.
+// Allocate the framebuffer once at the maximum supported mode. Resizes reuse it
+// because clients may retain mapped frame handles. Scattered pages avoid the
+// physical allocator's 4 MiB contiguous-allocation limit.
 constexpr uint32_t kMaxWidth = 3840;
 constexpr uint32_t kMaxHeight = 2160;
 constexpr uint32_t kBytesPerPixel = 4;

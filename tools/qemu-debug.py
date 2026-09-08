@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""Boot the disks under QEMU with a gdb stub, and announce when it is listening.
-
-QEMU prints nothing when its gdb stub comes up, so a VS Code background task has
-no reliable "ready" signal to match on -- and starting the debugger too early
-fails to connect. This script starts QEMU halted (-S) with the stub on :1234,
-polls the port until it actually accepts connections, prints a marker line, then
-streams QEMU's output until it exits.
-
-The marker is what .vscode/tasks.json matches with its background endsPattern,
-so F5 attaches only once the stub is genuinely up.
-"""
+"""Start the configured QEMU machine halted with a GDB stub on port 1234.
+Wait for the stub to accept connections, print the readiness marker used by
+.vscode/tasks.json, then forward QEMU output until exit."""
 
 from __future__ import annotations
 

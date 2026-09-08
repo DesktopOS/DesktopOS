@@ -37,67 +37,28 @@ SystemCall SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset);
 // If any part of the operation fails, the entire call fails and the pageset remains unchanged.
 SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size);
 
-// Creates a pageset over memory that is already at a physical address.
-//
-// The address must be page-aligned and the operating system may round the size up. Every page of it
-// exists from the start, so pagesetAlloc has nothing to do to one of these, and none of them is
-// freed when the last mapping goes away: the memory was not the operating system's to begin with.
-//
-// This says nothing about what is at that address, so it is not a call an ordinary program may
-// make. `system` must name the System object and carry kCreatePhysicalPageset. An invalid or
-// wrong-kind handle is kBadFile; a handle without the right is kAccess.
-// Grows a pageset, which is what a file that grew needs. `size` is rounded up to whole pages and
-// must not be smaller than what the pageset already has: a mapping keeps the window it was given,
-// so pages that went would become addresses inside it that no longer resolve. The handle must carry
-// kAlloc, and a pageset over memory that was already at an address cannot be resized at all.
-//
-// New pages arrive in the state a new pageset's do -- unclaimed for one the kernel fills, claimed
-// and empty for one a pager fills. Existing mappings keep their extent; reaching the new pages
-// means mapping again.
+// Grows a pageset to a page-rounded size; shrinking and resizing fixed ranges are refused.
+// Requires kAlloc. New anonymous offsets are unclaimed; new pager offsets are claimed
+// and empty. Existing mappings retain their bounds and must be remapped to reach growth.
 SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 
-// Offers the pageset's memory to the system, or takes the offer back, and says whether everything
-// it held is still there.
-//
-// While it is offered, the system may drop any of these pages to answer somebody else, and a page
-// that was dropped reads as zeroes again the next time it is touched. So this is for memory a
-// program can rebuild and would rather not: a decoded image, a scaled bitmap, a parsed index. What
-// it is not for is memory a program needs, because nothing warns it before a page goes.
-//
-// `retained` is written on the way back to being ordinary memory, and is nonzero when nothing was
-// dropped for the whole time the offer stood. Zero means the contents are gone and what is there
-// now is zeroes -- there is nothing in the memory itself that would have said so, which is why this
-// is the only way to ask.
-//
-// Whole pageset rather than a range of it. A half-purged cache is no more useful than an empty one,
-// and a program with several things to cache has several pagesets.
-//
-// Only memory the kernel produces itself can be offered. A pageset a pager fills is already the
-// system's to drop, and one over memory that was already at an address was never the kernel's, so
-// both are refused with kInvalid.
+// Marks anonymous pages volatile, allowing the kernel to reclaim reconstructible contents.
+// Dropped pages read as zeroes on subsequent access. When restoring nonvolatile state,
+// retained is nonzero only if no pages were dropped; otherwise rebuild the cached contents.
+// Applies to the whole pageset. Pager-backed and fixed pagesets return kInvalid.
 SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile,
                                               long *retained);
 
+// Wraps a page-aligned physical range without owning its backing memory. Size rounds up.
+// Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, PagesetHandle *pageset);
 
-// Creates a pageset over pages the operating system allocates as one contiguous block, and says
-// where that block is.
-//
-// The size is rounded up to whole pages and then to the next block the allocator can hand out in
-// one piece, so the pages are aligned to their own extent. On return, pageset will contain a handle
-// to the container and address the physical address of its first page. A request larger than the
-// allocator's largest block is kOutOfBounds.
-//
-// `addressLimit` is the highest physical address the pages may occupy, for a device that cannot
-// address all of memory. Zero asks for no bound.
-//
-// This exists for devices, and is the only call that says where memory is. A device reads and
-// writes by physical address and there is nothing on either architecture to translate one, so a
-// buffer a device is pointed at has to be contiguous and its address has to be knowable. That is
-// also why it is not a call an ordinary program may make: `system` must name the System object and
-// carry kCreateContiguousPageset. An invalid or wrong-kind handle is kBadFile; a handle without the
-// right is kAccess.
+// Allocates a resident, physically contiguous pageset and returns its base address.
+// Size rounds to an allocator block aligned to its extent; oversized requests return
+// kOutOfBounds. addressLimit restricts physical addresses, with zero meaning unbounded.
+// Requires kCreateContiguousPageset on system. Invalid/wrong-kind handles return kBadFile;
+// missing rights return kAccess.
 SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size,
                                                    uintptr_t addressLimit, PagesetHandle *pageset,
                                                    uintptr_t *address);
@@ -127,21 +88,11 @@ SystemCall SystemCallError pagesetCreateScatter(SystemHandle system, size_t size
 // all exist already.
 SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
 
-// What the kernel found on this machine, as <desktop/device_table.h> describes it.
-//
-// On return, pageset will contain a handle to a pageset over the table and size will contain its
-// extent, rounded up to whole pages. How much of that is table rather than the padding at the end
-// of the last page is in the blob's own header, which is what the reader goes by.
-//
-// kNotFound on a machine whose startup builds no table, which is a thing that is missing rather
-// than a request that was wrong -- and is not the same answer as a table describing no devices.
-//
-// The handle carries neither kWrite nor kAlloc, for the reason the boot archive's does not: every
-// caller gets a handle to the one pageset, so a writable mapping would change what every other
-// reader sees, and there is nothing to allocate into a pageset whose pages all exist already.
+// Returns the boot device table described by <desktop/device_table.h>.
+// `size` is page-rounded; the blob header gives its actual length. The shared handle
+// has neither kWrite nor kAlloc. kNotFound means the machine supplied no table.
 SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

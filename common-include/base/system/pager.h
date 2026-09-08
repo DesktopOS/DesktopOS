@@ -56,20 +56,10 @@ SystemCall SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle tar
 SystemCall SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size, long error);
 
-// Moves the contents of every dirty page of a page-aligned range into the front of `into`, and
-// answers with a bit per page saying which ones were copied. At most 64 pages at a time, which is
-// what the answer can describe.
-//
-// The mirror of pagerSupplyPages, and the whole of writeback as far as the kernel is concerned:
-// what comes back is bytes in a buffer the pager already owns, which is what a block driver can be
-// pointed at. The pages stay where they are and stay readable.
-//
-// Into the front of the buffer rather than anywhere in it, unlike supply -- there is no seventh
-// argument register, and a pager collecting into a staging buffer it has just taken has no use for
-// an offset it would always pass zero for.
-//
-// A collected page is left clean and unbacked, so the next write to it faults and asks again. That
-// is what makes what a pager has granted and not yet collected exactly what may be dirty.
+// Copies dirty pages from a page-aligned range into the front of `into` and returns
+// a bitmask of copied pages. A request covers at most 64 pages.
+// Source pages remain readable but become clean and unbacked; their next write
+// faults to obtain a new pager grant.
 SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source,
                                              size_t sourceOffset, PagesetHandle into, size_t size,
                                              uint64_t *dirty);

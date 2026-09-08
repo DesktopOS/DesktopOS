@@ -108,20 +108,9 @@ ProcessorControlBlock *currentPcb() {
   return pcb;
 }
 
-// <kernel/kernel.h> asks for these to be one instruction, so that a thread preempted part-way
-// through cannot finish the read against a different processor's block -- which is what a load
-// through a per-processor pointer does the moment there is more than one processor to be moved
-// between.
-//
-// AArch64 has no addressing mode that reads through a system register, so a per-processor field
-// cannot be reached in one instruction the way x86-64 reaches one through gs. What it has is a
-// second register: SP_EL0 is unused while the kernel is running on SP_EL1, so the thread lives
-// there. This is Linux's arrangement and it is what the vector entry and the context switch
-// maintain.
-//
-// The process comes through the thread rather than from the per-processor block, which is what
-// makes it safe as well: a Thread is the same object wherever it is running, so a load through one
-// answers about this thread whatever happens between the two instructions.
+// SP_EL0 holds the current Thread while kernel code uses SP_EL1. Reading it takes
+// one instruction, so migration cannot mix per-CPU state. currentProcess reads
+// through that stable Thread object.
 Thread *currentThread() {
   Thread *thread;
   asm volatile("mrs %0, sp_el0" : "=r"(thread));

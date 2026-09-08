@@ -292,30 +292,10 @@ public:
     }
   }
 
-  // Every device on the list, offered to the drivers that claim it.
-  //
-  // Identifiers are walked in the order the device lists them, which the firmware already ordered
-  // most specific first, and the first driver that takes one decides. So there is no score and no
-  // priority anywhere: a device that says what particular thing it is before it says what kind of
-  // thing it is gets the particular driver when one exists.
-  //
-  // The list grows while this walks it. A bus driver publishes its children from inside the bind
-  // that gave it its bus, so the loop is over an index rather than an iterator and re-reads the
-  // vector every turn -- and a bus behind a bus is nothing special, because its children land on
-  // the same list as everything else.
-  //
-  // `bootOnly` runs the pass over the drivers the boot archive carries and nothing else. It is not
-  // a policy about which devices matter: a driver the archive does not carry cannot be started at
-  // all before the system volume is mounted, so offering it a device would only be asking the
-  // Loader for a program it has nowhere to read. The rescan below runs the same pass again with
-  // everything, once there is a volume to read them from.
-  //
-  // Running twice is what `Pending::tried` is for. An offer mints a register pageset, an interrupt
-  // and a quarter megabyte of contiguous memory before the driver has said whether it wants the
-  // device, so an offer already made is one this must not make again.
-  //
-  // One coroutine rather than a call per device, because every step of an offer waits for a reply
-  // and Task cannot carry one back.
+  // Try matching drivers in device-identifier order. Index the pending list and reread it
+  // because a bus can publish children while bind is suspended.
+  // bootOnly excludes images unavailable until the system volume mounts. The later pass
+  // includes them; Pending::tried prevents repeating earlier allocations and bind attempts.
   desktop::base::Async<size_t> bindPass(bool bootOnly) {
     size_t count = 0;
     size_t at = 0;
@@ -910,25 +890,9 @@ private:
     membershipWaiters_.clear();
   }
 
-  // The conversations nothing can reach any more.
-  //
-  // A declined bind leaves one behind. The driver was handed the caller's end and closed it when it
-  // said kNotFound, so the loop reading this end has woken, seen the far end gone and finished --
-  // and on the virt board that is thirty-one slots in thirty-two, per driver that claims the
-  // compatible string. Left alone they accumulate for the life of the machine.
-  //
-  // Asked rather than destroyed on the spot, because a server is a detached coroutine holding a
-  // reference to itself: stop() is read where the loop next wakes rather than where it is called,
-  // so destroying one whose loop the executor could still resume is the case base/rpc/server.h
-  // warns about. finished() is what it says to ask instead, and it is what the Loader's sweep()
-  // asks of its own connections.
-  //
-  // One condition where the Loader needs three, because no handler a DeviceChannel answers with
-  // ever suspends: publish, region and messageInterrupt all reply on the loop's own stack, so a
-  // loop that has ended is a conversation with nothing still running inside it.
-  //
-  // A bound driver that exited is collected by the same rule and for the same reason: nothing can
-  // reach it either.
+  // Collect connections whose receive loops finished, including declined binds and exited
+  // drivers. Do not destroy a server merely because stop() was requested: its detached loop
+  // may still be queued. Device-channel handlers complete without suspending.
   void collect() {
     std::erase_if(conversations_, [](const std::unique_ptr<Conversation> &conversation) {
       return conversation->server->finished();

@@ -8,20 +8,14 @@
 
 #include <arch/asmoffsets.h>
 
-// VBAR_EL1 points at a table of sixteen entries, 0x80 bytes apart, selected by where the exception
-// came from and what kind it was:
-//
-//     0x000   current EL, SP_EL0        synchronous, IRQ, FIQ, SError
-//     0x200   current EL, SP_ELx        synchronous, IRQ, FIQ, SError
-//     0x400   lower EL, AArch64         synchronous, IRQ, FIQ, SError
-//     0x600   lower EL, AArch32         synchronous, IRQ, FIQ, SError
-//
-// The kernel runs at EL1h, which is to say on SP_EL1, so the first four are unreachable and exist
-// only to be reported if they ever are reached. The last four are unreachable for a different
-// reason: nothing in this system is AArch32.
-//
-// An entry has 32 instructions to work with, which is not enough to save a trap frame in, so each
-// one records which vector it was and branches to the common path below.
+// VBAR_EL1 has sixteen 128-byte entries, grouped by origin:
+//   0x000 current EL, SP_EL0
+//   0x200 current EL, SP_ELx
+//   0x400 lower EL, AArch64
+//   0x600 lower EL, AArch32
+// Each group contains synchronous, IRQ, FIQ and SError vectors. The kernel uses
+// EL1h and supports no AArch32 processes. Entries record the vector number and
+// branch to the common trap-frame path.
 
 // vectorIndex is carried between expansions rather than passed in, because passing a computed
 // argument to a macro needs .altmacro and its % operator, which changes how every other macro in

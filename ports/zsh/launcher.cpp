@@ -257,19 +257,9 @@ private:
   bool readerOpen_ = true;
 };
 
-// A descriptor of this shell's, served to a child as the Stream it reads or writes.
-//
-// This is the other half of what redirection is here. zsh applies a redirection to its own
-// descriptors in the ordinary way -- movefd, addfd, redup -- and then the descriptor is a file,
-// which is not a channel and cannot be handed on. So the shell keeps it and answers for it.
-//
-// Only ever over a descriptor that is a file. A descriptor that is still one of the streams this
-// process was given is passed on as the channel it already is: serving one from here would mean
-// the file library sending a message on its own executor while this one is stopped inside the
-// call, and if the two named the same stream neither would move again.
-//
-// A descriptor of -1 discards. That is what a child gets for `>&-`, which is not what POSIX says
-// -- there the child's write fails -- but the alternative is a Stream whose writes never complete.
+// Serves a shell descriptor to a child as a Stream. Existing inherited streams pass
+// their channels directly to avoid executor reentrancy. A descriptor of -1 discards
+// writes for >&-; unlike POSIX close redirection, those writes do not fail.
 class FileStream : public ServedStream {
 public:
   FileStream(base::Executor &executor, int descriptor)

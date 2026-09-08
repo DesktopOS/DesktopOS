@@ -12,18 +12,9 @@
 
 namespace desktop::compositor {
 
-// Which window is where.
-//
-// Logical units throughout: how big a window is and how many pixels it is made of are two
-// different questions, and only the first one is this one's. Scene answers the second, and the
-// rectangles here are the whole of a window -- the frame around it included, because the frame is
-// the compositor's and it is what a person drags.
-//
-// A client never asks to be anywhere and is never told where it is, which is what makes tiling a
-// change to this class rather than a change to the protocol. A window arrives filling the screen
-// and follows it; one that has been dragged or resized keeps what it was given until it is
-// maximized again. That is the honest description of what happens: the windows do not negotiate,
-// they are placed, and a drag is a person placing one.
+// Window placement in logical units, including compositor frames. Scene converts
+// to output pixels. New and maximized windows follow the screen; moved or resized
+// windows retain their geometry within its bounds.
 class Layout {
 public:
   // The screen, in logical units. The windows that fill it follow; the ones that do not are held

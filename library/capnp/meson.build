@@ -1,20 +1,6 @@
-#############################################################
-#   Cap'n Proto
-#
-#   The serialization layer under this tree's RPC, and only that: capnp's own
-#   RPC is neither built nor used. See the section in external/meson.build for
-#   why, and tools/capnp-sources.py for what CAPNP_LITE leaves.
-#
-#   Two libraries because upstream is two: kj is the utility layer capnp is
-#   written against -- arrays, strings, exceptions, a mutex -- and capnp is the
-#   encoding on top of it. The split is upstream's rather than useful here, and
-#   keeping it is what lets both source lists be scraped instead of merged by
-#   hand.
-#
-#   No user_visibility_flags, for the reason mlibc does not get them: what a
-#   program includes from here is upstream's headers, and hiding the definitions
-#   they declare leaves the program with a declaration and no symbol.
-#############################################################
+# Cap'n Proto serialization and KJ utilities; Cap'n Proto RPC is not built.
+# Keep upstream symbols visible for callers that include its headers. Source
+# lists are read from upstream build definitions by tools/capnp-sources.py.
 
 # Assembled here rather than beside the source lists because user_include is not
 # in scope while external/ is being read.

@@ -16,19 +16,8 @@
 
 namespace desktop::filesystem {
 
-// One mounted volume: a format that says where bytes are, a reader that moves them, and the pages
-// of every file anything has opened.
-//
-// **The pages are the cache.** A file is a pageset this volume is the pager for, and reading the
-// file is mapping it and touching memory. Two openings of one file are handed the same pageset, so
-// there is one copy of a file's pages however many programs are looking at it -- which is the whole
-// of the caching model, and the reason a file is keyed by what the format calls it rather than by
-// the channel it was opened on.
-//
-// Nothing here is ever destroyed yet. A directory or a file handed out is reachable for as long as
-// the caller holds its channel, and collecting one needs the kernel to have dropped its pages
-// first, which is the phase that adds reclaim. This process ends when the machine has no further
-// use for it, and what it holds goes with it.
+// Mounted format, block reader and file cache. Opens of the same inode share a pager
+// pageset. The kernel may reclaim its clean pages and request them again on demand.
 class Export Volume {
 public:
   Volume(base::Executor &executor, std::unique_ptr<Format> format, std::unique_ptr<Reader> reader);

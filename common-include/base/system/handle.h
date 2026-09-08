@@ -65,18 +65,8 @@ template <typename T>
   return static_cast<uint64_t>(lhs) == static_cast<uint64_t>(rhs);
 }
 
-// What a handle is allowed to be used for. A right belongs to the handle rather than to the object
-// it names, so two handles to the same object need not permit the same things: handleDuplicate is
-// how a holder makes a weaker name for something it has and passes that on in place of what it
-// holds.
-//
-// Each kind of handle has its own enumeration, declared below beside the handle type it belongs to,
-// so that what a kind permits is read in one place and a bit is never interpreted against a kind it
-// was not defined for. Mixing two of them does not compile.
-//
-// Opting in is what keeps the operators below off everything else. A rights enumeration says so
-// here rather than the operators asking whether a type looks like one, because looking like one is
-// exactly what an unrelated flags enumeration also does.
+// Handle rights are immutable per-handle permissions, with a separate enum for each
+// object kind. Only enums opting into kIsRights get the following operators.
 template <typename T> inline constexpr bool kIsRights = false;
 template <typename T>
 concept RightsSet = kIsRights<T>;
@@ -243,20 +233,9 @@ struct HandleInfo {
 // the wrong kind does not compile. Each kind's handle, rights and default set are declared together
 // below: adding a kind is adding a block, and reading what one permits is reading a block.
 
-// Three of those blocks also declare a reserved handle: a constant naming what the caller is
-// already inside, which the kernel answers itself rather than looking up. They exist because a
-// process cannot otherwise name its own process, thread or address space -- every other way to
-// hold a handle comes from having created what it names, and nothing creates itself.
-//
-// The values are the ones a handle table can never hand out. A handle is a slot in the low sixteen
-// bits and a generation in the high sixteen, and an installed handle's generation is never zero, so
-// every value with a zero generation is free; which slot numbers these use is arbitrary and means
-// nothing beyond telling them apart.
-//
-// Each carries every right, because a caller already inside one of these can do everything a handle
-// to it would permit. None of them names a table entry, so none can be closed, waited on, or sent
-// in a message -- a caller that means any of those duplicates the reserved handle first, and gets
-// an ordinary one back.
+// Reserved handles name the current process, thread and address space with all rights.
+// Their zero generation cannot occur in an installed handle. They are not table
+// entries: duplicate one before closing, waiting on, or transferring it.
 
 struct AddressSpaceTag;
 using AddressSpaceHandle = TypedHandle<AddressSpaceTag>;
@@ -612,28 +591,12 @@ namespace desktop::base {
 // release, so succeeding would tell a caller it had let go of something.
 SystemCall SystemCallError handleClose(Handle value);
 
-// Makes another handle naming what `original` names, carrying `rights`.
-//
-// The original must have kDuplicate, and `rights` must be rights the original has: a handle cannot
-// be the source of one stronger than itself, which is what makes narrowing the only direction
-// rights travel and lets a holder hand on less than it has. Asking for exactly what the original
-// carries is an ordinary duplicate and is allowed; asking for anything it does not carry is
-// kAccess.
-//
-// Both the handle and the rights arrive with their kind erased, because what crosses a system call
-// is a pair of numbers. base/handle.h has the typed form, which is what a program should reach for:
-// it names the rights enumeration belonging to the handle it was given and hands back a handle of
-// the same kind.
-//
-// The two handles are independent names for one object. Closing either leaves the other, and the
-// object goes when the last of them does.
-//
-// A reserved handle may be duplicated, and this is the only way to turn one into a handle that can
-// be closed, sent or waited on. What comes back is an ordinary one: it names the same object, but
-// it occupies a table slot and outlives nothing the reserved value depended on.
+// Duplicates original with a subset of its rights. Requires kDuplicate; requesting a right
+// not present on original returns kAccess. The typed wrapper is in base/handle.h.
+// The handles are independent references to the same object. Reserved handles may also
+// be duplicated into ordinary table entries that can be closed, transferred or watched.
 SystemCall SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

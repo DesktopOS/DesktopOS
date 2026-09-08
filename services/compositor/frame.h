@@ -70,21 +70,9 @@ struct Chrome {
   bool operator==(const Chrome &) const = default;
 };
 
-// The border, the caption and the three buttons: everything of a window that is not the client's.
-//
-// The frame is the compositor's rather than the client's, and that is forced rather than chosen. A
-// client never asks to be anywhere and is never told where it is, so a client cannot resize itself
-// by an edge -- it does not know where its edges are. Drawing it here also means the protocol says
-// nothing about decorations at all: a client is configured with the content rectangle and never
-// learns there is anything around it.
-//
-// Everything is in the output's pixels, converted once in the constructor. That is what keeps the
-// insets exact: pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width), so a frame that
-// arrived in logical units and was inset in logical units would be a content rectangle whose edges
-// do not line up with the border drawn around it.
-//
-// No channel, no display and no allocation of the pixels it writes, which is what makes every rule
-// here a test on the build machine rather than something only a person at a screen can check.
+// Compositor-owned window borders, caption and buttons. Clients receive only the
+// content rectangle. Geometry uses output pixels so rounding cannot leave gaps
+// between the content and border. Drawing needs no I/O and can be tested on the host.
 class Frame {
 public:
   // The Windows 2000 metrics, in logical units at a scale of 1.0, and they are that system's own

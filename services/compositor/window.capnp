@@ -99,20 +99,9 @@ interface Compositor {
 }
 
 interface Window {
-  # How big to be and how dense, and the next answer whenever that changes.
-  #
-  # The size is in logical units and the scale is in 120ths of one -- 120 is 1.0, 180 is 1.5, 240
-  # is 2.0. A client multiplies the two to get pixels. A fraction rather than an integer because a
-  # screen is whatever density it is; 120ths rather than a float because both sides do that
-  # multiplication and have to reach the same integer.
-  #
-  # Answered at once when `since` is not the generation the window is on now, and left pending
-  # until it is -- so a client passes back what it last drew for and cannot miss a change that
-  # happened while it was drawing. This is the bargain Display.watch makes, one level up: there is
-  # one compositor and many clients, so what a client has seen lives in the client.
-  #
-  # A window changes size because the screen did or because the layout did, and those are one event
-  # here. A window that could tell them apart would be a window with an opinion about the layout.
+  # Returns logical size and scale in 120ths (120 = 1.0, 180 = 1.5).
+  # Answers immediately if `since` differs from the current generation; otherwise
+  # waits for a change. Pass the last received generation to avoid missed updates.
   configure @0 (since :UInt32)
       -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32);
 
@@ -134,29 +123,13 @@ interface Window {
   # nothing.
   release @2 (buffer :UInt32) -> ();
 
-  # Shows a frame.
+  # Submit buffer, rendered scale, configuration generation and damage atomically.
+  # The scale can differ from the configured scale; stale generations are rejected.
+  # The reply follows presentation work and names buffers no longer being read.
+  # Reuse released buffers for tear-free rendering.
   #
-  # One message carries the whole of what a frame is -- which buffer, what scale it was drawn at,
-  # which configuration it answers, and what changed in it -- because a frame that arrived in
-  # several messages is a frame that can be shown half arrived. Nothing here is state left over
-  # from the last commit.
-  #
-  # `scale` is what the client actually drew at and need not be what it was told: a client that
-  # cannot render at 1.5 may render at 2.0 and be shrunk, which is worse than matching and better
-  # than not being shown. `generation` says which configuration the buffer was drawn for, which is
-  # what lets a resize keep showing the last good frame instead of showing a small picture in a
-  # large window for one frame.
-  #
-  # Answered when the frame has reached the screen, and the answer names the buffers the compositor
-  # has stopped reading. That makes one round trip do the work of three: it is the cue to draw the
-  # next frame, it is the release that makes reuse safe, and it is the backpressure that stops a
-  # client drawing faster than the screen can show. A client with two buffers draws into whichever
-  # the last answer handed back.
-  #
-  # Committing the buffer already on the screen releases nothing and is not an error. It is a
-  # client that keeps one buffer and draws into it -- which is what a terminal is. What it gives up
-  # is that the compositor may be reading the buffer while it writes; what it saves is copying the
-  # last frame forward every time one character changed.
+  # Recommitting the current buffer is allowed and releases nothing. Single-buffer clients
+  # such as the Console accept concurrent compositor reads to avoid copying prior contents.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage))
       -> (released :List(UInt32));
 

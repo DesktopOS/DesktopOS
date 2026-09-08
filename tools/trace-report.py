@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
-"""Reads a trace out of a captured console and says where the time went.
-
-The guest writes measurements as base64 lines on the debug port, which tools/run.py already captures
-to <builddir>/run.log. This decodes them and answers the question a profiler exists to answer, as
-ranked text rather than as a timeline: which spans cost the most, what each process was doing, and
-what the inside of one span is made of.
-
-Text rather than a viewer because the reader is usually a program. `report` is bounded and its
-ordering is stable, so two runs can be compared with `compare` or with diff; `json` is there for
-the times somebody does want ui.perfetto.dev.
-
-The record layout it decodes is common-include/desktop/trace_record.h, and the two have to agree.
-"""
+"""Decode base64 trace records from captured console output.
+Produce ranked reports, span breakdowns, run comparisons or Perfetto JSON.
+Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
 
 from __future__ import annotations
 

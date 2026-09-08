@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the desktopfs image writer, its checker, and the hash they both depend on.
-
-The checker is the only oracle this format gets -- there is no e2fsck to be judged by -- so most of
-what is below is about the checker being worth trusting: it has to reject an image it should reject,
-not merely accept the ones the writer happens to produce.
-"""
+"""Test desktopfs image construction, hashing and rejection of corrupt images."""
 
 from __future__ import annotations
 

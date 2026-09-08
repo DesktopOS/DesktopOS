@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Write a raw disk image whose every sector says which sector it is.
-
-There is no filesystem yet, so a disk exists to be read rather than to hold anything. What a block
-driver has to be checked against is that the bytes at a sector are the bytes that were written to
-that sector -- not merely that some bytes came back -- and an image where every sector is different
-and every sector says its own number is what makes an off-by-one visible instead of plausible.
-
-Each sector is:
-
-    offset 0    the eight bytes "DTOPDISK"
-    offset 8    the sector number, 64-bit little endian
-    offset 16   the rest of the sector, every byte the low eight bits of the sector number
-
-So a driver that reads the sector next to the one it was asked for comes back with the wrong number
-in the header and the wrong fill, and a driver that reads the right sector at the wrong offset
-within it comes back with the magic in the wrong place.
-"""
+"""Write a test disk with a distinct pattern in every sector.
+Each sector contains DTOPDISK at offset 0, its 64-bit little-endian sector number
+at offset 8, and the low byte of that number throughout the remaining bytes.
+This detects wrong-sector and misaligned block reads."""
 
 from __future__ import annotations
 

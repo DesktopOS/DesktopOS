@@ -703,18 +703,9 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
 
-  // Thread-local blocks first, and in an order of their own: the executable's block comes before
-  // every library's, whatever the dependency order below is.
-  //
-  // That is not a preference. A program is linked non-position-independent, so its own
-  // thread-locals are local-exec and the linker has already resolved them against the offset the
-  // ABI gives the first block. There is no relocation left here to correct them with, so putting
-  // the block anywhere else is silently reading and writing somebody else's storage.
-  //
-  // Which side of the thread pointer the blocks are on, and how much room is reserved at it before
-  // the first one, is the architecture's -- see arch/<cpu_family>/machine.h. Slot zero is left
-  // alone either way: a thread's vector entry of zero is what an object with no thread-local
-  // storage relocates to.
+  // Place the executable's TLS block first: local-exec references already encode
+  // its ABI offset and cannot be relocated. Architecture helpers define offsets
+  // relative to the thread pointer. Leave TLS index zero for objects without TLS.
   size_t tlsIndex = 1;
   uint64_t tlsExtent = kTlsReserved;
 
@@ -788,18 +779,8 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   };
 
-  // The executable first, wherever it sits in the list.
-  //
-  // It is the only object with no choice about its address, and this list is in initialisation
-  // order -- dependencies first, the executable last -- so following it here would hand out address
-  // space from the bottom of the arena to every library before the one thing that cannot move got
-  // to ask. That works for exactly as long as the libraries are smaller than the address an
-  // executable is linked at, and stops working the moment they are not: the arena begins at 0x10000
-  // and a program is linked at 0x400000, so four megabytes of shared objects is the whole margin.
-  // What it fails as is "the specified object already exists" out of a reservation, which says
-  // nothing about libraries being large.
-  //
-  // Claiming the fixed address before the movable ones is what makes the margin irrelevant.
+  // Reserve the executable's fixed address before placing movable libraries so
+  // library allocation cannot occupy its range.
   for (size_t i = 0; i < objects.size(); ++i) {
     if (objects[i].executable) {
       reserve(i);

@@ -15,25 +15,11 @@
 
 namespace desktop::base::rpc {
 
-// The caller's end of a channel, and what turns a reply arriving into the coroutine that asked for
-// it being resumed.
-//
-// Replies do not arrive in the order calls were made -- a service is free to answer a cheap call
-// before an expensive one it was given first -- so something has to read the channel and hand each
-// reply to whoever is waiting for that transaction. That is what the reader below is, and it is why
-// a call cannot simply read the channel itself: a caller that read would take a reply meant for
-// another coroutine and have nowhere to put it.
-//
-// Like Server, this should outlive every Executor::run that could resume its reader: the reader is
-// a detached coroutine holding a reference to this, and it sees stop() only where it next wakes.
-// One destroyed before then ends its reader rather than being read through -- see alive_ -- but the
-// reader is still a frame that has not run, and a caller that waits for finished() is one that
-// knows its channel is no longer being read.
-//
-// One thread drives the executor. The outstanding calls below are written by whoever makes a call
-// and by the reader that completes one, with nothing between them, so two threads running the same
-// executor would be two threads in that vector. Making this safe for several is a lock here and an
-// answer to what Executor::ready promises across threads, and neither is written yet.
+// Correlates replies with pending transactions on one channel. A single reader dispatches
+// out-of-order replies to their awaiting coroutines. Use only on the owning executor thread;
+// transaction and continuation state are not synchronized.
+// Keep the client and dependencies alive until its reader finishes or the executor is torn
+// down. stop() requests shutdown; finished() confirms that the reader has ended.
 class Export Client {
 public:
   // Neither the channel nor the executor is owned. The channel outlives this, and closing it is

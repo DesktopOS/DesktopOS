@@ -7,18 +7,9 @@
  **********************************************************/
 #include <desktop/types.h>
 
-// User space's copy of what kernel/runtime/exception.cpp defines for the kernel. The declarations
-// are shared, in common-include/desktop/types.h, so that a failure is spelled the same on both
-// sides of a system call; the definitions cannot be, because the two sides share no object and no
-// C++ runtime -- the kernel's libc++ is built against llvm-libc and user space's against mlibc.
-//
-// It is the same deliberate duplication as the errno values restated in base/system/systemcall.h,
-// and it has the same rule: a string changed here is changed there.
-//
-// The five the kernel does not throw are defined here as well. What a call returns is not always
-// what a handler threw -- most return an errno directly -- so user space raises kinds the kernel
-// has no throw site for, and the kernel defines them so that acquiring one costs nothing but the
-// throw.
+// User-runtime definitions of the shared exceptions in <desktop/types.h>.
+// Keep messages consistent with kernel/runtime/exception.cpp; the two runtimes
+// cannot share these object definitions.
 namespace desktop {
 
 const char *AccessViolationException::what() const throw() {

@@ -141,33 +141,15 @@ namespace desktop::base {
 // Loader write it, while the base library reads it before main.
 inline constexpr uintptr_t kAuxSystem = 0x1003;
 
-// Creates a process with nothing in it but the handles given: an address space with no image, no
-// stack and no threads, and a handle table of its own. Everything else a process needs in order to
-// run goes in afterwards, through the address space handle and through threadCreate, so that
-// loading a program is a program rather than part of the kernel.
+// Creates an empty address space and process with an initial handle table. The caller maps
+// an image and stack through the returned address-space handle, then creates threads.
+// `name` is a diagnostic label of nameLength bytes, not a path or a NUL-terminated string.
 //
-// `name` is what the process is called in diagnostics. It is not a path, it does not have to be
-// unique, and it is not null terminated: `nameLength` says how long it is.
-//
-// On entry, `handles` names `count` handles in the caller's table, each of which must carry
-// CommonRights::kTransfer and none of which may be a reserved handle. They are moved into the new
-// process's table -- the caller does not hold them afterwards -- and on return each entry is the
-// value that handle has there, which is a number only the new process can use. `count` may be zero,
-// and `handles` may be null when it is.
-//
-// This is how a process comes to hold anything at all. A handle table is reachable only by the
-// process it belongs to, and handles otherwise travel only over channels, which a process holding
-// no handle has no way to be given one of. So what goes in here is one end of one channel, and
-// everything the process is given afterwards arrives over that.
-//
-// The values are of no use to the caller except to tell the new process what they are, which is
-// what the auxiliary vector on the initial stack it is built with is for.
-//
-// All or nothing, as a channel message is: a call that fails moves nothing and creates nothing.
-//
-// The address space arrives with its arena covering the lower half, so a loader can reserve in it
-// straight away. Both handles come back from the one call because a process cannot be built without
-// its address space, so there is no useful moment between having one and having the other.
+// Each of the count handles must be transferable and nonreserved. Success moves them into
+// the child's table and replaces the array entries with child-local handle values, which the
+// loader normally passes in the auxiliary vector. With count zero, handles may be null.
+// Failure creates nothing and transfers no handles. The address-space arena covers the
+// lower half and is ready for reservations.
 SystemCall SystemCallError processCreate(const char *name, size_t nameLength, Handle *handles,
                                          size_t count, ProcessHandle *process,
                                          AddressSpaceHandle *addressSpace);
@@ -213,34 +195,15 @@ SystemCall SystemCallError processGetIds(ProcessHandle process, uint64_t *id, ui
 SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
                                              desktop::ProcessMemoryInfo *info);
 
-// Every process on the machine, oldest first, beginning at identity `after`.
+// Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
+// returned identities do not grant handles or control over processes.
 //
-// A batch at a time into a buffer the caller supplies, because the walk is under the live list's
-// spinlock and nothing may allocate there. The buffer it is staged through on the way out is on the
-// kernel stack, which is what bounds `count`; kMaxProcessListBatch is that bound and a larger one
-// is kInvalid.
+// `after` is inclusive: start at zero, then continue at one past the last returned identity.
+// `reported` receives the entry count; fewer than requested marks the end. `count` must not
+// exceed kMaxProcessListBatch, which bounds kernel-stack staging under the live-list lock.
 //
-// `after` is the first identity to consider and is zero to begin, rather than the last one
-// reported. Zero is a real identity here -- it is the kernel -- so a cursor meaning "after this"
-// could not name the start. A caller continues with one past the last identity it was given, and
-// `reported` receives how many entries were written; fewer than `count` is the end of the list.
-//
-// It is not a consistent snapshot and cannot be, because processes start and end while it is read.
-// What it promises is that a process live throughout the walk appears exactly once, and that
-// identities ascend -- which is what makes resuming well defined. A process that ended between two
-// calls is simply absent from the second.
-//
-// The first entry is the kernel, which is identity zero and is not on the live list at all: it is
-// where the reaper and every kernel thread spend their time, so a caller adding up what the machine
-// is doing would otherwise be adding up the wrong total.
-//
-// **Unprivileged**, for the reason systemMemoryInfo is and for one more. What runs on this machine
-// is not a secret from the machine -- isolation here is a process handed a different root, not a
-// process kept from looking -- and nothing here is authority: an identity names a process in a
-// diagnostic and there is deliberately no call that turns one into a handle. A right would cost
-// every program that wants to print a process list a manifest, and buy nothing. If what a caller
-// may be told ever has to be narrowed, that belongs in whatever assembles the answer for it; the
-// kernel does not know what a container is.
+// This is not an atomic snapshot. A process alive throughout the walk appears exactly once;
+// processes that start or exit during it may be absent.
 SystemCall SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries,
                                        size_t count, size_t *reported);
 
@@ -257,6 +220,5 @@ SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
                                       size_t *reported);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

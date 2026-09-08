@@ -1,38 +1,7 @@
-#############################################################
-#   Desktop C++ Base Library
-#
-#   The C++ half of what a program links: the coroutine executor, the wrappers
-#   whose interface is a C++ one rather than a call the kernel provides, the
-#   clients that make the C library work, and -- in the shared object, not in the
-#   archive -- the RPC layer and the encoding underneath it.
-#
-#   Separate from library/base because the two have different obligations.
-#   libbase exports a C ABI and is callable from any language; everything here is
-#   C++ and depends on libc++. Keeping them apart is what lets libbase stay free
-#   of C++ runtime symbols.
-#
-#   The namespace and the header paths are shared with libbase: a program says
-#   desktop::base and includes <base/...> whichever library the definition comes
-#   from, so which of the two carries a given function is a build question rather
-#   than something a caller spells differently.
-#
-#   **The C library's own clients are here.** libbase declares a table for files,
-#   for logging and for entropy and cannot fill any of them: filling one means a
-#   Cap'n Proto client on an executor, and both are above the C library. So the
-#   descriptor table, the namespace walk it is built on, the Logger client and
-#   the entropy client are in this library, and each installs itself into
-#   libbase's table before a program's own code runs. That used to be a list of
-#   source files a program either named or did not, which made where a program's
-#   log lines went a property of its link. It is one library now, and a program
-#   that wants the other answer says so -- see logToDebugPort in <base/log.h>.
-#
-#   The archive is all of that. libbase-cpp.so is the archive together with
-#   base-rpc, capnp, kj and the interfaces those clients speak, because almost
-#   everything a program does it does over RPC, and an encoding every program
-#   carries a copy of is one that should be loaded once instead. The archives
-#   stay for the one program that cannot load anything: see
-#   library/base-rpc/meson.build.
-#############################################################
+# Desktop C++ base library: executor, service clients and C++ wrappers.
+# The shared object also includes RPC, Cap'n Proto, KJ and client schemas. Static
+# constructors install file, log and entropy operations into libbase. The archives
+# remain available for the statically linked Loader. See library/README.md.
 
 base_cpp_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
   '-fmacro-prefix-map=../library/=',
@@ -68,25 +37,9 @@ base_cpp_library = static_library(
   pic: true,
 )
 
-# The shared object. From this library and base-rpc it exports what
-# desktop/export.h marked -- the Executor, the Awaitable, and the RPC client,
-# server and message. From capnp, kj and the schema archives it exports
-# everything, which is what the lack of user_visibility_flags on those decides: a
-# program includes upstream's headers and the generated ones, so what they
-# declare has to be reachable.
-#
-# Every archive but the two libraries below is taken whole. capnp and kj
-# especially: a program reaches past base-rpc into the encoding itself --
-# apps/test/test.cpp builds its own MallocMessageBuilder -- so an object holding
-# only the parts base-rpc referred to would not be what the archives were. The
-# schemas for the same reason one level up: a program that names one of these
-# seven interfaces resolves it here rather than linking a second copy, so all of
-# each has to be present whether or not the clients in this library reached it.
-#
-# --no-undefined against the two libraries below it is the whole of the layering
-# this file claims: the coroutine runtime reaches libc++ for the allocation a
-# frame needs and the base library for its system calls, and the encoding
-# reaches the same two and nothing else.
+# Export annotated first-party APIs and visible Cap'n Proto/KJ/schema symbols.
+# Take these archives whole because clients can use APIs beyond this library's
+# own references. --no-undefined resolves dependencies against libc++ and libbase.
 base_cpp_shared_inputs = [
   base_cpp_library,
   base_rpc_library,

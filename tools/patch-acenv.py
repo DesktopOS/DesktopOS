@@ -1,28 +1,7 @@
 #!/usr/bin/env python3
-"""Copy ACPICA's platform/acenv.h into the build tree with a Desktop branch added.
-
-acenv.h picks the host configuration header from a chain of compiler and OS
-macros and ends it with
-
-    #else
-
-    /* Unknown environment */
-
-    #error Unknown target environment
-    #endif
-
-ACPICA has no hook for an out-of-tree platform header, so a host it does not
-already know about cannot compile at all. The copy this script writes swaps
-that #error for acdesktop.h, and external/meson.build force-includes the copy
-(-include) ahead of every translation unit that reaches ACPICA. The copy
-carries acenv.h's own __ACENV_H__ guard, so the submodule's original becomes a
-no-op when acpi.h gets around to including it.
-
-Generating the copy rather than vendoring one keeps it in step with the
-submodule: a bump that moves or rewords the #error stops the build here, at a
-message that says what happened, instead of silently leaving a stale acenv.h in
-front of a newer ACPICA.
-"""
+"""Generate an ACPICA acenv.h with acdesktop.h as the target platform header.
+The build force-includes this copy; its upstream include guard suppresses the
+original header. Fail if the expected unsupported-platform branch changes."""
 
 from __future__ import annotations
 

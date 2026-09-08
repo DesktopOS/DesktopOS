@@ -74,8 +74,8 @@ the span active when it started. There is no cross-process flow identifier in th
 RPC wire header.
 
 Transport lines contain base64 record fragments, process/thread identities and
-sequence information. Each line is emitted in one `debugWrite` call to prevent
-interleaving within it; records can span multiple lines.
+sequence information. Each line is emitted in one `debugWrite` call and contains
+whole records, so a lost line does not prevent decoding later lines.
 
 ## Launch benchmark
 

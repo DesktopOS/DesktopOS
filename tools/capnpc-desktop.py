@@ -1,28 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the RPC description of every interface in a Cap'n Proto schema.
-
-capnp compile knows how to encode a struct and nothing about how this system carries one. What it
-does not emit -- and what the layer above the encoding needs -- is the part that ties a method to an
-ordinal, and a handle field to the handle travelling beside the message rather than inside it:
-
-    the interface's identifier   what a receiver checks a channel is speaking before it dispatches
-    the method ordinals          which capnp assigns and nothing else writes down
-    the handle fields            which fields are handles, in what order, and of what kind
-
-The encoding never learns what a handle is. A field marked $handle in the schema is a UInt32 holding
-a present or absent marker, and this emits the code that puts a real handle in the channel's handle
-array on the way out and takes it back, kind checked, on the way in. See
-user-include/base/rpc/envelope.h for why a marker rather than an index.
-
-Not a capnp plugin, though capnp has a protocol for those. A plugin is handed the request on stdin
-and writes wherever it likes, which Meson cannot express as a custom_target's outputs; this runs
-capnp compile itself and takes an explicit --output, the way tools/syscalls.py does. What is parsed
-is the same CodeGeneratorRequest either way.
-
-Interfaces are described, not implemented. The generated struct carries constants and two functions
-per method that has handles; the client and server that use them are library/base-rpc's, and are
-written once rather than emitted per interface.
-"""
+"""Generate DesktopOS RPC metadata from a Cap'n Proto CodeGeneratorRequest.
+Run capnp compile and write interface IDs, method ordinals and typed handle
+transfer helpers to --output. Handle fields contain presence markers; actual
+handles travel beside the payload. See user-include/base/rpc/envelope.h."""
 
 from __future__ import annotations
 

@@ -25,36 +25,18 @@ struct TransferredHandle {
   HandleRights rights;
 };
 
-// A process's handles. A handle is a process-local name for a kernel object, and holding one holds
-// a reference to it: the object lives until the last handle and the last ObjectRef are gone.
-//
-// A handle is a slot index in the low sixteen bits and a generation in the high sixteen. The
-// generation advances every time a slot is reused and is never zero, so a handle whose object was
-// closed is refused rather than naming whatever object took the slot -- and so that zero, which a
-// caller who never initialised the value passes, is never valid.
-//
-// The rights a handle carries are recorded here beside the reference and not on the object, which
-// is what lets two handles to one object permit different things. They are fixed when the handle is
-// made: nothing raises the rights of a handle that exists, so a caller holding one can reason about
-// what it allows without asking again.
+// Process-local object references and immutable rights. Handles encode a 16-bit slot
+// and a nonzero 16-bit generation, advanced on reuse to reject stale handles until
+// that generation wraps.
 class HandleTable : private boost::noncopyable {
 public:
   HandleTable();
   ~HandleTable();
 
-  // Installs a reference to the object with the given rights and returns the handle naming it.
-  // Throws OutOfMemoryException when the table is full and std::bad_alloc when it cannot grow. A
-  // caller reaching this from a system call wants EMFILE for the first, which SystemCallError does
-  // not name yet.
-  //
-  // A handle to the process owning the table, or to one of its own threads -- each of which holds
-  // a reference to the process -- is a cycle nothing collects by reference counting alone. What
-  // breaks it is Process::teardown calling clear() below once the last thread is gone, rather than
-  // a check here: a cycle is two hops long and this sees one end of it.
-  //
-  // The kind-erased form, which handleDuplicate needs: it is given a handle and told nothing about
-  // what it names. Everything else goes through one of the two below, which take the rights
-  // enumeration belonging to what is being installed and so cannot be handed another kind's.
+  // Installs an object reference with the supplied rights. Throws OutOfMemoryException
+  // if the table is full, or std::bad_alloc if growth fails.
+  // Process::teardown clears handles to break process/thread reference cycles.
+  // This kind-erased overload supports handleDuplicate; typed overloads check rights.
   handle add(ObjectRef object, HandleRights rights);
 
   template <typename T>

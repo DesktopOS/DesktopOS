@@ -7,25 +7,10 @@
  **********************************************************/
 #pragma once
 
-// Upstream generates this with Autoconf. Nothing here can run it -- configure decides what the C
-// library has by *linking* test programs, which this tree never does, and it would be answering
-// about the build machine rather than about DesktopOS.
-//
-// **Getting it wrong is a crash rather than an exception.** mlibc reaches fork(), execv(),
-// wait(), system() and popen() through sysdep_or_panic, so with no sysdep behind them they
-// __builtin_trap(). Every one of those is *declared* by the headers on this system, along with
-// posix_spawn, pipe, kill, socket and dlopen -- so a probe of what the C library exposes would
-// turn each of them on, and os.fork() would take the process down rather than raising. What can
-// be called here is what library/base/mlibc/include/mlibc/sysdeps.hpp implements, which no
-// compiler can be asked. That is the whole reason this file is written by hand.
-//
-// It is written positively: an entry that is not defined is one CPython does not use, which is
-// the safe direction to be wrong in. Only what this system genuinely does is turned on, and the
-// deliberate absences are recorded at the bottom so that a later reader can tell "not available"
-// from "not yet looked at".
-//
-// Sizes and alignments below were measured with the target compiler against these headers, and
-// came out identical on x86_64 and aarch64 -- both are LP64 and little-endian.
+// Explicit target configuration. Header or link probes cannot detect missing DesktopOS
+// sysdeps, and some declared mlibc operations trap when called. Enable HAVE_* only after
+// checking its implementation. See ports/python/README.md for supported facilities.
+// Sizes and alignments below use the LP64, little-endian target ABI on both architectures.
 
 /* ---- Identity ---------------------------------------------------------------------------- */
 
@@ -255,9 +240,8 @@
 
 /* ---- Terminal ---------------------------------------------------------------------------- */
 //
-// services/terminal.md. Three c_lflag bits are real -- ICANON, ECHO and ISIG -- plus c_cc[VMIN];
-// a read-modify-write of one of those round-trips and everything else is discarded. ioctl answers
-// TIOCGWINSZ, TIOCGPGRP and TIOCSPGRP and nothing else.
+// ICANON, ECHO and ISIG are implemented. VMIN round-trips but is not enforced.
+// ioctl supports TIOCGWINSZ, TIOCGPGRP and TIOCSPGRP. See services/terminal.md.
 
 #define HAVE_TCGETPGRP 1
 #define HAVE_TCSETPGRP 1
@@ -301,56 +285,9 @@
 // the absence is stated once here rather than being discovered by an import that half works.
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-//
-// Each of the following is declared by this system's headers and must still not be turned on.
-// The list is the point of the file: without it a later reader cannot tell what was decided from
-// what was overlooked. ports/python/README.md says what each one is waiting on.
-//
-//   fork vfork execv fexecve posix_spawn posix_spawnp system     nothing here forks; mlibc traps
-//   wait wait3 wait4 waitid                                      on all of these rather than
-//   kill killpg pause                                            failing. waitpid is the one of
-//                                                                them with a sysdep, because a
-//                                                                child started through the Loader
-//                                                                is one this process can wait for
-//
-//   dlopen dladdr dl_iterate_phdr, RTLD_*                        __dlapi_open returns null;
-//                                                                library/loader.md names dlopen
-//                                                                as the loader's remaining piece
-//
-//   socket bind connect listen accept socketpair getaddrinfo     there is no network stack, and
-//   gethostbyname inet_pton and the rest of the family           no driver to put one on
-//
-//   alarm getitimer setitimer                                    SetItimer is accepted and inert,
-//                                                                so an alarm would never fire
-//   sigaltstack sigpending sigtimedwait sigwait sigwaitinfo      no sysdep; ENOSYS or a trap
-//   pthread_kill pthread_sigmask                                 pthread_cancel reaches Tgkill,
-//                                                                which traps
-//   pthread_getattr_np pthread_getname_np pthread_setname_np     no GetCurrentStackInfo
-//   pthread_condattr_setclock                                    CPython checks the result at
-//                                                                init; the default clock works
-//
-//   clock_getres clock_settime clock_nanosleep                   no ClockGetres/ClockSet; using
-//                                                                clock_nanosleep would break
-//                                                                time.sleep, which nanosleep does
-//   working_tzset                                                no timezone data anywhere
-//
-//   link linkat symlink symlinkat                                readlink works; nothing creates
-//   mkfifo mkfifoat mknod mknodat                                a link or a node
-//   chown fchown lchown fchownat                                 no ownership to set
-//   fchdir fdatasync sync flock lockf                            no sysdep
-//   pread pwrite preadv pwritev posix_fadvise posix_fallocate    no sysdep
-//   pathconf fpathconf confstr                                   no useful answer to give
-//   tmpfile tmpnam tempnam                                       an unlinked file loses its
-//                                                                blocks at once, so the
-//                                                                unlink-while-open idiom is not
-//                                                                a temporary file here
-//   getpagesize madvise mremap shm_open shm_unlink memfd_create  no sysdep
-//
-//   openpty forkpty grantpt ptsname unlockpt posix_openpt        no pty layer and no /dev/pts
-//   ctermid siginterrupt                                         no
-//
-//   getpwuid getpwnam_r getgrgid getgrnam_r initgroups           no passwd or group database
-//   setuid setgid seteuid setegid setgroups getgroups            one identity, and it is zero
-//   setsid getsid nice getpriority setpriority chroot            no sysdep
-//   sem_open sem_timedwait sem_getvalue sem_unlink               only _multiprocessing wants
-//                                                                these, and it is not built
+// Disabled facilities include fork/exec, general signal delivery, networking, runtime
+// loading, ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
+// headers do not establish runtime support. See ports/python/README.md and
+// library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.
+// waitpid supports known children; dl_iterate_phdr exists for unwinding even though
+// this CPython configuration does not enable its use.

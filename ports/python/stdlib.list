@@ -1,17 +1,7 @@
-# What of upstream's Lib/ goes into the standard library, stated as what is left out.
-#
-# By subtraction rather than by naming what to keep, because a Python module names its imports at
-# run time and nothing here can see them: `pathlib` reaches `fnmatch` reaches `functools` reaches
-# `types`, and a list of wanted modules is a list that is wrong in a way only an import discovers.
-# Subtracting whole subjects is a decision that can be read and checked; adding modules one at a
-# time is a chain that breaks at the far end.
-#
-# One entry per line, matched against the path below Lib/. A name with no slash excludes a
-# top-level module (`socket` excludes socket.py) or a package and everything under it.
-#
-# Everything not named here is included, compiled on the build machine to bytecode beside its
-# source -- see tools/python-port.py. The source goes in as well as the bytecode so that a
-# traceback can show the line it is talking about.
+# Paths to exclude from upstream Lib/. A bare name excludes a top-level module
+# (e.g. socket.py) or an entire package. Everything else is included as source
+# and host-compiled bytecode; source supports traceback line display.
+# See tools/python-port.py.
 
 # --- Not this system ---------------------------------------------------------------------------
 #

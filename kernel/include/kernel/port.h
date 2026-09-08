@@ -21,19 +21,9 @@ namespace desktop::kernel {
 class Port;
 typedef boost::intrusive_ptr<Port> PortRef;
 
-// A queue of packets with a waiter on the end of it.
-//
-// Anyone holding a handle that carries kSend may put a packet in, and a thread holding one that
-// carries kWait takes them out in the order they arrived, blocking while there are none. That is
-// the whole of it: what a packet means is between the sender and the waiter, and the kernel carries
-// the key without reading it.
-//
-// A handle is the only way to reach one, and it belongs to whoever holds a handle rather than to a
-// process.
-//
-// The waiting is the object's own. A port is created kWaitableSync, so the signal count Object
-// keeps is the count of packets waiting to be taken: send signals once per packet and Object wakes
-// one waiter per signal, decrementing as it goes. The queue below is what those signals refer to.
+// FIFO packet queue. Handles need kSend to enqueue and kWait to dequeue.
+// Object's synchronous signal count tracks available packets and wakes one waiter
+// per signal. Packet keys are opaque to the kernel.
 class Port : public Object {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that

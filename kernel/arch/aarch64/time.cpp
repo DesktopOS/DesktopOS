@@ -46,8 +46,7 @@ constexpr uint64_t kTimerMask = 1 << 1;
 
 unsigned TimerInterrupt;
 
-// Counted rather than acted on. Everything the interrupt is for -- expiring timers, preempting a
-// thread whose quantum is up -- is the scheduler's, and there is not one yet.
+// Timer interrupt count exposed for diagnostics.
 std::atomic<uint64_t> TimerTicks;
 
 uint64_t readCounter() {

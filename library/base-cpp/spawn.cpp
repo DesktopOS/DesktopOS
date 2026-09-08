@@ -326,18 +326,8 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
       continue;
     }
 
-    // **A duplicate of the descriptor, not the descriptor.**
-    //
-    // A caller closes its copy of what it gave the child as soon as it has given it -- that is
-    // what a caller does after fork(), where the child got copies of its own and the parent's are
-    // the ones it must not keep. Here there is no fork and no copies, so the descriptor the
-    // caller closes is the one this thread is reading and writing. Without this,
-    // Lib/subprocess.py's own _close_pipe_fds turns every served stream into EBADF the moment the
-    // child starts -- and, for a pipe, drops the count of the ends holding it open, so the caller
-    // reads end of file instead of the child's output.
-    //
-    // Duplicating is what fork was doing. This is the same thing, said where the copy has to be
-    // made on purpose.
+    // Retain a duplicate for the stream server: the caller may close its descriptor
+    // as soon as spawn returns, as subprocess does with its child pipe ends.
     int held = -1;
     if (int error = files->duplicate(descriptors[index], 0, &held); error || (held < 0)) {
       base::handleClose(watched);

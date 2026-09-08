@@ -17,20 +17,9 @@
 #include <kernel/trace.h>
 #include <vector>
 
-// What memory the system can have back, and when it takes it.
-//
-// Memory comes back three ways, and the order between them is the decision.
-//
-// What a program offered goes first, because it said to take it and a dropped page costs nothing to
-// bring back. Then anonymous memory is compressed in place, which gives the frame back and keeps
-// the page: it costs microseconds of processor time to undo, and it needs no service, no device and
-// no pager -- which is why it goes ahead of the file cache rather than behind it. Then the cache,
-// which is fetched again by a pager that is itself short of memory. Then, with nothing left to
-// give, the process holding the most.
-//
-// A fixed pageset's pages were never the kernel's and are on none of these ladders. What the levels
-// below mean is in kernel/memory/memory.md; the store is kernel/memory/compression.md. See also
-// services/files.md.
+// Background pressure handling tries compression, then the reclaimable pageset list.
+// Fault-time allocation failure tries reclamation, then process termination.
+// Fixed physical pagesets are excluded. See memory.md and compression.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header: the list they work on is pageset.cpp's, and nothing but
@@ -247,39 +236,16 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
     return 0;
   }
 
-  // Compression needs room to work in, and below this it does not have it.
-  //
-  // What it does to give a page back is take one first: a store page has to be there before a block
-  // can go in it. And what it hands the machine is memory that costs a fresh page to use again --
-  // so a page taken from a program at the bottom is one that program cannot get back, and it dies
-  // on the instruction that wanted it.
-  //
-  // That is the failure kernel/memory/memory.md records for the file cache, and this reproduces it
-  // exactly: a run with no floor took the shared pages of half a dozen services while the machine
-  // was at nothing free, and every one of them died on the next instruction of code it no longer
-  // had. Below the mark the cache is the right answer, because dropping a page needs no page, and
-  // then the killer.
-  //
-  // So compression is what gets ahead of a shortage and not what survives one.
+  // Keep headroom for allocating compression-store pages and restoring compressed pages.
+  // Severe shortages must use reclamation or process termination.
   if (freePageCount() < (LowWater / 2)) {
     return 0;
   }
 
   size_t freed = 0;
 
-  // Address spaces first, because that is where the memory is and because it is the memory whose
-  // loss is felt by one process. A heap, a thread's stack and an anonymous mapping are spans of a
-  // reservation with no pageset behind them at all; a pageset is an object any number of processes
-  // can have a window onto, and compressing a page of one takes it out of every one of them.
-  //
-  // A cursor over the live list rather than a ranking, so that every process is swept in turn. The
-  // killer ranks -- it has one choice to make and has to make it well -- but a sweep that always
-  // began at the largest process would compress the same pages of the same process over and over
-  // while everything else kept all of its, which is the mistake reclaimableRotate avoids one level
-  // up.
-  //
-  // Bounded by how many processes it will look at as well as by what it wants, so that a machine
-  // with nothing compressible does not walk every address space on every sweep.
+  // Compress private address-space pages before shared pagesets. Advance a cursor
+  // through processes for fairness, and bound each sweep even when nothing compresses.
   constexpr size_t kSweptProcesses = 8;
 
   for (size_t looked = 0; (looked < kSweptProcesses) && (freed < wanted); ++looked) {

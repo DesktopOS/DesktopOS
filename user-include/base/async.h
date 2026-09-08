@@ -12,24 +12,10 @@
 
 namespace desktop::base {
 
-// A coroutine that answers a question, and can be awaited.
-//
-// <base/executor.h>'s Task deliberately cannot be: it is detached, so final_suspend destroys the
-// frame and there is nowhere to record who was waiting. That is right for something spawned onto an
-// executor and wrong for something called to get an answer -- a service handler that has to read a
-// disk before it can reply is asking a question, and the code that reads the disk is wanted from
-// more than one handler. This is what lets that code be written once, as a coroutine that returns a
-// value, with the awaits where the reads are.
-//
-// The frame lives until the awaiting expression ends, which is what makes `co_await f(...)` on a
-// temporary correct: the value is moved out of the promise in await_resume, and the destructor that
-// runs at the end of the full expression frees the frame. Do not store one of these and await it
-// later -- await it where it is made.
-//
-// An exception is carried rather than terminated on, and rethrown in the awaiting coroutine. That
-// is the difference that matters against Task, whose unhandled_exception has nobody to deliver to:
-// a handler is already a place where a throw becomes an error reply, so a question that fails
-// should reach it the way any other failure does.
+// Awaitable coroutine result. Await the temporary where it is created: await_resume moves
+// out its value and destruction at the end of the expression releases the frame.
+// Exceptions are stored and rethrown in the awaiting coroutine. Detached Task instead
+// terminates on an unhandled exception because it has no awaiting caller.
 template <typename T> class Async {
 public:
   struct promise_type;

@@ -73,22 +73,9 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   IsrList[irq].push_front(*entry);
 }
 
-// The trigger mode and polarity, into the redirection entry the MADT already programmed once at
-// boot. The level is not a parameter here: a device vector is 0x30 through 0x3f and the task
-// priority register's upper nibble is the protection level, so a device interrupt raises to
-// kDevice whatever the caller would prefer.
-// The trigger mode and polarity, into the redirection entry the MADT already programmed once at
-// boot, and the level this line's handler runs at.
-//
-// The level is not the caller's to choose. A vector's upper nibble is the task priority register's
-// value while it is being serviced, so a line's level is decided by which vector it was given --
-// three for the legacy lines, four and five for the messages. What this does with the caller's
-// answer is refuse to pretend otherwise.
-//
-// The lock is built here rather than at startup for the reason the GIC port builds its own here:
-// it is taken by the dispatcher with the handler still on it, so its level has to be the level the
-// handler runs at. Raising to a lower level is a panic, and a lock left at dispatch level would be
-// exactly that on the first interrupt this line ever delivered.
+// Programs trigger mode and polarity in the IOAPIC entry created at boot.
+// The vector's upper nibble determines IRQL: 3 for wired lines, 4 or 5 for messages.
+// The dispatcher takes this lock at the handler's IRQL, so the lock must match it.
 void configureInterrupt(int irq, bool level, bool activeLow, Irql) {
   if ((irq < 0) || (irq >= countof(IsrList))) {
     throw InvalidParameterException();
@@ -175,9 +162,7 @@ bool messageInterruptTarget(uint32_t, unsigned line, uint64_t &address, uint32_t
   return true;
 }
 
-// Sixteen, which is what the hand written stubs in kernel.S cover. Growing past the legacy lines is
-// what the phase that enumerates PCI has to do, and it is a vector allocator and more stubs rather
-// than a larger number here.
+// Number of wired and message interrupt slots supported by the vector table.
 unsigned interruptLineCount() { return countof(IsrList); }
 
 void removeInterruptHandler(int irq, IsrFunction isr, void *context) {

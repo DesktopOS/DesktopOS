@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
-"""The desktopfs on-disk format, shared by the image writer and the checker.
-
-One module rather than two copies, because a format written by one program and read by another is
-exactly the thing that drifts. See services/storage.md for what the structures mean and why they
-are shaped this way; this file is the encoding and nothing else.
-
-Everything is little-endian, and every offset here is in filesystem blocks of BLOCK_SIZE bytes.
-"""
+"""Shared desktopfs encoding for the image writer and checker.
+Values are little-endian; block addresses use BLOCK_SIZE bytes.
+See services/storage.md for the format."""
 
 from __future__ import annotations
 

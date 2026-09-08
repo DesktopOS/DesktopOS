@@ -14,18 +14,9 @@
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
 
-// A GICv2m frame does no translation. A device writes an interrupt number into one register and the
-// frame raises that shared interrupt, so a message interrupt here is a shared interrupt that
-// arrives without a wire -- which is why a line allocated below is the interrupt number itself, and
-// why nothing in enableInterrupt, maskInterrupt or dispatchInterrupt needs a case for it. The ITS
-// beside this file has an LPI number space to translate out of and does.
-//
-// It is what a guest gets where the ITS is not available: a hypervisor whose interrupt controller
-// is the host's own has no translation service to offer, and QEMU's virt board answers with a frame
-// instead when it is asked for msi=gicv2m.
-//
-// The requester ID every entry point takes is unused. It is what an ITS selects a device table
-// with; a frame has no per-device state and cannot tell one writer from another.
+// GICv2m raises an SPI when a device writes its number to the frame. Allocated
+// interrupt numbers therefore use the normal shared-interrupt dispatch path.
+// Unlike ITS, this transport has no per-device translation and ignores requester IDs.
 
 namespace desktop::kernel {
 namespace {

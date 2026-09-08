@@ -50,23 +50,10 @@ struct Opened {
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
-// Walks `path` from `from`, one component per call, and answers with what the last component named.
-//
-// A leading slash is allowed and means nothing: the walk starts at `from` whether or not one is
-// there, because `from` is the only root there is. Empty components are skipped, so "//a//b" is
-// "a/b".
-//
-// **".." is refused**, and not because the server would allow it. A directory handle is a
-// capability, so there is nothing above `from` for a walk to reach and no answer ".." could have;
-// resolving it silently would teach callers a path shape this system does not have. "." is refused
-// for the same reason -- it means the walk was written expecting a different kind of path.
-//
-// The channel `from` speaks is not consumed: every directory this opens along the way is closed
-// behind it, and only the last is handed back.
-//
-// `followLast` changes only a symbolic link in the last component. False returns its text and
-// attributes in Opened instead of replacing it with its target; links in earlier components are
-// still followed so the walk can reach the last one.
+// Walks path from the supplied Directory, ignoring leading/repeated slashes. Dot and dot-dot
+// components are rejected; callers must normalize them before this capability-relative walk.
+// Intermediate channels are closed; from is retained. followLast=false returns a final
+// symlink's text and attributes, while earlier symlinks are still followed.
 Export base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
                                     std::string_view path, uint64_t device = 0,
                                     bool followLast = true);

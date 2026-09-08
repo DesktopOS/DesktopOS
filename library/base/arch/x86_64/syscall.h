@@ -7,21 +7,10 @@
  **********************************************************/
 #pragma once
 
-// How a call is made on this architecture, and the only part of the path that is written by hand
-// on the user side. These stay inside the library: a program calls printf or desktop::base::write
-// rather than a stub, so the trap mechanism and the argument registers can change without touching
-// anything linked against it. Their one caller is the generated stubs.cpp, which tools/syscalls.py
-// produces from common-include/base/system.
-//
-// The number goes in rax and the result comes back in it: the value on success, or the negation of
-// an errno. Arguments take rdi, rsi, rdx, r10, r8 and r9 -- System V order with r10 standing in for
-// rcx, which the syscall instruction overwrites with the return address. r11 goes the same way,
-// holding the flags, so both are clobbers here. Memory is clobbered because the kernel reads and
-// writes through the pointers passed to it.
-//
-// The overloads past four arguments have no caller yet. They are here because the register order is
-// the property of the interface rather than of any one call, and an unused inline function costs
-// nothing.
+// x86-64 trap helpers used by the generated syscall stubs.
+// rax carries the call number and returns SystemCallError. Arguments use rdi, rsi,
+// rdx, r10, r8 and r9. syscall clobbers rcx and r11; the memory clobber covers
+// kernel access through argument pointers.
 namespace desktop::base {
 
 inline long systemCall(long number) {

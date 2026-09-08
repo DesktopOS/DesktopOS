@@ -1,24 +1,6 @@
-#############################################################
-#   Desktop Window Library
-#
-#   The client half of services/compositor/window.capnp: opening the compositor,
-#   making a window, holding the memory it draws into, and saying what changed in
-#   it. Its headers are in user-include/window.
-#
-#   A library rather than a list of source files, which is what it was. The
-#   reason it could not be one was that library/ was read before the schemas
-#   existed; see the Programs section of the top-level meson.build.
-#
-#   The interface is inside libwindow.so, so a program that draws links one thing
-#   and gets the client and the encoding of what it speaks. The Compositor is the
-#   other side and does not link this: it serves the interface rather than calling
-#   it, and takes the schema archive on its own.
-#
-#   What is deliberately not here is drawing. The glyphs moved to
-#   user-include/font once the Compositor needed them for a caption, but a
-#   renderer over them has one caller each side and nothing to share yet: the
-#   Console draws cells and the Compositor draws chrome.
-#############################################################
+# Window client and schema in libwindow.so; headers are in user-include/window.
+# The Compositor serves this interface and links the schema separately.
+# Font rasterization is provided by libfont.so. See services/windows.md.
 
 window_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
   '-fmacro-prefix-map=../library/=',

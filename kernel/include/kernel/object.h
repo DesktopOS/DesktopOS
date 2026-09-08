@@ -54,19 +54,9 @@ typedef boost::intrusive::list<WaitBlock, boost::intrusive::base_hook<WaiterHook
 
 class Object : private boost::noncopyable {
 public:
-  // The deliveries a signal produced, carried out of the critical section that produced them.
-  //
-  // Object::lock_ is taken on arbitrary objects by waitMultiple, and a port is an object like any
-  // other -- so delivering to one from inside a signal would be an object lock taken inside another
-  // object lock, in the order the binding happened to be made. A port bound to a port whose binding
-  // runs the other way is then two processors each holding what the other is waiting for. Nothing
-  // here is delivered until the lock that produced it has been let go, which is the discipline
-  // Port::send already keeps with its ring, and it leaves one rule to remember: no object's lock is
-  // ever held while another object's lock is taken.
-  //
-  // A queue drained by a loop rather than by recursion, because delivering to a port signals that
-  // port, which can fire that port's own observers. A chain of bindings is as long as user space
-  // made it, and a recursion that deep is a kernel stack that ran out.
+  // Defers signal deliveries until the source object's lock is released, avoiding
+  // nested object locks. Drain iteratively: port notifications may trigger further
+  // notifications through an arbitrarily long user-created chain.
   class Notifications : private boost::noncopyable {
   public:
     ~Notifications();

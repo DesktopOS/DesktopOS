@@ -19,26 +19,10 @@
 #include <mlibc/thread.hpp>
 #include <mlibc/threads.hpp>
 
-// The sysdeps thread creation is written on, kept apart from sysdeps.cpp for the reason upstream
-// keeps them apart: this is the one group that is more than a cast around a system call, and the
-// only one with an assembly half beside it.
-//
-// mlibc's pthread implementation is complete and does not need porting. What it wants underneath is
-// somewhere to put a stack, a way to start a thread on it, and a way for that thread to end -- the
-// three sysdeps below. Everything above them, from pthread_join to condition variables to
-// thread-local destructors, is upstream's and already builds.
-//
-// What thread creation looks like from here:
-//
-//   PrepareStack   places the stack and writes three words at the top of it
-//   Clone          starts a thread at __mlibc_start_thread with that stack pointer
-//   the trampoline pops those three words into argument registers (thread_entry.S)
-//   enter_thread   installs the control block, waits for its identifier, runs the thread function
-//   ThreadExit     ends the thread when mlibc's thread_exit has finished with it
-//
-// This is the shape every mlibc port uses. The Linux one differs only in that its kernel installs
-// the control block during the clone; here the new thread installs its own, which is why the
-// control block is one of the three words rather than something the trampoline already has.
+// mlibc thread sysdeps. PrepareStack reserves a stack and writes trampoline arguments;
+// Clone enters thread_entry.S; enter_thread installs the TCB, waits for its identity and
+// runs the function. ThreadExit follows mlibc's cleanup. pthread synchronization and
+// thread-local destructor handling remain in upstream mlibc.
 namespace {
 
 using desktop::SystemCallError;

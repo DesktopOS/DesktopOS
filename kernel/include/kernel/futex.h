@@ -24,19 +24,10 @@ struct FutexWaiter : public boost::intrusive::slist_base_hook<> {
   Thread *thread;
 };
 
-// Parks the current thread on the word at `key` until it is woken or the timeout passes. The value
-// is checked against `expected` before parking, through the kernel's own mapping of the page, so
-// that a wake that happened between the caller's failed exchange and this is not missed.
-//
-// The key is the physical address of the word rather than the address the caller named. Two
-// processes with the same page mapped at different addresses are contending for the same word, and
-// a key that could not say so would give each of them a queue the other never looks at -- which is
-// a program that hangs rather than one that reports an error.
-//
-// This rests on a page's physical address not changing while it is mapped. Nothing moves one today:
-// there is no swapping, no page migration, and the copy a private mapping takes is taken when the
-// mapping is made rather than on a later write. Whoever adds any of those has to key these
-// differently.
+// Parks the current thread until wake or timeout, checking `expected` before parking.
+// The physical-address key makes shared mappings use the same wait queue.
+// This requires the backing frame to remain stable while waiters use it; the syscall
+// path currently resolves a writable page without retaining a pin.
 SystemCallError futexWait(physaddr_t key, const int *value, int expected, int64_t timeout);
 
 // Wakes up to `count` threads parked on the word at `key`.

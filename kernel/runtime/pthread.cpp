@@ -120,20 +120,8 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
   return 0;
 }
 
-// Condition variables
-//
-// A waiter samples __sequence, releases the mutex, and waits for the counter to
-// move; a signaller bumps it. There is no wait queue, so a signal wakes every
-// waiter and all but one go back around -- a thundering herd that is acceptable
-// only because the numbers here are tiny.
-//
-// In fact nothing in the kernel calls these today. std::condition_variable and
-// std::future appear nowhere in kernel/; the symbols are required
-// because libc++'s condition_variable.cpp, future.cpp and shared_mutex.cpp are
-// in the archive and the kernel is linked --whole-archive. They are implemented
-// properly rather than stubbed so that the first real user gets working
-// behaviour instead of silent corruption, but a real user is also the point at
-// which this should become a proper wait queue on kernel::Semaphore.
+// Condition variables use a sequence counter and polling, without a wait queue.
+// A signal increments the counter and can wake multiple waiters.
 
 int pthread_cond_init(pthread_cond_t *__restrict cond, const pthread_condattr_t *__restrict) {
   cond->__sequence = 0;

@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the trace decoder and the report it prints.
-
-The encoder is library/base/trace.cpp and the kernel's half beside it; this is the decoder. Nothing
-about a running system catches the two disagreeing -- a misread record is a report that is merely
-wrong, with no error anywhere -- so what is checked here is that the layout in
-common-include/desktop/trace_record.h is read the way it is written, that a console which lost or
-interleaved lines still yields what survived, and that the arithmetic a reader acts on is right.
-"""
+"""Test trace record decoding, incomplete/interleaved captures and report arithmetic."""
 
 from __future__ import annotations
 

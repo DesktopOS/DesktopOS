@@ -11,19 +11,8 @@
 #include <string>
 #include <vector>
 
-// What the machine says about itself, decoded into plain structures.
-//
-// A namespace of its own under desktop rather than desktop::base, the way the namespace walk in
-// this library is desktop::vfs: what these answer about is the machine, not the C library.
-//
-// Everything below is synchronous and holds an executor of its own, for the reason the descriptor
-// table in this library holds one -- a program asking what the machine is doing should not have to
-// run a coroutine to find out, and running the caller's executor to answer would run the caller's
-// other work inside the answer.
-//
-// **These structures are the interface and the text is not.** A program rendering them is one
-// program's rendering; see services/stats.md for why there is no tree of generated files to read
-// instead.
+// Synchronous, structured machine statistics. Each call uses its own executor to
+// avoid running unrelated work on the caller's executor. See services/stats.md.
 namespace desktop::stats {
 
 enum class Pressure : uint8_t { kNormal, kWarning, kCritical };

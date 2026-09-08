@@ -1,49 +1,6 @@
-#############################################################
-#   Desktop Base Library
-#
-#   The bottom of user space: the C library, the system call interface as user
-#   mode sees it, and the process entry point. It depends on nothing but the
-#   kernel, and what it exports is a C ABI, so a language that is not C++ can
-#   reach the system through it. The C++ half of the base system is beside it in
-#   library/base-cpp, and depends on this.
-#
-#   mlibc is archived into this library rather than sitting beside it, so that a
-#   program links one thing and so that the eventual shared build makes the C
-#   library shared with it. The port mlibc needs -- abi-bits, the sysdep
-#   implementations, crt1 and the entry point -- is in mlibc/ below, in the
-#   shape a sysdeps directory has upstream; mlibc's own sources and the flags
-#   they are compiled with come from external/meson.build.
-#
-#   What this exports is the __desktop_ entry points: one per system call,
-#   generated into stubs.cpp, plus the process reservation in memory.cpp. They
-#   have C linkage and register-width arguments, so reaching the system needs
-#   neither a C++ compiler nor this build's name mangling. The desktop::base
-#   names a program writes are inline wrappers over them, in the headers, and
-#   cost nothing at the boundary.
-#
-#   Only what owns state is a source here. Everything whose whole body is a cast
-#   or a forward to the C library -- write, exit, allocate, release -- is inline
-#   beside its declaration in user-include, because a definition in this archive
-#   would be a second symbol that exists only to reach the first.
-#
-#   Either way nothing outside this directory knows how the trap is made or
-#   which registers carry the arguments.
-#
-#   operator new and delete are library/cxx's, from libc++abi. mlibc references
-#   the sized delete for the deleting destructors its own cxxabi emits, so this
-#   archive is not self contained in a static link and resolves that reference
-#   from the C++ library above it. Making it self contained needs mlibc's hidden
-#   placeholders, which only work once there is a shared object boundary for
-#   hidden to mean something across; see external/meson.build.
-#
-#   It is a static archive today and programs link the whole of it in. The
-#   kernel cannot load anything else yet: Process::load rejects everything but
-#   ET_EXEC and ignores PT_DYNAMIC and PT_INTERP, and the dynamic linker in
-#   kernel/runtime/elf_executable.cpp resolves against the kernel, so it is not
-#   the one that would run here. Keeping the system call stubs private is what
-#   makes the eventual shared build a change to this file rather than to every
-#   program.
-#############################################################
+# Desktop base library: system-call stubs, mlibc, allocator and C++ ABI runtime.
+# Shared-library layout and startup dependencies are documented in library/README.md
+# and library/loader.md. The static archives also support the bootstrap Loader.
 
 # _start, the thread trampoline and the system call stubs are the only
 # architecture specific pieces, and all three live in arch/<cpu_family>/ so that
@@ -245,26 +202,9 @@ base_library = static_library(
   pic: true,
 )
 
-#############################################################
-# The shared object
-#
-# Built from the same objects as the archive above, which is what -fPIC on the
-# libraries buys: there is no second compilation of mlibc here, only a second
-# link.
-#
-# Nothing loads it yet. It is built so that it is known to link, and so that the
-# loader has something to read out of the boot archive when it is written.
-#
-# --no-undefined is deliberately not passed, and this is the one library where
-# that is true. What it has left undefined is the interface mlibc expects a
-# dynamic linker to provide -- the __dlapi_ family, __rtld_allocateTcb and
-# mlibc::tcb_available_flag -- plus the compiler-rt complex-multiply helpers
-# that nothing in this build supplies. That set is the loader's contract rather
-# than a link error, so it is written down (see the plan) rather than forced to
-# zero by giving this library something below it to resolve against.
-#
-# base_startup_library is deliberately absent: see above.
-#############################################################
+# libbase.so reuses the PIC archive objects. Startup code remains in executables.
+# This link permits unresolved mlibc loader hooks, supplied by the executable's
+# runtime support; see library/loader.md.
 
 base_version_script = meson.current_source_dir() / 'base.map'
 

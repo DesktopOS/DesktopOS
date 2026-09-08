@@ -14,24 +14,9 @@
 
 namespace loader {
 
-// One program and the services it provides, as a package manifest declares them.
-//
-//     {
-//       "program": "VirtioBlock",
-//       "services": ["driver.virtio-block"],
-//       "system": ["contiguous-memory", "interrupts"],
-//       "devices": ["dt:virtio,mmio", "pci:1af4:1001"],
-//       "class": "block"
-//     }
-//
-// `program` is one logical name rather than a path. The Loader resolves it directly within
-// /Desktop/Services, so what can be started is still what was packed at build time without making
-// archive layout part of a service declaration.
-//
-// Declared rather than registered, which is the point of the arrangement. What services exist is
-// known before any of them runs, so the Loader can start one because somebody asked for it rather
-// than having to have been told about it first -- and so that permissions and whatever else a
-// service needs said about it have somewhere to be said that is not code.
+// Package manifest declaration. program is a logical name under /Desktop/Services.
+// Services, device matches and startup grants are declared before launch so the Loader
+// can demand-start providers. See the parser below for accepted keys.
 struct Declaration {
   static constexpr size_t kDefaultDmaSize = 256 * 1024;
   static constexpr size_t kMaximumDmaSize = 4 * 1024 * 1024;

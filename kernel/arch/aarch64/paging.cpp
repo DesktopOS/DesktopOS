@@ -17,25 +17,10 @@
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 
-// The counterpart of kernel/arch/x86_64/paging.cpp: the kernel's own tables, built once during
-// boot, and the user tables a process is made of. Three things genuinely differ from that port and
-// are worth knowing before reading:
-//
-//   There is no recursive self map. TTBR1 gives the kernel a translation root of its own, so a walk
-//   goes through the direct map -- which is what findUserPte does on both ports -- and
-//   createUserAddressSpace allocates an empty root rather than copying the kernel's half into it.
-//
-//   TLB maintenance is explicit and it is broadcast. Every page table write needs a
-//   `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express because
-//   invlpg is implicit enough; in exchange the inner-shareable TLBI reaches every processor in
-//   hardware, so the shootdown IPI has no counterpart here. Batching a range still pays, because
-//   the barriers are what a page at a time was spending, and so does the threshold past which
-//   flushing everything beats naming addresses one by one.
-//
-//   Replacing a live translation is break-before-make. Writing one valid entry over another that
-//   names a different page is architecturally a misprogrammed translation, whatever the
-//   invalidation afterwards says, so remapCopiedUserPage takes the old entry down and shoots it
-//   down before it puts the new one up. x86-64 can simply overwrite.
+// AArch64 kernel and user page tables. Walks use the direct map; TTBR1 supplies the kernel
+// root independently of user roots. Inner-shareable TLBI broadcasts invalidations, with
+// barriers batched over ranges. Replacing a valid translation requires break-before-make:
+// remove and invalidate the old mapping before installing the new one.
 
 namespace desktop::kernel {
 
@@ -50,22 +35,10 @@ namespace boot {
 physaddr_t KernelRootPhysical;
 } // namespace boot
 
-// A page table entry is published with a store and a barrier, and the caller invalidates whatever
-// the old value might still be cached as. The store is through a volatile reference so the compiler
-// cannot split, reorder or elide it, and dsb ishst is what makes it visible to the table walkers of
-// every processor in the inner shareable domain before anything after it happens.
-//
-// A new kernel mapping needs an isb as well, and it is not optional. A processor may walk a table
-// speculatively, and a walk that ended in a translation fault can still be sitting in the pipeline
-// when the entry that would have satisfied it is written: without a context synchronization event
-// the instruction that started that walk takes the fault it already resolved, against an entry that
-// is by then valid. It shows as a page fault on a kernel address whose descriptor reads valid from
-// the fault handler -- a thread's kernel stack, one instruction after the page was mapped. Nothing
-// forces the event on this path otherwise, where a user mapping has the return to EL0 to do it.
-//
-// The imported DesktopRPI code had a seq_cst fence here and no TLB maintenance anywhere at all,
-// which on this architecture is a correctness bug rather than a missed optimisation: nothing
-// invalidates a stale translation by itself.
+// Publish the entry with a single volatile store. Callers invalidate prior translations.
+// New valid kernel mappings need dsb ishst and isb before execution can rely on them;
+// user mappings receive context synchronization on return to EL0. Replacing a live mapping
+// still requires the caller's break-before-make sequence.
 void Pte::update(Pte pte) {
   *const_cast<volatile uint64_t *>(&mAsInt) = pte.mAsInt;
 
@@ -510,28 +483,8 @@ enum class Ownership {
   kCopied, // both, and the entry's copied bit says which
 };
 
-// How many pages one pass takes down before it invalidates them and gives them back.
-//
-// What this bounds is the barriers. Invalidating a page on its own costs `dsb ishst; tlbi; dsb ish;
-// isb`, and three of those four wait for every processor in the inner shareable domain, so a page
-// at a time was four barriers per page. The comment here used to say a batch had nothing to save
-// because the hardware broadcasts the invalidation; that is true of the tlbi and false of the dsb
-// around it, and it was only ever true in the sense that an emulator charges nothing for either.
-// Measured on a real processor, this function costs about 112 ms of a test run at one page per
-// pass and about 52 ms at thirty-two -- roughly 0.6 microseconds a page, which is what the barriers
-// were.
-//
-// Thirty-two rather than more because what is left after it is no longer the barriers. It is not
-// what makes ending a process slow either: that is a second of work of which this is fifty
-// milliseconds.
-//
-// A fixed array rather than a list of the whole range, which is what the x86-64 counterpart keeps.
-// The path that ends the largest process is taken *because* the machine is out of memory, and it
-// must not need any to run.
-//
-// Batched by pages taken down rather than by addresses looked at, so that unmapping a mostly empty
-// reservation still costs one invalidation per page that was really there rather than one per page
-// of address space.
+// Batch invalidations to amortize barriers. Count detached pages, not empty addresses.
+// Keep storage bounded and allocation-free so teardown can run during memory exhaustion.
 constexpr size_t kReleaseBatch = 32;
 
 // Takes the entries down, and gives the pages back only if this address space is what owns them.

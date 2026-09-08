@@ -19,19 +19,11 @@
 // This file is the store and nothing else. What to compress and when is reclaim.cpp's.
 namespace desktop::kernel {
 
-// Where a compressed page is, in the bits a page table entry has spare.
-//
-// Thirty-six bits, at 12..47 of an entry on both architectures -- the intersection of the two
-// frame number fields, and where a protected entry already puts a frame. A pageset slot has far
-// more room than that and uses the same handle, because two encodings of one thing is one more
-// than is needed.
-//
-//     bit 35        an all-zero page, held with no block at all
-//     bits 34..6    the store page's frame number
-//     bits 5..0     which block of that page
-//
-// Zero is not a handle. It would name block zero of physical page zero, which the allocator marks
-// in use at boot precisely so that zero is never a real address.
+// 36-bit compressed-page handle, stored in PTE bits 12..47 on both architectures:
+//   bit 35: all-zero page, requiring no store block
+//   bits 34..6: store-page frame number
+//   bits 5..0: block index within that page
+// Pageset slots use the same encoding. Zero is invalid.
 using CompressedHandle = uint64_t;
 
 constexpr unsigned kCompressedHandleBits = 36;

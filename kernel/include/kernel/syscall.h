@@ -58,20 +58,9 @@ AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceR
 // handleDuplicate is. The rights come back with their kind erased, as they are in the table.
 ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights);
 
-// Whether a whole out parameter is in user space, writable, and mapped -- every page of it, not
-// only the one it starts in. Asked before a call does the work whose result it is going to report,
-// so that a pointer the process cannot be given is refused before anything has happened rather
-// than after.
-//
-// It is not what keeps the copy itself safe. A page can go away again between here and there, and
-// AddressSpace::copyIn is where that is answered.
-//
-// It produces a page a reservation promised as it goes. A system call reaching user memory through
-// the direct map never touches it, so the fault the process would have taken has to be taken here
-// instead, and a page it has not written to yet is not a bad pointer.
-//
-// The address space rather than its root, because producing a page needs the object. It takes a
-// lock, so a handler asks this before it takes one of its own: the kernel's locks do not recurse.
+// Touches every page of an output parameter before the syscall has side effects,
+// resolving demand faults as needed. Call before taking handler locks.
+// The mapping may change afterward; AddressSpace::copyIn must still validate the copy.
 template <typename T> bool isWritable(AddressSpace &space, T *address) {
   return space.touch(address, sizeof(*address), true);
 }

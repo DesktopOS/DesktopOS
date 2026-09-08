@@ -1,27 +1,9 @@
-#############################################################
-#   The system call interface
-#
-#   The headers beside this file declare every call once. tools/syscalls.py
-#   reads them and writes the four things that used to be maintained by hand in
-#   three places:
-#
-#     numbers.h     the call numbers, included by both sides
-#     kernel.h      one handler declaration per call, plus the dispatch entry
-#                   point the architecture shim calls
-#     dispatch.cpp  the table and the thunks that unpack the argument registers
-#     stubs.cpp     the user mode definitions, which make the trap
-#
-#     calls.h       the C entry points the base library exports, and the inline
-#                   desktop::base wrappers over them; included by every header
-#                   beside this file, at its end
-#
-#   The order of the headers below is the order the numbers are assigned in.
-#   They are not stable -- inserting a call renumbers the ones after it -- and
-#   nothing is loaded that was built against an older kernel.
-#
-#   systemcall.h is not in the list: it holds the marker macro and the error
-#   codes rather than any declaration, and the interface headers include it.
-#############################################################
+# System-call generation from the headers below:
+#   numbers.h: call IDs; kernel.h: handler and dispatch declarations;
+#   dispatch.cpp: register-unpacking thunks; stubs.cpp: user-side traps;
+#   calls.h: exported C entry points and inline desktop::base wrappers.
+# Header/declaration order assigns IDs, which are not stable between kernel builds.
+# systemcall.h defines markers and errors rather than calls.
 
 system_call_headers = files(
   'channel.h',

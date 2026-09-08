@@ -9,21 +9,9 @@
 #include <desktop/export.h>
 #include <signal.h>
 
-// Where sigaction() puts what it was told.
-//
-// This is not a signal implementation and is not the beginning of one. The kernel raises nothing:
-// there is no mask, no queue, no interruption of a running thread and no default action. What is
-// here is the record -- so that a terminal read which answers with an event can call what the
-// program said it wanted.
-//
-// Those events are a terminal changing size and its interrupt key. The descriptor table in
-// library/base-cpp calls deliverSignal(SIGWINCH) or deliverSignal(SIGINT) before returning EINTR,
-// which is exactly the shape a program is written for: read fails, its handler runs, and it reads
-// again. Nothing else reaches here, and a handler a program installs for anything else is accepted
-// and never runs.
-//
-// A handler runs on the stack of whoever called deliverSignal, synchronously, outside any executor
-// -- because it is the program's own code and may ask the C library questions of its own.
+// Signal-handler registrations used by terminal reads. SIGINT and SIGWINCH handlers
+// run synchronously on the reading thread, outside the executor, before read returns
+// EINTR. There is no asynchronous delivery, signal mask, or pending-signal queue.
 namespace desktop::base {
 
 // Records what sigaction() was told and reports what it had been told before. Either pointer may be

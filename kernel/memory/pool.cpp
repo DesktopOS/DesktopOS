@@ -14,22 +14,9 @@
 
 namespace desktop::kernel {
 
-// The kernel's own address space, handed out by a buddy allocator over one gigabyte at kPoolBase.
-//
-// It is the same allocator as the one over physical memory next door, with one thing changed. That
-// one keeps its free lists inside the free pages themselves, which is what holds its per-page
-// metadata to two bytes. Free address space has no such room: there is nothing mapped there to
-// write a link into. So the lists become bitmaps -- one bit per block per order -- which together
-// cost two bits a page rather than the ten bytes a page that links indexed by page would.
-//
-// The exchange is a good one twice over. A buddy test is now a bit read rather than a state and an
-// order compared, and nothing has to be stamped over the pages inside a block, because being inside
-// a block is the absence of a bit rather than a value that could be left over from a previous life.
-//
-// What it costs is rounding: a request becomes a block of 2^order pages. That is paid in address
-// space and nowhere else, because committing is a separate step -- the pages of a block past the
-// ones asked for are reserved rather than mapped. The pool occupies one gigabyte of a slot that is
-// five hundred and twelve of them.
+// Buddy allocator for 1 GiB of kernel virtual address space at kPoolBase.
+// Free blocks use bitmaps because unmapped addresses cannot store free-list links.
+// Requests round up to a power of two; physical pages are committed separately.
 
 // How many pages the kernel has behind its own address space, maintained by the two calls at the
 // bottom of this file. Relaxed, because nothing orders anything against a total.

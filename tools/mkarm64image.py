@@ -1,44 +1,8 @@
 #!/usr/bin/env python3
-"""Wraps the kernel ELF in the arm64 Linux boot protocol's flat image.
-
-The virt board's loader takes either an ELF or a flat image, and the two are not
-equivalent.  Given an ELF it places each PT_LOAD at its p_paddr and branches to
-e_entry with every register cleared: no devicetree pointer in x0, and none of
-the Linux-specific fix-ups, which is where `linux,initrd-start` and
-`linux,initrd-end` in /chosen would have come from.  So a kernel booted that way
-can be given a ramdisk and has no way to find out where it is.
-
-A flat image is what the architecture's own boot protocol describes, and taking
-that path is what makes the loader hand over both.  The cost is sixty-four bytes
-of header, which have to be the first bytes of the image because the loader
-enters at exactly the address it placed them at.
-
-Which is why the kernel is wrapped rather than rebuilt.  The ELF header and the
-program headers are inside the kernel's first loadable segment -- the kernel
-reads its own program headers out of memory, for the unwinder and for the memory
-map it builds of itself -- so nothing else can be put in front of them without
-moving them.  Instead the boot header goes at its own address, a megabyte below,
-and the megabyte between the two is the padding this writes; the kernel's own
-bytes land at exactly the physical address it was linked for, as though an ELF
-loader had put them there.
-
-The header is the arm64 image header from Documentation/arm64/booting.rst:
-
-    0x00  code0        an executable instruction; the loader enters here
-    0x04  code1        an executable instruction
-    0x08  text_offset  where to load, as an offset from the base of RAM
-    0x10  image_size   how much memory to reserve, including bss
-    0x18  flags
-    0x20  res2, res3, res4
-    0x38  magic        "ARM\\x64"
-    0x3c  res5
-
-code0 is an unconditional branch to the kernel's own entry point, which is what
-the padding is short enough to permit: a b reaches 128 MB and the distance here
-is the padding plus the offset of _start within the image.  code1 is never
-reached and is a nop.  Linux puts an EFI PE/COFF signature in code0 and the
-branch in code1; there is no EFI here to want one.
-"""
+"""Wrap the kernel ELF in an arm64 Linux boot-protocol image for QEMU virt.
+This boot path supplies the devicetree and initrd properties. Place the 64-byte
+header a megabyte below the kernel, preserving the ELF's linked physical layout
+and program headers."""
 
 import argparse
 import pathlib

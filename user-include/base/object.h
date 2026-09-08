@@ -11,19 +11,9 @@
 #include <base/system/object.h>
 #include <stdint.h>
 
-// What every kind of kernel object has in common, and where a handle comes to be owned.
-//
-// The split is the one <base/system/handle.h> already makes between Handle and TypedHandle:
-// operations live on a reference, which is a handle and nothing else and does not close it, and
-// ownership is a type derived from that reference which adds a destructor. So Vmar converts to
-// VmarRef for free and the slice has nothing to lose, and a function that only means to use a
-// reservation takes the reference -- which the caller can hand it whether or not the caller is the
-// one that will close it.
-//
-// The reserved handles are why the two are separate types rather than one type with a flag.
-// kCurrentProcess and its two siblings name no table entry and answering handleClose for one is
-// kInvalid, and the reservation behind base::processVmar belongs to the base library; each of them
-// is a reference and none of them can be anything else.
+// Ref types borrow typed handles; Owned<Ref> adds ownership and closes on destruction.
+// Functions that only use an object accept its Ref type. Reserved current-object
+// handles and the base library's processVmar are borrowed references.
 namespace desktop::base {
 
 template <typename Ref> class Owned;

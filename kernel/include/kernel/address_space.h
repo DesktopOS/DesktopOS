@@ -51,18 +51,8 @@ public:
 
   bool isSystem() const;
 
-  // What this address space has: the pages its entries map, and the table pages that reach them.
-  //
-  // Counted here rather than on Process because a reservation's pages are resident in the address
-  // space it reserves from by construction. A Vmar handle can be duplicated into another process
-  // and a pageset can be mapped by several at once, so a count kept per process could be given back
-  // by one that never took it; this one cannot be. Process reads these.
-  //
-  // A shared page counts in every address space that maps it, which is what a resident set means
-  // everywhere and the only definition the fault path can keep without a lock. It answers what this
-  // process is using, and deliberately not what killing it would give back -- for that, the pages
-  // it owns outright have to be told from the ones it is only looking at, which is the copied bit
-  // remapCopiedUserPage already sets.
+  // Mapped resident pages and page-table pages. Shared pages count in each address
+  // space that maps them; these totals do not measure what terminating a process frees.
   uint64_t residentPages() const;
   uint64_t tablePages() const;
 

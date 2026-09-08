@@ -1,41 +1,9 @@
 #!/usr/bin/env python3
-"""Build the boot disk -- a master boot record and the one FAT partition firmware reads.
-
-This is the disk a PC starts from and the card a Raspberry Pi starts from. It is not where the
-system lives: `tools/mkdesktopfs.py` writes that, and each volume is a disk of its own, so that a
-build costs one copy of every partition rather than two.
-
-The layout is a master boot record and one partition:
-
-    LBA 0            the MBR written below: one entry, type 0x0c, bootable, and -- with
-                     --boot-code -- GRUB's boot sector in front of the table
-    LBA 1..2047      the gap every partitioning tool leaves in front of the first partition, where
-                     GRUB's core image goes
-    LBA 2048..       the FAT32 volume
-
-MBR rather than GPT because the two firmwares this has to survive contact with want it: the
-Raspberry Pi 4 reads a FAT partition out of an MBR, and GRUB's BIOS path is simplest with one.
-The partition starts a megabyte in for the same reason every partitioning tool has done so since
-about 2009 -- it is aligned to any erase block a device is likely to have, and it leaves room in
-front for a boot loader.
-
-FAT32 because it is the one format both of those firmwares read, so the system has to be able to
-read it eventually whatever else it also learns.
-
-**The size has a floor, and it is not a soft one.** FAT32 is defined as a volume of at least 65525
-clusters; below that the same bytes are a FAT16 volume and a strict reader is right to reject what
-this produces. At 512-byte sectors and one sector per cluster the floor is about 33 MB, so the
-default here is 64 MB. Shrinking it to save a build artifact some megabytes is how a volume that
-mounts on the host stops mounting here.
-
-The partition table is written here and the filesystem interior is left to mtools. That split is
-deliberate: the MBR is forty lines of struct packing that can be read and tested, and mpartition's
-CHS geometry handling is the part of mtools worth not depending on -- while the FAT interior is
-exactly the kind of thing not worth hand-writing when a host tool already gets it right.
-
-Output is reproducible: the volume serial number is fixed, and file timestamps come from
-SOURCE_DATE_EPOCH rather than from the build outputs being copied in.
-"""
+"""Build an MBR disk with one FAT32 partition using mtools.
+LBA 0 holds the partition table and optional GRUB boot sector. The partition
+starts at LBA 2048, leaving room for GRUB's core image.
+FAT32 requires at least 65525 clusters; the default image is 64 MiB.
+Use a fixed volume serial and SOURCE_DATE_EPOCH timestamps for reproducibility."""
 
 from __future__ import annotations
 

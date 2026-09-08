@@ -37,32 +37,10 @@
 #include <volume.capnp.h>
 #include <volume.rpc.h>
 
-// The namespace.
-//
-// One idea again: that there is a single tree, and that everything reachable has a place in it. The
-// the configured system volume is at /Desktop and every other readable volume is at /Volumes under
-// whatever it calls itself. Nothing else is assembled here -- what is below a mount point belongs
-// to whoever mounted it.
-//
-// **/Home is a link and not a mount.** The configured home volume is already at /Volumes under its
-// own name, and mounting it a second time somewhere else would be one volume wearing two names with
-// nothing saying they were the same place. A link says where it went, and costs nothing: the walker
-// in library/base-cpp/vfs.cpp already follows one, and an absolute target restarts at the root the
-// caller was given -- so a program handed a different root gets whatever /Home means there rather
-// than this machine's.
-//
-// What says where it went is Directory.readLink. A following walk uses that text to continue, and
-// a non-following one carries the text and the link's attributes to lstat() and readlink(), which
-// is what lets `ls -l` print the link and its arrow rather than what the link names.
-//
-// This knows no storage format. It asks the file system service to mount things and holds the roots
-// it gets back; the only directories it serves itself are the two that hold mount points, and they
-// hold nothing else.
-//
-// **A caller reaches this by asking for a root and walking it.** There is no method here that takes
-// an absolute path, and that absence is the design: a Directory handle is the capability, so a
-// program reaches exactly what it was given a directory of. That is what makes a container a
-// process handed a different root rather than a thing this service has to know about.
+// Mount namespace: /Desktop is the system volume; other recognized volumes appear under
+// /Volumes. /Home links to the configured home volume's directory. Formats serve content
+// below mount points; this service assembles roots and reports mount membership.
+// Clients walk Directory capabilities, including readLink, one component at a time.
 namespace desktop::vfs {
 namespace {
 

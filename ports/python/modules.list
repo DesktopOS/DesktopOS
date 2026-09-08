@@ -1,29 +1,11 @@
-# Which extension modules are built into the interpreter.
+# Built-in extension modules. tools/python-port.py reads the bootstrap set from
+# Modules/Setup.bootstrap.in and source lists from upstream Setup templates.
+# Runtime extension loading is unsupported; pure Python modules come from the stdlib ZIP.
 #
-# Nothing here is loaded at run time. There is no dlopen -- library/loader.md names it as the one
-# remaining piece of the loader -- so every module a program can import is either frozen bytecode
-# or one of these, linked in. That is a configuration CPython supports outright, what upstream
-# calls a static build, rather than something this port works around.
-#
-# Only names appear below. What each is built from comes from upstream's own Modules/Setup
-# templates, the way tools/mlibc-sources.py takes mlibc's file lists from mlibc's meson.build
-# rather than copying them: `math` was `mathmodule.c _math.c` until 3.14 dropped the second file,
-# and a transcribed list would still be asking for it.
-#
-# The bootstrap set is not listed either. tools/python-port.py reads it out of
-# Modules/Setup.bootstrap.in, which is where CPython records what it takes to get a working
-# interpreter, so a submodule bump carries a new requirement forward instead of leaving it to be
-# found at link time. This file records only what this port does differently.
-#
-# Two directives:
-#
-#   exclude <name>            drop a module from the bootstrap set
-#   port    <name>            a module this port writes itself, in place of an upstream one that
-#                             cannot work here. Its source is named in apps/meson.build, because
-#                             it is first-party rather than something a Setup template lists
-#   <name> [VAR...]           add one from Setup.stdlib.in, plus the expansion of each named
-#                             Makefile.pre.in object variable, which is where upstream keeps the
-#                             support code a Setup line does not mention
+# Directives:
+#   exclude <name>       remove a bootstrap module
+#   port <name>          use local sources listed in apps/meson.build
+#   <name> [VAR...]      add a Setup.stdlib.in module and Makefile.pre.in support objects
 
 # --- Removed from the bootstrap set -----------------------------------------------------------
 #

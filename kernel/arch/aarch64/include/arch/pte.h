@@ -40,18 +40,9 @@ public:
   // initializer would run afterwards from .init_array and wipe live page tables.
   constexpr Pte() : mAsInt(0) {}
 
-  // Builds a complete entry in one expression. Attributes that are not part of every mapping
-  // (Global) chain off the result:
-  //
-  //     Pte(Pte::Type::kPhysical, physical, permissions, cache).global(true)
-  //
-  // This is the table-or-page descriptor, bits [1:0] = 0b11. ARM spells a pointer to the next table
-  // and a level 3 leaf page the same way, which is what lets one constructor serve both, exactly as
-  // the present bit does on x86-64. A block descriptor is 0b01 and comes from largePage() below.
-  //
-  // The parameters are named perm and cacheType rather than permissions and cache because the
-  // setters they feed carry those names, and a parameter would hide the member function it is
-  // trying to call.
+  // Constructs a table or level-3 page descriptor (bits 1:0 = 0b11).
+  // Use largePage() for block descriptors (0b01); chain optional attributes such as
+  // global(true) onto the result.
   constexpr explicit Pte(enum Type type, physaddr_t address = 0,
                          MemoryPermissions perm = MemoryPermissions::kRead,
                          MemoryCache cacheType = MemoryCache::kWriteBack)
@@ -151,19 +142,10 @@ public:
     return *this;
   }
 
-  // Grants EL0 access. Unlike x86-64 the bit is not demanded at every level of the walk -- ARM's
-  // table descriptor permission bits are restrictive only, so an intermediate table left permissive
-  // grants nothing by itself -- but it is set on the whole path anyway, so that the two ports'
-  // paging code reads the same.
-  //
-  // A user mapping must never also be global: global entries survive the TTBR0 write that switches
-  // address spaces, so one left behind would stay visible to the next process.
-  //
-  // The two execute-never bits swap. Executability is carried in mPxn while an entry is a kernel
-  // mapping and in mUxn once it is a user one, so that a page the kernel may execute does not
-  // become one that user mode may, and -- the more important direction -- a page user mode may
-  // execute never becomes one the kernel will. Swapping is its own inverse, which is what makes
-  // this safe to call either way.
+  // Sets EL0 access and swaps PXN/UXN to preserve the mapping's execute permission.
+  // User mappings must be non-global so they cannot survive an address-space switch.
+  // Intermediate table permissions only restrict access; set the whole path for
+  // consistency with the x86-64 paging interface.
   constexpr Pte &user(bool user) {
     assert(present());
     assert(!user || !global());
@@ -271,18 +253,9 @@ public:
   // levels 0 to 2; at level 3 the same encoding means a page.
   constexpr bool table() const { return present() && hardware.mNotBlock; }
 
-  // An entry that says where a page went when it was compressed, rather than where it is.
-  //
-  // A factory rather than another Type the constructor handles, for the reason largePage() is one:
-  // what it carries is not a physical address and would not survive the alignment the constructor
-  // asserts. The handle occupies the frame number field because that is the widest run of bits an
-  // invalid entry has spare, and it is thirty-six on both ports -- see kernel/include/kernel/
-  // compress.h for what goes in them.
-  //
-  // The copied bit comes across because it has to: freeCopiedUserPages reads it to decide whether
-  // a page is this address space's to give back, and a compressed page in a copy-on-write span was
-  // necessarily copied before it was compressed. Carrying it through the entry rather than working
-  // it out again is what makes that impossible to get wrong.
+  // Encodes a 36-bit compressed handle in an invalid entry's frame field.
+  // Preserve `copied` so release still identifies privately owned COW pages.
+  // See <kernel/compress.h>.
   static constexpr Pte compressedPage(uint64_t handle, bool copied) {
     Pte pte;
     pte.compressedEntry = {};

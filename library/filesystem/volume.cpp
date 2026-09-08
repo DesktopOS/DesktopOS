@@ -395,9 +395,8 @@ public:
     // gave it and the entry that carries that number is about to go.
     auto removed = entry->inode;
 
-    // What is open stays open, and the blocks behind it have gone. See the note on Directory.remove
-    // in services/filesystem.capnp: holding a file past its name is what the phase that
-    // collects them adds.
+    // Removal releases storage immediately; open mappings do not retain POSIX unlink semantics.
+    // Mark cache entries stale and discard their pending write grants below.
     if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
       context.fail(SystemCallError::kNotReady);
       co_return;

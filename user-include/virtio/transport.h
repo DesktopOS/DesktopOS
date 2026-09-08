@@ -12,21 +12,9 @@
 
 namespace desktop::virtio {
 
-// What a virtio device looks like from a driver, whichever bus it is on.
-//
-// A virtio device is the same device over MMIO and over PCI: the same features to agree on, the
-// same status to walk through, the same queues in the same layout. What differs is only where the
-// registers are and how they are reached, so that is what this abstracts and nothing else -- a
-// driver written against it does not know which bus its device is on, and neither of the two in
-// this tree asks.
-//
-// Legacy transports are not implemented on either bus. A legacy device is a different register
-// interface, and carrying both would be two of them to keep right for no gain on a machine whose
-// command line is ours to write; each transport refuses a version it does not implement by name
-// rather than misreading registers.
-//
-// One of these is one device. It owns nothing: the registers belong to the pagesets the Device
-// Manager handed over, and this is the arithmetic for reaching them.
+// Modern virtio register access over MMIO or PCI. The driver uses the same feature,
+// status and queue operations on either bus. Legacy transports are unsupported.
+// The transport does not own its register mappings; the driver must retain them.
 class Export Transport {
 public:
   virtual ~Transport() = default;

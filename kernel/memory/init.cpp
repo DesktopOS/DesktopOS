@@ -24,18 +24,9 @@ static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSi
 // would be free for the same reason, and is one entry away when something needs it.
 static constexpr physaddr_t kRegionBoundaries[] = {0x100000000};
 
-// Fill in the level 3 table behind kDirectMapBase, one 1 GB page per entry,
-// covering every byte up to the top of physical memory. boot.asm has already
-// pointed level 4 entry 510 at this table, so the map goes live the moment the
-// entries are written.
-//
-// The mappings are global, so they survive every address space switch, and
-// no-execute, because nothing is ever run through the direct map -- the kernel
-// image is separately mapped from its program headers with real permissions.
-//
-// Rounding up means the last entry can extend past the end of RAM into
-// whatever the firmware put above it. That is why physicalAddressToVirtual is
-// only ever called with an address the page database vouched for.
+// Builds global, non-executable 1 GiB direct-map entries through topOfRange.
+// Rounding may cover holes or addresses beyond RAM; callers must use physical
+// addresses validated by the page database.
 static void initializeDirectMap(physaddr_t topOfRange) {
   auto entries = (topOfRange + kLargePageSize - 1) / kLargePageSize;
   assert(entries <= countof(DirectMap3));

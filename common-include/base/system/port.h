@@ -105,25 +105,16 @@ SystemCall SystemCallError portCreate(PortHandle *port);
 // without limit, and a sender that reaches it is one whose reader has stopped keeping up.
 SystemCall SystemCallError portSend(PortHandle port, const PortPacket *packet);
 
-// Waits for packets on the specified port and retrieves them, which the handle must carry kWait
-// for. Packets come off in the order they arrived.
+// Waits for packets and removes them in arrival order. Requires kWait.
+// `count` is array capacity on entry and packets written on return. It must be
+// positive; values above the kernel's batch limit are clamped to that limit.
 //
-// The count is how many the array holds on the way in, and how many were written on the way out.
-// The call waits for one and then takes whatever else is already there, up to that many, so a
-// waiter with several things to collect pays for one call rather than one call each. A count of
-// zero is kInvalid, and one larger than the kernel will hand back at once is quietly treated as
-// that limit -- the number that comes back is the answer to how many there were.
-//
-// The timeout is in microseconds. Minus one waits for as long as it takes and zero takes only what
-// is already there; anything below minus one is kInvalid. A wait that reaches its timeout with
-// nothing to hand back is kNotReady.
-//
-// Packets are taken from the port only if they are all delivered. A call that cannot write where it
-// was asked to takes nothing, and what it would have taken is still there for the next waiter.
+// Timeout is in microseconds: -1 waits indefinitely, 0 polls, and values below -1
+// are invalid. An expired wait returns kNotReady. If the destination cannot be
+// written, no packets are removed.
 SystemCall SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count,
                                     int64_t timeout);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

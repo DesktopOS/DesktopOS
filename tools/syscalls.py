@@ -1,37 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the system call numbers, the kernel dispatch and the user mode stubs.
-
-The interface is declared once, in common-include/base/system/, as ordinary C++ declarations
-carrying the SystemCall marker:
-
-    SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                                         long protection, uintptr_t *start);
-
-Everything that used to be written out three times -- the number, the kernel's cast of each
-argument register, and user mode's cast back into one -- is produced from that. Five files come out
-of one run:
-
-    numbers.h    the call numbers, shared
-    kernel.h     one handler declaration per call, plus the dispatch entry point (kernel only)
-    dispatch.cpp the table and the thunk that unpacks the argument registers (kernel only)
-    calls.h      the C entry points and the C++ wrappers over them, shared
-    stubs.cpp    the user mode definitions, which make the trap (base library only)
-
-What the base library exports is the C entry points in calls.h: one extern "C" function per call,
-named __desktop_<call> and taking register-width arguments, so that reaching the system does not
-require a C++ compiler or a matching name mangling. The desktop::base names a program writes are
-inline wrappers over those, which is what keeps the types on the caller's side of the boundary and
-the symbol on the far side flat.
-
-Numbers are assigned by position, so they are not stable: inserting a call renumbers the ones after
-it. Nothing is loaded that was built against an older kernel, and when something is, the numbers
-become an input to this script rather than an output.
-
-The grammar accepted is narrow on purpose, and anything outside it is an error naming the file and
-line rather than a call quietly missing from the table. In particular the cast emitted for an
-argument is chosen from the spelling of its type -- a type ending in '*' is a pointer -- so a type
-this script cannot read is one it cannot generate for.
-"""
+"""Generate syscall numbers, dispatch and stubs from SystemCall declarations in
+common-include/base/system. Outputs: numbers.h, kernel.h, dispatch.cpp, calls.h
+and stubs.cpp. C entry points use __desktop_<call> names and register-width
+arguments; inline C++ wrappers retain typed interfaces.
+Numbers follow declaration order and are not a stable binary ABI.
+Reject unsupported declarations with their source location."""
 
 from __future__ import annotations
 

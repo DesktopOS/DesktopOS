@@ -10,9 +10,6 @@
 #############################################################
 
 program_sources += {
-  # A list of sources, rather than one: the Loader keeps the ELF work in files of
-  # its own, so that the phase that adds dynamic linking has something to extend
-  # rather than something to cut out of main.
   'Loader': files(
     'loader/loader.cpp',
     'loader/image.cpp',
@@ -116,12 +113,8 @@ capnp_schemas += {
   'stats': 'services/stats/stats.capnp',
 }
 
-# Every program that logs over a channel names the logger schema, which is what
-# the client in library/base-cpp speaks. The Loader and the Logger are the two
-# that do not: the Loader has no bootstrap channel to open a service on, being
-# the thing services are opened through, and the Logger would be sending its
-# lines to itself. Both keep libbase's fallback straight to the debug port, the
-# Loader by being statically linked and the Logger by saying so in main.
+# Channel logging uses the logger schema. Loader and Logger send their own
+# diagnostics directly to the debug port to avoid a service dependency cycle.
 program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],

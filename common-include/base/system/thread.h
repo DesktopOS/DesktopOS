@@ -50,6 +50,5 @@ SystemCall SystemCallError threadGetId(ThreadHandle thread, uint64_t *id);
 SystemCall SystemCallError setThreadPointer(void *address);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

@@ -1,30 +1,6 @@
-#############################################################
-#   Desktop C++ Runtime ABI
-#
-#   libc++abi and libunwind: the Itanium C++ ABI entry points and the stack
-#   unwinder behind them. Everything a throw needs that is not the standard
-#   library itself.
-#
-#   This is folded into library/base rather than into library/cxx, and the
-#   reason is a cycle. mlibc is compiled -fexceptions, because an exception
-#   raised in a callback -- a qsort comparator, an atexit handler -- has to
-#   unwind back out through the C library frames between it and its handler, and
-#   -fno-exceptions marks those frames nounwind so that crossing one terminates
-#   instead. But -fexceptions gives mlibc landing pads, and so references to
-#   __gxx_personality_v0 and _Unwind_Resume; if those came from a library above
-#   it, the C library would depend on the C++ library, which depends on the C
-#   library for malloc.
-#
-#   Putting the runtime ABI at the bottom, with the C library, is what breaks
-#   that. libbase resolves its own unwinding, libc++ depends on libbase, and the
-#   graph is a line rather than a loop -- which matters here more than it does
-#   on a system with a mature dynamic linker, because the loader that will read
-#   these is going to be written from scratch.
-#
-#   The price is that libbase exports the __cxa_* and _Unwind_* surface on top
-#   of the C library's. That is the trade taken deliberately: a C program that
-#   never throws simply never calls any of it.
-#############################################################
+# C++ ABI and unwinding support, included in libbase.so. mlibc needs exception
+# handling for callbacks that unwind through C frames; placing this runtime above
+# libc++ would create a dependency cycle. See library/README.md.
 
 cxxabi_library_flags = user_flags + user_visibility_flags + user_include + [
   '-w',

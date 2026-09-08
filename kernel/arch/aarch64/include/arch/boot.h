@@ -10,19 +10,9 @@
 #include <kernel/kernel.h>
 
 namespace desktop::kernel::boot {
-// What a secondary processor is told, and how it says it has arrived.
-//
-// On this board a secondary is held powered off until the kernel issues a PSCI CPU_ON naming an
-// address to start at, which is the opposite of the x86-64 arrangement: there the trampoline has to
-// exist at a real-mode address before the INIT-SIPI that jumps to it, and here there is nothing to
-// place anywhere and nothing for archReserveBootPages() to reserve.
-//
-// One of these rather than one per processor, because they are started one at a time: the primary
-// fills it in, asks for a processor, and waits for initFinished before it fills it in again.
-//
-// It is read with the MMU off, so everything in it is a value rather than a reference to somewhere
-// the secondary cannot yet reach. secondaryEntry finds it at its physical address, which on this
-// board is its own address less the kernel mapping.
+// Startup parameters for a secondary CPU, read at their physical address with the
+// MMU off. CPUs start serially through PSCI CPU_ON; wait for initFinished before
+// reusing this block.
 struct ApStartupData {
   ProcessorControlBlock *pcb;
 

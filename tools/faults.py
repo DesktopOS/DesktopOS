@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-"""Names the code behind every user fault a run printed.
-
-The kernel says where a process faulted and what it was running:
-
-    Page fault in process 28 (DesktopFs) at 0x1 (pc 0xde5cc, translation fault at level 3, read)
-
-That is enough to find the bug and not enough to read, because the two numbers are addresses in a
-program nobody has in front of them. This puts the process name together with the `.dbg` file beside
-the build and prints the function and line instead.
-
-It exists for the faults nobody meant. A run that fails once in forty is one console log and no
-second chance at it, so the answer has to come out of the log that was captured rather than out of
-the next reproduction -- and the addresses stop meaning anything the moment the tree is rebuilt.
-
-The suite's own deliberate faults are recognised and marked, so what is left in the output is what
-went wrong:
-
-    tools/faults.py build-aarch64/run.log
-"""
+"""Resolve user faults in a captured log to functions and source lines using .dbg files.
+Recognize deliberate test faults separately. Use debug files from the same build:
+    tools/faults.py build-aarch64/run.log"""
 
 from __future__ import annotations
 

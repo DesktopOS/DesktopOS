@@ -1,19 +1,5 @@
-#############################################################
-#   Desktop Virtio Library
-#
-#   The transport and the queue: what a virtio device looks like from a driver
-#   whichever bus it is on, the modern PCI transport, and the split virtqueue
-#   underneath both. Its headers are in user-include/virtio.
-#
-#   A library rather than three files each of five drivers compiled.
-#   drivers/meson.build used to say to revisit this when there were three of
-#   them; there are five.
-#
-#   It reaches libpci.so for the capability programming its PCI transport does,
-#   and nothing else but the C++ and base libraries. No interface: a virtio
-#   device is registers and a ring, and what the driver above answers over a
-#   channel is the driver's own.
-#############################################################
+# Virtio transports and split virtqueues. PCI transport uses libpci;
+# individual drivers define their own RPC interfaces.
 
 virtio_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',

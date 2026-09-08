@@ -1,27 +1,6 @@
-#############################################################
-#   Desktop File System Library
-#
-#   The half of a file system that is the same in every format: reading the
-#   volume, caching the pages of every open file, answering the page faults on
-#   them, and everything a file system service does that is not the format --
-#   opening the partition layer, answering probe and mount, and narrowing a
-#   mount that asked for less than the device allows. Its headers are in
-#   user-include/filesystem.
-#
-#   A library rather than a list of source files, which is what it was. The
-#   reason it could not be one was that library/ was read before the schemas
-#   existed; see the Programs section of the top-level meson.build.
-#
-#   What a format program is left with is the format: fat.cpp says what the
-#   bytes mean and fatformat.cpp answers the questions this library asks. That
-#   claim is what services/files.md is about, and it is stronger now that the
-#   rest is an object rather than three files each program compiled.
-#
-#   ArchiveFs links none of this. An archive is a file system already in memory:
-#   its bytes are in a pageset before the program starts, so a file of it is a
-#   window onto that pageset and there is nothing to read or cache. What it does
-#   use -- Entry and Format -- is header only.
-#############################################################
+# Shared filesystem service, pager, cache and block-reader implementation.
+# Formats implement user-include/filesystem/format.h. ArchiveFs uses its existing
+# in-memory pageset without this pager/reader library. See services/files.md.
 
 filesystem_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
   '-fmacro-prefix-map=../library/=',

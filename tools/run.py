@@ -1,30 +1,10 @@
 #!/usr/bin/env python3
-"""Build one mode for one architecture and boot it under QEMU.
-
-Two modes, one directory each, so that switching between them is not a reconfigure of the same
-tree:
-
-    test         DBG is defined, and what boots is the test suite, which starts a shell once it
-                 has passed.  build-<arch>
-    production   No DBG, and what boots is the shell.                build-<arch>-production
-
-The directory is configured if it does not exist yet, built, and then run from the QEMU command
-line the build wrote out (qemu-command.txt), so the machine, its devices and its disks are the ones
-meson.build decided and not a second copy of them kept here.
-
---headless is what makes this runnable by something that is not a person: no window, the debug
-console captured, and an exit code that says whether the system came up -- a plain run opens a
-window and never ends, because that is what a computer does.
-
---command-line is what the boot loader hands the kernel, which every process can read and which
-the Loader gives meaning to. It is a property of the run rather than of the build: no rebuild, and
-whatever an earlier run asked for is gone. See library/commandline.md.
-
---usb is for plugging a USB device in by hand while the system is running. QEMU has no user
-interface for that: the monitor is the only way in, and it has to be a socket, because the debug
-console is already on stdio. So the flag adds a drive that is not plugged into anything, and the
-monitor to plug it with.
-"""
+"""Build and boot DesktopOS under QEMU.
+Test builds use build-<arch>; production uses build-<arch>-production.
+Read QEMU arguments from the build's qemu-command.txt.
+--headless captures the debug console and exits according to test results.
+--command-line sets boot arguments for this run; see library/commandline.md.
+--usb adds an unattached drive and monitor support for manual hotplug."""
 
 from __future__ import annotations
 
@@ -293,12 +273,8 @@ def prepare(directory: str, mode: str, architecture: str) -> None:
     else:
         configure(directory, mode, architecture)
 
-    # What is traced used to be baked into Boot.json, so asking for something else was a reconfigure
-    # and a rebuild of the boot archive and both disk images. It is a word on the kernel command line
-    # now, which costs neither -- see library/commandline.md. The option is still there for an
-    # install that should trace wherever it boots, and clearing it here is for a directory configured
-    # before the line existed: it would otherwise stay set and trace every run with nothing saying
-    # why.
+    # Clear persistent build tracing so this run's command line controls the mask.
+    # See library/commandline.md.
     if configured_trace(directory):
         subprocess.run(["meson", "configure", directory, "-Dtrace_categories="], cwd=ROOT, check=True)
 

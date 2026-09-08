@@ -1,24 +1,9 @@
 #!/usr/bin/env python3
-"""Build a desktopfs volume image, and check one.
-
-The format is described in services/storage.md and encoded in tools/desktopfs.py. This writes the
-one thing that format has to be able to produce before anything can read it: a volume holding a
-directory tree, laid out contiguously, committed by a single checkpoint.
-
-Everything a writer here produces is a read-only install as far as the running system is concerned,
-so nothing below allocates the way the kernel-side writer will: files are laid down in the order
-they were named, one after another, which is what makes every file a single extent and every
-extent() call arithmetic rather than a read.
-
-    --check reads an image back and verifies it: every pointer's checksum against what it points
-    at, every directory record, every object header, and the free map against the set of blocks
-    that are actually reachable. A bespoke format has no e2fsck to be judged by, so this is the
-    only oracle it gets and it is part of the tool rather than an afterthought -- see the note at
-    the end of services/storage.md.
-
-The image is reproducible: block allocation follows the order entries were named, and timestamps
-come from SOURCE_DATE_EPOCH rather than from the files being copied in.
-"""
+"""Build or check a desktopfs volume image.
+Write a directory tree with sequential allocation and an initial checkpoint.
+--check validates checksums, records, object headers, reachability and allocation.
+Allocation follows input order; timestamps use SOURCE_DATE_EPOCH.
+See services/storage.md and tools/desktopfs.py for the format."""
 
 from __future__ import annotations
 
@@ -616,7 +601,7 @@ class Volume:
             self.walk(header, seen)
 
     def check(self) -> list[str]:
-        """Everything reachable, and the free map against it."""
+        """Validate reachable objects and compare their blocks with the allocation bitmap."""
         seen: set[int] = set(range(FIRST_FREE_BLOCK))
         self.walk(self.table, seen)
 
@@ -653,9 +638,8 @@ class Volume:
 
         recorded = self.read(self.header(OBJECT_FREE_MAP))
 
-        # And the seal, if the volume carries one: the whole of what it holds, against what it
-        # said it was when it was built. This is the only check here that a determined hand
-        # cannot walk past -- xxHash64 is not collision resistant and was never meant to be.
+        # Check the volume digest. It detects changed content but is not authenticated:
+        # someone who can replace the image can also replace its digest.
         if self.sealed and len(recorded) >= (self.blocks + 7) // 8:
             computed = seal(self.image, self.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
 
@@ -666,15 +650,12 @@ class Volume:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
         else:
             claimed = {block for block in range(self.blocks) if recorded[block // 8] & (1 << (block % 8))}
-            # A block nothing reaches that the map calls free is corruption: something will be
-            # handed it and will write over what is still being read.
+            # Reachable blocks marked free could be reallocated over live data.
             for block in sorted(seen - claimed)[:8]:
                 self.complain(f"block {block} is referred to and the free map calls it free")
 
-            # The other direction is only waste, and while a root is being kept it is expected: a
-            # block the newest checkpoint stopped using may be the snapshot's, and telling those
-            # apart one block at a time is what a volume holding a snapshot stops trying to do.
-            # The sweep is what settles it -- see services/storage.md.
+            # Allocated but unreachable blocks waste space. With snapshots, reclamation
+            # is deferred until the mark-and-sweep performed by forget.
             spare = sorted(claimed - seen)
             if spare and not self.snapshots():
                 for block in spare[:8]:

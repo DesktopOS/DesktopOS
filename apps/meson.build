@@ -428,21 +428,9 @@ program_generated_headers += {'toybox': [toybox_generated[0]]}
 
 app_programs += ['toybox']
 
-#############################################################
-#   CPython
-#
-#   The interpreter, built as one static image: /Desktop/Apps/python, with every
-#   extension module linked in and the standard library beside it as a zip.
-#
-#   Nothing is loaded after start-up, because there is nothing to load it with --
-#   see library/loader.md on dlopen. That is a configuration CPython supports
-#   outright rather than something this port works around.
-#
-#   ports/python/pyconfig.h is written by hand and says why: configure decides
-#   what a C library has by linking, this tree never links at configure time, and
-#   the answers would be the build machine's. tools/python-port.py supplies what
-#   the rest of upstream's build system would have generated.
-#############################################################
+# CPython with built-in extension modules and a separate standard-library zip.
+# ports/python/pyconfig.h supplies target configuration without running configure;
+# tools/python-port.py generates the remaining build inputs.
 
 python_source_root = src_root / 'external' / 'cpython'
 python_port_root = src_root / 'ports' / 'python'

@@ -1,37 +1,13 @@
 #!/usr/bin/env python3
-"""LZ4 block compression, for the volume writer.
+"""LZ4 block compressor for volume images; framing and checksums belong to desktopfs.
+common/lz4.cpp reads the same format in the kernel and user space.
 
-The format is LZ4's block format and nothing around it: no frame, no magic, no checksum -- the
-volume already says how long a compressed chunk is and already has a checksum of the blocks it sits
-in, so a container would be saying both again.
-
-Chosen because the decompressor is fifty lines and the format is small enough to be sure of.
-
-There are two other implementations of this format and both are common/lz4.cpp, which is compiled
-into the kernel and into user space. DesktopFs expands what this writes with it, and the kernel's
-compressed page store both compresses and expands with it. The three are held together by the round
-trip in tools/lz4_test.py, by the one in common/lz4_test.cpp, and by the running system reading a
-compressed install byte for byte.
-
-The search here is keyed on the bytes themselves and so never collides, where common/lz4.cpp keys
-on a hash and sometimes does. The two therefore find slightly different matches and write slightly
-different blocks. That is allowed and is not drift: what has to agree is the format, and each
-expands what the other wrote.
-
-A sequence is a token byte, then literals, then a match:
-
-    token       high nibble is the literal count, low nibble is the match length less four
-                either nibble of fifteen means more bytes follow, each adding itself, a byte of
-                255 meaning "and more"
-    literals    copied out as they are
-    offset      two bytes, little endian: how far back in what has been written the match starts
-    match       copied byte at a time, because it may overlap what it is being copied into
-
-The last sequence is literals with no match, and the format requires the last five bytes of the
-input to be literals and any match to end at least twelve bytes before the end. Those two rules are
-what let a decompressor copy in wide steps without reading past its input, and are why the search
-below stops early.
-"""
+Sequences contain a token, literals, then an optional two-byte little-endian
+match offset. Token nibbles encode literal length and match length minus four;
+a nibble of 15 adds extension bytes, continued while the byte equals 255.
+Matches may overlap. The final sequence contains only literals: the last five
+input bytes are literals and the final match starts at least twelve bytes
+before the end."""
 
 from __future__ import annotations
 

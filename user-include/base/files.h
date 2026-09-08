@@ -17,25 +17,8 @@
 
 namespace desktop::base {
 
-// What a descriptor can do, as a table of function pointers rather than as calls.
-//
-// Because of where the two halves live. The C library's system dependencies are in libbase, which
-// is below the RPC stack: reaching a file system means a Cap'n Proto client running on an executor,
-// and both of those are above this. So libbase-cpp installs itself here before a program's own
-// code runs, and a program linked against libbase alone leaves the table empty and gets ENOSYS.
-// It is the arrangement `__desktop_processVmar` already uses for the same shape.
-//
-// Errno values rather than SystemCallError, because every caller is a system dependency and that is
-// what one returns. Zero is success.
-//
-// Nothing here is a system call. A file is a pageset, so open() maps it and read() is a memcpy out
-// of that mapping -- see services/files.md.
-// What a name turns out to be. A console is here because the C library asks: stdio calls fstat on
-// every stream it opens to decide how to buffer it, and the three descriptors a program starts with
-// are not files.
-// kCharacter is a terminal. kFifo is the other kind of stream -- a pipe, or a stream a test or a
-// shell is holding the far end of -- and the two are separated because isatty() is the question
-// programs ask to decide whether anybody is watching.
+// Descriptor kinds reported to libc. kCharacter denotes a terminal; kFifo denotes other
+// streams. stdio and isatty use the distinction for buffering and terminal behavior.
 enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo };
 
 // What stat() reports, which is more than a length now that the file systems carry times.
@@ -55,14 +38,10 @@ struct FileInformation {
   // no times. Zero is not 1970; a caller that means to print a date should treat it as unknown.
   uint64_t modified = 0;
 
-  // Whether the format says this may not be written, which reaches the mode bits stat() reports and
-  // is what a write to it is refused for. A file on a read-only mount is not marked by this: what
-  // the mount allows and what the file says are separate questions.
+  // Effective read-only status, including format and mount restrictions.
   bool readOnly = false;
 
-  // What stat() reports as st_ino, and the answer to "are these two names the same thing" when
-  // paired with device. Unique within a volume; zero means the format does not number what it
-  // holds.
+  // Object identity within device, reported as st_ino.
   uint64_t inode = 0;
 };
 
@@ -148,10 +127,6 @@ struct FileOperations {
   int (*duplicateTo)(int descriptor, int copy);
   int (*statusFlags)(int descriptor, int *flags);
 
-  // Changing what is there, which is phase 9 of services/files.md. Appended rather than placed
-  // among the others, so that the designated initialiser that fills this in keeps naming the same
-  // things -- a positional insert would silently move every slot after it.
-
   // Sets a file's length. Exactly one of the two is given; `descriptor` is negative when the path
   // is what to change, which is truncate() rather than ftruncate().
   int (*resize)(int descriptor, const char *path, uint64_t length);
@@ -172,9 +147,7 @@ struct FileOperations {
   // what they do about it.
   int (*rename)(int fromDirectory, const char *from, int toDirectory, const char *to);
 
-  // Writes out everything written through a descriptor's pages that has not reached its volume.
-  // Nothing else pushes them out -- the kernel declines to reclaim a dirty page rather than writing
-  // it -- so this is "now" rather than "at all".
+  // Requests immediate writeback of a file's dirty pages.
   int (*sync)(int descriptor);
 
   // Changes the times of a path resolved against `directory`, or of the descriptor itself when

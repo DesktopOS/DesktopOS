@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
-"""Check that the host capnp compiler matches the vendored Cap'n Proto runtime.
-
-Two halves have to agree. `capnp compile` runs on the host and comes from
-Homebrew; the runtime the code it emits is compiled against comes from
-external/capnproto and is cross-compiled here. Generated code is not
-self-contained -- it includes upstream's headers and calls into them -- so the
-two are one library split across a version boundary nothing else guards.
-
-Skew there is not a link error. Generated code from a newer compiler against an
-older runtime compiles as far as the declarations agree and diverges where they
-do not, which lands as a wrong field offset or a missing symbol rather than as
-"these versions differ".
-
-The runtime's version is read out of capnp/common.h rather than out of git, so
-this answers the same way in a checkout and in an exported tree. The rule is
-exact equality: unlike LLVM, whose point releases are bitcode-compatible and are
-only warned about in tools/check-toolchain.py, capnp's generated code and its
-runtime are a single build in upstream's own CMake and are not versioned against
-each other at all.
-"""
+"""Require the host capnp compiler and vendored runtime to have identical versions.
+Read the runtime version from capnp/common.h, including in exported source trees."""
 
 from __future__ import annotations
 

@@ -207,18 +207,9 @@ size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capaci
   return found;
 }
 
-// The processors, from /cpus. A cpu node's reg is the affinity in MPIDR_EL1, which is what a PSCI
-// call names a processor by and what the interrupt controller routes to -- so it is the identifier
-// everything about a secondary core is asked for.
-//
-// Matched on device_type rather than on the cpu@N name, for the reason the memory nodes are: the
-// specification makes the property the test. That also keeps the /cpus/cpu-map subtree out of the
-// answer, which describes the same processors again as a socket and cluster hierarchy and whose
-// nodes have no device_type at all.
-//
-// The cell count comes from /cpus rather than from the root, #address-cells being a property of the
-// node whose children are being addressed. Two is the specification's default for a node that does
-// not say; this board says one.
+// Reads CPU affinities from /cpus nodes with device_type = cpu, excluding cpu-map.
+// Decode reg using /cpus #address-cells (default 2). These affinities are used by
+// PSCI and interrupt routing.
 size_t devicetreeProcessors(const FdtHeader *fdt, uint64_t *affinities, size_t capacity) {
   uint32_t addressCells = 2;
 
@@ -297,18 +288,8 @@ bool devicetreePsci(const FdtHeader *fdt, bool &hypervisorCall, uint32_t &cpuOn)
   return found;
 }
 
-// The ramdisk, from /chosen. This board's boot archive is what QEMU was given with -initrd, and the
-// two properties below are where it says it put it -- the same pair the arm64 Linux boot protocol
-// uses, written into the tree whether or not the pointer to that tree was ever handed over.
-//
-// The values are read as one cell or two rather than as a 64-bit quantity. The Linux binding does
-// not fix the width, and writers disagree: QEMU writes two cells on this board, but firmware that
-// writes one is common enough that assuming eight bytes is a standard early bug -- it reads the
-// high half of a one-cell value as the whole of a two-cell one and lands nowhere.
-//
-// Returns false when there is no ramdisk, which is not an error here: a kernel with no boot archive
-// is one that boots to its own idle thread, and saying so is better than panicking on a machine
-// somebody meant to start without one.
+// Reads the initrd range from /chosen/linux,initrd-start and linux,initrd-end.
+// Accepts one- or two-cell values. Returns false if no ramdisk is described.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
   uint64_t start = 0;
   uint64_t end = 0;
@@ -687,23 +668,9 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
   return false;
 }
 
-// Every device the tree describes, as the device table means one.
-//
-// A node is a device when it has a compatible property. That is what the specification makes the
-// test -- a node without one is something the writer used to organise its own description, and a
-// container no driver can ever claim does not belong in front of every driver that looks.
-//
-// Each compatible string becomes one `dt:` identifier, in the order the property lists them, which
-// the binding that defines the property already orders most specific first. Nothing here sorts
-// them: an order invented by the kernel would be a specificity ranking it has no way to know.
-//
-// Addresses are only written down where they are known to be the processor's. A node directly below
-// the root always is; below that it is only true when every bus in between passes addresses through
-// unchanged, which is what an empty ranges property says. A bus that translates -- the PCIe host
-// bridge is the one on this board -- has its children left out entirely rather than described with
-// an address that means something only to the bus, because a wrong physical address handed to a
-// driver is worse than a device nobody knew about. Translation arrives with the phase that
-// enumerates that bridge from user space.
+// Publish compatible nodes with ordered dt: identifiers. Register addresses are exposed
+// only below the root or through buses with identity ranges. Children of translating buses
+// are left to their bus drivers so bus-relative addresses cannot become physical mappings.
 size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   // Deeper than anything these boards describe, and a bound rather than a guess: a tree that nests
   // past this has its deeper nodes left out, which is visible, where an unbounded walk over a

@@ -16,31 +16,11 @@ namespace desktop::kernel {
 class Interrupt;
 using InterruptRef = boost::intrusive_ptr<Interrupt>;
 
-// One device interrupt line, held by whoever is driving that device.
-//
-// It counts rather than latching, the way a channel's queued messages do: every arrival adds one,
-// and a waiter that drains its device sees one packet for however many arrived while it was
-// working. So a driver waits on this with the same objectWaitAsync it waits on everything else
-// with, and acknowledging consumes every arrival accumulated while the driver was working.
-//
-// The line is exclusive. Two holders would each be masking and unmasking a line the other was in
-// the middle of servicing, and there is no way to divide one line's arrivals between them, so a
-// second create for a number already held is refused.
-//
-//     device raises  ->  the handler masks the line and queues a deferred call
-//                    ->  the deferred call signals this, which wakes the driver
-//                    ->  the driver quiets the device and acknowledges
-//                    ->  the line is unmasked
-//
-// Several arrivals before the driver is scheduled cost one deferred call and one signal of a count
-// that says how many, because a deferred call already queued is not queued again.
-//
-// Every step of that is forced by something. The handler cannot signal, because it runs at kDevice
-// and an object's lock and a port's are taken at kDispatch -- signalling from inside it would be a
-// lower level lock taken at a higher level, which is the deadlock the whole scheme exists to
-// prevent. And the handler must mask before it returns, because the end-of-interrupt is written by
-// the vector on the way out whether a handler ran or not: a level triggered device that nobody has
-// quieted yet would raise the line again immediately and forever.
+// Exclusive device interrupt object. Arrivals accumulate until acknowledged.
+// For wired interrupts, the ISR masks the line and queues deferred work; that work signals
+// at dispatch level. The driver clears the device source before acknowledging to unmask.
+// The ISR cannot take the lower-IRQL object/port locks, and masking must precede the
+// architecture stub's end-of-interrupt to prevent immediate level-triggered redelivery.
 class Interrupt : public Object {
 public:
   using Rights = InterruptRights;

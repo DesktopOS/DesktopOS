@@ -12,36 +12,16 @@
 
 namespace desktop::base {
 
-// Asks to be told, on `port`, when `object` becomes ready. The object handle must carry kObserve
-// and the port handle must carry kSend.
+// Watches object readiness on port. Requires kObserve on the object and kSend on the port.
+// Packets return the caller's key unchanged. Options must be zero.
 //
-// The key is the caller's, and the kernel does nothing with it but hand it back in the packet: it
-// is what a waiter tells one source from another by, and holding several bindings on one port is
-// the whole point of the arrangement.
+// Broadcast sources (such as terminated processes) complete the binding after one packet.
+// Counting sources retain it and report while their count is nonzero, without consuming it.
+// Level sources retain it across state-change notifications. Already-ready objects notify
+// immediately. Counting notifications may be stale by delivery; drain the source until empty.
 //
-// What ready means is the object's own, and there are two answers because there are two kinds of
-// object. Something that becomes signalled once and stays that way -- a process or a thread that
-// has ended, a timer that has expired -- produces one packet, and the binding is finished.
-// Something that counts -- a channel with messages waiting, a port with packets, a semaphore --
-// produces a packet saying the count was not zero, and goes on producing them for as long as it is
-// not zero. The binding watches that count without taking any of it, so a thread blocked on the
-// same object is still the one handed what arrives, and there is no call to re-arm one because
-// there is nothing to re-arm.
-//
-// A counting source may produce a packet whose source the caller has already drained. Whether it is
-// still ready is asked when the previous packet is delivered, which can be before the caller has
-// finished reading, so a packet means it is worth looking rather than that something is certainly
-// there. Reading until the source says there is nothing left is what settles it, and doing that is
-// also what makes a packet impossible to miss.
-//
-// An object that is ready already produces a packet at once.
-//
-// The binding belongs to the handle it was made through. Closing that handle, sending it to another
-// process, or ending the process cancels the binding and produces one last packet whose status is
-// kCanceled -- so a waiter holding something for that key can let it go rather than waiting for a
-// packet that is never coming.
-//
-// Options must be zero.
+// Closing or transferring the watched handle, or ending its process, cancels the binding
+// and produces a final kCanceled packet so the caller can release state associated with key.
 SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key,
                                            long options);
 
@@ -55,6 +35,5 @@ SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintp
 SystemCall SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key);
 } // namespace desktop::base
 
-// At the end rather than beside the other includes: what it defines are the declarations above, so
-// it has to come after the types they are written in terms of.
+// Generated wrappers require the types declared above.
 #include <base/system/calls.h>

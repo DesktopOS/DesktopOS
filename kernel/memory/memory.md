@@ -11,7 +11,8 @@ or enforced commit limit.
 ## Reclamation
 
 [reclaim.cpp](reclaim.cpp) runs a low-priority sweep every 250 ms. When free pages
-fall below one sixteenth of total memory, it tries to recover the shortfall:
+fall below a fixed threshold of one sixteenth of free memory at reclaimer startup,
+it tries to recover the shortfall:
 
 1. Compress private anonymous pages, then eligible anonymous pagesets. Compression
    is skipped when free pages are below half the sweep's low-water mark.
@@ -76,3 +77,18 @@ See [compression.md](compression.md) for anonymous-page compression,
 [files.md](../../services/files.md) for cache ownership and pager locking, and
 [stats.md](../../services/stats.md) for user-visible reporting. Pressure-aware
 cache trimming, victim priorities and swap remain possible extensions.
+
+## Futex frame lifetime
+
+Futex queues use a physical-address key so different mappings of shared memory
+reach the same wait queue. [The syscall path](../syscall/futex.cpp) resolves the
+writable page but does not retain a pin. Compression can replace the frame while
+a waiter still uses its old key. This needs a stable backing-object key or a page
+pin held through the wait, coordinated with reclamation and unmapping.
+
+## Test limitation
+
+The `reclaimUnderPressure` test bounds allocations relative to its initial free-page
+count. A background sweep can recover enough memory before that bound is reached
+that no fault-time reclaim occurs. This makes the assertion timing-sensitive; a
+deterministic test needs control of the sweep or another way to force the fault path.
