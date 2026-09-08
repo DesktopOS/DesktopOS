@@ -74,6 +74,7 @@
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <signal.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
 #include <stdexcept>
@@ -11449,6 +11450,76 @@ static int usePosixWrites() {
   return failures;
 }
 
+// Signals a program raises at itself, which is the whole of what raise() and kill() can mean here.
+//
+// The handler is where this matters: it runs on the raising thread, and a real one asks the C
+// library questions of its own -- zsh's SIGWINCH handler asks for the new window size before it
+// does anything else. So the check is not only that the handler ran but that it could call back
+// into the descriptor table while it did.
+namespace {
+
+int SignalsSeen = 0;
+int SignalDescriptorAnswer = 0;
+
+void countSignal(int signal) {
+  SignalsSeen += 1;
+
+  // The call a terminal handler makes first, and the one that used to deadlock: the read this is
+  // delivered out of holds the descriptor table, and this asks for it again.
+  struct winsize window = {};
+  SignalDescriptorAnswer = ioctl(0, TIOCGWINSZ, &window);
+}
+} // namespace
+
+static int useSignals() {
+  debugf("Raising signals at this process:\n");
+
+  int failures = 0;
+
+  struct sigaction counting = {};
+  counting.sa_handler = countSignal;
+  struct sigaction previous = {};
+  if (sigaction(SIGUSR1, &counting, &previous)) {
+    debugf("  sigaction said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  SignalsSeen = 0;
+  SignalDescriptorAnswer = -1;
+  failures += raise(SIGUSR1) != 0;
+  failures += SignalsSeen != 1;
+  if (SignalDescriptorAnswer) {
+    debugf("  the handler's ioctl said %d, errno %d.\n", SignalDescriptorAnswer, errno);
+    failures += 1;
+  }
+
+  // kill() naming this process is the same delivery. Anything else has nowhere to go.
+  failures += kill(getpid(), SIGUSR1) != 0;
+  failures += SignalsSeen != 2;
+
+  errno = 0;
+  failures += kill(getpid() + 1000, SIGUSR1) != -1;
+  failures += errno != ESRCH;
+
+  // An ignored disposition is not a handler, and nothing runs.
+  struct sigaction ignoring = {};
+  ignoring.sa_handler = SIG_IGN;
+  failures += sigaction(SIGUSR1, &ignoring, nullptr) != 0;
+  failures += raise(SIGUSR1) != 0;
+  failures += SignalsSeen != 2;
+
+  // And a signal whose default action is to do nothing is survivable with no handler at all, which
+  // is what stops a stray SIGWINCH from ending a program.
+  failures += raise(SIGWINCH) != 0;
+
+  // What sigaction reports back is what was installed, not what was asked for next.
+  struct sigaction reported = {};
+  failures += sigaction(SIGUSR1, &previous, &reported) != 0;
+  failures += reported.sa_handler != SIG_IGN;
+
+  return failures;
+}
+
 // The descriptor table, once descriptors 0, 1 and 2 stopped being carved out of it.
 //
 // This is the thing a shell's redirection is made of, and it is checked here rather than through
@@ -13832,6 +13903,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // And the table those descriptors live in, which is what a shell redirects through.
   if (auto result = runTest("usePosixDescriptors", usePosixDescriptors)) {
+    return result;
+  }
+
+  // And what a program raises at itself, which reaches the same table from inside a handler.
+  if (auto result = runTest("useSignals", useSignals)) {
     return result;
   }
 

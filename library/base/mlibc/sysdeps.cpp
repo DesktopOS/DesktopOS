@@ -9,6 +9,7 @@
 #include <abi-bits/vm-flags.h>
 #include <base/entropy.h>
 #include <base/files.h>
+#include <base/log.h>
 #include <base/memory.h>
 #include <base/pageset.h>
 #include <base/signal.h>
@@ -29,6 +30,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -61,6 +63,24 @@ using desktop::SystemCallError;
 bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
+
+// What a program's exit status is when a signal ended it, which is the shell's convention and the
+// only one anything here reports a signal through.
+constexpr int kSignalExitBase = 128;
+
+// The signals whose default action is to do nothing. Everything else defaults to ending the
+// program, which is what Kill below takes an unhandled signal to mean.
+bool ignoredByDefault(int signal) {
+  switch (signal) {
+  case SIGCHLD:
+  case SIGCONT:
+  case SIGURG:
+  case SIGWINCH:
+    return true;
+  default:
+    return false;
+  }
+}
 
 bool permissionsOf(int protection, desktop::MemoryPermissions &permissions) {
   switch (protection) {
@@ -98,9 +118,12 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
   // This is mlibc talking about itself, which is a log line by every part of the definition in
   // services/output.md -- and it is reached from panics and from the allocator, where a table of
   // function pointers into the RPC stack is the last thing that should be trusted to work.
-  size_t written = 0;
-  desktop::base::debugWrite(message, strlen(message), &written);
-  desktop::base::debugWrite("\n", 1, &written);
+  //
+  // Formatted like every other line rather than written raw, because a panic that does not say
+  // which program panicked is a panic nobody can act on. logToPort consults no filter, so a line
+  // mlibc decided to print is printed.
+  desktop::base::logToPort(desktop::base::LogLevel::kFatal, desktop::base::logTag(), message,
+                           strlen(message));
 }
 
 // The process and not only the calling thread. This is where the C library's exit ends up, and
@@ -1508,17 +1531,59 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
 
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
                                    struct sigaction *oldAction) {
-  // Recorded rather than armed. The kernel raises no signals, so nothing here makes one possible
-  // that was not; what the record is for is the one signal something does deliver -- a terminal
-  // event, which the descriptor table in library/base-cpp turns into SIGWINCH or SIGINT out of the
-  // read that returned it. See <base/signal.h>.
+  // Recorded rather than armed. The kernel raises no signals, so what the record is for is the two
+  // that something here does deliver: a terminal event, which the descriptor table in
+  // library/base-cpp turns into SIGWINCH or SIGINT out of the read that returned it, and a signal
+  // the program raises at itself. See <base/signal.h>.
   //
-  // Everything else a program installs is still accepted and still never runs, which is why the
-  // minimal zsh port rejects the background and job-control constructs that would depend on one.
+  // Everything else a program installs is accepted, and runs only where the program raises it at
+  // itself -- see Kill below. Nothing else raises one, which is why the minimal zsh port rejects
+  // the background and job-control constructs that would depend on one.
   if (!desktop::base::setSignalAction(signal, action, oldAction)) {
     return EINVAL;
   }
 
+  return 0;
+}
+
+// Signals this process raises at itself, which is the whole of what kill can mean here: there is no
+// way to reach another program's C library, and the kernel raises nothing of its own. raise() and
+// abort() are what arrive.
+//
+// A recorded handler runs, on this thread and before the call returns, exactly as a terminal
+// event's does. Anything else takes the default action, and the two defaults that matter are to
+// ignore the signal and to end the program -- there is no core to write, and no parent to report a
+// status to beyond the one exit() already carries.
+int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
+  if (pid != sysdep<GetPid>()) {
+    return ESRCH;
+  }
+
+  struct sigaction current = {};
+  if (!desktop::base::setSignalAction(signal, nullptr, &current)) {
+    return EINVAL;
+  }
+
+  if (desktop::base::deliverSignal(signal)) {
+    return 0;
+  }
+
+  if ((current.sa_handler == SIG_IGN) || ignoredByDefault(signal)) {
+    return 0;
+  }
+
+  // Straight to the port, for the reason LibcLog is: abort() is one of the callers, and the
+  // allocator and the RPC stack are what an aborting program is least able to trust.
+  char line[64];
+  auto used = snprintf(line, sizeof(line), "Ended by signal %d.", signal);
+  if (used > 0) {
+    auto length =
+        (static_cast<size_t>(used) < sizeof(line)) ? static_cast<size_t>(used) : sizeof(line) - 1;
+    desktop::base::logToPort(desktop::base::LogLevel::kFatal, desktop::base::logTag(), line,
+                             length);
+  }
+
+  sysdep<Exit>(kSignalExitBase + signal);
   return 0;
 }
 

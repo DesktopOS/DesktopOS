@@ -299,7 +299,10 @@ public:
   // table lock let go -- see the note on PipeDescription.
   std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
-  int read(int descriptor, void *buffer, size_t count, long *transferred);
+  // A terminal read that a window change or an interrupt ended reports the signal it owes rather
+  // than delivering it: the handler is the program's own code, and it runs with the table lock let
+  // go. See readFile below.
+  int read(int descriptor, void *buffer, size_t count, long *transferred, int *raised);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
@@ -1480,7 +1483,9 @@ int Files::streamOf(int descriptor) {
   return entry ? entry->stream : -1;
 }
 
-int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
+int Files::read(int descriptor, void *buffer, size_t count, long *transferred, int *raised) {
+  *raised = 0;
+
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
     // Any of the three, in either direction. A terminal is one object read and written through the
@@ -1503,12 +1508,14 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
     executor_.spawn(readFromStream(executor_, *client, buffer, count, read, error, signal));
     executor_.run();
 
-    // These two terminal events are delivered here rather than inside the coroutine: a handler is
-    // the program's own code and may ask the C library questions of its own, each of which is a
-    // spawn and a run on this executor. By here the run is over. This is synchronous read handling,
-    // not asynchronous signal delivery into a thread.
+    // These two terminal events are reported rather than delivered inside the coroutine: a handler
+    // is the program's own code and may ask the C library questions of its own, each of which is a
+    // spawn and a run on this executor, and the first thing a SIGWINCH handler asks for is the new
+    // window size -- which takes the table lock this call is holding. So the caller delivers it,
+    // with the lock let go. This is synchronous read handling, not asynchronous signal delivery
+    // into a thread.
     if ((error == EINTR) && signal) {
-      base::deliverSignal(signal);
+      *raised = signal;
       return EINTR;
     }
 
@@ -2677,8 +2684,20 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
     return pipe->read(buffer, count, transferred);
   }
 
-  std::lock_guard held(tableLock());
-  return files().read(descriptor, buffer, count, transferred);
+  int raised = 0;
+  int error = 0;
+  {
+    std::lock_guard held(tableLock());
+    error = files().read(descriptor, buffer, count, transferred, &raised);
+  }
+
+  // Outside the lock, because a handler is the program's own code: zsh's SIGWINCH handler asks for
+  // the window size, which is another call into this table.
+  if (raised) {
+    base::deliverSignal(raised);
+  }
+
+  return error;
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {

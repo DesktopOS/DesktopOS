@@ -5,7 +5,10 @@
  *   Exception support
  *   Desktop C++ Base Library
  **********************************************************/
+#include <base/log.h>
 #include <desktop/types.h>
+#include <exception>
+#include <stdlib.h>
 
 // User-runtime definitions of the shared exceptions in <desktop/types.h>.
 // Keep messages consistent with kernel/runtime/exception.cpp; the two runtimes
@@ -74,3 +77,41 @@ const char *UnresolvedSymbolException::what() const throw() {
   return "The referenced symbol was not found";
 }
 } // namespace desktop
+
+namespace desktop::base {
+namespace {
+
+// What an escaping exception says before the program ends.
+//
+// libc++'s own handler writes to stderr, which for a service is a stream nobody is reading and for
+// a program under a terminal is a line the screen loses to the next repaint. A program ending for
+// a reason it never said is the hardest kind of failure to place, so the reason goes in the log
+// with everything else the program says about itself.
+//
+// Reached from anywhere, including from a coroutine with no awaiting caller -- see the executor's
+// unhandled_exception in <base/executor.h>.
+[[noreturn]] void reportAndAbort() {
+  if (auto pending = std::current_exception()) {
+    try {
+      std::rethrow_exception(pending);
+    } catch (const std::exception &thrown) {
+      logFatal("Ended by an unhandled exception: %s.", thrown.what());
+    } catch (...) {
+      logFatal("Ended by an unhandled exception of no known type.");
+    }
+  } else {
+    logFatal("Ended by std::terminate with no exception in flight.");
+  }
+
+  abort();
+}
+
+// Installed before the program's own code runs, which is the arrangement log.cpp and files.cpp
+// beside it use to fill in a pointer at the same point.
+struct Install {
+  Install() noexcept { std::set_terminate(reportAndAbort); }
+};
+
+const Install kInstalled;
+} // namespace
+} // namespace desktop::base

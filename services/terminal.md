@@ -43,7 +43,9 @@ no foreground controller is installed. Queued input survives these events.
 
 These are explicit compatibility delivery points in the file library. They do not
 interrupt arbitrary user code, sleeps or other threads, and `sigprocmask` does not
-provide normal POSIX signal masking.
+provide normal POSIX signal masking. A handler runs after the read has released the
+descriptor table, so it can call back into the C library; asking for the new window
+size is the first thing a `SIGWINCH` handler does.
 
 A shell can install a `TerminalForeground` callback using `claimForeground`. The
 claim belongs to the stream connection and is replaced by another claim, released

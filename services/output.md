@@ -27,6 +27,12 @@ overrides and default to an info threshold. See [commandline.md](../library/comm
 for boot-time configuration. `debugf` is subject to filtering and normally does not
 reach the captured console; tests must use `logError` for failures.
 
+The C library's own diagnostics take the same fallback, tagged with the program
+name: mlibc's panics, an unhandled C++ exception, and the line a program ends on
+when it takes a signal's default action. They bypass the Logger deliberately --
+`abort()` and an escaping exception are both reached from places where the RPC
+stack and the allocator are the least trustworthy things in the process.
+
 Kernel diagnostics and panic output use the architecture's debug device directly
 (PC port `0xe9`, or PL011 on QEMU virt). `debugWrite` is available in production
 builds. `DbgPrintf` call sites remain conditional on `DBG`. Panic output avoids

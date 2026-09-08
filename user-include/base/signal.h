@@ -9,9 +9,13 @@
 #include <desktop/export.h>
 #include <signal.h>
 
-// Signal-handler registrations used by terminal reads. SIGINT and SIGWINCH handlers
-// run synchronously on the reading thread, outside the executor, before read returns
-// EINTR. There is no asynchronous delivery, signal mask, or pending-signal queue.
+// Signal-handler registrations used by terminal reads and by raise(). SIGINT and
+// SIGWINCH handlers run synchronously on the reading thread, outside the executor and
+// outside the descriptor table's lock, before read returns EINTR. raise() and a kill()
+// naming the calling process reach the same table; a signal with no handler takes its
+// default action, which for everything but SIGCHLD, SIGCONT, SIGURG and SIGWINCH ends
+// the program with status 128 plus the signal. There is no delivery to another process,
+// no asynchronous delivery, no signal mask, and no pending-signal queue.
 namespace desktop::base {
 
 // Records what sigaction() was told and reports what it had been told before. Either pointer may be
