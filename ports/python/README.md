@@ -118,26 +118,29 @@ Fatal Python error: Failed to import encodings module
 before evaluating a line. So there is no useful intermediate state between "no library" and "a
 library": the zip is part of having an interpreter at all.
 
-## The interactive prompt does not take a line yet
+## The interactive prompt
 
-`python -c`, a script and `-m` all work. Given a terminal instead, the interpreter starts and
-prints its banner, and then nothing typed at it reaches the evaluator — the prompt sits there until
-the run's timeout.
+`python` with no arguments gives a prompt. CPython 3.13 and later prefer their own line editor,
+`_pyrepl`, and getting it to start was a matter of what this console is called rather than what it
+can do.
 
-What is known: it is not `_pyrepl`, CPython 3.13's own line editor. Leaving that package out of the
-zip, so that `Modules/main.c` falls back to the plain prompt which reads whole lines through stdio,
-changes nothing — so the theory that the editor believes it is in raw mode while the terminal is
-still cooked, which the three real `c_lflag` bits would make plausible, is not the explanation.
-Both prompts hang the same way.
+`_pyrepl` looks its capabilities up in a terminfo database. There is none on this system, so it
+uses the tables it carries built in -- and those are keyed by name: `ansi`, `linux`, `dumb`, with
+aliases for `xterm`, `vt100` and the rest. The console used to call itself `desktop`, a name of its
+own, which is in none of them; the lookup landed on `dumb`, `dumb` has no `clear`, and the editor
+refused with
 
-Also known: the prompt calls `time.process_time()` in a loop while it waits, which is what made the
-missing `_SC_CLK_TCK` answer show up as a wall of warnings. That answer is now given, and the
-warnings are gone, but the loop is still there — so whatever it is waiting for, it is waiting
-rather than blocked.
+```
+warning: can't use pyrepl: (5, "terminal doesn't have the required clear capability")
+```
 
-This wants a person at a terminal rather than another suite run: `tools/run.py production x86_64`
-and the approach in the QEMU interactive notes. It is deliberately not in `apps/test/test.cpp`,
-because a test that hangs takes the whole run to its timeout and says nothing.
+The console now calls itself `xterm-256color`, which is what it has always spoken and what every
+terminal emulator claims for exactly this reason. That is a change to the system rather than to
+this port -- `meson.build` sets it and `ports/zsh/termcap.c` answers for it -- and it is the honest
+name: a name nobody else uses is a name a program meeting it has nowhere to look up.
+
+Whether the editor is *good* on a terminal with three real `c_lflag` bits is a separate question
+from whether it starts. `PYTHON_BASIC_REPL=1` in the environment falls back to the plain prompt.
 
 ## subprocess, without a fork
 

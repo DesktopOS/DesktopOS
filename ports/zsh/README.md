@@ -82,8 +82,8 @@ keymap work, `bindkey` and `vared` are there, and `vi` mode is a `bindkey -v` aw
 
 What it needs underneath it is `services/terminal.md`: a console that can be read a key at a time
 and drawn on out of order. `ports/zsh/termcap.c` is the terminal description, and it answers for
-one terminal, named `desktop` -- so `TERM=desktop` is what puts a shell on the editor, and any
-other value leaves it reading lines the plain way. That is deliberate: the scripted shells in the
+one terminal, named `xterm-256color` -- so that value of `TERM` is what puts a shell on the editor,
+and any other leaves it reading lines the plain way. That is deliberate: the scripted shells in the
 test suite run with `TERM=dumb` and stay byte for byte what they were.
 
 `zsh/complete` and `zsh/compctl` are linked in beside ZLE. Its default `expand-or-complete` Tab

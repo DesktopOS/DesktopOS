@@ -208,7 +208,13 @@ initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
   'TMPDIR=/Home',
-  'TERM=desktop',
+  # xterm-256color rather than a name of this console's own. TERM is a name in a namespace
+  # everybody else's terminals are in too, and a program that meets an unknown one has nowhere to
+  # look: CPython's line editor carries built-in capability tables keyed by name, finds nothing for
+  # a name it has never heard of, falls back to `dumb` and refuses to run. Claiming the name every
+  # terminal emulator claims says "I speak what xterm speaks", which is what services/terminal.md
+  # describes and what ports/zsh/termcap.c answers for.
+  'TERM=xterm-256color',
   'COLORTERM=truecolor',
   'PWD=/Home',
 ]

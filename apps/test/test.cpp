@@ -5427,7 +5427,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "HOME=/");
-  environment.set(2, "TERM=desktop");
+  environment.set(2, "TERM=xterm-256color");
   environment.set(3, "PWD=/Desktop");
   environment.set(4, "COLORTERM=truecolor");
 
@@ -5593,8 +5593,9 @@ static int useZle() {
     ++failures;
   }
 
-  // TERM=desktop reports 256 colors and zsh also knows its conventional true-color form. These
-  // are the exact sequences the console parser consumes, checked here before a screen removes them.
+  // TERM=xterm-256color reports 256 colors and zsh also knows its conventional true-color form.
+  // These are the exact sequences the console parser consumes, checked here before a screen removes
+  // them.
   if ((text.find("\33[38;5;1mbasic") == std::string::npos) ||
       (text.find("\33[38;5;196mindexed") == std::string::npos) ||
       (text.find("\33[38;2;18;52;86mrgb") == std::string::npos)) {
@@ -6180,7 +6181,7 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
 
   auto environment = request.initEnvironment(3);
   environment.set(0, "PATH=/Desktop/Apps");
-  environment.set(1, "TERM=desktop");
+  environment.set(1, "TERM=xterm-256color");
   environment.set(2, "TMPDIR=/Volumes/Data/toys");
   request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
@@ -12990,7 +12991,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   // the shell on its own line editor: the scripted runs above stay on TERM=dumb, where zsh cannot
   // find a terminal and reads a line the plain way, so their output stays byte for byte what it
   // was.
-  environment.set(2, "TERM=desktop");
+  environment.set(2, "TERM=xterm-256color");
   environment.set(3, "PWD=/Home");
   environment.set(4, "COLORTERM=truecolor");
 

@@ -328,7 +328,7 @@ until something can run a program inside a window.
 | 1 | The keys, the mode, and a raw path through `Input` to `tcsetattr` | done |
 | 2 | An escape parser, a non-destructive `\b`, and a cursor on the screen | done |
 | 3 | `zsh/zle` built as a second linked-in module | done |
-| 4 | A termcap entry for `TERM=desktop`, and the editor end to end | done |
+| 4 | A termcap entry for `TERM=xterm-256color`, and the editor end to end | done |
 | 5 | Core command, shell-name and path completion from TAB | done |
 
 Phases 1 and 2 are the console being a terminal and are useful on their own: they are what any

@@ -41,7 +41,13 @@ static const struct capability kStrings[] = {
 // The name the shell has to be told to ask for. TERM is set to this by whoever starts a shell on
 // the console; anything else is a terminal this cannot describe, and saying so is what keeps a
 // captured stream in a test on the plain reader.
-static const char kTerminal[] = "desktop";
+//
+// The name is xterm-256color, which is what every terminal emulator calls itself and what the
+// table below actually implements: ANSI sequences and a 256 entry palette. It used to be
+// `desktop`, a name of this console's own, and the trouble with a name nobody else uses is that a
+// program meeting it has nowhere to look -- CPython's line editor keeps built-in capability tables
+// keyed by name, found nothing for `desktop`, and fell back to a dumb terminal.
+static const char kTerminal[] = "xterm-256color";
 
 static int windowSize(int *columns, int *rows) {
   struct winsize window;
