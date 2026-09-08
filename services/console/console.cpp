@@ -1116,15 +1116,15 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
     }
 
     if (!screen.resize()) {
-      desktop::base::logError("Could not lay the console out on a %u by %u window.",
+      desktop::base::logDebug("Could not lay the console out on a %u by %u window.",
                               window.configuration().width, window.configuration().height);
       executor.stop();
       co_return;
     }
 
-    desktop::base::logInfo("%u columns of %u rows in a %ux%u window at a scale of %u/120.",
-                           screen.columns(), screen.rows(), screen.width(), screen.height(),
-                           window.configuration().scale);
+    desktop::base::logDebug("%u columns of %u rows in a %ux%u window at a scale of %u/120.",
+                            screen.columns(), screen.rows(), screen.width(), screen.height(),
+                            window.configuration().scale);
     (void)co_await streams.resized();
   }
 }
