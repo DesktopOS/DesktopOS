@@ -331,6 +331,14 @@ until something can run a program inside a window.
 | 4 | A termcap entry for `TERM=xterm-256color`, and the editor end to end | done |
 | 5 | Core command, shell-name and path completion from TAB | done |
 
+A second line editor has since run against it. CPython's `_pyrepl` -- history, completion and
+multi-line editing -- works on this console with nothing added to it, which says that the three
+real `c_lflag` bits here are enough for a full-screen editor and not merely enough for the one
+this document was written for. What it needed was the *name*: it keys its built-in capability
+tables by `TERM`, and a console calling itself something nobody else uses is one such a program
+has nowhere to look up. That is why `TERM` is `xterm-256color` rather than a name of this
+console's own -- see `ports/python/README.md`.
+
 Phases 1 and 2 are the console being a terminal and are useful on their own: they are what any
 program that wants a key before Enter or a cursor somewhere else has always needed, and both are
 testable without a shell. Phases 3 and 4 are the shell being an editor, and neither can be checked

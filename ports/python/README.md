@@ -139,8 +139,13 @@ terminal emulator claims for exactly this reason. That is a change to the system
 this port -- `meson.build` sets it and `ports/zsh/termcap.c` answers for it -- and it is the honest
 name: a name nobody else uses is a name a program meeting it has nowhere to look up.
 
-Whether the editor is *good* on a terminal with three real `c_lflag` bits is a separate question
-from whether it starts. `PYTHON_BASIC_REPL=1` in the environment falls back to the plain prompt.
+It works: history, completion and multi-line editing at the prompt, on the same three real
+`c_lflag` bits ZLE runs on. That is worth recording, because it was not obvious in advance -- only
+`ICANON`, `ECHO` and `ISIG` are real here and everything else a `tcsetattr` asks for is accepted
+and discarded, so a full-screen editor believing it had raw mode was the thing to be suspicious
+of. Two independent line editors now say those three bits are enough.
+
+`PYTHON_BASIC_REPL=1` in the environment falls back to the plain prompt.
 
 ## subprocess, without a fork
 
