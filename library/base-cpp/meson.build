@@ -56,6 +56,7 @@ base_cpp_library = static_library(
     'executor.cpp',
     'files.cpp',
     'log.cpp',
+    'spawn.cpp',
     'stats.cpp',
     'vfs.cpp',
   ),

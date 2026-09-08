@@ -195,6 +195,10 @@
 #define HAVE_PIPE 1
 #define HAVE_PIPE2 1
 
+// Only a child this process started, and only by its own id: there is no process tree here to
+// walk and no group to wait on, so -1 is not answerable. That is what subprocess asks for.
+#define HAVE_WAITPID 1
+
 /* ---- Time -------------------------------------------------------------------------------- */
 //
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns
@@ -303,8 +307,11 @@
 // what was overlooked. ports/python/README.md says what each one is waiting on.
 //
 //   fork vfork execv fexecve posix_spawn posix_spawnp system     nothing here forks; mlibc traps
-//   wait wait3 wait4 waitid waitpid                              on all of these rather than
-//   kill killpg pause                                            failing
+//   wait wait3 wait4 waitid                                      on all of these rather than
+//   kill killpg pause                                            failing. waitpid is the one of
+//                                                                them with a sysdep, because a
+//                                                                child started through the Loader
+//                                                                is one this process can wait for
 //
 //   dlopen dladdr dl_iterate_phdr, RTLD_*                        __dlapi_open returns null;
 //                                                                library/loader.md names dlopen

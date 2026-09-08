@@ -12,6 +12,7 @@
 #include <base/memory.h>
 #include <base/pageset.h>
 #include <base/signal.h>
+#include <base/spawn.h>
 #include <base/system/debug.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
@@ -37,6 +38,7 @@
 #include <sys/times.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <tcb.h>
 #include <termios.h>
 #include <unistd.h>
@@ -156,6 +158,50 @@ int Sysdeps<SetPgid>::operator()(pid_t, pid_t) { return 0; }
 
 int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
   *usage = {};
+  return 0;
+}
+
+// waitpid(), over what library/base-cpp/spawn.cpp started.
+//
+// Only a child this process launched, and only by its own id: there is no process tree to walk
+// here and no group to wait on, so -1 -- "any child" -- is not answerable and neither is a
+// negative group. That is enough for what asks: subprocess waits for the pid fork_exec gave it.
+//
+// A child is collected once. The second wait on the same one is ECHILD, which is what tells a
+// caller it has already reaped it rather than leaving it waiting for an end that has been and
+// gone.
+int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *usage,
+                                 pid_t *ended) {
+  if (pid <= 0) {
+    return ECHILD;
+  }
+
+  // WUNTRACED and WCONTINUED report a child that stopped or resumed, and nothing here stops one.
+  // Refused rather than ignored: a caller asking to be told about something that cannot happen is
+  // a caller whose wait would never return for the reason it expected.
+  if (flags & ~WNOHANG) {
+    return EINVAL;
+  }
+
+  const auto *spawn = desktop::base::spawnOperations();
+  if (!spawn || !spawn->wait) {
+    return ENOSYS;
+  }
+
+  uint64_t endedId = 0;
+  int code = 0;
+  if (auto error = spawn->wait(static_cast<uint64_t>(pid), !(flags & WNOHANG), &endedId, &code)) {
+    return error;
+  }
+
+  if (usage) {
+    *usage = {};
+  }
+  if (status) {
+    *status = code;
+  }
+
+  *ended = static_cast<pid_t>(endedId);
   return 0;
 }
 

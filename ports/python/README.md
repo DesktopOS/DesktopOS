@@ -139,11 +139,50 @@ This wants a person at a terminal rather than another suite run: `tools/run.py p
 and the approach in the QEMU interactive notes. It is deliberately not in `apps/test/test.cpp`,
 because a test that hangs takes the whole run to its timeout and says nothing.
 
+## subprocess, without a fork
+
+It works, and `Lib/subprocess.py` is upstream's own with nothing patched into the zip:
+
+```python
+subprocess.run(['toybox', 'echo', 'hello'], capture_output=True)
+subprocess.run(['toybox', 'cat'], input=b'...', capture_output=True)
+subprocess.check_output(['toybox', 'ls', '/Desktop/Apps'])
+```
+
+That is possible because of where CPython draws its own line. `subprocess.py` starts a child on
+POSIX with exactly one call — `_posixsubprocess.fork_exec` — and everything above it is Python:
+the pipes, `communicate()`, the timeouts, the encoding, the whole of `Popen`. Supply that one
+function and the rest follows. `ports/python/_posixsubprocess.cpp` is it, keeping upstream's name
+and argument order because `subprocess.py` is the caller and is not ours.
+
+Underneath, it is `library/base-cpp/spawn.cpp` rather than a fork: the child is *built* out of an
+image and a set of channels. Two things about that are worth knowing, because both were found by
+running it rather than by reasoning about it:
+
+- **Each served descriptor is duplicated.** `subprocess.py` closes its copy of what it gave the
+  child as soon as it has given it — which is right after a `fork`, where the child got copies of
+  its own. Here there is no fork and no copies, so the descriptor it closes is the one this
+  process is still reading and writing on the child's behalf. Without a duplicate, every captured
+  stream became `EBADF` the moment the child started, and the parent read end-of-file instead of
+  the child's output. Duplicating is what `fork` was doing; this is the same thing said where the
+  copy has to be made deliberately.
+- **One thread per served stream.** A child whose standard input is a pipe nothing has written to
+  yet leaves this process blocked inside a read until something does. Were one thread serving that
+  child's output as well, the output would go unattended for as long as the read waited — and a
+  child that writes before it reads would be waiting for a thread that is waiting for it.
+
+A serving thread ends when the child does. The exception is a thread inside a read of a pipe this
+process has neither written to nor closed, which nothing can complete; those are detached rather
+than joined, so that case is a thread nobody is waiting for rather than a hang.
+
 ## What it does not do, and what each is waiting on
 
 | | Waiting on |
 |---|---|
-| `subprocess`, `os.fork`, `os.execv`, `os.system` | Process creation is the Loader's — `services/loader/loader.capnp` — and nothing here forks. The route in is a first-party `_posixsubprocess` over `Loader.launch`: CPython's own `subprocess.py` calls exactly that one function on POSIX, so supplying it would need no patched stdlib. `os.pipe()` is now there; what is left is a `Waitpid` over the process handle `Loader.launch` returns. |
+| `os.fork`, `os.execv`, `os.system`, `os.popen` | Nothing here forks, and mlibc traps rather than failing on all four. `subprocess` works without them — see below. |
+| `multiprocessing`, `concurrent.futures.ProcessPoolExecutor` | A child that is a copy of its parent, which is the thing that cannot happen here. `ThreadPoolExecutor` is unaffected but ships with the package that is left out. |
+| `preexec_fn`, `start_new_session`, `process_group`, `user`, `group`, `umask` on a `Popen` | A moment between fork and exec, which does not exist. Each is refused with `NotImplementedError` rather than ignored: a `preexec_fn` that silently did not run is worse than a child that would not start. |
+| `os.waitpid(-1, ...)`, waiting on a group | A process tree to walk. A child is waited for by its own id, which is what `subprocess` asks. |
 | `socket`, `ssl`, `http`, `urllib`, `asyncio` | There is no network stack in `services/` and no driver to put one on. |
 | `ctypes`, run-time extension loading | `dlopen`. `__dlapi_open` returns null; `library/loader.md` names it as the loader's one remaining piece. |
 | `os.kill`, `signal.raise_signal`, `signal.alarm` | `Kill`, and an itimer that fires. `SetItimer` is accepted and inert, so an alarm would never go off — which is why `HAVE_ALARM` is off rather than on and silent. |
@@ -176,7 +215,7 @@ stop the writer that would have woken it. A blocking write writes *all* of it ra
 fits, because that is what POSIX says and because a short return looks to a caller like a pipe
 that quietly truncates.
 
-The sysdeps:
+**`pipe()` and `waitpid()` are sysdeps now**, and `select()` and `sysconf()` before them:
 
 - **`Pselect`**, so `select.select()` works. Written over the readiness loop `Poll` already has
   rather than beside it: the waiting, the timeout arithmetic and the readiness question are one
@@ -184,6 +223,9 @@ The sysdeps:
   bitmap and a list, which is what the two calls actually differ by. The signal mask is ignored,
   because nothing here delivers a signal asynchronously and so there is no window between
   unblocking and waiting for one to arrive in — which is the whole reason `pselect` takes a mask.
+- **`Waitpid`**, over the process handle `Loader.launch` returns. Only a child this process
+  started and only by its own id: there is no process tree here to walk, so `-1` is not
+  answerable. A child is collected once, and the second wait on it is `ECHILD`.
 - **`Sysconf`**, so `os.cpu_count()` answers with the machine. Without it mlibc says one processor
   and logs a warning in red on every call, on a machine running four. It answers only the questions
   the kernel can answer properly — the processor counts from `systemProcessorInfo` and the page

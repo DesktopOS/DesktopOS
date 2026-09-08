@@ -24,7 +24,6 @@ socket
 socketserver
 ssl
 asyncio
-selectors
 http
 urllib
 ftplib
@@ -37,10 +36,12 @@ webbrowser
 mailbox
 uuid
 
-# Process creation is the Loader's, and nothing here forks -- services/loader/loader.capnp. These
-# come back when the port grows a _posixsubprocess over it; see ports/python/README.md.
+# Process creation is the Loader's, and nothing here forks -- services/loader/loader.capnp.
+# subprocess is in, because ports/python/_posixsubprocess.cpp supplies the one function it starts
+# a child with. The other two are not: multiprocessing needs a child that is a copy of its parent,
+# which is the thing that cannot happen here, and concurrent.futures.ProcessPoolExecutor is built
+# on it.
 
-subprocess
 multiprocessing
 concurrent
 

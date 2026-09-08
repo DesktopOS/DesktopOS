@@ -219,6 +219,7 @@ base_library = static_library(
   files(
     'entropy.cpp',
     'files.cpp',
+    'spawn.cpp',
     'log.cpp',
     'memory.cpp',
     'process.cpp',

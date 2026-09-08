@@ -164,10 +164,22 @@ def selected_modules(
     names = list(bootstrap)
     sources: list[pathlib.Path] = []
     extra_objects: list[str] = []
+    provided: set[str] = set()
 
     for line in read(port_root / "modules.list").splitlines():
         words = line.split("#", 1)[0].split()
         if not words:
+            continue
+
+        if words[0] == "port":
+            # A module this port writes itself, in place of an upstream one that cannot work here.
+            # It goes in the built-in table like any other, but its source is first-party and is
+            # named in apps/meson.build rather than coming out of a Setup template.
+            name = words[1]
+            if name in names:
+                names.remove(name)
+            names.append(name)
+            provided.add(name)
             continue
 
         if words[0] == "exclude":
@@ -190,6 +202,8 @@ def selected_modules(
                 extra_objects.extend(expand(variables, f"$({variable})"))
 
     for name in names:
+        if name in provided:
+            continue
         for source in (bootstrap | stdlib)[name]:
             sources.append(source_root / "Modules" / source)
 

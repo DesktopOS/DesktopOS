@@ -908,6 +908,9 @@ if user_space_supported
     'filesystem',
     'console',
     'stats',
+    # spawn.cpp starts a program, which is the Loader's, and serves the started
+    # program its streams, which is console's Stream.
+    'loader',
   ]
 
   # Filled in by library/, keyed by the name a program uses in program_libraries:

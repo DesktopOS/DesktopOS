@@ -512,7 +512,15 @@ python_generated = custom_target(
 
 # The port and upstream's sources, split for the reason zsh's and toybox's are. config.c is
 # upstream's own template with the built-in module table filled in, so it goes with theirs.
-program_sources += {'python': files(python_port_root / 'main.c')}
+# _posixsubprocess.cpp is C++ rather than C, unlike the module it replaces, because starting a
+# child means calling library/base-cpp's spawn -- and that is C++. ports/zsh/launcher.cpp is the
+# same shape for the same reason: the port's own file is what bridges a C program to this system.
+python_sources = [
+  files(python_port_root / 'main.c'),
+  files(python_port_root / '_posixsubprocess.cpp'),
+]
+
+program_sources += {'python': python_sources}
 program_upstream_sources += {'python': python_upstream_sources + [python_generated[0]]}
 program_schemas += {
   'python': ['service_registry', 'vfs', 'filesystem', 'console', 'logger', 'device', 'entropy'],
@@ -530,24 +538,24 @@ python_include_flags = [
   '-I' + python_source_root / 'Modules' / '_hacl' / 'include',
 ]
 
-program_extra_c_flags += {
-  'python': python_include_flags + [
-    '-DPy_BUILD_CORE=1',
-    # Both come from upstream's patchlevel.h rather than from ports/python/pyconfig.h: the
-    # standard library is named after the version as well, and a version written down twice is
-    # one a submodule bump leaves half updated. Modules/getpath.c requires VERSION to exist.
-    '-DVERSION="' + python_version + '"',
-    '-DDESKTOP_PYTHON_STDLIB="' + python_stdlib_path + '"',
-    # The C library is reached through feature test macros rather than by declaring anything, the
-    # way toybox reaches it. _GNU_SOURCE would not be safe: it declares the glibc surface
-    # external/meson.build switches off, which turns a missing function from a compile error into
-    # a link error.
-    '-D_XOPEN_SOURCE=700',
-    '-D_DEFAULT_SOURCE',
-    '-D_BSD_SOURCE',
-  ],
-}
-program_extra_flags += {'python': python_include_flags}
+python_defines = [
+  '-DPy_BUILD_CORE=1',
+  # Both come from upstream's patchlevel.h rather than from ports/python/pyconfig.h: the standard
+  # library is named after the version as well, and a version written down twice is one a
+  # submodule bump leaves half updated. Modules/getpath.c requires VERSION to exist.
+  '-DVERSION="' + python_version + '"',
+  '-DDESKTOP_PYTHON_STDLIB="' + python_stdlib_path + '"',
+  # The C library is reached through feature test macros rather than by declaring anything, the
+  # way toybox reaches it. _GNU_SOURCE would not be safe: it declares the glibc surface
+  # external/meson.build switches off, which turns a missing function from a compile error into a
+  # link error.
+  '-D_XOPEN_SOURCE=700',
+  '-D_DEFAULT_SOURCE',
+  '-D_BSD_SOURCE',
+]
+
+program_extra_c_flags += {'python': python_include_flags + python_defines}
+program_extra_flags += {'python': python_include_flags + python_defines}
 program_generated_headers += {'python': [python_generated[1]]}
 
 # The standard library, as one file. CPython cannot start without it -- Python/frozen.c carries

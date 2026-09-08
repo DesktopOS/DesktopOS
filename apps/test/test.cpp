@@ -5950,6 +5950,78 @@ static int usePython() {
           "after = select.select([r], [], [], 0)[0]\n"
           "print(before == [] and after == [r])"},
          0, "True");
+
+  // Starting a child, which is the whole of what ports/python/_posixsubprocess.cpp is for.
+  //
+  // Lib/subprocess.py is upstream's, unpatched: everything below goes through Popen, which builds
+  // the pipes with os.pipe(), starts the child with the one function this port supplies, and
+  // collects it with os.waitpid(). toybox is the child because it is already on the volume and
+  // says exactly what it was told to.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "r = subprocess.run(['toybox', 'echo', 'from-a-child'], capture_output=True)\n"
+          "print(r.returncode, r.stdout.decode().strip())"},
+         0, "0 from-a-child");
+
+  // The status a child ended with, which is waitFor turning an exit code into the shape
+  // WIFEXITED and WEXITSTATUS read.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "print(subprocess.run(['toybox', 'false']).returncode)"},
+         0, "1");
+
+  // Standard error separately from standard output, which is two served streams rather than one
+  // and so two threads inside this process.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "r = subprocess.run(['toybox', 'ls', '/Desktop/Nowhere'], capture_output=True)\n"
+          "print(r.returncode != 0, b'Nowhere' in r.stderr)"},
+         0, "True True");
+
+  // Input as well as output: the parent writes down one pipe while the child's output comes back
+  // up another. This is what a single serving thread could not do -- the read of the child's
+  // input would have held the thread its output needed.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "r = subprocess.run(['toybox', 'cat'], input=b'through-a-pipe', capture_output=True)\n"
+          "print(r.stdout.decode())"},
+         0, "through-a-pipe");
+
+  // Something bigger than the pipe holds, so that both sides have to wait for each other.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "payload = b'x' * 300000\n"
+          "r = subprocess.run(['toybox', 'cat'], input=payload, capture_output=True)\n"
+          "print(r.stdout == payload, len(r.stdout))"},
+         0, "True 300000");
+
+  // check_output, which is the shape most callers reach for.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "print(subprocess.check_output(['toybox', 'echo', 'checked']).decode().strip())"},
+         0, "checked");
+
+  // A name the Loader cannot resolve. subprocess learns of it through the error pipe the child
+  // would have written to, which nothing here execs to close -- so this port writes it instead.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "try:\n"
+          "    subprocess.run(['no-such-program-at-all'])\n"
+          "    print('no error')\n"
+          "except OSError as error:\n"
+          "    print('OSError')"},
+         0, "OSError");
+
+  // What cannot be done is refused rather than ignored, because a preexec_fn that silently did
+  // not run is worse than a child that would not start.
+  expect({"python", "-c",
+          "import subprocess\n"
+          "try:\n"
+          "    subprocess.run(['toybox', 'true'], preexec_fn=lambda: None)\n"
+          "    print('accepted')\n"
+          "except NotImplementedError:\n"
+          "    print('refused')"},
+         0, "refused");
   return failures;
 }
 

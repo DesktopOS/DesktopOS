@@ -18,6 +18,9 @@
 # Two directives:
 #
 #   exclude <name>            drop a module from the bootstrap set
+#   port    <name>            a module this port writes itself, in place of an upstream one that
+#                             cannot work here. Its source is named in apps/meson.build, because
+#                             it is first-party rather than something a Setup template lists
 #   <name> [VAR...]           add one from Setup.stdlib.in, plus the expansion of each named
 #                             Makefile.pre.in object variable, which is where upstream keeps the
 #                             support code a Setup line does not mention
@@ -71,3 +74,13 @@ _sha2 LIBHACL_SHA2_OBJS
 _sha3 LIBHACL_SHA3_OBJS
 _blake2 LIBHACL_BLAKE2_OBJS
 _hmac LIBHACL_HMAC_OBJS
+
+# --- Written here instead --------------------------------------------------------------------
+#
+# Upstream's _posixsubprocess forks. Lib/subprocess.py calls exactly one function to start a child
+# on POSIX and everything above it -- the pipes, communicate(), timeouts, the whole of Popen -- is
+# written in Python on top of that one call, so supplying it is what makes the standard library's
+# own subprocess work with nothing patched. ports/python/_posixsubprocess.cpp starts the child
+# through the Loader instead. See ports/python/README.md.
+
+port _posixsubprocess
