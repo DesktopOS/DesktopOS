@@ -4,6 +4,7 @@ Test builds use build-<arch>; production uses build-<arch>-production.
 Read QEMU arguments from the build's qemu-command.txt.
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
+--hardware boots the emulated real devices instead of the virtio ones.
 --usb adds an unattached drive and monitor support for manual hotplug."""
 
 from __future__ import annotations
@@ -320,8 +321,9 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
         raise SystemExit("The command line could not be written into " + disk + ".")
 
 
-def qemu_command(directory: str) -> list[str]:
-    path = os.path.join(directory, "qemu-command.txt")
+def qemu_command(directory: str, hardware: bool) -> list[str]:
+    name = "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
+    path = os.path.join(directory, name)
     if not os.path.exists(path):
         raise SystemExit(path + " was not written, which means QEMU was not found when this directory was configured.")
 
@@ -450,6 +452,13 @@ def main() -> int:
     )
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
     parser.add_argument(
+        "--hardware",
+        action="store_true",
+        help="the emulated real devices rather than the virtio ones: a USB keyboard and tablet in"
+        " place of the virtio input pair. The same build either way, since what differs is the"
+        " machine QEMU is given and not what was compiled for it",
+    )
+    parser.add_argument(
         "--usb",
         action="store_true",
         help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
@@ -484,7 +493,7 @@ def main() -> int:
     if arguments.build_only:
         return 0
 
-    command = qemu_command(directory)
+    command = qemu_command(directory, arguments.hardware)
 
     # After whatever --command-line said, so that the two together are not a contradiction: the
     # Loader takes the last word of a kind, and --trace is the more specific request.

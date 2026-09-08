@@ -1299,14 +1299,6 @@ if machine == 'pc'
     'none',
     '-device',
     'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
-    '-device',
-    'virtio-keyboard-pci',
-    # A tablet rather than a mouse, so that the pointer reports where it is instead of how far it
-    # moved. In a virtual machine that is what makes the host's cursor and the guest's coincide
-    # without a pointer grab, and it is what lets a test drive the pointer over VNC -- whose own
-    # PointerEvent carries an absolute position -- and then assert where it ended up.
-    '-device',
-    'virtio-tablet-pci',
     # The boot disk, which SeaBIOS runs GRUB out of. bootindex says to boot it rather than any of
     # the drives behind it, none of which has a boot sector.
     '-drive',
@@ -1329,6 +1321,17 @@ if machine == 'pc'
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=disk0',
+  ]
+
+  # A tablet rather than a mouse, so that the pointer reports where it is instead of how far it
+  # moved. In a virtual machine that is what makes the host's cursor and the guest's coincide
+  # without a pointer grab, and it is what lets a test drive the pointer over VNC -- whose own
+  # PointerEvent carries an absolute position -- and then assert where it ended up.
+  qemu_virtio_input_args = [
+    '-device',
+    'virtio-keyboard-pci',
+    '-device',
+    'virtio-tablet-pci',
   ]
   qemu_depends = [boot_disk, volume_image, data_image, disk_image, usb_test_image]
 else
@@ -1391,11 +1394,6 @@ else
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
-    '-device',
-    'virtio-keyboard-device',
-    # And a pointer, absolute for the reason the q35 line above gives.
-    '-device',
-    'virtio-tablet-device',
     # And a disk, whose every sector says which sector it is -- see
     # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
     # against is that the bytes at a sector are the bytes written to that sector,
@@ -1425,6 +1423,14 @@ else
     '-serial',
     'stdio',
   ]
+
+  # The same pair the PC gets, on this board's transport, and absolute for the same reason.
+  qemu_virtio_input_args = [
+    '-device',
+    'virtio-keyboard-device',
+    '-device',
+    'virtio-tablet-device',
+  ]
   qemu_depends = [
     arm64_image,
     boot_archive,
@@ -1445,33 +1451,64 @@ if qemu.found()
     build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=off'] : []
   )
 
-  qemu_common_arguments = qemu_machine_args + [
+  # The second device set: what a real machine has where this one has a virtio
+  # device. Only input so far -- a USB keyboard and a USB tablet on the xHCI both
+  # machines already carry, which is what makes drivers/usbhid run at all, since
+  # QEMU's virtio input devices are the only input either machine has otherwise.
+  # Ports 3 and 4 because 1 and 2 are where a storage device is plugged, by the
+  # headless hotplug test and by hand -- see tools/run.py.
+  #
+  # Everything not named here is the same machine either way, so what a run in
+  # this set proves is the driver that differs and nothing else. Devices join it
+  # as their drivers arrive; the set is not a claim that this is a real machine.
+  qemu_hardware_input_args = [
+    '-device',
+    'usb-kbd,bus=xhci.0,port=3',
+    '-device',
+    'usb-tablet,bus=xhci.0,port=4',
+  ]
+
+  qemu_tail_arguments = [
     '-m',
     get_option('qemu_memory'),
     '-no-reboot',
     '-no-shutdown',
   ] + qemu_display_arguments + get_option('qemu_extra_args')
+
+  qemu_common_arguments = qemu_machine_args + qemu_virtio_input_args + qemu_tail_arguments
+  qemu_hardware_arguments = qemu_machine_args + qemu_hardware_input_args + qemu_tail_arguments
   qemu_common = [qemu] + qemu_common_arguments
 
   run_target('run', command: qemu_common, depends: qemu_depends)
+  run_target(
+    'run-hardware',
+    command: [qemu] + qemu_hardware_arguments,
+    depends: qemu_depends,
+  )
 
   # Halted at reset with a gdbstub on :1234. This is what the VS Code F5
   # configuration attaches to.
   run_target('debug', command: qemu_common + ['-s', '-S'], depends: qemu_depends)
 
-  # And the same command line as a file, because a run_target is only runnable:
+  # And the same command lines as files, because a run_target is only runnable:
   # nothing can read what it was given, so a script that wants this machine with
   # one argument changed -- no window, a gdb stub -- would have to assemble it a
-  # second time. tools/run.py reads this instead, and runs it from this directory
-  # the way ninja does.
+  # second time. tools/run.py reads these instead, and runs them from this
+  # directory the way ninja does.
   custom_target(
     'qemu-command.txt',
     output: 'qemu-command.txt',
     command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_common_arguments,
     build_by_default: true,
   )
+  custom_target(
+    'qemu-command-hardware.txt',
+    output: 'qemu-command-hardware.txt',
+    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
+    build_by_default: true,
+  )
 else
   warning(
-    qemu_binary + ' not found: the "run" and "debug" targets are unavailable.',
+    qemu_binary + ' not found: the "run", "run-hardware" and "debug" targets are unavailable.',
   )
 endif
