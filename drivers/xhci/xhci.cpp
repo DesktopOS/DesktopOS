@@ -68,6 +68,10 @@ void write64(volatile uint8_t *base, size_t offset, uint64_t value) {
   write32(base, offset + 4, static_cast<uint32_t>(value >> 32));
 }
 
+constexpr unsigned kTransferIsochronous = 1;
+constexpr unsigned kTransferBulk = 2;
+constexpr unsigned kTransferInterrupt = 3;
+
 struct Endpoint {
   uint8_t address = 0;
   uint8_t attributes = 0;
@@ -79,6 +83,18 @@ struct Endpoint {
   unsigned dci = 0;
   ProducerRing ring;
   Completion completion;
+
+  // An interrupt IN transfer is the one kind that legitimately stays pending for as long as the
+  // device has nothing to say -- minutes, at a keyboard nobody is typing at. So it cannot borrow
+  // the device's single bounce buffer and transfer lock, which would hold every other transfer to
+  // the same device for that whole time: a composite keyboard-and-mouse has an interrupt endpoint
+  // per interface, and either one waiting would stop the other dead. These are the endpoint's own,
+  // allocated for interrupt endpoints and empty for the rest, which use the device's.
+  DmaPool::Allocation bounce;
+  std::unique_ptr<AsyncMutex> lock;
+
+  unsigned transferType() const { return attributes & 3; }
+  bool pollsIndefinitely() const { return transferType() == kTransferInterrupt; }
 };
 
 struct Interface {
@@ -340,8 +356,9 @@ public:
 
   base::Async<TransferResult> endpointTransfer(Device &device, Endpoint &endpoint, void *buffer,
                                                size_t length) {
-    auto held = co_await device.transferLock.lock();
-    if (!device.connected || (length > device.bounce.size)) {
+    auto &bounce = transferBuffer(device, endpoint);
+    auto held = co_await (endpoint.lock ? *endpoint.lock : device.transferLock).lock();
+    if (!device.connected || (length > bounce.size)) {
       TransferResult result;
       result.canceled = !device.connected;
       co_return result;
@@ -349,11 +366,11 @@ public:
 
     auto input = (endpoint.address & 0x80) != 0;
     if (length && !input) {
-      memcpy(device.bounce.memory, buffer, length);
+      memcpy(bounce.memory, buffer, length);
     }
 
     auto trb =
-        endpoint.ring.enqueue({device.bounce.physical, static_cast<uint32_t>(length),
+        endpoint.ring.enqueue({bounce.physical, static_cast<uint32_t>(length),
                                trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
     prepareTransfer(endpoint, trb, static_cast<unsigned>(length));
     activeTransfers_[device.slot][endpoint.dci] = &endpoint;
@@ -362,9 +379,14 @@ public:
 
     auto result = finishTransfer(endpoint, length);
     if (result.ok && length && input) {
-      memcpy(buffer, device.bounce.memory, result.transferred);
+      memcpy(buffer, bounce.memory, result.transferred);
     }
     co_return result;
+  }
+
+  // What an endpoint copies through, which is its own only where it has one. See Endpoint::bounce.
+  static DmaPool::Allocation &transferBuffer(Device &device, Endpoint &endpoint) {
+    return endpoint.bounce.memory ? endpoint.bounce : device.bounce;
   }
 
   base::Async<bool> clearEndpointHalt(Device &device, Endpoint &endpoint) {
@@ -626,7 +648,15 @@ private:
     endpoint.completion.expected = expected;
     endpoint.completion.requested = requested;
     endpoint.completion.serial = ++completionSerial_;
-    executor_.spawn(timeout(endpoint.completion, endpoint.completion.serial));
+
+    // Everything else is given five seconds, a device that answers no faster than that being a
+    // device that has stopped answering. An interrupt endpoint gets none: waiting is what it is
+    // for, and a deadline here would abandon a queued TRB that the controller still owns and will
+    // still complete, leaving the ring with one more transfer on it than the driver believes.
+    // Removal is what ends such a transfer, through cancelTransfers.
+    if (!endpoint.pollsIndefinitely()) {
+      executor_.spawn(timeout(endpoint.completion, endpoint.completion.serial));
+    }
   }
 
   TransferResult finishTransfer(Endpoint &endpoint, size_t requested) {
@@ -786,6 +816,8 @@ private:
     device.control.ring.release(pool_);
     for (auto &endpoint : device.endpoints) {
       endpoint.ring.release(pool_);
+      pool_.release(endpoint.bounce);
+      endpoint.bounce = {};
     }
     pool_.release(device.bounce);
     pool_.release(device.inputContext);
@@ -865,7 +897,7 @@ private:
   }
 
   unsigned encodedInterval(const Device &device, const Endpoint &endpoint) {
-    if ((endpoint.attributes & 3) == 2) {
+    if (endpoint.transferType() == kTransferBulk) {
       return 0;
     }
     if (device.speed >= 3) {
@@ -900,7 +932,7 @@ private:
       }
       for (auto address : interface.endpoints) {
         auto endpoint = findEndpoint(device, address);
-        if (endpoint && (endpoint->address & 0x80) && ((endpoint->attributes & 3) == 3)) {
+        if (endpoint && (endpoint->address & 0x80) && endpoint->pollsIndefinitely()) {
           return endpoint;
         }
       }
@@ -1229,7 +1261,7 @@ private:
         }
       } else if ((type == kDescriptorEndpoint) && (length >= 7) && current) {
         auto attributes = configuration[at + 3];
-        if ((attributes & 3) == 1) {
+        if ((attributes & 3) == kTransferIsochronous) {
           previousEndpoint = nullptr;
         } else {
           device->endpoints.emplace_back();
@@ -1261,6 +1293,17 @@ private:
     memset(device->inputContext.memory, 0, kPageSize);
     inputContext(*device, 0)[1] = 1;
     for (auto &endpoint : device->endpoints) {
+      // Here rather than where the endpoint descriptor was read, because a SuperSpeed companion
+      // descriptor follows the endpoint it belongs to and is what says how much one interval
+      // carries. A page covers any of that, and any report a class driver asks for in one go.
+      if (endpoint.pollsIndefinitely()) {
+        endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
+        endpoint.lock = std::make_unique<AsyncMutex>(executor_);
+        if (!endpoint.bounce.memory) {
+          co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+          co_return nullptr;
+        }
+      }
       inputContext(*device, 0)[1] |= 1u << endpoint.dci;
       entries = std::max(entries, endpoint.dci);
       buildEndpointContext(*device, endpoint, inputContext(*device, endpoint.dci + 1));
@@ -1568,14 +1611,15 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
   if (!endpoint ||
       (std::find(interface_.endpoints.begin(), interface_.endpoints.end(), params.getEndpoint()) ==
        interface_.endpoints.end()) ||
-      ((endpoint->attributes & 3) == 1)) {
+      (endpoint->transferType() == kTransferIsochronous)) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
 
   auto length = static_cast<size_t>(params.getLength());
   auto offset = static_cast<size_t>(params.getOffset());
-  if (!length || (length > kBounceSize) || (offset > std::numeric_limits<size_t>::max() - length)) {
+  auto capacity = Controller::transferBuffer(device_, *endpoint).size;
+  if (!length || (length > capacity) || (offset > std::numeric_limits<size_t>::max() - length)) {
     context.fail(SystemCallError::kOutOfBounds);
     co_return;
   }
