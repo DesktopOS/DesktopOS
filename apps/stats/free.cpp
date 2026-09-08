@@ -32,6 +32,15 @@ int main(int, char *[], char *[]) {
          formatBytes(summary.cachedBytes).c_str());
 
   printf("\n%-10s %10s\n", "kernel:", formatBytes(summary.kernelBytes).c_str());
+
+  // What is held compressed and what holding it costs, which only mean anything together. Printed
+  // only when there is some, so a machine that has never been short says nothing about a mechanism
+  // it has never used.
+  if (summary.compressedBytes) {
+    printf("%-10s %10s in %s\n", "packed:", formatBytes(summary.compressedBytes).c_str(),
+           formatBytes(summary.storeBytes).c_str());
+  }
+
   printf("%-10s %10s\n", "pressure:", desktop::stats::text::pressureName(memory.pressure));
 
   // Faults that had to give the cache back before they could be answered. Zero on a machine that

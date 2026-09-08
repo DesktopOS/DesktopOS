@@ -45,6 +45,9 @@ Snapshot sample() {
       .kernelPages = 50,
       .pageSize = 4096,
       .faultReclaims = 7,
+      .compressedPages = 60,
+      .storePages = 8,
+      .decompressions = 21,
       .pressure = Pressure::kWarning,
   };
   from.upMicroseconds = 10000000;
@@ -192,6 +195,14 @@ void checkSummary() {
   // would report eighteen exabytes rather than nothing when it did.
   Memory crossed = {.totalPages = 10, .freePages = 8, .cachedPages = 8, .pageSize = 4096};
   check("more spare than there is", std::to_string(text::summarise(crossed).usedBytes), "0");
+
+  // What is held compressed is what it would be as pages, and what holds it is what it costs. The
+  // second is inside used already -- the store's pages come from the allocator like anything
+  // else -- so naming it changes no total, which is what the check below says.
+  check("compressed", std::to_string(summary.compressedBytes), std::to_string(60ull * 4096));
+  check("store", std::to_string(summary.storeBytes), std::to_string(8ull * 4096));
+  check("naming the store moved nothing", std::to_string(summary.usedBytes),
+        std::to_string(500ull * 4096));
 }
 
 void checkNames() {
@@ -206,6 +217,13 @@ void checkNames() {
 
   check("an enumeration reads as its word", text::namedValue(from, "memory.pressure", value), true);
   check("pressure value", value, "warning");
+
+  check("what is held compressed", text::namedValue(from, "memory.compressed", value), true);
+  check("compressed value", value, std::to_string(60ull * 4096));
+  check("what holds it", text::namedValue(from, "memory.store", value), true);
+  check("store value", value, std::to_string(8ull * 4096));
+  check("expansions since boot", text::namedValue(from, "memory.decompressions", value), true);
+  check("decompressions value", value, "21");
 
   check("an indexed name", text::namedValue(from, "cpu.1.idle", value), true);
   check("indexed value", value, "10000000");

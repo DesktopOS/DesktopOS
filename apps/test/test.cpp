@@ -363,6 +363,13 @@ static int useMemoryInfo() {
   failures += !info.kernelPages;
   failures += info.kernelPages > info.totalPages;
 
+  // What is held compressed and what holds it. Neither can exceed the machine, and the second can
+  // never exceed the first: a store page holds at least two pages' worth by construction, which is
+  // what the largest size class being the largest that fits twice is for.
+  failures += info.compressedPages > info.totalPages;
+  failures += info.storePages > info.totalPages;
+  failures += info.storePages > info.compressedPages;
+
   // The out pointer is proved writable before anything is reported through it, so a bad one is
   // refused rather than half written.
   failures += desktop::base::systemMemoryInfo(nullptr) != desktop::SystemCallError::kAccess;
@@ -507,6 +514,15 @@ static int compressesAnonymousMemory() {
 
   desktop::SystemMemoryInfo before = {};
   desktop::base::systemMemoryInfo(&before);
+
+  // A boot can turn compression off, and then there is nothing here to check. Said rather than
+  // passed over in silence, and it is not a way for a regression to hide: what makes this test
+  // stand down is the machine reporting that it was asked not to compress, which only a word on the
+  // command line produces.
+  if (!before.compression) {
+    desktop::base::logInfo("Compression is off on this boot; nothing to check.");
+    return failures;
+  }
 
   // The memory under test, filled with a function of its own offset so that checking it needs no
   // second copy. Compressible, but not a page of zeroes: this has to exercise the codec.
@@ -739,6 +755,15 @@ static int compressesPagesetMemory() {
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemMemoryInfo failed with %d.\n", static_cast<int>(error));
     return 1;
+  }
+
+  // A boot can turn compression off, and then there is nothing here to check. Said rather than
+  // passed over in silence, and it is not a way for a regression to hide: what makes this test
+  // stand down is the machine reporting that it was asked not to compress, which only a word on the
+  // command line produces.
+  if (!before.compression) {
+    desktop::base::logInfo("Compression is off on this boot; nothing to check.");
+    return failures;
   }
 
   // Every byte written rather than one a page, because a page holding a single byte and four

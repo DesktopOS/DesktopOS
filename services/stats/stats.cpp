@@ -142,6 +142,10 @@ public:
     answer.setPageSize(info.pageSize);
     answer.setPressure(pressureOf(info.pressure));
     answer.setFaultReclaims(info.faultReclaims);
+    answer.setCompressedPages(info.compressedPages);
+    answer.setStorePages(info.storePages);
+    answer.setDecompressions(info.decompressions);
+    answer.setCompression(info.compression != 0);
 
     context.reply();
     co_return;

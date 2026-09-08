@@ -99,6 +99,22 @@ Scratch Working;
 std::atomic<uint64_t> CompressedPages;
 std::atomic<uint64_t> StorePages;
 
+// How many pages have been expanded back out of the store since boot.
+//
+// Kept for the reason faultReclaims is: a fault that expands a page and carries on looks exactly
+// like one that never wanted for memory, so without a count there is nothing to tell a machine
+// whose faults are paying for compression from one that is comfortable. It is also the number that
+// says whether the clock is picking pages that were in use -- see kernel/memory/compression.md.
+std::atomic<uint64_t> Decompressions;
+
+// Whether the sweep compresses at all. On, and turned off only by a boot that asked for it -- which
+// exists so that the same workload can be run both ways and the difference read off, which is the
+// only way to know whether this is paying for itself on a given machine.
+//
+// Nothing expands differently when it is off: pages already in the store still come back when they
+// are touched, because a page that could not be reached would be a page that was lost.
+std::atomic<bool> Enabled = true;
+
 StorePage *headerOf(physaddr_t page) {
   return static_cast<StorePage *>(physicalAddressToVirtual(page));
 }
@@ -236,6 +252,8 @@ CompressedHandle compressPage(const void *page) {
 }
 
 void expandCompressedPage(CompressedHandle handle, void *page) {
+  Decompressions.fetch_add(1, std::memory_order_relaxed);
+
   if (handle == kZeroHandle) {
     memset(page, 0, kPageSize);
     return;
@@ -313,4 +331,12 @@ size_t compressedBlockBytes(CompressedHandle handle) {
 uint64_t compressedPageCount() { return CompressedPages.load(std::memory_order_relaxed); }
 
 uint64_t compressedStorePages() { return StorePages.load(std::memory_order_relaxed); }
+
+uint64_t decompressionCount() { return Decompressions.load(std::memory_order_relaxed); }
+
+bool compressionEnabled() { return Enabled.load(std::memory_order_relaxed); }
+
+bool setCompressionEnabled(bool wanted) {
+  return Enabled.exchange(wanted, std::memory_order_relaxed);
+}
 } // namespace desktop::kernel

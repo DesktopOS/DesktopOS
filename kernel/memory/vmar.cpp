@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <kernel/compress.h>
+#include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <vector>
 
@@ -161,6 +162,10 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   // more specific than the record: a compressed page in a copy-on-write span is the copy, already
   // taken, so there is nothing to copy from and the pageset must not be asked about it.
   if (pte && pte->compressed()) {
+    // Broken out of the fault span rather than left inside it, so that --tree fault says what a
+    // fault that had to expand a page cost against one that did not.
+    KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "decompress");
+
     auto handle = pte->compressedHandle();
     auto copied = pte->copied();
 
@@ -369,6 +374,10 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
       if (!count) {
         continue;
       }
+
+      // The span that sizes kCompressRun. What it holds is a shootdown and up to eight
+      // compressions, with the address space's region lock held throughout.
+      KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
 
       // One for the run, which is what the run length is for. Over the addresses actually taken
       // rather than everything the walk stepped past: the two are no longer the same span now that

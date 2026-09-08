@@ -420,8 +420,13 @@ enum class SystemRights : uint64_t {
   kCreateInterrupt = 1ull << 5,
   kCreateScatterPageset = 1ull << 6,
 
+  // Changing how the machine handles running out of memory. Gated where traceControl is not,
+  // because this changes behaviour rather than observing it: turning compression off on a machine
+  // that is short is turning off the rung above the killer.
+  kSetMemoryPolicy = 1ull << 7,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset
+      kCreateInterrupt | kCreateScatterPageset | kSetMemoryPolicy
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

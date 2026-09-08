@@ -134,6 +134,14 @@ constexpr Named kNames[] = {
     {"memory.pressure",
      [](const Snapshot &from) { return std::string(pressureName(from.memory.pressure)); }},
     {"memory.reclaims", [](const Snapshot &from) { return decimal(from.memory.faultReclaims); }},
+    {"memory.compressed",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).compressedBytes); }},
+    {"memory.store",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).storeBytes); }},
+    {"memory.decompressions",
+     [](const Snapshot &from) { return decimal(from.memory.decompressions); }},
+    {"memory.compression",
+     [](const Snapshot &from) { return std::string(from.memory.compression ? "on" : "off"); }},
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
     {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
     {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},
@@ -357,6 +365,8 @@ MemorySummary summarise(const Memory &memory) {
   summary.freeBytes = memory.freePages * memory.pageSize;
   summary.cachedBytes = memory.cachedPages * memory.pageSize;
   summary.kernelBytes = memory.kernelPages * memory.pageSize;
+  summary.compressedBytes = memory.compressedPages * memory.pageSize;
+  summary.storeBytes = memory.storePages * memory.pageSize;
 
   // What is neither free nor waiting to be taken back. Clamped rather than allowed to wrap: the
   // three counters are read together but the cache can be given back between the kernel building

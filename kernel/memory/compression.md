@@ -207,18 +207,54 @@ compressed page as a whole frame is worse the other way: a process whose memory 
 to one looked ten times larger than it was, and the sweep that was saving it from being killed is
 what got it killed instead. It took the test harness with it.
 
+## Seeing what it does
+
+Three numbers reach `sysctl`, and they only mean anything together: `memory.compressed` is what is
+held as it would be if it were pages, `memory.store` is what holds it, and `memory.decompressions`
+is how many have been expanded again since boot. `free` prints the first two on a machine that has
+compressed something and stays quiet on one that has not. `memory.compression` says whether the
+machine was asked to do this at all.
+
+The ratio of the first two is the question. Below about two to one it is not paying for its
+processor time, and the largest size class exists to make that arithmetic hold. A run of the test
+suite reports around twelve to one, on test data that compresses better than a real workload will.
+
+`decompressions` is the counterpart of `faultReclaims` and is there for the same reason: the path
+leaves nothing else behind. A machine expanding as fast as it compresses is paying for the same
+pages twice, which is the thrash this has no aging to prevent.
+
+**Tracing is its own category, `compress`, and that is a correction.** Putting the spans in `kPager`
+was tried and it does not work: a run of the test suite emits fifty thousand fault spans and a few
+hundred compressions, and the per-processor buffers are full of the first long before the machine is
+short enough to do the second. Every compression was dropped. The category meant to make them
+visible was what hid them.
+
+```bash
+tools/run.py test x86_64 --headless --trace=compress
+tools/trace-report.py build-x86_64/run.log
+```
+
+which on the suite reports a `compress` span of about 44 microseconds over nine thousand runs and a
+`decompress` of about 139. Those are the guest's emulated microseconds and are for comparing, not
+for believing -- but the first is what sizes `kCompressRun`, and at eight pages a run it is close
+enough to the eighty microseconds budgeted for it to be worth measuring again on real hardware.
+
+## Turning it off
+
+`compress=off` on the boot command line, or `--compress=off` to `tools/run.py`. Its use is running
+the same workload both ways: nothing else here says whether compression is worth what it costs on a
+given machine, and a number without something to compare it against is not an answer.
+
+The kernel does not read that word. `library/commandline.md` says every word on the line is user
+space's, so the Loader reads it and calls `systemCompressionControl`, which is the arrangement
+`trace=` already uses. Unlike `trace=` the call is gated on a right, because this changes what the
+machine does rather than what it reports: compression is the rung above ending a process, and a
+program that could turn it off could make the machine start killing things.
+
+Only compressing stops. Pages already in the store still come back when they are touched, because a
+page nothing could reach would be a page that was lost.
+
 ## What is not here
-
-**A kill switch.** The compression is on for every boot. `library/commandline.md` forbids the kernel
-reading a word off the command line, so one would reach it from the Loader the way `trace=` does,
-through a system call.
-
-**Statistics beyond two counters.** `systemMemoryInfo` reports how many pages are held compressed
-and how many pages of memory hold them, and `processMemoryInfo` reports the first per process. The
-Stats service, the capnp schema and `sysctl` do not carry them yet.
-
-**Trace spans.** `kPager` is the right category and nothing emits in it for this yet, so there is no
-way to see what a compression or an expansion costs on a running machine.
 
 **Compaction.** The store never moves a block. A long-running machine can end up holding size-class
 pages with a few blocks used each, and a page comes back only when its last block goes -- which has

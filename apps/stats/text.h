@@ -64,6 +64,16 @@ struct MemorySummary {
   uint64_t freeBytes = 0;
   uint64_t cachedBytes = 0;
   uint64_t kernelBytes = 0;
+
+  // What the machine is holding compressed, as it would be if it were pages, and what it actually
+  // occupies. Both, because either alone is misleading: the first is what a program thinks it has
+  // and the second is what it costs, and the whole question is the distance between them.
+  //
+  // storeBytes is part of usedBytes rather than beside it. The store's pages come from the
+  // allocator like anything else, so they are already neither free nor cache -- what naming them
+  // separately buys is being able to say where that memory went.
+  uint64_t compressedBytes = 0;
+  uint64_t storeBytes = 0;
 };
 
 MemorySummary summarise(const Memory &memory);

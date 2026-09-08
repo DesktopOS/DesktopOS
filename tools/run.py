@@ -495,6 +495,13 @@ def main() -> int:
         help="trace this run: boot with these categories (default: all) on the command line, then"
         " write trace.json and print a report of where the time went. See library/trace.md.",
     )
+    parser.add_argument(
+        "--compress",
+        choices=["on", "off"],
+        help="whether the machine compresses anonymous memory when it runs short. Absent leaves the"
+        " kernel's own answer, which is on. Its use is running the same workload both ways and"
+        " comparing: see kernel/memory/compression.md.",
+    )
     arguments = parser.parse_args()
 
     if arguments.usb and arguments.headless:
@@ -515,6 +522,8 @@ def main() -> int:
     line = arguments.command_line
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
+    if arguments.compress:
+        line = (line + " compress=" + arguments.compress).strip()
 
     set_command_line(directory, arguments.architecture, command, line)
     if arguments.headless:

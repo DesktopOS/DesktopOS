@@ -88,6 +88,20 @@ struct MemoryInfo {
   # that never wants for memory leaves this at zero; one working out of its cache raises it steadily,
   # which is the difference between comfortable and coping.
   faultReclaims @6 :UInt64;
+
+  # Anonymous memory the machine is holding compressed rather than as pages, and the pages it is
+  # holding it in. The ratio between the two is what says whether that is paying for itself; below
+  # about two to one it is not, and a page of it costs a decompression every time it is touched.
+  compressedPages @7 :UInt64;
+  storePages @8 :UInt64;
+
+  # Pages expanded back out of the store since boot. The counterpart of faultReclaims: a machine
+  # expanding as fast as it compresses is paying for the same pages twice.
+  decompressions @9 :UInt64;
+
+  # Whether the machine compresses at all, which a boot can turn off. What tells a machine that was
+  # asked not to from one where something is wrong.
+  compression @10 :Bool;
 }
 
 enum PressureLevel {

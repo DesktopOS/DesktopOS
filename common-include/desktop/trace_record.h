@@ -82,6 +82,15 @@ enum class TraceCategory : uint8_t {
   // Page faults, pager requests, and pages supplied.
   kPager,
 
+  // Memory compressed and expanded again.
+  //
+  // Its own category rather than a part of kPager, which was tried first and does not work: a run
+  // of the test suite emits fifty thousand fault spans and a few hundred compressions, and the
+  // buffers are full of the first long before the machine is short enough to do the second. So
+  // every compression was dropped, and the category that was meant to make them visible was what
+  // hid them. Filtering is what separates a rare thing from a common one.
+  kCompress,
+
   // Transfers to and from a block device.
   kBlock,
 
@@ -101,8 +110,8 @@ inline constexpr uint64_t kTraceAllCategories =
 
 // The names a category is spelled with in DESKTOP_TRACE and in the host tool's output. Indexed by
 // TraceCategory, so the order here is the order above.
-inline constexpr const char *kTraceCategoryNames[] = {"app",   "loader", "rpc", "sched",
-                                                      "pager", "block",  "fs"};
+inline constexpr const char *kTraceCategoryNames[] = {"app",   "loader",   "rpc",   "sched",
+                                                      "pager", "compress", "block", "fs"};
 
 // One record. Fixed size, followed by `nameLength` bytes of name and then padding to the next
 // multiple of eight, so that the record after it is aligned without anything having to say where it

@@ -53,6 +53,10 @@ struct Memory {
   uint64_t kernelPages = 0;
   uint64_t pageSize = 0;
   uint64_t faultReclaims = 0;
+  uint64_t compressedPages = 0;
+  uint64_t storePages = 0;
+  uint64_t decompressions = 0;
+  bool compression = false;
   Pressure pressure = Pressure::kNormal;
 };
 

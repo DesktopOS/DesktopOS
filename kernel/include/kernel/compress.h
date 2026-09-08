@@ -71,6 +71,17 @@ size_t compressedBlockBytes(CompressedHandle handle);
 uint64_t compressedPageCount();
 uint64_t compressedStorePages();
 
+// How many pages have been expanded back out of the store since boot, which is the counterpart of
+// faultReclaimCount and is kept for the same reason: the path that runs leaves nothing else behind.
+uint64_t decompressionCount();
+
+// Whether the sweep compresses, and setting it, which answers with what it was.
+//
+// Only compressing stops. What is already in the store is still expanded when it is touched, for
+// the obvious reason: a page nothing could reach would be a page that was lost.
+bool compressionEnabled();
+bool setCompressionEnabled(bool wanted);
+
 // The four things a sweep does to a page table entry, implemented once per architecture.
 //
 // They exist rather than reusing mapUserPage because every table above these entries is already

@@ -651,6 +651,8 @@ bool Pageset::restore(size_t index) {
 
   // Not zeroed, because expanding writes every byte of it. The page before the slot, so that a
   // shortage leaves the compressed page exactly where it was rather than losing it.
+  KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "decompress");
+
   auto frame = allocatePage(false);
   expandCompressedPage(slot >> kHandleShift, physicalAddressToVirtual(frame));
   writeSlot(index, frame);
@@ -862,7 +864,11 @@ size_t Pageset::compressSome(size_t wanted) {
     // half of each. After it, a write faults, reaches produce(), and cancels this.
     writeProtect(index * kPageSize, frame);
 
-    auto handle = compressPage(physicalAddressToVirtual(frame));
+    physaddr_t handle = 0;
+    {
+      KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
+      handle = compressPage(physicalAddressToVirtual(frame));
+    }
 
     {
       Spinlock::Region lock(pagesLock_);

@@ -9,10 +9,12 @@
 
 #include <atomic>
 #include <kernel/address_space.h>
+#include <kernel/compress.h>
 #include <kernel/pageset.h>
 #include <kernel/pressure.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/trace.h>
 #include <vector>
 
 // What memory the system can have back, and when it takes it.
@@ -170,6 +172,12 @@ int reclaimThread(void *) {
 
     evaluatePressure();
 
+    // Counters rather than a span, because what they answer is "how is this trending" and not "how
+    // long did that take". Emitted every sweep so that two runs compare, which is what --mode
+    // compare needs of them.
+    traceCounter(TraceCategory::kCompress, "compressedPages", compressedPageCount());
+    traceCounter(TraceCategory::kCompress, "storePages", compressedStorePages());
+
     auto free = freePageCount();
     if (free >= LowWater) {
       continue;
@@ -236,6 +244,10 @@ bool killLargestProcess() {
 
 size_t compressPages(size_t wanted, size_t &fromPagesets) {
   if (!wanted) {
+    return 0;
+  }
+
+  if (!compressionEnabled()) {
     return 0;
   }
 

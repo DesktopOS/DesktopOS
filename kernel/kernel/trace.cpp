@@ -34,8 +34,9 @@ std::atomic_uint64_t Categories{0};
 // What this half actually produces. A request naming only categories a program emits -- loader,
 // rpc, app -- needs no buffers here, and allocating a megabyte a processor for records that will
 // never be written is a cost somebody would have to explain.
-constexpr uint64_t kKernelCategories =
-    traceCategoryBit(TraceCategory::kSched) | traceCategoryBit(TraceCategory::kPager);
+constexpr uint64_t kKernelCategories = traceCategoryBit(TraceCategory::kSched) |
+                                       traceCategoryBit(TraceCategory::kPager) |
+                                       traceCategoryBit(TraceCategory::kCompress);
 
 struct Buffer {
   uint8_t *bytes;
