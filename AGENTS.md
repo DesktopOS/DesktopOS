@@ -3,6 +3,16 @@
 - Keep comments as concise as possible.
 - Don't explain why something changed from the way it used to be.
 - Fix existing comments when you encounter any that are out of date or need improvement.
+- Explain non-obvious contracts, ownership, locking, units, or failure behavior. Omit narration of what the code already says.
+- Keep a comment attached to the declaration or operation it describes when moving or inserting code.
+
+## Documentation
+- Use plain, direct language. Avoid metaphors, rhetorical questions, repeated justifications, and emphatic claims that a design is obvious or inevitable.
+- Describe current behavior. Verify API names, error codes, ordering, and limitations against the implementation before documenting them.
+- Keep one authoritative explanation per topic and link to it. Prefer source links over duplicated implementation inventories and counts that change as code grows.
+- Update affected comments and markdown with the implementation. Check for claims that a feature is absent, unfinished, or planned when adding it.
+- Label proposals as proposals. Replace completed phase plans and checklists with the resulting contracts and any still-relevant decisions or limitations; git records the history.
+- Qualify guarantees and performance claims. Distinguish tested behavior from assumptions; give measurements a command, configuration, and date.
 
 ## Commits
 - Commit changes to master once you're done.
