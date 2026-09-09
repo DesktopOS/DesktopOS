@@ -6,6 +6,20 @@ program_sources += {
   'PciBus': files('pcibus/pcibus.cpp'),
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
+  # Two programs over one report parser, for the same reason the two virtio input
+  # drivers are two programs: a keyboard and a pointer are the same interface class
+  # on the same bus, so which of them takes an interface is decided by reading what
+  # the device says it reports and not by its identifiers.
+  'UsbKeyboard': files(
+    'usbhid/usbkeyboard.cpp',
+    'usbhid/interface.cpp',
+    'usbhid/report.cpp',
+  ),
+  'UsbPointer': files(
+    'usbhid/usbpointer.cpp',
+    'usbhid/interface.cpp',
+    'usbhid/report.cpp',
+  ),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
   # The command layout is a file of its own, so that what the device reads is one
@@ -47,6 +61,8 @@ program_schemas += {
   'PciBus': ['device', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
+  'UsbKeyboard': ['device', 'usb', 'keyboard', 'service_registry', 'logger'],
+  'UsbPointer': ['device', 'usb', 'pointer', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
@@ -59,6 +75,8 @@ service_programs += [
   'PciBus',
   'Xhci',
   'UsbStorage',
+  'UsbKeyboard',
+  'UsbPointer',
   'VirtioEntropy',
   'VirtioBlock',
   'VirtioGpu',
@@ -71,6 +89,8 @@ service_manifests += files(
   'pcibus/pcibus.json',
   'xhci/xhci.json',
   'usbstorage/usbstorage.json',
+  'usbhid/usbkeyboard.json',
+  'usbhid/usbpointer.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
   'virtiogpu/virtiogpu.json',

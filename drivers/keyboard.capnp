@@ -1,7 +1,7 @@
 @0xbb07d8798ded861e;
 
-# Keys are named independently of any bus protocol. A virtio driver translates evdev codes into
-# these; a future USB HID driver can translate usages into the same interface.
+# Keys are named independently of any bus protocol. The virtio driver translates evdev codes into
+# these and the USB HID driver translates usages into them.
 enum Key {
   unknown      @0;
   a            @1;

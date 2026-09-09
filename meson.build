@@ -266,6 +266,11 @@ console_input_source = files('services/console/input.cpp', 'services/console/esc
 # reason the line discipline above is -- one arithmetic, checked from both sides of it.
 compositor_frame_source = files('services/compositor/frame.cpp')
 
+# What a USB HID device says it will report, compiled into TestSuite as well as into the two drivers
+# that read it: what a descriptor means is arithmetic over bits, and the two devices QEMU has are
+# not enough of it to be sure the rest is right.
+usb_hid_report_source = files('drivers/usbhid/report.cpp')
+
 # The same arrangement for the device table, and for the same reason: the kernel writes it and a
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')
@@ -892,6 +897,8 @@ if user_space_supported
     'drivers/pcibus/pcibus.json',
     'drivers/xhci/xhci.json',
     'drivers/usbstorage/usbstorage.json',
+    'drivers/usbhid/usbkeyboard.json',
+    'drivers/usbhid/usbpointer.json',
     'drivers/virtioentropy/virtioentropy.json',
     'drivers/virtioblock/virtioblock.json',
     'drivers/virtiogpu/virtiogpu.json',

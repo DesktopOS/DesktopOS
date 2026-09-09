@@ -142,8 +142,14 @@ can observe the latest state without receiving every intermediate transition.
 Xhci supports PCI and platform-MMIO controllers, one interrupter, up to 32 slots,
 4 KiB pages and 32/64-byte contexts. Command, event and transfer rings enforce cycle
 and alignment rules. Transfers copy through its DMA pool. Control, bulk and interrupt
-transfers support short packets, stalls, endpoint reset, timeouts and cancellation;
+transfers support short packets, stalls, endpoint reset and cancellation;
 isochronous transfers are unsupported.
+
+Control and bulk transfers share a device-wide bounce buffer and lock, and time out
+after five seconds. Interrupt endpoints instead have a page of their own and a lock of
+their own, and never time out: an interrupt IN stays pending until the device reports,
+so a deadline would abandon a queued TRB the controller still owns, and a device-wide
+lock would let one waiting endpoint block every other transfer to the same device.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
 controller that does not release ownership. It selects a usable configuration with
@@ -156,9 +162,31 @@ read/write, write-protect detection and cache synchronization, with stall and re
 recovery. Requests are serialized and split into transfers of at most 64 KiB.
 UAS, CBI, other published LUNs and optical media are unsupported.
 
+UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses input report
+descriptors into fields, and `interface.cpp` reads the descriptor, selects report
+protocol, sends Set_Idle and reads reports off the interrupt endpoint. Each driver
+then binds only what it can read -- keyboard-page fields for one, two axes and a
+button for the other -- so both can claim the same identifiers and decline what the
+other is for, as the two virtio input drivers do.
+
+The keyboard reports presses and releases as the difference between successive
+reports, and generates its own repeats after 500 ms at 30 per second, HID having no
+repeat of its own. The pointer reads the report that carries a position, is absolute
+when its X field is, and answers `Pointer.axes` with that field's logical range.
+Output reports are unsupported, so keyboard LEDs do not light. A device is bound to
+one driver, so a single interface reporting both a keyboard and a pointer is
+published as whichever claims it first; separate interfaces, as a keyboard-and-mouse
+receiver has, are published separately.
+
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
+
+Both QEMU machines have a second device set, which replaces virtio devices with the
+emulated equivalents of real ones so that the drivers a real machine needs can be
+booted. `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it
+from the same build. Input is so far the whole of it: a USB keyboard and a USB tablet
+on the xHCI, in place of virtio-keyboard and virtio-tablet.
 
 There is no PCI rescan, general power management, legacy USB-controller support or
 automatic driver restart/rebind policy.

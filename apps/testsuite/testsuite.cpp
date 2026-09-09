@@ -35,6 +35,7 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include "../../drivers/usbhid/report.h"
 #include "../../services/compositor/frame.h"
 #include "../../services/console/escape.h"
 #include "../../services/console/input.h"
@@ -3047,6 +3048,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/xhci.json",
       "/Desktop/Manifests/Packages/usbstorage.json",
+      "/Desktop/Manifests/Packages/usbkeyboard.json",
+      "/Desktop/Manifests/Packages/usbpointer.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Manifests/Packages/virtiogpu.json",
@@ -8599,6 +8602,160 @@ static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// What a USB HID device says it will report. The parser is drivers/usbhid's, compiled in here as
+// well: the two devices QEMU has exercise two descriptors between them, and what the arithmetic
+// does with report ids, sixteen bit fields and negative ranges is only checkable against
+// descriptors written out by hand.
+static int readHidReports() {
+  debugf("Reading HID report descriptors:\n");
+  int failures = 0;
+
+  // A boot keyboard: eight modifier bits, a reserved byte, five LED bits going the other way, and
+  // six slots each naming a key that is down.
+  static const unsigned char kKeyboard[] = {
+      0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
+      0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08,
+      0x81, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91,
+      0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00,
+      0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
+  };
+
+  desktop::usb_hid::ReportMap keyboard;
+  if (!keyboard.parse(kKeyboard, sizeof(kKeyboard))) {
+    debugf("  a boot keyboard descriptor would not parse.\n");
+    return 1;
+  }
+
+  // The LED items are output items, and output reports have a report of their own: counting them
+  // here would put every key slot eight bits from where the device will send it.
+  if (keyboard.identified() || (keyboard.length(0) != 8)) {
+    debugf("  a boot keyboard report is %llu byte(s), with%s ids.\n",
+           static_cast<unsigned long long>(keyboard.length(0)), keyboard.identified() ? "" : "out");
+    ++failures;
+  }
+
+  const desktop::usb_hid::Field *shift = nullptr;
+  const desktop::usb_hid::Field *keys = nullptr;
+  for (const auto &field : keyboard.fields()) {
+    if (field.usagePage != desktop::usb_hid::kPageKeyboard) {
+      continue;
+    }
+    if (field.variable && (field.usage == 0xe1)) {
+      shift = &field;
+    } else if (!field.variable) {
+      keys = &field;
+    }
+  }
+
+  if (!shift || !keys) {
+    debugf("  a boot keyboard describes neither its modifiers nor its keys.\n");
+    return failures + 1;
+  }
+
+  // Left shift is the second modifier bit, and the six key slots start at the third byte.
+  if ((shift->offset != 1) || (shift->size != 1) || (keys->offset != 16) || (keys->size != 8) ||
+      (keys->count != 6) || (keys->usageMinimum != 0) || (keys->usageMaximum != 0x65)) {
+    debugf("  the keyboard's shift is %u bit(s) at %u and its keys %u slot(s) of %u at %u.\n",
+           shift->size, shift->offset, keys->count, keys->size, keys->offset);
+    ++failures;
+  }
+
+  // Left shift held with A down, which is what the device sends for a capital A.
+  static const unsigned char kTyped[] = {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
+  if (!desktop::usb_hid::fieldValue(*shift, kTyped, sizeof(kTyped)) ||
+      (desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0) != 4) ||
+      desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 1)) {
+    debugf("  shift and A read back as %ld and %ld.\n",
+           static_cast<long>(desktop::usb_hid::fieldValue(*shift, kTyped, sizeof(kTyped))),
+           static_cast<long>(desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0)));
+    ++failures;
+  }
+
+  // A tablet, under a report id: three buttons, five bits of padding, two sixteen bit absolute
+  // axes and a wheel that counts either way.
+  static const unsigned char kTablet[] = {
+      0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x09, 0x01, 0xa1, 0x00, 0x05,
+      0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01,
+      0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09,
+      0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x09,
+      0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+  };
+
+  desktop::usb_hid::ReportMap tablet;
+  if (!tablet.parse(kTablet, sizeof(kTablet))) {
+    debugf("  a tablet descriptor would not parse.\n");
+    return failures + 1;
+  }
+
+  if (!tablet.identified() || (tablet.length(7) != 6) || tablet.length(0)) {
+    debugf("  the tablet's report 7 is %llu byte(s) and its report 0 is %llu.\n",
+           static_cast<unsigned long long>(tablet.length(7)),
+           static_cast<unsigned long long>(tablet.length(0)));
+    ++failures;
+  }
+
+  const desktop::usb_hid::Field *x = nullptr;
+  const desktop::usb_hid::Field *wheel = nullptr;
+  const desktop::usb_hid::Field *left = nullptr;
+  for (const auto &field : tablet.fields()) {
+    if ((field.usagePage == desktop::usb_hid::kPageGenericDesktop) &&
+        (field.usage == desktop::usb_hid::kUsageX)) {
+      x = &field;
+    } else if ((field.usagePage == desktop::usb_hid::kPageGenericDesktop) &&
+               (field.usage == desktop::usb_hid::kUsageWheel)) {
+      wheel = &field;
+    } else if ((field.usagePage == desktop::usb_hid::kPageButton) && (field.usage == 1)) {
+      left = &field;
+    }
+  }
+
+  if (!x || !wheel || !left) {
+    debugf("  the tablet describes no position, wheel or button.\n");
+    return failures + 1;
+  }
+
+  if ((x->reportId != 7) || (x->offset != 8) || (x->size != 16) || x->relative ||
+      (x->logicalMaximum != 32767) || (wheel->offset != 40) || !wheel->relative ||
+      (wheel->logicalMinimum != -127)) {
+    debugf("  x is %u bit(s) at %u to %ld, and the wheel is at %u from %ld.\n", x->size, x->offset,
+           static_cast<long>(x->logicalMaximum), wheel->offset,
+           static_cast<long>(wheel->logicalMinimum));
+    ++failures;
+  }
+
+  // The body of a report: the left button down, the pen two thirds across and at the far edge, and
+  // the wheel two detents towards the reader -- which is where a signed field earns its sign.
+  static const unsigned char kMoved[] = {0x01, 0x00, 0x40, 0xff, 0x7f, 0xfe};
+  auto place = desktop::usb_hid::fieldValue(*x, kMoved, sizeof(kMoved));
+  auto turned = desktop::usb_hid::fieldValue(*wheel, kMoved, sizeof(kMoved));
+  if ((place != 16384) || (turned != -2) ||
+      !desktop::usb_hid::fieldValue(*left, kMoved, sizeof(kMoved))) {
+    debugf("  the tablet reads back at %ld with the wheel at %ld.\n", static_cast<long>(place),
+           static_cast<long>(turned));
+    ++failures;
+  }
+
+  // A field the report is too short to hold reads as nothing rather than as whatever follows it.
+  if (desktop::usb_hid::fieldValue(*wheel, kMoved, 4)) {
+    debugf("  a field past the end of a report read as something.\n");
+    ++failures;
+  }
+
+  // An item whose data runs past the end of the descriptor, which is the malformed case a device
+  // could send at any time.
+  static const unsigned char kTruncated[] = {0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x26, 0xff};
+  desktop::usb_hid::ReportMap truncated;
+  if (truncated.parse(kTruncated, sizeof(kTruncated))) {
+    debugf("  a descriptor that ends mid-item parsed anyway.\n");
+    ++failures;
+  }
+
+  debugf("  a keyboard of %llu field(s) and a tablet of %llu, both as described.\n",
+         static_cast<unsigned long long>(keyboard.fields().size()),
+         static_cast<unsigned long long>(tablet.fields().size()));
+  return failures;
+}
+
 static int usePointer() {
   debugf("Asking the pointer what it is:\n");
 
@@ -13868,6 +14025,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDisplay", useDisplay)) {
+    return result;
+  }
+
+  if (auto result = runTest("readHidReports", readHidReports)) {
     return result;
   }
 

@@ -1,8 +1,7 @@
 @0xa0c62e2a6d15e9d0;
 
-# Buttons are named independently of any bus protocol, exactly as keys are. A virtio driver
-# translates evdev codes into these; a future USB HID driver can translate usages into the same
-# interface.
+# Buttons are named independently of any bus protocol, exactly as keys are. The virtio driver
+# translates evdev codes into these and the USB HID driver translates usages into them.
 #
 # `none` is a report that changed no button, which is most of them. A button this interface does
 # not name is dropped by the driver rather than reported as `none`, so a caller never sees a press

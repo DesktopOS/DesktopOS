@@ -188,7 +188,7 @@ program_upstream_sources += {
 program_sources += {
   # frame.cpp is the Compositor's, compiled here too: the suite asks the compositor for a window
   # and checks it was given the screen less exactly the frame this draws.
-  'TestSuite': files('testsuite/testsuite.cpp') + console_input_source + compositor_frame_source + boot_archive_source + device_table_source,
+  'TestSuite': files('testsuite/testsuite.cpp') + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + usb_hid_report_source,
   'Hello': files('hello/hello.cpp'),
   'zsh': zsh_sources,
 }
