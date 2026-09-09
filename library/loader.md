@@ -81,6 +81,18 @@ The Loader cannot call into the process it placed an object in, so `openObject`'
 names each new object's `DT_INIT_ARRAY` and the process runs them, dependencies first,
 before `dlopen` returns.
 
+A name with a slash in it is a path rather than a soname. The Loader walks the
+namespace to it and maps that one file instead of answering out of the library
+directory, keeping the mapping for the life of the process as it keeps the program's
+own. Everything the object needs is still a soname and still comes from the library
+directory. This is what lets a program that finds its own objects -- CPython's
+importer, for one -- open what it found.
+
+A name is an identity here: the graph is keyed by the name each object was asked for,
+and nothing compares files. The same file opened once by soname and once by path is
+therefore two objects, placed twice, with separate data. Naming one file consistently
+one way is what avoids that.
+
 `RTLD_GLOBAL` and `RTLD_LOCAL` are honoured on both sides: an object opened locally
 answers lookups through its own handle and through the objects loaded with it, and not
 `RTLD_DEFAULT`. Opening the same object again with `RTLD_GLOBAL` promotes it.

@@ -332,6 +332,37 @@ struct MappedImage {
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
                                     desktop::ChannelHandle channel, MappedImage &into);
 
+// One file of the namespace, standing in for the install's library directory while an object named
+// by a path is bound.
+//
+// The path answers with the file somebody walked to, and every other name -- which is every
+// DT_NEEDED beneath it -- with whatever the library directory holds. A shared object's dependencies
+// are sonames however the object itself was named, so there is nothing else the second half could
+// be. describe() is the library directory's for the same reason: the path itself cannot miss, this
+// having been built around a file already mapped, so a name this fails to find is always a soname.
+class PathSource : public loader::Source {
+public:
+  PathSource(const std::string &path, const MappedImage &file, const loader::Source &libraries)
+      : path_(path), file_(file), libraries_(libraries) {}
+
+  bool find(const std::string &name, loader::Located &into) const override {
+    if (name != path_) {
+      return libraries_.find(name, into);
+    }
+
+    into.payload = file_.payload;
+    into.pages = file_.pages;
+    return true;
+  }
+
+  const char *describe() const override { return libraries_.describe(); }
+
+private:
+  const std::string &path_;
+  const MappedImage &file_;
+  const loader::Source &libraries_;
+};
+
 class NamespaceSource : public loader::Source {
 public:
   bool find(const std::string &name, loader::Located &into) const override {
@@ -472,6 +503,11 @@ struct Launched {
   // And where further objects come from, shared with every process built from the same install.
   // Declared before the graph so that it outlives what points into it.
   std::shared_ptr<const loader::Source> libraries;
+
+  // And the files openObject was given a path to, which are not in that directory and so are mapped
+  // one at a time. Held for the same reason `program` is -- the graph points into these mappings --
+  // and declared before the graph for the same reason as well.
+  std::vector<std::unique_ptr<MappedImage>> files;
 
   // Everything the process is made of, in initialisation order, retained for as long as it runs. An
   // object opened after start-up is placed and bound against these, so they are the difference
@@ -1280,6 +1316,44 @@ public:
       co_return;
     }
 
+    // A name with a slash in it is a path, as it is wherever dlopen is: the object is whatever file
+    // is at that path rather than whatever the install's library directory calls it. Everything
+    // beneath it is still a soname and still comes from that directory -- see PathSource.
+    //
+    // A name is an identity here, so the same file opened once by path and once by soname is two
+    // objects and is placed twice. Nothing compares files, there being no identity to compare in
+    // what a Source hands back.
+    std::unique_ptr<MappedImage> file;
+    auto byPath = name.find('/') != std::string::npos;
+    for (const auto &object : launched.objects) {
+      byPath = byPath && (object.name != name);
+    }
+
+    if (byPath) {
+      file = co_await mapFileAt(name);
+      if (!file) {
+        desktop::base::logWarning("%s asked for %s, which is not a file it can open.",
+                                  session->name.c_str(), name.c_str());
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+
+    // The session may have ended while that walk was outstanding, which would have left `launched`
+    // naming nothing.
+    if (session->ended) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+
+    std::optional<PathSource> path;
+    if (file) {
+      path.emplace(name, *file, *launched.libraries);
+    }
+
+    const loader::Source &source =
+        path ? static_cast<const loader::Source &>(*path) : *launched.libraries;
+
     // What to go back to if this does not finish. Everything appended below describes memory that
     // was never mapped, and leaving it in the graph would let a later open bind against an object
     // that is not there.
@@ -1287,7 +1361,7 @@ public:
 
     size_t added = 0;
     size_t root = 0;
-    if (!loader::extendGraph(*launched.libraries, name, global, launched.objects, added, root)) {
+    if (!loader::extendGraph(source, name, global, launched.objects, added, root)) {
       launched.objects.resize(before);
       desktop::base::logWarning("%s asked for %s, which could not be resolved.",
                                 session->name.c_str(), name.c_str());
@@ -1303,6 +1377,12 @@ public:
                                 name.c_str(), thrown.what());
       context.fail(desktop::base::errorOf(thrown));
       co_return;
+    }
+
+    // Now that the graph holds it. What was just placed reads its symbol tables out of this mapping
+    // for as long as the process runs, the same way the program's own does.
+    if (file) {
+      launched.files.push_back(std::move(file));
     }
 
     auto base = launched.objects[root].base;
@@ -1384,6 +1464,60 @@ private:
 
     image.name = path;
     co_return co_await mapImage(executor_, opened.file, image);
+  }
+
+  // One file of the namespace, mapped where this process can read it. Null for a path nothing is at
+  // or a file that will not map.
+  //
+  // What openObject uses for a name that is a path. startFromNamespace does the same walk inline
+  // rather than calling this, because it wants the install's library directory out of the same root
+  // and reaching the namespace twice would put a round trip in every launch.
+  desktop::base::Async<std::unique_ptr<MappedImage>> mapFileAt(const std::string &path) {
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(kNamespaceService, status);
+    if (!service.isValid()) {
+      desktop::base::logError("The loader could not reach the namespace: %ld.",
+                              static_cast<long>(status));
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client namespaceTransport(executor_, service,
+                                                  desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client namespaces(namespaceTransport);
+    namespaceTransport.start();
+
+    auto rooted = co_await namespaces.rootRequest().send();
+    if (!rooted.ok()) {
+      desktop::base::logError("The namespace would not answer with a root: %ld.",
+                              static_cast<long>(rooted.status()));
+      namespaceTransport.stop();
+      desktop::base::handleClose(service);
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root,
+                                             desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client root(rootTransport);
+    rootTransport.start();
+
+    std::unique_ptr<MappedImage> file;
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    if (!opened.ok() || !opened.file.isValid()) {
+      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+                              static_cast<long>(opened.status));
+    } else {
+      file = std::make_unique<MappedImage>();
+      file->name = path;
+      if (!co_await mapImage(executor_, opened.file, *file)) {
+        file.reset();
+      }
+    }
+
+    rootTransport.stop();
+    namespaceTransport.stop();
+    desktop::base::handleClose(rooted.handles.root);
+    desktop::base::handleClose(service);
+    co_return file;
   }
 
   // The library directory at `path`, mapped once and shared by every process built from it.

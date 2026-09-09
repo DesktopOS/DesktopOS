@@ -34,6 +34,11 @@ namespace {
 // name is the only thing that reaches it.
 constexpr const char *kPlugin = "libtestplugin.so";
 
+// And the same file named as a path, which is a different name and so a different object. There is
+// nothing else on the volume that nothing links against, and what is being checked is the naming
+// rather than the file.
+constexpr const char *kPluginPath = "/Desktop/Libraries/libtestplugin.so";
+
 int report(const char *what) {
   base::logError("Runtime loading: %s.", what);
   return 1;
@@ -202,6 +207,42 @@ int desktop::testRuntimeObjects() {
     failures += report("RTLD_NOLOAD did not answer for an object that is loaded");
   }
 
+  // A name with a slash in it is a path rather than a soname, answered by whatever file is at it
+  // instead of by what the install's library directory holds. Which is how anything that finds its
+  // own objects -- CPython's importer, for one -- names what it wants opened.
+  //
+  // A name is an identity here and nothing compares files, so this is a second object made of the
+  // same bytes rather than another handle on the first. See library/loader.md.
+  auto *atPath = dlopen(kPluginPath, RTLD_NOW);
+  if (!atPath) {
+    base::logError("Runtime loading: %s could not be opened by path: %s.", kPluginPath, dlerror());
+    return failures + 1;
+  }
+
+  if (atPath == handle) {
+    failures += report("an object opened by path answered with the handle of one opened by soname");
+  }
+
+  auto *copy = reinterpret_cast<int (*)()>(dlsym(atPath, "pluginAnswer"));
+  if (!copy || (copy() != 42)) {
+    failures += report("the object opened by path did not answer through its own handle");
+  } else if (copy == answer) {
+    failures +=
+        report("an object opened by path was not placed separately from the one opened by soname");
+  }
+
+  // Its dependencies are sonames however it was named, and were already loaded, so nothing of
+  // libc++ or libbase was placed a second time to reach the C library from there.
+  auto *copyMeasure = reinterpret_cast<size_t (*)(const char *)>(dlsym(atPath, "pluginMeasure"));
+  if (!copyMeasure || (copyMeasure("hello") != 5)) {
+    failures += report("a call from the object opened by path into the C library did not work");
+  }
+
+  if (dlopen("/Desktop/Libraries/libnothingprovidesthis.so", RTLD_NOW)) {
+    failures += report("a path with no file at it was opened");
+  }
+  failures += said("dlopen did not say why a missing path failed");
+
   // The handle standing for the process itself, which is what a lookup with no object in mind
   // searches. malloc rather than anything of this program's: a program's own names are not in its
   // dynamic symbol table unless something outside it needed one.
@@ -212,7 +253,7 @@ int desktop::testRuntimeObjects() {
     failures += report("the process handle and a global lookup disagree about malloc");
   }
 
-  if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(self)) {
+  if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(atPath) || dlclose(self)) {
     failures += report("closing an open handle failed");
   }
 
