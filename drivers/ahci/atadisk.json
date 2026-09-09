@@ -1,0 +1,7 @@
+{
+  "program": "AtaDisk",
+  "services": ["driver.ata-disk"],
+  "devices": ["ata:disk"],
+  "class": "block",
+  "dma": 0
+}

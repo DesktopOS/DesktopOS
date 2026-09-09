@@ -1,0 +1,8 @@
+{
+  "program": "Ahci",
+  "services": ["driver.ahci"],
+  "devices": ["pci-class:01:06:01"],
+  "class": "bus",
+  "bus": true,
+  "dma": 4194304
+}

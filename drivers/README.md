@@ -118,8 +118,9 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[Entropy](entropy.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp) and
-[USB](usb.capnp). Small data travels in messages; bulk transfers use pagesets.
+[Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp)
+and [ATA](ata.capnp) are bus transports rather than classes: each is what one controller driver
+gives one device driver. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
 RPC handles are fixed named fields, transferred separately from payload bytes.
@@ -182,11 +183,48 @@ The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
 
+## AHCI and SATA
+
+Ahci handles `pci-class:01:06:01` and is a bus rather than a block driver: a controller has up to
+thirty-two ports and a machine can boot with a disk on each. It owns the register window, the DMA
+pool, the single message interrupt and each port's command list, received-frame area and command
+table, and it publishes one child per port whose link is up, as `ata:disk` or `ata:packet`
+according to the port's signature. AtaDisk takes `ata:disk` and publishes Block; nothing takes
+`ata:packet`, so optical media are enumerated and left unbound.
+
+The split follows what each half can know. A controller knows a port has something on it and how
+fast the link negotiated; what makes that thing a disk is the ATA command set, which is the disk
+driver's. So [AtaPort](ata.capnp) carries a command rather than a read: its fields are those of a
+host-to-device register frame, and the controller assembles the frame, points its engine at its own
+DMA memory and reports the task file registers back. The command is structured rather than a frame
+of the driver's own bytes, so that a driver cannot set the frame type, the port multiplier port or
+the C bit -- none of which are its to choose.
+
+AtaDisk hands the caller's pageset straight on to Ahci rather than copying through a buffer of its
+own; only its IDENTIFY answer needs memory it allocates. It uses 48-bit commands where the device
+reports them enabled and 28-bit ones otherwise, reads capacity and logical sector size out of
+IDENTIFY, and flushes with FLUSH CACHE EXT or FLUSH CACHE. A device that caches writes and offers
+neither is the one case `Block.flush` answers `kNoCall` for; a device with no write cache is
+answered as though it had flushed one, because there is nothing volatile to lose.
+
+One command is outstanding per port. A non-queued command owns the task file registers until the
+device gives them back, so several would need the native queued commands this does not implement,
+and a port's `AsyncMutex` is what admits one at a time. A command is given five seconds; one that
+fails or is abandoned leaves the engine holding a slot the driver has stopped waiting for, so the
+port is stopped, its errors cleared and its engines restarted before the next command is issued.
+
+Port multipliers, enclosure services, hot plug, staggered spin-up beyond setting the bit, native
+command queuing, power management and the packet command set are unsupported.
+
 Both QEMU machines have a second device set, which replaces virtio devices with the
 emulated equivalents of real ones so that the drivers a real machine needs can be
 booted. `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it
-from the same build. Input is so far the whole of it: a USB keyboard and a USB tablet
-on the xHCI, in place of virtio-keyboard and virtio-tablet.
+from the same build. It holds storage and input: the four disk images on SATA behind
+an ICH9 AHCI controller in place of the virtio-blk devices, and a USB keyboard and a
+USB tablet on the xHCI in place of virtio-keyboard and virtio-tablet. q35 carries an
+AHCI controller of its own, so on the PC the drives plug into the machine's and the
+firmware boots the first of them through its own AHCI driver; the virt board has no
+storage controller, so one is added. Everything else is the same machine either way.
 
-There is no PCI rescan, general power management, legacy USB-controller support or
-automatic driver restart/rebind policy.
+There is no PCI rescan, general power management, legacy USB- or IDE-controller support
+or automatic driver restart/rebind policy.

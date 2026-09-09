@@ -3,6 +3,11 @@
 
 program_sources += {
   'NullDriver': files('nulldriver/nulldriver.cpp'),
+  # Two programs over one bus, for the reason the USB pair below are two: the controller is what
+  # publishes a port and the ATA command set is what makes what is on one a disk, and those are
+  # different device classes to the Device Manager.
+  'Ahci': files('ahci/ahci.cpp'),
+  'AtaDisk': files('ahci/atadisk.cpp'),
   'PciBus': files('pcibus/pcibus.cpp'),
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
@@ -39,6 +44,7 @@ program_sources += {
 # virtio drivers; there are five, and libvirtio.so is the answer. Xhci takes the
 # PCI half alone, being the one bus-mastering driver that is not virtio.
 program_libraries += {
+  'Ahci': ['pci'],
   'Xhci': ['pci'],
   'VirtioEntropy': ['virtio'],
   'VirtioBlock': ['virtio'],
@@ -48,6 +54,7 @@ program_libraries += {
 }
 
 capnp_schemas += {
+  'ata': 'drivers/ata.capnp',
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
@@ -58,6 +65,8 @@ capnp_schemas += {
 
 program_schemas += {
   'NullDriver': ['device', 'service_registry', 'logger'],
+  'Ahci': ['device', 'ata', 'service_registry', 'logger'],
+  'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
   'PciBus': ['device', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
@@ -72,6 +81,8 @@ program_schemas += {
 
 service_programs += [
   'NullDriver',
+  'Ahci',
+  'AtaDisk',
   'PciBus',
   'Xhci',
   'UsbStorage',
@@ -86,6 +97,8 @@ service_programs += [
 
 service_manifests += files(
   'nulldriver/nulldriver.json',
+  'ahci/ahci.json',
+  'ahci/atadisk.json',
   'pcibus/pcibus.json',
   'xhci/xhci.json',
   'usbstorage/usbstorage.json',

@@ -892,6 +892,8 @@ if user_space_supported
     'DesktopFs',
     'Vfs',
     'PciBus',
+    'Ahci',
+    'AtaDisk',
     'Xhci',
     'UsbStorage',
     'VirtioBlock',
@@ -907,6 +909,8 @@ if user_space_supported
     'services/vfs/vfs.json',
     'drivers/nulldriver/nulldriver.json',
     'drivers/pcibus/pcibus.json',
+    'drivers/ahci/ahci.json',
+    'drivers/ahci/atadisk.json',
     'drivers/xhci/xhci.json',
     'drivers/usbstorage/usbstorage.json',
     'drivers/usbhid/usbkeyboard.json',
@@ -1381,14 +1385,21 @@ if machine == 'pc'
     'none',
     '-device',
     'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
-    # The boot disk, whose EFI system partition the firmware runs the loader out of. bootindex says
-    # to boot it rather than any of the drives behind it, none of which the firmware can start.
+  ]
+
+  # The four images, on the bus the virtio device set puts them on.
+  #
+  # The boot disk is where the EFI system partition the firmware runs the loader out of is;
+  # bootindex says to boot it rather than any of the drives behind it, none of which the firmware
+  # can start. The system install and the volume anything may write to are a drive apiece rather
+  # than partitions of it, so that a build costs one copy of each. The pattern disk is the block
+  # driver's fixture: it holds no file system and is there so that a read can be checked against
+  # the sector it asked for.
+  qemu_virtio_storage_args = [
     '-drive',
     'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
     '-device',
     'virtio-blk-pci,drive=boot0,bootindex=0',
-    # The system install, and the volume anything is allowed to write to. A drive apiece rather
-    # than partitions of the one above, so that a build costs one copy of each.
     '-drive',
     'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
     '-device',
@@ -1397,12 +1408,33 @@ if machine == 'pc'
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=data0',
-    # And the pattern disk, which is the block driver's fixture: it holds no file system and is
-    # here to check that a read comes back with the sector that was asked for.
     '-drive',
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=disk0',
+  ]
+
+  # And the same four on SATA, which is what a machine with a real disk in it has. q35 carries an
+  # ICH9 AHCI controller of its own at 00:1f.2 and its six ports are `ide.0` upwards, so unlike the
+  # virt board below there is no controller to add -- the drives simply plug into the one the
+  # machine already has, and the firmware boots the first of them through its own AHCI driver.
+  qemu_hardware_storage_args = [
+    '-drive',
+    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    '-device',
+    'ide-hd,drive=boot0,bus=ide.0,bootindex=0',
+    '-drive',
+    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    '-device',
+    'ide-hd,drive=volume0,bus=ide.1',
+    '-drive',
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    '-device',
+    'ide-hd,drive=data0,bus=ide.2',
+    '-drive',
+    'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
+    '-device',
+    'ide-hd,drive=disk0,bus=ide.3',
   ]
 
   # A tablet rather than a mouse, so that the pointer reports where it is instead of how far it
@@ -1483,18 +1515,26 @@ else
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
-    # And a disk, whose every sector says which sector it is -- see
-    # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
-    # against is that the bytes at a sector are the bytes written to that sector,
-    # which an image of identical sectors could not show.
+    # The PL011 is this board's console and its debug port both, so unlike the
+    # PC there is one stream and it is a serial one.
+    '-serial',
+    'stdio',
+  ]
+
+  # The four images, on this board's transport.
+  #
+  # The pattern disk is the block driver's fixture: every sector says which sector it is -- see
+  # tools/mkdisk.py -- so that what is checked is that the bytes at a sector are the bytes written
+  # to that sector, which an image of identical sectors could not show. The other three are the
+  # same files a Pi would be given. This board reads nothing off the boot disk -- it has no
+  # firmware that touches one, which is why the kernel and the archive are handed over above -- but
+  # it is attached anyway, because what is on it is mounted like any other volume once the system
+  # is up.
+  qemu_virtio_storage_args = [
     '-drive',
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-device,drive=disk0',
-    # And the three media, the same files a Pi would be given. This board reads nothing off the
-    # boot disk -- it has no firmware that touches one, which is why the kernel and the archive are
-    # handed over above -- but it is attached anyway, because what is on it is mounted like any
-    # other volume once the system is up.
     '-drive',
     'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
     '-device',
@@ -1507,10 +1547,32 @@ else
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
     'virtio-blk-device,drive=data0',
-    # The PL011 is this board's console and its debug port both, so unlike the
-    # PC there is one stream and it is a serial one.
-    '-serial',
-    'stdio',
+  ]
+
+  # And the same four on SATA. This board has no storage controller of its own, so unlike q35 the
+  # AHCI one is added here; it is the same ICH9 part, on this machine's PCIe bus. It carries an MSI
+  # capability, which is what makes it usable here: a message is the only interrupt a PCI function
+  # on this board can raise, its pin being routed through tables neither firmware description
+  # publishes.
+  qemu_hardware_storage_args = [
+    '-device',
+    'ich9-ahci,id=ahci',
+    '-drive',
+    'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
+    '-device',
+    'ide-hd,drive=disk0,bus=ahci.0',
+    '-drive',
+    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    '-device',
+    'ide-hd,drive=boot0,bus=ahci.1',
+    '-drive',
+    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    '-device',
+    'ide-hd,drive=volume0,bus=ahci.2',
+    '-drive',
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    '-device',
+    'ide-hd,drive=data0,bus=ahci.3',
   ]
 
   # The same pair the PC gets, on this board's transport, and absolute for the same reason.
@@ -1540,16 +1602,18 @@ if qemu.found()
     build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=off'] : []
   )
 
-  # The second device set: what a real machine has where this one has a virtio
-  # device. Only input so far -- a USB keyboard and a USB tablet on the xHCI both
-  # machines already carry, which is what makes drivers/usbhid run at all, since
-  # QEMU's virtio input devices are the only input either machine has otherwise.
-  # Ports 3 and 4 because 1 and 2 are where a storage device is plugged, by the
-  # headless hotplug test and by hand -- see tools/run.py.
+  # The second device set's input half: a USB keyboard and a USB tablet on the
+  # xHCI both machines already carry, which is what makes drivers/usbhid run at
+  # all, since QEMU's virtio input devices are the only input either machine has
+  # otherwise. Ports 3 and 4 because 1 and 2 are where a storage device is
+  # plugged, by the headless hotplug test and by hand -- see tools/run.py. Its
+  # storage half is qemu_hardware_storage_args above, which puts the same four
+  # images on SATA.
   #
-  # Everything not named here is the same machine either way, so what a run in
-  # this set proves is the driver that differs and nothing else. Devices join it
-  # as their drivers arrive; the set is not a claim that this is a real machine.
+  # Everything not named in either half is the same machine both ways, so what a
+  # run in this set proves is the drivers that differ and nothing else. Devices
+  # join it as their drivers arrive; the set is not a claim that this is a real
+  # machine.
   qemu_hardware_input_args = [
     '-device',
     'usb-kbd,bus=xhci.0,port=3',
@@ -1564,8 +1628,12 @@ if qemu.found()
     '-no-shutdown',
   ] + qemu_display_arguments + get_option('qemu_extra_args')
 
-  qemu_common_arguments = qemu_machine_args + qemu_virtio_input_args + qemu_tail_arguments
-  qemu_hardware_arguments = qemu_machine_args + qemu_hardware_input_args + qemu_tail_arguments
+  qemu_common_arguments = (
+    qemu_machine_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+  )
+  qemu_hardware_arguments = (
+    qemu_machine_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+  )
   qemu_common = [qemu] + qemu_common_arguments
 
   run_target('run', command: qemu_common, depends: qemu_depends)
