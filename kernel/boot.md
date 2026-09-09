@@ -85,3 +85,10 @@ nothing in this tree exercises it.
 
 `machine/qemuarm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
 reservation handling is the boot protocol; the rest of it describes devices.
+
+## Cost
+
+edk2 takes about 1.5 seconds under QEMU before the loader's first line reaches
+the debug console, measured three times on 2026-09-08 with the `qemu-command.txt`
+the build writes plus `-display none`. That is firmware initialization, not
+anything this tree does, and it is paid once per boot.
