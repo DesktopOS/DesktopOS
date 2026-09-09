@@ -145,4 +145,36 @@ Awaitable::~Awaitable() {
   // arrives.
   operation_->abandoned = true;
 }
+
+AsyncMutex::Guard::~Guard() {
+  if (mutex_) {
+    mutex_->unlock();
+  }
+}
+
+bool AsyncMutex::Awaiter::await_ready() {
+  if (mutex_.locked_) {
+    return false;
+  }
+
+  mutex_.locked_ = true;
+  return true;
+}
+
+void AsyncMutex::Awaiter::await_suspend(std::coroutine_handle<> waiter) {
+  mutex_.waiters_.push_back(waiter);
+}
+
+// Stays locked while a waiter is queued: ownership passes to it directly, so a coroutine that asks
+// for the lock between the queueing and the resumption cannot take it first.
+void AsyncMutex::unlock() {
+  if (waiters_.empty()) {
+    locked_ = false;
+    return;
+  }
+
+  auto next = waiters_.front();
+  waiters_.pop_front();
+  executor_.ready(next);
+}
 } // namespace desktop::base

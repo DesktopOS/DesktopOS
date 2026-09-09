@@ -6,11 +6,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include <base/executor.h>
 #include <coroutine>
 #include <cstdint>
-#include <deque>
-#include <utility>
 #include <vector>
 
 namespace desktop::xhci {
@@ -112,44 +109,6 @@ private:
   volatile Trb *trbs_ = nullptr;
   size_t index_ = 0;
   bool cycle_ = true;
-};
-
-class AsyncMutex {
-public:
-  class Guard {
-  public:
-    Guard() = default;
-    explicit Guard(AsyncMutex *mutex) : mutex_(mutex) {}
-    Guard(const Guard &) = delete;
-    Guard &operator=(const Guard &) = delete;
-    Guard(Guard &&other) noexcept : mutex_(std::exchange(other.mutex_, nullptr)) {}
-    ~Guard();
-
-  private:
-    AsyncMutex *mutex_ = nullptr;
-  };
-
-  class Awaiter {
-  public:
-    explicit Awaiter(AsyncMutex &mutex) : mutex_(mutex) {}
-    bool await_ready();
-    void await_suspend(std::coroutine_handle<> waiter);
-    Guard await_resume() { return Guard(&mutex_); }
-
-  private:
-    AsyncMutex &mutex_;
-  };
-
-  explicit AsyncMutex(base::Executor &executor) : executor_(executor) {}
-  Awaiter lock() { return Awaiter(*this); }
-
-private:
-  void unlock();
-  base::Executor &executor_;
-  bool locked_ = false;
-  std::deque<std::coroutine_handle<>> waiters_;
-  friend class Guard;
-  friend class Awaiter;
 };
 
 struct Completion {

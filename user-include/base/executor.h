@@ -11,6 +11,7 @@
 #include <base/system/object.h>
 #include <base/system/systemcall.h>
 #include <coroutine>
+#include <deque>
 #include <desktop/export.h>
 #include <exception>
 #include <stdint.h>
@@ -107,6 +108,63 @@ private:
   size_t count_ = 0;
   Port port_;
   bool running_ = false;
+};
+
+// A mutex a coroutine waits at rather than blocks at.
+//
+// The executor is single threaded, so this is not about two processors: it is about two coroutines
+// interleaved across a suspension. A driver that owns one bounce buffer and one command register
+// has a critical section that spans an await, and nothing about a single thread keeps a second
+// caller out of it -- the first one suspends, and the executor runs the second.
+//
+// Ownership is handed to the next waiter rather than released, for the reason the queue exists at
+// all: a waiter resumed through the ready queue would otherwise find the lock taken by whoever
+// arrived in between.
+class Export AsyncMutex {
+public:
+  // Releases the lock when it goes out of scope. Move-only, and a moved-from guard releases
+  // nothing.
+  class Export Guard {
+  public:
+    Guard() = default;
+    explicit Guard(AsyncMutex *mutex) : mutex_(mutex) {}
+    Guard(const Guard &) = delete;
+    Guard &operator=(const Guard &) = delete;
+    Guard(Guard &&other) noexcept : mutex_(other.mutex_) { other.mutex_ = nullptr; }
+    ~Guard();
+
+  private:
+    AsyncMutex *mutex_ = nullptr;
+  };
+
+  class Export Awaiter {
+  public:
+    explicit Awaiter(AsyncMutex &mutex) : mutex_(mutex) {}
+
+    // Named by the language rather than by choice, as in the promise types above.
+    bool await_ready();
+    void await_suspend(std::coroutine_handle<> waiter);
+    Guard await_resume() { return Guard(&mutex_); }
+
+  private:
+    AsyncMutex &mutex_;
+  };
+
+  explicit AsyncMutex(Executor &executor) : executor_(executor) {}
+
+  // `auto held = co_await mutex.lock();` -- the guard has to be kept, or the section ends at the
+  // semicolon.
+  Awaiter lock() { return Awaiter(*this); }
+
+private:
+  void unlock();
+
+  Executor &executor_;
+  bool locked_ = false;
+  std::deque<std::coroutine_handle<>> waiters_;
+
+  friend class Guard;
+  friend class Awaiter;
 };
 
 // Suspends until the object reports ready on the executor's port.

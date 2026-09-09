@@ -158,32 +158,4 @@ bool EventRing::take(Trb &event) {
   }
   return true;
 }
-
-AsyncMutex::Guard::~Guard() {
-  if (mutex_) {
-    mutex_->unlock();
-  }
-}
-
-bool AsyncMutex::Awaiter::await_ready() {
-  if (mutex_.locked_) {
-    return false;
-  }
-  mutex_.locked_ = true;
-  return true;
-}
-
-void AsyncMutex::Awaiter::await_suspend(std::coroutine_handle<> waiter) {
-  mutex_.waiters_.push_back(waiter);
-}
-
-void AsyncMutex::unlock() {
-  if (waiters_.empty()) {
-    locked_ = false;
-    return;
-  }
-  auto next = waiters_.front();
-  waiters_.pop_front();
-  executor_.ready(next);
-}
 } // namespace desktop::xhci

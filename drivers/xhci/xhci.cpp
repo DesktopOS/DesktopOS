@@ -91,7 +91,7 @@ struct Endpoint {
   // per interface, and either one waiting would stop the other dead. These are the endpoint's own,
   // allocated for interrupt endpoints and empty for the rest, which use the device's.
   DmaPool::Allocation bounce;
-  std::unique_ptr<AsyncMutex> lock;
+  std::unique_ptr<base::AsyncMutex> lock;
 
   unsigned transferType() const { return attributes & 3; }
   bool pollsIndefinitely() const { return transferType() == kTransferInterrupt; }
@@ -141,7 +141,7 @@ struct Device {
   Endpoint control;
   std::vector<Endpoint> endpoints;
   std::vector<Interface> interfaces;
-  AsyncMutex transferLock;
+  base::AsyncMutex transferLock;
 };
 
 struct CommandResult {
@@ -1298,7 +1298,7 @@ private:
       // carries. A page covers any of that, and any report a class driver asks for in one go.
       if (endpoint.pollsIndefinitely()) {
         endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
-        endpoint.lock = std::make_unique<AsyncMutex>(executor_);
+        endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
         if (!endpoint.bounce.memory) {
           co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
           co_return nullptr;
@@ -1450,7 +1450,7 @@ private:
   }
 
   base::Executor &executor_;
-  AsyncMutex commandLock_;
+  base::AsyncMutex commandLock_;
   std::string name_;
   uint32_t node_ = 0;
 

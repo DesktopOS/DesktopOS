@@ -22,7 +22,6 @@
 #include <coroutine>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <limits>
@@ -107,61 +106,6 @@ struct CommandStatusWrapper {
 static_assert(sizeof(CommandBlockWrapper) == 31);
 static_assert(sizeof(CommandStatusWrapper) == 13);
 
-class AsyncMutex {
-public:
-  class Guard {
-  public:
-    Guard() = default;
-    explicit Guard(AsyncMutex *mutex) : mutex_(mutex) {}
-    Guard(const Guard &) = delete;
-    Guard &operator=(const Guard &) = delete;
-    Guard(Guard &&other) noexcept : mutex_(std::exchange(other.mutex_, nullptr)) {}
-    ~Guard() {
-      if (mutex_) {
-        mutex_->unlock();
-      }
-    }
-
-  private:
-    AsyncMutex *mutex_ = nullptr;
-  };
-
-  class Awaiter {
-  public:
-    explicit Awaiter(AsyncMutex &mutex) : mutex_(mutex) {}
-    bool await_ready() {
-      if (mutex_.locked_) {
-        return false;
-      }
-      mutex_.locked_ = true;
-      return true;
-    }
-    void await_suspend(std::coroutine_handle<> waiter) { mutex_.waiters_.push_back(waiter); }
-    Guard await_resume() { return Guard(&mutex_); }
-
-  private:
-    AsyncMutex &mutex_;
-  };
-
-  explicit AsyncMutex(base::Executor &executor) : executor_(executor) {}
-  Awaiter lock() { return Awaiter(*this); }
-
-private:
-  void unlock() {
-    if (waiters_.empty()) {
-      locked_ = false;
-      return;
-    }
-    auto next = waiters_.front();
-    waiters_.pop_front();
-    executor_.ready(next);
-  }
-
-  base::Executor &executor_;
-  bool locked_ = false;
-  std::deque<std::coroutine_handle<>> waiters_;
-};
-
 enum class CommandOutcome {
   good,
   checkCondition,
@@ -202,7 +146,7 @@ struct BoundDevice {
   base::Pageset buffer;
   base::Vmar bufferMapping;
   uint8_t *memory = nullptr;
-  AsyncMutex commandLock;
+  base::AsyncMutex commandLock;
 
   base::Channel provider;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;

@@ -12,6 +12,19 @@ the loop flag; it does not wake a thread blocked in `portWait`.
 Coroutines overlap asynchronous I/O but do not parallelize CPU work. A long
 continuation delays other work on that executor.
 
+## Mutual exclusion
+
+One thread does not make a critical section safe when it spans an `await`: the
+coroutine that suspends releases the executor, which then runs the next one.
+`AsyncMutex` in the same header is what a section like that is held across. Its
+`lock()` is awaited and yields a guard that releases at end of scope, so the
+critical section is the guard's lifetime and not the statement.
+
+Unlocking hands ownership to the longest-waiting coroutine rather than clearing
+the flag, so a coroutine that asks between the queueing and the resumption cannot
+take the lock the waiter was woken for. It is not recursive and not thread safe;
+it belongs to one executor, like everything else here.
+
 ## Possible parallel execution
 
 This is a proposal, not an implemented API. Preserve serial executors unless
