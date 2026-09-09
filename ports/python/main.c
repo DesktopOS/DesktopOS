@@ -21,6 +21,10 @@
 #error "DESKTOP_PYTHON_STDLIB names the standard library, and apps/meson.build passes it"
 #endif
 
+#ifndef DESKTOP_PYTHON_MODULES
+#error "DESKTOP_PYTHON_MODULES names the extension modules, and apps/meson.build passes it"
+#endif
+
 #define WIDE_(text) L##text
 #define WIDE(text) WIDE_(text)
 
@@ -61,6 +65,14 @@ int main(int argc, char **argv) {
 
   config.module_search_paths_set = 1;
   status = PyWideStringList_Append(&config.module_search_paths, WIDE(DESKTOP_PYTHON_STDLIB));
+  if (PyStatus_Exception(status)) {
+    goto failed;
+  }
+
+  // The extension modules that are not in this image, as a directory rather than a zip: the import
+  // system hands their path to dlopen, and only a file can be opened. See ports/python/modules.list
+  // for which modules are here and library/loader.md for what opening one by path means.
+  status = PyWideStringList_Append(&config.module_search_paths, WIDE(DESKTOP_PYTHON_MODULES));
   if (PyStatus_Exception(status)) {
     goto failed;
   }

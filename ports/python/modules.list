@@ -1,11 +1,16 @@
-# Built-in extension modules. tools/python-port.py reads the bootstrap set from
-# Modules/Setup.bootstrap.in and source lists from upstream Setup templates.
-# Runtime extension loading is unsupported; pure Python modules come from the stdlib ZIP.
+# Which extension modules exist, and which of them are in the interpreter rather than beside it.
+# tools/python-port.py reads the bootstrap set from Modules/Setup.bootstrap.in and source lists
+# from upstream Setup templates. Pure Python modules come from the stdlib ZIP.
 #
 # Directives:
 #   exclude <name>       remove a bootstrap module
 #   port <name>          use local sources listed in apps/meson.build
+#   shared <name> [VAR...]  build as an object the import system opens when it is asked for
 #   <name> [VAR...]      add a Setup.stdlib.in module and Makefile.pre.in support objects
+#
+# The bootstrap set is built in because core initialisation imports it before there is an import
+# system to open anything with. What is left is shared unless building it in earns something: see
+# the hashes below, which share support code that each object would otherwise carry a copy of.
 
 # --- Removed from the bootstrap set -----------------------------------------------------------
 #
@@ -19,37 +24,43 @@ exclude pwd
 # --- Added on top of it -----------------------------------------------------------------------
 #
 # The standard library's own C modules: the accelerators several of its pure-Python modules import
-# on the way up, and the ones that are only C. Nothing needing sockets, ssl, zlib, curses, sqlite3
-# or a shared object at run time -- see ports/python/README.md for which absence each waits on.
+# on the way up, and the ones that are only C. Nothing needing sockets, ssl, zlib, curses or
+# sqlite3 -- see ports/python/README.md for which absence each waits on.
+#
+# Each is an object on the volume beside the interpreter, opened the first time something imports
+# it. Nothing here is reached during initialisation.
 
-array
-_bisect
-_csv
-_heapq
-_json
-_lsprof
-_pickle
-_queue
-_random
-_statistics
-_struct
+shared array
+shared _bisect
+shared _csv
+shared _heapq
+shared _json
+shared _lsprof
+shared _pickle
+shared _queue
+shared _random
+shared _statistics
+shared _struct
 
-math
-cmath
-binascii
-unicodedata
+shared math
+shared cmath
+shared binascii
+shared unicodedata
 
 # Both halves work: poll() over the Poll sysdep, and select() over the Pselect one this port added
 # beside it, which converts the bitmaps and then calls the same readiness loop.
-select
+shared select
 
-mmap
-fcntl
-termios
+shared mmap
+shared fcntl
+shared termios
 
 # hashlib's fallbacks, which are upstream's bundled HACL* code and so need no library at all --
 # _hashlib and its OpenSSL backing are not here. Each module names the objects behind it; they
 # overlap, and tools/python-port.py keeps the first mention of each.
+#
+# Built in rather than shared for that overlap: LIBHACL_HMAC_OBJS contains every hash's objects as
+# well as its own, and six objects that cannot share a copy would carry six.
 _md5 LIBHACL_MD5_OBJS
 _sha1 LIBHACL_SHA1_OBJS
 _sha2 LIBHACL_SHA2_OBJS

@@ -572,6 +572,17 @@ if user_space_supported
   program_extra_c_flags = {}
   program_generated_headers = {}
   static_programs = []
+
+  # Programs whose own names go into their dynamic symbol table, for an object opened later to bind
+  # against. Ordinarily nothing of a program is exported: it is the end of the graph and nothing is
+  # loaded after it. An interpreter with extension modules beside it is the exception -- the module
+  # calls back into the image that opened it, so that image has to export what it offers.
+  #
+  # The export set is what carries default visibility past -fvisibility=hidden, so it is the
+  # program's to decide by annotation rather than this list's. CPython annotates its public API
+  # PyAPI_FUNC and PyAPI_DATA, which is exactly that.
+  exporting_programs = []
+
   app_programs = []
   service_programs = []
   capnp_schemas = {}
@@ -899,6 +910,12 @@ if user_space_supported
       visibility_arguments = ['--lto-whole-program-visibility']
     endif
 
+    # And what is kept and named for something opened later to find. --gc-sections would otherwise
+    # drop most of it, an exported symbol nothing in the image calls being unreachable from _start.
+    if exporting_programs.contains(name)
+      visibility_arguments += '--export-dynamic'
+    endif
+
     target = custom_target(
       name,
       output: [name, name + '.dbg'],
@@ -932,6 +949,61 @@ if user_space_supported
 
     program_bins += target[0]
     program_bin_map += {name: target[0]}
+  endforeach
+
+  # Python's extension modules that are not in the interpreter. One object each, named for the ABI
+  # tag its importer looks for and placed on the volume beside the standard library.
+  #
+  # Position independent, unlike a program, because these are placed wherever there is room. Linked
+  # without --no-undefined, which every other shared object here uses: the Py* API these call is in
+  # the interpreter, and an opened object binds against the process that opened it rather than
+  # against anything this link can name. Binding is eager, so a name nothing answers fails the open
+  # -- the check moves from the link to the first import and does not disappear.
+  python_module_bins = {}
+  foreach name, sources : python_shared_modules
+    module_name = name + python_module_suffix
+
+    module = static_library(
+      'python_module_' + name,
+      sources,
+      sources: system_call_generated_headers + [python_generated[1]],
+      c_args: user_flags + user_visibility_flags + user_include + python_module_flags,
+      pic: true,
+    )
+
+    module_target = custom_target(
+      module_name,
+      output: [module_name, module_name + '.dbg'],
+      input: [module, base_shared_library[0], compiler_rt_library],
+      build_by_default: true,
+      command: [
+        link_tool,
+        '--ld',
+        cross_tools['ld'],
+        '--objcopy',
+        cross_tools['objcopy'],
+        '--output',
+        '@OUTPUT0@',
+        '--debug-output',
+        '@OUTPUT1@',
+        '--style',
+        'shared',
+        '--',
+        '-shared',
+        '-soname',
+        module_name,
+        '--whole-archive',
+        '@INPUT0@',
+        '--no-whole-archive',
+        '@INPUT1@',
+        '@INPUT2@',
+        '-z',
+        'max-page-size=0x1000',
+        '--eh-frame-hdr',
+      ],
+    )
+
+    python_module_bins += {module_name: module_target[0]}
   endforeach
 
   # Boot archive: Loader, libraries and services needed to mount the system volume,
@@ -1223,6 +1295,14 @@ if user_space_supported
   # apps/meson.build for why it is a zip and not a tree.
   desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
   desktop_inputs += python_stdlib
+
+  # And the extension modules that are not in the interpreter, in a directory of their own beside
+  # it. Not in /Desktop/Libraries: the Loader maps every file of that directory once per install
+  # and shares it with every process, and nothing but Python opens these.
+  foreach name, file : python_module_bins
+    desktop_command += ['--entry', python_module_directory.replace('/Desktop', '') + '/' + name, file]
+    desktop_inputs += file
+  endforeach
 
   foreach name, file : system_libraries
     desktop_command += ['--entry', '/Libraries/' + name, file]

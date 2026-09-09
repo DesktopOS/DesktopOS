@@ -27,9 +27,10 @@ EMPTY_VARIABLES = frozenset(
     }
 )
 
-# How a program reaches an extension module that was not linked in. There is no dlopen here, so
-# the answer is that it does not -- upstream keeps a file for exactly this case.
-DYNLOADFILE = "dynload_stub.o"
+# How a program reaches an extension module that was not linked in: dlopen, over the Loader's
+# openObject. Upstream keeps dynload_stub.c for a system without one; this is not that any more.
+# See library/loader.md.
+DYNLOADFILE = "dynload_shlib.o"
 
 # In the object lists but not in the tree, because this script writes it. --sources leaves it out
 # and apps/meson.build adds the generated file, the way it adds zsh's four patched sources.
@@ -129,12 +130,13 @@ def setup_modules(source_root: pathlib.Path, name: str) -> dict[str, list[str]]:
 
 def selected_modules(
     source_root: pathlib.Path, port_root: pathlib.Path, variables: dict[str, str]
-) -> tuple[list[str], list[pathlib.Path]]:
-    """The built-in module names and the sources behind them.
+) -> tuple[list[str], list[pathlib.Path], dict[str, list[pathlib.Path]]]:
+    """The built-in module names, the sources behind them, and the shared ones by name.
 
     The bootstrap set comes from upstream and the port states its deltas, so that a release which
     adds a module the interpreter cannot start without brings it along rather than failing to
-    link.
+    link. A `shared` line takes a module out of that link and into an object of its own, which the
+    import system opens when something asks for it.
     """
     bootstrap = setup_modules(source_root, "Setup.bootstrap.in")
     stdlib = setup_modules(source_root, "Setup.stdlib.in")
@@ -143,10 +145,27 @@ def selected_modules(
     sources: list[pathlib.Path] = []
     extra_objects: list[str] = []
     provided: set[str] = set()
+    shared: dict[str, list[pathlib.Path]] = {}
 
     for line in read(port_root / "modules.list").splitlines():
         words = line.split("#", 1)[0].split()
         if not words:
+            continue
+
+        if words[0] == "shared":
+            # An object of its own rather than a name in the built-in table. Its support objects
+            # go into that object, so two shared modules naming the same variable each carry a
+            # copy -- which is what keeps a module a file somebody can open on its own.
+            name = words[1]
+            if name in names:
+                raise SystemExit(f"modules.list shares {name}, which the bootstrap set builds in")
+            if name in stdlib:
+                module = [source_root / "Modules" / source for source in stdlib[name]]
+            else:
+                raise SystemExit(f"modules.list shares {name}, which is not in Setup.stdlib.in")
+            for variable in words[2:]:
+                module.extend(objects_to_sources(source_root, expand(variables, f"$({variable})")))
+            shared[name] = list(dict.fromkeys(module))
             continue
 
         if words[0] == "port":
@@ -190,7 +209,22 @@ def selected_modules(
     # own variable beside it, which is what makes modules.list readable, would otherwise compile
     # the same file several times and collide at the link.
     sources.extend(objects_to_sources(source_root, list(dict.fromkeys(extra_objects))))
-    return names, sources
+    return names, sources, shared
+
+
+def shared_module_list(source_root: pathlib.Path, port_root: pathlib.Path) -> list[str]:
+    """One line per shared module: its name, then the sources it is built from.
+
+    Read by apps/meson.build, which builds an object per line. Meson has no way to ask for a
+    dictionary out of a command, so the shape is the flattest one that carries a name with its
+    sources.
+    """
+    variables = makefile_variables(source_root)
+    variables["DYNLOADFILE"] = DYNLOADFILE
+    variables["MODOBJS"] = ""
+
+    _, _, shared = selected_modules(source_root, port_root, variables)
+    return [" ".join([name, *(str(source) for source in sources)]) for name, sources in shared.items()]
 
 
 def source_list(source_root: pathlib.Path, port_root: pathlib.Path) -> list[pathlib.Path]:
@@ -203,7 +237,7 @@ def source_list(source_root: pathlib.Path, port_root: pathlib.Path) -> list[path
     variables["DYNLOADFILE"] = DYNLOADFILE
     variables["MODOBJS"] = ""
 
-    _, module_sources = selected_modules(source_root, port_root, variables)
+    _, module_sources, _ = selected_modules(source_root, port_root, variables)
     core = objects_to_sources(source_root, expand(variables, "$(LIBRARY_OBJS)"))
     return core + module_sources
 
@@ -400,7 +434,7 @@ def write_outputs(source_root: pathlib.Path, port_root: pathlib.Path, outputs: l
     variables = makefile_variables(source_root)
     variables["DYNLOADFILE"] = DYNLOADFILE
     variables["MODOBJS"] = ""
-    names, _ = selected_modules(source_root, port_root, variables)
+    names, _, _ = selected_modules(source_root, port_root, variables)
     config.write_text(config_c(source_root, port_root, names), encoding="utf-8")
 
     for directory in FROZEN_INCLUDE_DIRECTORIES:
@@ -426,6 +460,7 @@ def main() -> None:
     parser.add_argument("source_root", type=pathlib.Path)
     parser.add_argument("port_root", type=pathlib.Path)
     parser.add_argument("--sources", action="store_true")
+    parser.add_argument("--shared-modules", action="store_true")
     parser.add_argument("--frozen-outputs", action="store_true")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--stdlib", type=pathlib.Path, default=None)
@@ -439,6 +474,9 @@ def main() -> None:
     elif options.sources:
         for source in source_list(options.source_root, options.port_root):
             print(source)
+    elif options.shared_modules:
+        for line in shared_module_list(options.source_root, options.port_root):
+            print(line)
     elif options.frozen_outputs:
         # What apps/meson.build has to declare as outputs. Asked for rather than written down, so
         # that a release which freezes one more module does not need the list edited in two places.

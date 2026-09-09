@@ -529,8 +529,21 @@ python_include_flags = [
   '-I' + python_source_root / 'Modules' / '_hacl' / 'include',
 ]
 
+# The ABI tag the extension modules on the volume are named with, and which Python/dynload_shlib.c
+# builds the suffixes its importer looks for out of. The two are one string so that a file the
+# importer would not consider cannot be produced.
+python_soabi = 'cpython-' + python_version.replace('.', '') + '-' + arch + '-desktop'
+python_module_suffix = '.' + python_soabi + '.so'
+
+# Where they go, beside the standard library rather than inside it: a zip is read by zipimport and
+# an object has to be a file the Loader can be given a path to. ports/python/main.c puts this on
+# sys.path, and meson.build puts the files there.
+python_module_directory = '/Desktop/Apps/python' + python_version.replace('.', '') + '-modules'
+
 python_defines = [
   '-DPy_BUILD_CORE=1',
+  '-DSOABI="' + python_soabi + '"',
+  '-DDESKTOP_PYTHON_MODULES="' + python_module_directory + '"',
   # Both come from upstream's patchlevel.h rather than from ports/python/pyconfig.h: the standard
   # library is named after the version as well, and a version written down twice is one a
   # submodule bump leaves half updated. Modules/getpath.c requires VERSION to exist.
@@ -548,6 +561,40 @@ python_defines = [
 program_extra_c_flags += {'python': python_include_flags + python_defines}
 program_extra_flags += {'python': python_include_flags + python_defines}
 program_generated_headers += {'python': [python_generated[1]]}
+
+# The modules that are objects of their own. Py_BUILD_CORE_MODULE rather than Py_BUILD_CORE is
+# upstream's answer for exactly this position: it opens the internal headers to a module that is
+# not part of the core image.
+python_module_defines = []
+foreach define : python_defines
+  python_module_defines += define == '-DPy_BUILD_CORE=1' ? '-DPy_BUILD_CORE_MODULE=1' : define
+endforeach
+
+python_module_flags = python_include_flags + python_module_defines
+
+# One line per module: its name, then the sources it is built from. meson.build compiles and links
+# them, the way it compiles and links the programs apps/ and services/ declare.
+python_shared_result = run_command(
+  python_port_tool,
+  python_source_root,
+  python_port_root,
+  '--shared-modules',
+  check: true,
+)
+
+python_shared_modules = {}
+foreach line : python_shared_result.stdout().strip().split('\n')
+  words = line.split(' ')
+  module_sources = []
+  module_index = 0
+  foreach word : words
+    if module_index > 0
+      module_sources += word
+    endif
+    module_index += 1
+  endforeach
+  python_shared_modules += {words[0]: files(module_sources)}
+endforeach
 
 # The standard library, as one file. CPython cannot start without it -- Python/frozen.c carries
 # the import system and a handful of modules, but deliberately not the encodings package, so an
@@ -568,6 +615,10 @@ python_stdlib = custom_target(
   ],
   build_by_default: true,
 )
+
+# The Py* API goes into the interpreter's dynamic symbol table, which is what an extension module
+# opened later binds against. Nothing else here exports anything; see meson.build.
+exporting_programs += ['python']
 
 app_programs += ['python']
 

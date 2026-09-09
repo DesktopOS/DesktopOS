@@ -43,8 +43,10 @@ initialization. It is linked into dynamic executables rather than `libbase.so`.
 The static Loader instead uses mlibc's static startup path.
 
 `libbase.so` intentionally leaves these hooks unresolved. Other shared-library links
-use `--no-undefined`. Consult the runtime source for the exact exported symbols;
-counts and symbol sizes depend on the build and upstream libraries.
+use `--no-undefined`, except Python's extension modules, which bind to the interpreter
+that opens them -- see [ports/python/README.md](../ports/python/README.md). Consult the
+runtime source for the exact exported symbols; counts and symbol sizes depend on the
+build and upstream libraries.
 
 Constructors run in dependency order before the executable's entry function.
 Dependencies must be declared if one object's initialization needs another's state.

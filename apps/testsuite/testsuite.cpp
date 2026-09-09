@@ -5791,6 +5791,25 @@ static int usePython() {
   expect({"python", "-c", "import hashlib; print(hashlib.sha256(b'abc').hexdigest()[:8])"}, 0,
          "ba7816bf");
 
+  // Extension modules that are not in the image: files on the volume beside it, found on sys.path
+  // and opened by the Loader. json and select above already went through this -- both are among
+  // them -- so what these add is saying where a module came from, which is the difference between
+  // one that is loaded and one that was linked in.
+  expect({"python", "-c",
+          "import _json, sys\n"
+          "print(_json.__file__.startswith(sys.path[-1]), _json.__file__.endswith('.so'))"},
+         0, "True True");
+  expect({"python", "-c", "import _io; print(_io.__spec__.origin)"}, 0, "built-in");
+
+  // Which the import system offers at all only because HAVE_DYNAMIC_LOADING is set: without it
+  // there is no ExtensionFileLoader and the directory above would hold files nothing looks at.
+  expect({"python", "-c", "import _imp; print(_imp.extension_suffixes()[0])"}, 0, ".so");
+
+  // The largest of them, and the one nothing else reaches: tables that were in every image whether
+  // or not anything asked for them.
+  expect({"python", "-c", "import unicodedata; print(unicodedata.name('A'))"}, 0,
+         "LATIN CAPITAL LETTER A");
+
   // The library reading the file system rather than only itself, which is os.scandir over the
   // dirent d_type that library/base-cpp/files.cpp fills in.
   expect({"python", "-c", "import os; print('python' in os.listdir('/Desktop/Apps'))"}, 0, "True");

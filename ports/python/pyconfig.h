@@ -17,7 +17,6 @@
 #define PLATFORM "desktopos"
 #define MULTIARCH ""
 #define ABIFLAGS ""
-#define SOABI ""
 #define PREFIX "/Desktop/Apps"
 #define EXEC_PREFIX "/Desktop/Apps"
 #define VPATH ""
@@ -25,7 +24,8 @@
 
 // VERSION is not here. apps/meson.build reads it out of upstream's Include/patchlevel.h and
 // passes it, because the standard library is named after it too and one of the two would
-// otherwise be left behind by a submodule bump.
+// otherwise be left behind by a submodule bump. SOABI is not here for the same shape of reason:
+// it names the architecture, and the extension modules on the volume are named after it.
 
 // Where a library would be under the prefix, which nothing here reads: Modules/getpath.c insists
 // the macro exist and uses it to build the candidate paths it searches, and ports/python/main.c
@@ -280,15 +280,27 @@
 
 #define WITH_PYMALLOC 1
 
-// Not a shared libpython, and no extension module is built as a shared object. dlopen itself works
-// -- see library/loader.md -- so this is a decision about how this interpreter is assembled rather
-// than about what the system can do. Leaving HAVE_DYNAMIC_LOADING undefined is what makes _imp omit
-// create_dynamic() and importlib skip ExtensionFileLoader, so the absence is stated once here
-// rather than being discovered by an import that half works.
+// Extension modules that are not in the interpreter are objects on the volume beside it, opened by
+// Python/dynload_shlib.c over this system's dlopen -- which takes the path the importer found, not
+// a soname; see library/loader.md. HAVE_DYNAMIC_LOADING is what gives _imp create_dynamic() and
+// importlib its ExtensionFileLoader. ports/python/modules.list says which modules are which.
+//
+// Not a shared libpython: the interpreter is one image and exports its API out of that image, which
+// is what an opened module binds against. apps/meson.build passes SOABI, and the file names on the
+// volume are built from the same string.
+
+#define HAVE_DYNAMIC_LOADING 1
+#define HAVE_DLOPEN 1
+#define HAVE_DLFCN_H 1
+
+// Both are asked with #if rather than #ifdef, and pycore_import.h picks the interpreter's default
+// dlopen flags off the first: RTLD_NOW, which is what binding is here whatever is asked for.
+#define HAVE_DECL_RTLD_NOW 1
+#define HAVE_DECL_RTLD_LAZY 1
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-// Disabled facilities include fork/exec, general signal delivery, networking, extension
-// module loading, ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
+// Disabled facilities include fork/exec, general signal delivery, networking,
+// ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
 // headers do not establish runtime support. See ports/python/README.md and
 // library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.
 // waitpid supports known children; dl_iterate_phdr exists for unwinding even though
