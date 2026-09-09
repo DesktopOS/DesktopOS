@@ -806,6 +806,295 @@ static int compressesPagesetMemory() {
   return failures;
 }
 
+// What offering memory to the system means while the system does not need it.
+//
+// Volatile memory is memory a program is holding only because it was cheaper to keep than to
+// rebuild. Offering it puts its pages among what the system counts as available; taking the offer
+// back says whether they are still there. Nothing has asked for them here, so they are.
+static int offersVolatileMemory() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kCachePages = 64;
+  constexpr char kPattern = 0x5a;
+
+  debugf("Offering memory nothing needs:\n");
+  int failures = 0;
+
+  desktop::PagesetHandle offered;
+  desktop::VmarHandle vmar;
+  uintptr_t offeredAt = 0;
+  auto built = makeFilledPageset(kCachePages, kPattern, &offered, &vmar, &offeredAt);
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("  building the cache failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  desktop::SystemMemoryInfo before = {};
+  if (auto error = desktop::base::systemMemoryInfo(&before);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("  systemMemoryInfo failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  long retained = 0;
+  failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  failures += !retained;
+
+  desktop::SystemMemoryInfo during = {};
+  desktop::base::systemMemoryInfo(&during);
+  if (during.cachedPages != before.cachedPages + kCachePages) {
+    debugf("  offering %zu page(s) moved the cache from %llu to %llu.\n", kCachePages,
+           static_cast<unsigned long long>(before.cachedPages),
+           static_cast<unsigned long long>(during.cachedPages));
+    ++failures;
+  }
+
+  // Taken back, with nothing having needed it in between: the pages are the program's again, and
+  // they still say what was written into them.
+  failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  if (!retained) {
+    debugf("  a volatile cache was taken while the machine had room to spare.\n");
+    ++failures;
+  }
+
+  auto bytes = reinterpret_cast<const volatile char *>(offeredAt);
+  for (size_t page = 0; page < kCachePages; ++page) {
+    if (bytes[page * kPageSize] != kPattern) {
+      debugf("  offered page %zu came back changed.\n", page);
+      ++failures;
+      break;
+    }
+  }
+
+  desktop::SystemMemoryInfo after = {};
+  desktop::base::systemMemoryInfo(&after);
+  if (after.cachedPages != before.cachedPages) {
+    debugf("  taking the offer back left the cache at %llu against %llu.\n",
+           static_cast<unsigned long long>(after.cachedPages),
+           static_cast<unsigned long long>(before.cachedPages));
+    ++failures;
+  }
+
+  failures += desktop::base::vmarFree(vmar, offeredAt, kCachePages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(offered) != desktop::SystemCallError::kSuccess;
+
+  debugf("  %zu offered page(s) came back whole.\n", kCachePages);
+  return failures;
+}
+
+// And what it means when the system does need it.
+//
+// Every page the machine has free is taken, which is what makes the sweep look for memory to
+// recover. What it recovers first is what was offered to it, and what it never touches is ordinary
+// memory -- which is the whole of the difference between the two, since nothing in the memory
+// itself says which is which.
+//
+// Nothing here asserts that a *fault* reclaimed a page. It cannot: the sweep can recover enough
+// memory before the allocation loop ends that no fault ever has to, which is timing and not
+// behaviour. See kernel/memory/memory.md.
+static int purgesVolatileUnderPressure() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kChunkPages = 512;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+
+  // How far past what is free to go. Small, because every page of it has to come out of the cache:
+  // overshooting by more than the cache holds is how this test would take the system down instead
+  // of measuring it.
+  constexpr uint64_t kOvershootPages = 2048;
+
+  // How often to ask where the pressure level has got to. Often, because the level is what this
+  // came for and the answer is wanted from the machine at its tightest rather than after it.
+  constexpr size_t kPollPages = 8;
+
+  debugf("Taking the machine's memory away from it:\n");
+  int failures = 0;
+
+  desktop::SystemMemoryInfo before = {};
+  if (auto error = desktop::base::systemMemoryInfo(&before);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("  systemMemoryInfo failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Two caches of the same size: one offered to the system and one not. What separates them by the
+  // end is the whole of what volatile memory means.
+  constexpr size_t kCachePages = 64;
+  constexpr char kPattern = 0x5a;
+  desktop::PagesetHandle offered;
+  desktop::PagesetHandle kept;
+  desktop::VmarHandle cacheVmar;
+  uintptr_t offeredAt = 0;
+  uintptr_t keptAt = 0;
+
+  auto built = makeFilledPageset(kCachePages, kPattern, &offered, &cacheVmar, &offeredAt);
+  if (built == desktop::SystemCallError::kSuccess) {
+    built = makeFilledPageset(kCachePages, kPattern, &kept, nullptr, &keptAt, cacheVmar);
+  }
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("  building the caches failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  long retained = 0;
+  failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  failures += !retained;
+
+  // At rest, with the machine having read a great many files by now.
+  failures += before.pressure != desktop::MemoryPressure::kNormal;
+  failures += !before.cachedPages;
+
+  // Watching the level rather than asking for it. Bound before anything is taken, so that the
+  // binding is in place for the first move and not made after it.
+  constexpr uintptr_t kPressureKey = 0x9e55;
+  desktop::PressureHandle pressure;
+  desktop::PortHandle port;
+  auto watching = desktop::base::systemPressureObject(&pressure);
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::portCreate(&port);
+  }
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey, 0);
+  }
+  if (watching != desktop::SystemCallError::kSuccess) {
+    debugf("  watching memory pressure failed with %ld.\n", static_cast<long>(watching));
+    return 1;
+  }
+
+  auto limit = before.freePages + kOvershootPages;
+  auto reclaims = before.faultReclaims;
+  auto highest = before.pressure;
+  std::vector<void *> chunks;
+  uint64_t taken = 0;
+
+  // All of it, rather than stopping at the first sign of the machine noticing. Stopping early is
+  // what the fault-reclaim assertion used to do, and where it left the sweep was a different place
+  // every run.
+  while (taken < limit) {
+    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+    if (chunk == MAP_FAILED) {
+      break;
+    }
+
+    chunks.push_back(chunk);
+
+    // Every page of it, because a page nothing touches is never faulted on and never costs
+    // anything, which is the whole of what makes this system overcommit.
+    auto bytes = static_cast<volatile char *>(chunk);
+    for (size_t page = 0; (page < kChunkPages) && (taken < limit); ++page) {
+      bytes[page * kPageSize] = 1;
+      ++taken;
+
+      if (page % kPollPages) {
+        continue;
+      }
+
+      desktop::SystemMemoryInfo now = {};
+      if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+        reclaims = now.faultReclaims;
+        if (now.pressure > highest) {
+          highest = now.pressure;
+        }
+      }
+    }
+  }
+
+  for (auto chunk : chunks) {
+    failures += munmap(chunk, kChunkPages * kPageSize) != 0;
+  }
+
+  // Taking every page the machine had has to have been noticed.
+  if (highest == desktop::MemoryPressure::kNormal) {
+    debugf("  taking %llu page(s) never raised the pressure level.\n",
+           static_cast<unsigned long long>(taken));
+    ++failures;
+  }
+
+  // And giving it back has to be noticed too, which is the looser threshold a level is left at
+  // doing its job. The sweep is what looks, so this waits rather than asking once.
+  desktop::MemoryPressure settled = highest;
+  for (int attempt = 0; (attempt < 40) && (settled != desktop::MemoryPressure::kNormal);
+       ++attempt) {
+    timespec pause = {0, 50 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+      settled = now.pressure;
+    }
+  }
+
+  if (settled != desktop::MemoryPressure::kNormal) {
+    debugf("  pressure stayed at %d after the memory was given back.\n", static_cast<int>(settled));
+    ++failures;
+  }
+
+  // The offer taken back. Under the pressure above the system will have taken these pages, which is
+  // what retained says and what nothing in the memory itself would have.
+  failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+              desktop::SystemCallError::kSuccess;
+  if (retained) {
+    debugf("  a volatile cache survived the machine running out of memory.\n");
+    ++failures;
+  }
+
+  // And what a purged page reads as, which is a page of zeroes rather than a fault.
+  auto offeredBytes = reinterpret_cast<const volatile char *>(offeredAt);
+  size_t survivors = 0;
+  for (size_t page = 0; page < kCachePages; ++page) {
+    survivors += offeredBytes[page * kPageSize] == kPattern;
+  }
+
+  // The one that was never offered is untouched, whatever the machine went through.
+  auto keptBytes = reinterpret_cast<const volatile char *>(keptAt);
+  for (size_t page = 0; page < kCachePages; ++page) {
+    if (keptBytes[page * kPageSize] != kPattern) {
+      debugf("  ordinary memory lost page %zu when the machine ran short.\n", page);
+      ++failures;
+      break;
+    }
+  }
+
+  desktop::base::logInfo("%zu of %zu offered page(s) survived; ordinary memory kept all of its.",
+                         survivors, kCachePages);
+
+  failures += desktop::base::vmarFree(cacheVmar, offeredAt, kCachePages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::vmarFree(cacheVmar, keptAt, kCachePages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(cacheVmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(offered) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(kept) != desktop::SystemCallError::kSuccess;
+
+  // And the watcher was told. The level moved at least twice -- up and back down -- and a binding
+  // to a level object survives being fired, so there is a packet waiting whether or not this got
+  // here before the second one.
+  desktop::PortPacket moved{};
+  size_t delivered = 1;
+  if (auto told = desktop::base::portWait(port, &moved, &delivered, 0);
+      told != desktop::SystemCallError::kSuccess) {
+    debugf("  nothing was delivered for a pressure change: %ld.\n", static_cast<long>(told));
+    ++failures;
+  } else {
+    failures += moved.key != kPressureKey;
+  }
+
+  failures += desktop::base::handleClose(port) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pressure) != desktop::SystemCallError::kSuccess;
+
+  // The fault reclaims are reported and not asserted, for the reason above the function.
+  desktop::base::logInfo(
+      "Took %llu page(s) against %llu free, %llu fault reclaim(s), cache %llu, peak pressure %d.",
+      static_cast<unsigned long long>(taken), static_cast<unsigned long long>(before.freePages),
+      static_cast<unsigned long long>(reclaims - before.faultReclaims),
+      static_cast<unsigned long long>(before.cachedPages), static_cast<int>(highest));
+
+  return failures;
+}
+
 // What a process is using, counted as its tables are built and taken down.
 //
 // The count is the address space's rather than the process's, so it follows the pages themselves:
@@ -13852,8 +14141,16 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("offersVolatileMemory", offersVolatileMemory)) {
+    return result;
+  }
+
   // Last, because these are the only tests that deliberately take the machine's memory away from
   // everything else running on it, and nothing after them should have to allow for that.
+  if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
+    return result;
+  }
+
   if (auto result = runTest("compressesPagesetMemory", compressesPagesetMemory)) {
     return result;
   }

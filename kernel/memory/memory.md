@@ -101,15 +101,18 @@ Two cases still leave a waiter to its timeout: unmapping the word while a thread
 parked on it, and `vmarAlloc` over a pageset mapping, which renames a shared word as
 a private one. Both are the program taking apart memory it is using as a lock.
 
-## What reclaim is not tested for
+## What reclaim is tested for
+
+`offersVolatileMemory` covers the case where nothing needs the memory: offering pages
+moves them into the cache, and taking the offer back returns them unchanged.
+`purgesVolatileUnderPressure` covers the case where something does: it takes every free
+page the machine has, and checks that the pressure level rose, that a watcher bound to
+the pressure object was told, that the level settled once the memory was given back,
+that the offered pageset's pages were taken, and that ordinary memory kept its own.
 
 Fault-time reclaim is not covered. A test that allocates against its own initial
 free-page count cannot force it: a background sweep can recover enough memory before
 that bound is reached, so the assertion turns on timing rather than on behaviour.
-`reclaimUnderPressure` asserted it that way and was removed for failing intermittently.
-Testing the fault path needs control of the sweep, or another way to reach it.
-
-Volatile pagesets and the pressure object were checked by the same test and are now
-checked nowhere: that offering pages moves them into the cache, that the system takes
-an offered pageset's pages under pressure while ordinary memory keeps its own, and that
-a watcher is told when the level moves. None of those three is timing-sensitive.
+`reclaimUnderPressure` asserted it that way and failed intermittently; the assertion is
+gone and the count is reported instead. Reaching the fault path needs control of the
+sweep, or another way in.
