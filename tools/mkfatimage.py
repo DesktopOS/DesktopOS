@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Build an MBR disk with one FAT32 partition using mtools.
-LBA 0 holds the partition table; the partition starts at LBA 2048.
-FAT32 requires at least 65525 clusters; the default image is 64 MiB.
+"""Build a disk with one FAT32 partition using mtools, partitioned MBR or GPT.
+The partition starts at LBA 2048; a GPT reserves the last 33 sectors for its
+backup. FAT32 requires at least 65525 clusters; the default image is 64 MiB.
 Use a fixed volume serial and SOURCE_DATE_EPOCH timestamps for reproducibility."""
 
 from __future__ import annotations
 
 import argparse
+import binascii
 import os
+import struct
 import subprocess
 import sys
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -37,9 +40,35 @@ SECTORS_PER_TRACK = 63
 
 PARTITION_TYPE_FAT32_LBA = 0x0C
 
-# What an EFI system partition is marked with. UEFI firmware looks for this type when it boots a
-# disk partitioned this way, and reads \EFI\BOOT\BOOTX64.EFI off it.
+# What an EFI system partition is marked with in a master boot record. UEFI firmware looks for this
+# type when it boots a disk partitioned that way, and reads \EFI\BOOT\BOOTX64.EFI off it.
 PARTITION_TYPE_ESP = 0xEF
+
+# And what marks the whole disk as GPT-partitioned, so that a reader which only understands a master
+# boot record sees one partition covering everything rather than free space it might write into.
+PARTITION_TYPE_PROTECTIVE = 0xEE
+
+# The GUID an EFI system partition carries in a GPT, from the UEFI specification.
+GPT_TYPE_ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
+
+# What this writer puts on a partition that is not an ESP: "Microsoft basic data", which is what
+# everything uses for a partition whose contents speak for themselves.
+GPT_TYPE_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
+
+# The namespace the disk and partition GUIDs are derived in. They have to be stable across builds --
+# a rebuilt image whose GUIDs moved is a different disk to any firmware that recorded a boot entry
+# for it -- so they are a function of the volume serial rather than random.
+GPT_NAMESPACE = uuid.UUID("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
+
+# A GPT header is 92 bytes of a sector, and the array behind it is 128 entries of 128 bytes: 32
+# sectors, which with the header and the protective record is the 34 in front and the 33 behind.
+GPT_HEADER_SIZE = 92
+GPT_ENTRY_SIZE = 128
+GPT_ENTRY_COUNT = 128
+GPT_ENTRY_SECTORS = GPT_ENTRY_COUNT * GPT_ENTRY_SIZE // SECTOR_SIZE
+GPT_RESERVED_SECTORS = 1 + GPT_ENTRY_SECTORS
+GPT_REVISION = 0x00010000
+GPT_SIGNATURE = b"EFI PART"
 
 
 # What a desktopfs partition is marked with. 0x7f is the type set aside for a system that has not
@@ -100,6 +129,100 @@ def partitions(entries: list[tuple[int, int, int, bool]]) -> bytes:
 
     record[510:512] = b"\x55\xaa"
     return bytes(record)
+
+
+def stable_guid(purpose: str, serial: str) -> uuid.UUID:
+    """A GUID that is the same every time this image is built, and different for each purpose."""
+    return uuid.uuid5(GPT_NAMESPACE, f"{purpose}:{serial}")
+
+
+def gpt_entry(kind: uuid.UUID, unique: uuid.UUID, first_lba: int, last_lba: int, name: str) -> bytes:
+    """One 128-byte slot of the partition array. The name is UTF-16, padded to 36 characters."""
+    encoded = name.encode("utf-16-le")[: 36 * 2]
+    return (
+        kind.bytes_le
+        + unique.bytes_le
+        + struct.pack("<QQQ", first_lba, last_lba, 0)
+        + encoded
+        + bytes(72 - len(encoded))
+    )
+
+
+def gpt_header(
+    my_lba: int,
+    alternate_lba: int,
+    entry_lba: int,
+    first_usable: int,
+    last_usable: int,
+    disk_guid: uuid.UUID,
+    entries: bytes,
+) -> bytes:
+    """The 92-byte header, with both checksums filled in.
+
+    The header's own checksum covers the header alone with that field zeroed, which is why it is
+    computed last and over a copy that is exactly `GPT_HEADER_SIZE` long -- a reader that hashes the
+    whole sector, or that leaves the field in, gets a different answer and rejects the disk.
+    """
+    header = bytearray(
+        GPT_SIGNATURE
+        + struct.pack(
+            "<IIII QQQQ",
+            GPT_REVISION,
+            GPT_HEADER_SIZE,
+            0,
+            0,
+            my_lba,
+            alternate_lba,
+            first_usable,
+            last_usable,
+        )
+        + disk_guid.bytes_le
+        + struct.pack("<QIII", entry_lba, GPT_ENTRY_COUNT, GPT_ENTRY_SIZE, binascii.crc32(entries))
+    )
+
+    assert len(header) == GPT_HEADER_SIZE
+    header[16:20] = binascii.crc32(bytes(header)).to_bytes(4, "little")
+    return bytes(header)
+
+
+def guid_partition_table(
+    disk_sectors: int,
+    first_lba: int,
+    sectors: int,
+    kind: uuid.UUID,
+    label: str,
+    serial: str,
+) -> list[tuple[int, bytes]]:
+    """The whole of a GPT as (LBA, bytes) to write: protective record, both headers, both arrays."""
+    entries = gpt_entry(
+        kind,
+        stable_guid("partition", serial),
+        first_lba,
+        first_lba + sectors - 1,
+        label,
+    ) + bytes((GPT_ENTRY_COUNT - 1) * GPT_ENTRY_SIZE)
+
+    first_usable = 1 + GPT_RESERVED_SECTORS
+    last_usable = disk_sectors - 1 - GPT_RESERVED_SECTORS
+    backup_entry_lba = last_usable + 1
+    disk_guid = stable_guid("disk", serial)
+
+    # A protective record names one partition of the whole disk, saturated at what four bytes hold.
+    protective = partitions([(1, min(disk_sectors - 1, 0xFFFFFFFF), PARTITION_TYPE_PROTECTIVE, False)])
+
+    return [
+        (0, protective),
+        (
+            1,
+            gpt_header(1, disk_sectors - 1, 2, first_usable, last_usable, disk_guid, entries),
+        ),
+        (2, entries),
+        (backup_entry_lba, entries),
+        (
+            disk_sectors - 1,
+            gpt_header(disk_sectors - 1, 1, backup_entry_lba, first_usable, last_usable, disk_guid, entries),
+        ),
+    ]
 
 
 def path_error(path: str) -> str | None:
@@ -202,11 +325,24 @@ def main() -> int:
         help="where the partition begins, in bytes (default: %(default)d)",
     )
     parser.add_argument(
+        "--scheme",
+        choices=("mbr", "gpt"),
+        default="mbr",
+        help="how the disk is partitioned (default: %(default)s). A UEFI machine wants gpt; the"
+        " Raspberry Pi's firmware reads nothing but mbr",
+    )
+    parser.add_argument(
         "--partition-type",
         type=lambda value: int(value, 0),
         default=PARTITION_TYPE_FAT32_LBA,
-        help=f"the partition's MBR type byte (default: 0x{PARTITION_TYPE_FAT32_LBA:02x};"
-        f" 0x{PARTITION_TYPE_ESP:02x} marks an EFI system partition)",
+        help=f"the partition's MBR type byte, for --scheme mbr (default:"
+        f" 0x{PARTITION_TYPE_FAT32_LBA:02x}; 0x{PARTITION_TYPE_ESP:02x} marks an EFI system"
+        f" partition)",
+    )
+    parser.add_argument(
+        "--esp",
+        action="store_true",
+        help="mark the partition as an EFI system partition, in whichever scheme is in use",
     )
     parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
@@ -245,8 +381,19 @@ def main() -> int:
         sys.stderr.write("mkfatimage: the image must be a whole number of sectors, and hold a partition\n")
         return 1
 
+    if options.esp:
+        options.partition_type = PARTITION_TYPE_ESP
+
+    disk_sectors = options.size // SECTOR_SIZE
     first_lba = options.partition_offset // SECTOR_SIZE
-    sectors = (options.size - options.partition_offset) // SECTOR_SIZE
+
+    # A GPT keeps its backup in the last sectors of the disk, so the partition stops short of them.
+    # An MBR has nothing behind the partition and it runs to the end.
+    reserved = GPT_RESERVED_SECTORS if options.scheme == "gpt" else 0
+    sectors = disk_sectors - reserved - first_lba
+    if sectors <= 0:
+        sys.stderr.write("mkfatimage: the image is too small to hold a partition and its table\n")
+        return 1
 
     contents: list[tuple[str, bytes]] = []
     seen: set[str] = set()
@@ -274,12 +421,24 @@ def main() -> int:
     if directory:
         os.makedirs(directory, exist_ok=True)
 
-    record = master_boot_record(first_lba, sectors, options.partition_type)
+    if options.scheme == "gpt":
+        table = guid_partition_table(
+            disk_sectors,
+            first_lba,
+            sectors,
+            GPT_TYPE_ESP if options.esp else GPT_TYPE_DATA,
+            options.label,
+            options.serial,
+        )
+    else:
+        table = [(0, master_boot_record(first_lba, sectors, options.partition_type))]
 
     with open(options.output, "wb") as handle:
         handle.truncate(0)
-        handle.write(record)
         handle.truncate(options.size)
+        for lba, data in table:
+            handle.seek(lba * SECTOR_SIZE)
+            handle.write(data)
 
     volume = Volume(options.output, options.partition_offset, options.label, options.serial)
     volume.format(sectors)

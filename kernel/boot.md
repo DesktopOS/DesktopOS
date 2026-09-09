@@ -22,10 +22,13 @@ a PE32+ application compiled for `x86_64-unknown-windows-msvc` and linked with
 `lld-link`. It is a separate program from the kernel and shares one header with
 it, [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h).
 
-`tools/mkfatimage.py` writes it to `\EFI\BOOT\BOOTX64.EFI` on an MBR partition of
-type `0xEF`, beside `\Desktop\System\Kernel` and `\Desktop\System\Boot.img`. The
-firmware runs the removable-media path because a fresh variable store names no
-boot entry.
+`tools/mkfatimage.py` writes it to `\EFI\BOOT\BOOTX64.EFI` on an EFI system
+partition, beside `\Desktop\System\Kernel` and `\Desktop\System\Boot.img`. The disk
+carries a GUID partition table -- a protective master boot record, a header and
+entry array at each end -- because that is what a UEFI machine expects of a disk
+it is asked to boot, so the image tested under QEMU is the image that would boot
+a real one. The firmware runs the removable-media path because a fresh variable
+store names no boot entry.
 
 The loader reads those two files off the volume it was itself loaded from, places
 the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in a

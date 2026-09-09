@@ -1077,14 +1077,16 @@ if user_space_supported
   ]
 
   if machine == 'pc'
-    # An EFI system partition: the firmware looks for the removable-media path on a partition of
-    # this type and runs what it finds there, which is the loader that reads the other two files.
-    # The command line is not here -- tools/run.py writes /Desktop/System/CommandLine.txt into the
-    # partition on every run, and the loader treats its absence as an empty line.
+    # A GPT with one EFI system partition, which is what a UEFI machine expects of a disk it is
+    # asked to boot: the firmware looks for the removable-media path on a partition of that type
+    # and runs what it finds there, which is the loader that reads the other two files. The command
+    # line is not here -- tools/run.py writes /Desktop/System/CommandLine.txt into the partition on
+    # every run, and the loader treats its absence as an empty line.
     boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
     boot_disk_command += [
-      '--partition-type',
-      '0xef',
+      '--scheme',
+      'gpt',
+      '--esp',
       '--entry',
       '/EFI/BOOT/BOOTX64.EFI',
       '@INPUT0@',
@@ -1096,8 +1098,8 @@ if user_space_supported
       '@INPUT2@',
     ]
   else
-    # What the Raspberry Pi's firmware reads: a configuration file, the kernel under the name it
-    # insists on, and the ramdisk. The virt board reads none of it -- it has no firmware that
+    # What the Raspberry Pi's firmware reads, on the master boot record it is the only thing that
+    # understands: a configuration file, the kernel under the name it insists on, and the ramdisk. The virt board reads none of it -- it has no firmware that
     # touches a disk, so QEMU is handed the same two files directly -- which means **nothing here
     # exercises this path**. It is laid out for the machine it is for.
     boot_disk_inputs = [arm64_image, boot_archive]
