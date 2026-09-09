@@ -61,11 +61,11 @@ contracts rather than adding a separate display path for each toolkit.
 
 Some existing limits affect the first native framework:
 
-- [Window](../user-include/window/window.h) currently wraps one reusable buffer.
-  Expose acquire/commit/release for multiple buffers in the client library so
-  clients can avoid writing a buffer the compositor is reading. Track which
-  content a reused buffer contains before applying partial damage. Device flush
-  completion currently supplies no physical vblank guarantee.
+- [Window](../user-include/window/window.h) now provides acquired frame leases and
+  paced multi-buffer commits. The Console copies its private image into each frame
+  so partial damage does not depend on reused-buffer contents. See the
+  [presentation contract](../services/windows.md#client-frames). Device flush
+  completion supplies no physical vblank guarantee.
 - [Input queues](../services/windows.md) may discard old events. Define recovery
   for dropped key/button releases and focus changes before maintaining control
   state across events. Keep physical key events distinct from composed text.
@@ -145,7 +145,10 @@ Avoid implementing CSS or a DOM just for potential Electron compatibility. Chrom
 would still use Blink. Building React-style syntax over native controls would also
 be a separate application framework, not support for existing Electron apps.
 
-## Proposed sequence and evidence
+## Sequence and evidence
+
+Presentation leases and the Console migration are implemented. The drawing demo
+and renderer comparison remain phase 1 work; subsequent phases are proposals.
 
 1. **Presentation and drawing:** strengthen the window client and build a resizable
    test window with clipping, text and paced updates. Compare CPU rendering options

@@ -44,11 +44,44 @@ received pageset handles do not provide a size query. Clients must use the retur
 stride rather than assume tightly packed rows.
 
 `commit` submits a buffer, render scale, configuration generation and damage list
-as one operation. A stale generation cannot replace a frame for the current
-configuration. The reply identifies released buffers and provides pacing after
-presentation work completes. For tear-free rendering, clients reuse only released buffers. Recommitting the
-current buffer is allowed; single-buffer clients such as the Console accept that
-the compositor may read it during a write. `release` disposes of a buffer when permitted by its lifetime.
+as one operation. A stale generation or zero scale returns `kInvalid` before
+changing the scene. One commit may be outstanding per window; another returns
+`kNotReady`. The reply identifies replaced buffers that are now safe to reuse.
+`release` disposes of an allocation, returning `kNotReady` while it is displayed
+or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
+Recommitting the current buffer remains allowed by the raw protocol and releases
+nothing; the safe client API does not offer a writable lease on that buffer.
+
+### Client frames
+
+[`Window`](../user-include/window/window.h) opens a window by title or takes an
+owned, dedicated Window channel through `attach`. It belongs to one executor
+thread. `acquire()` returns a move-only `Frame` containing a writable surface and
+a configuration snapshot. Only one acquisition, lease or submission may be active
+per window. An overlapping acquisition returns an invalid frame. Input and
+configuration watches may run concurrently.
+
+A frame's pixels may be written only while its lease is held. Commit consumes the
+lease; discarding an unsubmitted frame makes its buffer available again. The
+client normally alternates between two shared buffers, reusing the replaced one
+only after the compositor reports its release. A configuration watch changes
+metadata without unmapping held frames. Acquisition retires available allocations
+of obsolete sizes, keeping displayed memory until it is replaced.
+
+Every acquired frame must be fully initialized. Its previous contents are
+unspecified. Damage describes differences from the last accepted image, not from
+whatever an acquired buffer used to contain. The Console maintains a private
+image, copies it completely into each acquired frame, and submits its dirty rows.
+It captures pixels and damage without suspending; edits made during presentation
+remain pending for the next frame.
+
+Commit returns `kPresented`, `kReconfigured`, or `kFailed`. A stale lease returns
+`kReconfigured`; a server rejection refreshes configuration to detect a change the
+client has not yet observed. Redraw the complete image for the new configuration.
+An uncertain commit failure stops the connection because it does not establish
+which buffers the compositor accepted. Stop the window, drain its outstanding
+coroutines with their referenced objects alive, then close it. An unsubmitted
+frame retains its mapped storage even if the window closes, but cannot be committed.
 
 Damage is clipped to buffer bounds. It describes pixels the client changed, avoiding
 an extra logical-to-pixel conversion in the receiver. The display driver provides
@@ -89,3 +122,13 @@ Current limits include one output, opaque window buffers, CPU rendering, no dire
 scanout, no hardware cursor, no client-selected cursors, no popups or subsurfaces,
 no minimize action and no click-to-focus policy. Multiple terminal sessions also
 need a terminal/session API; creating another window alone does not create one.
+
+## Validation
+
+On 2026-09-09, the presentation and Console tests passed with
+`tools/run.py test aarch64 --headless` and the corresponding `x86_64` command,
+both with and without `--hardware`, at scale 240. Host buffer ownership,
+composition, frame, input-routing and font tests also passed. Target tests run
+the window service against a controlled presentation callback to check pending
+commits, protected releases, repeated configuration changes and shutdown. The
+Console test compares edits made during presentation against a full redraw.

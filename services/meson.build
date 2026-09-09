@@ -23,7 +23,7 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
-  'Console': files('console/console.cpp') + console_input_source,
+  'Console': files('console/console.cpp', 'console/screen.cpp') + console_input_source,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(

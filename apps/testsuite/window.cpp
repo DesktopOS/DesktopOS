@@ -1,0 +1,302 @@
+#include "../../services/compositor/window-service.h"
+#include "../../services/console/screen.h"
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/rpc/client.h>
+#include <window/window.h>
+
+namespace desktop {
+namespace {
+
+struct Signal {
+  base::Executor &executor;
+  bool signaled = false;
+  std::coroutine_handle<> waiter;
+  bool await_ready() const { return signaled; }
+  void await_suspend(std::coroutine_handle<> continuation) { waiter = continuation; }
+  void await_resume() { signaled = false; }
+  void set() {
+    signaled = true;
+    if (waiter) {
+      auto ready = std::exchange(waiter, {});
+      executor.ready(ready);
+    }
+  }
+};
+
+struct Harness {
+  base::Executor executor;
+  std::vector<uint32_t> pixels = std::vector<uint32_t>(128 * 96);
+  compositor::Scene scene;
+  bool hold = false;
+  Signal submitted{executor, false, {}};
+  compositor::WindowService service{scene,
+                                    [this] {
+                                      submitted.set();
+                                      if (!hold) {
+                                        present();
+                                      }
+                                    },
+                                    1, "Presentation test"};
+  base::ChannelPair rawPair = base::Channel::create();
+  base::ChannelPair libraryPair = base::Channel::create();
+  rpc::Window::Server rawServer{executor, rawPair.first.release(), service};
+  rpc::Window::Server libraryServer{executor, libraryPair.first.release(), service};
+  base::rpc::Client transport{executor, rawPair.second.handle(), rpc::Window::kInterfaceId};
+  rpc::Window::Client raw{transport};
+  window::Window window{executor};
+  int failures = 0;
+
+  Harness() {
+    scene.attach({pixels.data(), 128, 96, 128 * 4, 120});
+    scene.place(1, {0, 0, 128, 96}, {0, 0, 128, 96});
+    service.reconfigure(40, 30, 120);
+    rawServer.start();
+    libraryServer.start();
+    transport.start();
+  }
+  void check(bool condition, const char *message) {
+    if (!condition) {
+      base::logError("Window presentation: %s", message);
+      ++failures;
+    }
+  }
+  void present() {
+    (void)scene.composite();
+    service.carry();
+    service.presented();
+  }
+  void stop() {
+    window.stop();
+    transport.stop();
+    rawServer.stop();
+    libraryServer.stop();
+  }
+};
+
+base::Task stopExecutor(base::Executor &executor) {
+  executor.stop();
+  co_return;
+}
+
+base::Task rawTests(Harness &test) {
+  auto acquire = test.raw.acquireRequest();
+  acquire.setWidth(40);
+  acquire.setHeight(30);
+  auto acquired = co_await acquire.send();
+  test.check(acquired.ok(), "raw allocation");
+  if (!acquired.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset pages{base::PagesetRef(acquired.handles.pages, acquired.results().getSize())};
+  auto id = acquired.results().getBuffer();
+  auto show = [&](uint32_t generation) {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(id);
+    request.setScale(120);
+    request.setGeneration(generation);
+    return request.send();
+  };
+  test.hold = true;
+  auto pending = show(1);
+  co_await test.submitted;
+  test.check(!pending.await_ready(), "commit must wait for presentation");
+  auto overlap = co_await show(1);
+  test.check(!overlap.ok() && overlap.status() == SystemCallError::kNotReady,
+             "overlapping commit must be rejected");
+  auto release = test.raw.releaseRequest();
+  release.setBuffer(id);
+  auto protectedBuffer = co_await release.send();
+  test.check(!protectedBuffer.ok() && protectedBuffer.status() == SystemCallError::kNotReady,
+             "pending/displayed buffer must remain allocated");
+  test.present();
+  auto presented = co_await pending;
+  test.check(presented.ok() && presented.results().getReleased().size() == 0,
+             "first presentation releases nothing");
+
+  auto secondRequest = test.raw.acquireRequest();
+  secondRequest.setWidth(40);
+  secondRequest.setHeight(30);
+  auto second = co_await secondRequest.send();
+  test.check(second.ok(), "second raw allocation");
+  if (!second.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset secondPages{base::PagesetRef(second.handles.pages, second.results().getSize())};
+  auto original = id;
+  id = second.results().getBuffer();
+  auto stale = co_await show(0);
+  test.check(!stale.ok() && stale.status() == SystemCallError::kInvalid,
+             "stale generation must be rejected");
+  auto replacing = show(1);
+  co_await test.submitted;
+  auto earlyRelease = test.raw.releaseRequest();
+  earlyRelease.setBuffer(original);
+  auto stillHeld = co_await earlyRelease.send();
+  test.check(!stillHeld.ok() && stillHeld.status() == SystemCallError::kNotReady,
+             "replaced buffer stays protected until presentation completes");
+  test.present();
+  auto replacement = co_await replacing;
+  test.check(replacement.ok() && replacement.results().getReleased().size() == 1 &&
+                 replacement.results().getReleased()[0] == original,
+             "stale commit must not replace scene ownership");
+  auto retired = test.raw.releaseRequest();
+  retired.setBuffer(original);
+  test.check((co_await retired.send()).ok(), "replaced buffer can be disposed");
+  test.executor.stop();
+}
+
+void paint(window::Frame &frame, uint32_t color) {
+  auto surface = frame.surface();
+  for (uint32_t y = 0; y < surface.height; ++y) {
+    for (uint32_t x = 0; x < surface.width; ++x) {
+      surface.rowAt(y)[x] = color;
+    }
+  }
+}
+
+base::Task watch(Harness &test, bool &finished) {
+  (void)co_await test.window.reconfigured();
+  finished = true;
+}
+
+base::Task libraryTests(Harness &test, bool &watchFinished) {
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach window channel");
+  if (!test.window.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  for (uint32_t iteration = 0; iteration < 16; ++iteration) {
+    auto frame = co_await test.window.acquire();
+    test.check(frame.valid(), "acquire across repeated configuration changes");
+    if (!frame.valid()) {
+      break;
+    }
+    auto before = frame.surface();
+    auto held = std::move(frame);
+    test.check(!frame.valid() && held.valid(), "moving transfers the lease");
+    test.service.reconfigure(41 + iteration, 31 + iteration, 120 + (iteration % 3) * 30);
+    test.check(co_await test.window.reconfigured(), "watch configuration change");
+    before.rowAt(0)[0] = 0x112233;
+    test.check(held.surface().pixels == before.pixels, "resize preserves held memory");
+    test.check(co_await test.window.commit(std::move(held), nullptr, 0) ==
+                   window::CommitResult::kReconfigured,
+               "obsolete lease requires redraw");
+    auto current = co_await test.window.acquire();
+    test.check(current.valid(), "retire obsolete allocation before next acquisition");
+    if (!current.valid()) {
+      break;
+    }
+    paint(current, 0x223344 + iteration);
+    auto surface = current.surface();
+    window::Rectangle full{0, 0, surface.width, surface.height};
+    test.check(co_await test.window.commit(std::move(current), &full, 1) ==
+                   window::CommitResult::kPresented,
+               "present resized frame");
+  }
+
+  auto stale = co_await test.window.acquire();
+  test.check(stale.valid(), "acquire before unseen configuration");
+  test.service.reconfigure(70, 60, 180);
+  test.check(co_await test.window.commit(std::move(stale), nullptr, 0) ==
+                 window::CommitResult::kReconfigured,
+             "refresh after server rejects stale frame");
+  test.check(test.window.configuration().width == 70, "refresh supplies current configuration");
+
+  auto pendingFrame = co_await test.window.acquire();
+  test.check(pendingFrame.valid(), "acquire shutdown frame");
+  if (pendingFrame.valid()) {
+    paint(pendingFrame, 0x556677);
+    test.hold = true;
+    test.submitted.signaled = false;
+    auto pending = test.window.commit(std::move(pendingFrame), nullptr, 0);
+    co_await test.submitted;
+    auto forbidden = co_await test.window.acquire();
+    test.check(!forbidden.valid(), "submitted buffer is unavailable for writing");
+    test.executor.spawn(watch(test, watchFinished));
+    auto barrier = test.raw.configureRequest();
+    barrier.setSince(0);
+    test.check((co_await barrier.send()).ok() && !watchFinished,
+               "configuration watch remains pending before shutdown");
+    test.window.stop();
+    test.check(co_await pending == window::CommitResult::kFailed,
+               "shutdown cancels pending presentation");
+    test.present();
+  }
+  test.executor.stop();
+}
+base::Task consoleTests(Harness &test) {
+  test.service.reconfigure(120, 80, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach Console window");
+  console::Screen screen;
+  test.check(screen.attach(test.window), "allocate Console backing image");
+  if (!screen.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  test.hold = true;
+  screen.put('A');
+  auto showing = screen.show();
+  co_await test.submitted;
+  screen.put('B');
+  screen.moveTo(0, 0);
+  test.check(co_await screen.showCursor(), "cursor edit during presentation");
+  test.present();
+  auto first = test.pixels;
+  co_await test.submitted;
+  test.hold = false;
+  test.present();
+  test.check(co_await showing, "drain Console updates made during presentation");
+  auto delayed = test.pixels;
+  test.check(first != delayed, "pending text and cursor edits reach a later frame");
+  test.check(screen.resize(), "rebuild Console reference from retained cells");
+  test.check(co_await screen.show(), "present complete Console reference");
+  test.check(test.pixels == delayed, "incremental Console output matches complete redraw");
+  test.executor.stop();
+}
+
+} // namespace
+
+int testWindowPresentation() {
+  int failures = 0;
+  {
+    Harness test;
+    test.executor.spawn(rawTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.spawn(stopExecutor(test.executor));
+    test.executor.run();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    bool watchFinished = false;
+    test.executor.spawn(libraryTests(test, watchFinished));
+    test.executor.run();
+    test.stop();
+    test.executor.spawn(stopExecutor(test.executor));
+    test.executor.run();
+    test.check(watchFinished, "shutdown drains configuration watch");
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(consoleTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.spawn(stopExecutor(test.executor));
+    test.executor.run();
+    test.window.close();
+    failures += test.failures;
+  }
+  base::logInfo("Window presentation tests: %d failures.", failures);
+  return failures;
+}
+} // namespace desktop

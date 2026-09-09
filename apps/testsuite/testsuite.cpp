@@ -106,6 +106,10 @@
 #include <window/geometry.h>
 #include <window/window.h>
 
+namespace desktop {
+int testWindowPresentation();
+}
+
 // System integration tests, running in a dynamically linked process built by Loader.
 // Failures and suite results use the captured debug console.
 
@@ -8200,6 +8204,18 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     return request.send();
   };
 
+  {
+    auto request = client.commitRequest();
+    request.setBuffer(firstBuffer);
+    request.setScale(scale);
+    request.setGeneration(generation - 1);
+    auto stale = co_await request.send();
+    if (stale.ok() || stale.status() != desktop::SystemCallError::kInvalid) {
+      desktop::base::logError("A stale window frame was not rejected.");
+      ++failures;
+    }
+  }
+
   auto shown = co_await show(firstBuffer, 0, 0, pixelWidth, pixelHeight);
   if (!shown.ok()) {
     debugf("  showing the first frame failed with %ld.\n", static_cast<long>(shown.status()));
@@ -8358,6 +8374,9 @@ static desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
 }
 
 static int useWindows() {
+  if (auto failures = desktop::testWindowPresentation()) {
+    return failures;
+  }
   debugf("Drawing in a window:\n");
 
   desktop::base::Executor executor;
@@ -8504,7 +8523,7 @@ static int useWindows() {
     executor.run();
   }
 
-  // And the same thing through library/base-window, which is what the console draws through. It
+  // Exercise libwindow through the compositor service as well. It
   // opens the compositor itself, so it is a second client rather than a second window on the
   // first -- which is also what proves two of them can be composited at once.
   {
@@ -8523,26 +8542,35 @@ static int useWindows() {
       return failures + 1;
     }
 
-    const auto &surface = window.surface();
-    if (surface.width != window.configuration().pixelWidth() ||
-        surface.height != window.configuration().pixelHeight()) {
-      debugf("  a %ux%u surface for a %ux%u configuration.\n", surface.width, surface.height,
-             window.configuration().pixelWidth(), window.configuration().pixelHeight());
-      ++failures;
-    }
-
-    for (uint32_t y = 0; y < surface.height; ++y) {
-      auto *row = surface.rowAt(y);
-      for (uint32_t x = 0; x < surface.width; ++x) {
-        row[x] = 0x00204060;
-      }
-    }
-
-    auto committed = false;
+    auto committed = true;
     executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
                       bool &committed) -> desktop::base::Task {
-      desktop::window::Rectangle whole{0, 0, window.surface().width, window.surface().height};
-      committed = co_await window.commit(&whole, 1);
+      for (uint32_t iteration = 0; iteration < 12; ++iteration) {
+        // Discarding a lease must not consume another compositor buffer.
+        {
+          auto discarded = co_await window.acquire();
+          committed &= discarded.valid();
+        }
+        auto frame = co_await window.acquire();
+        if (!frame.valid()) {
+          committed = false;
+          break;
+        }
+        auto overlap = co_await window.acquire();
+        committed &= !overlap.valid();
+        const auto surface = frame.surface();
+        committed &= surface.width == frame.configuration().pixelWidth() &&
+                     surface.height == frame.configuration().pixelHeight();
+        for (uint32_t y = 0; y < surface.height; ++y) {
+          for (uint32_t x = 0; x < surface.width; ++x) {
+            surface.rowAt(y)[x] = 0x00204060 + iteration;
+          }
+        }
+        desktop::window::Rectangle whole{0, 0, surface.width, surface.height};
+        committed &= co_await window.commit(std::move(frame), &whole, 1) ==
+                     desktop::window::CommitResult::kPresented;
+        committed &= !frame.valid();
+      }
       executor.stop();
     }(executor, window, committed));
     executor.run();
@@ -8551,6 +8579,10 @@ static int useWindows() {
       debugf("  the window library could not show a frame.\n");
       ++failures;
     }
+    window.stop();
+    executor.spawn(stopExecutor(executor));
+    executor.run();
+    window.close();
   }
 
   return failures;

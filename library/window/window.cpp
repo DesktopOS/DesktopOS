@@ -5,10 +5,13 @@
  *   Drawing into a window
  *   Desktop Window Library
  **********************************************************/
+#include "buffer-state.h"
 #include <base/channel.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/vmar.h>
 #include <exception>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -19,55 +22,72 @@
 
 namespace desktop::window {
 
-// The channels and the two clients over them. Kept out of the header so that a program including it
-// does not have to have the generated schema, which is the arrangement every other library here
-// has.
 struct Window::State {
-  State(base::Executor &executor, desktop::ChannelHandle compositor, desktop::ChannelHandle window)
-      : compositorChannel(compositor), windowChannel(window),
-        compositorTransport(executor, compositor, desktop::rpc::Compositor::kInterfaceId),
-        windowTransport(executor, window, desktop::rpc::Window::kInterfaceId),
+  State(base::Executor &executor, base::Channel channel)
+      : windowChannel(std::move(channel)),
+        windowTransport(executor, windowChannel.handle(), desktop::rpc::Window::kInterfaceId),
         window(windowTransport) {
-    compositorTransport.start();
     windowTransport.start();
   }
+  ~State() { windowTransport.stop(); }
 
-  ~State() {
-    windowTransport.stop();
-    compositorTransport.stop();
-  }
-
-  base::Channel compositorChannel;
   base::Channel windowChannel;
-  base::rpc::Client compositorTransport;
   base::rpc::Client windowTransport;
   desktop::rpc::Window::Client window;
 };
 
-Window::Window(base::Executor &executor) : executor_(executor) {}
+struct Frame::Storage {
+  uint32_t identifier = 0;
+  Surface surface;
+  BufferState ownership;
+  base::Pageset pages;
+  base::Vmar mapping;
+};
 
+Frame::Frame() = default;
+Frame::Frame(std::shared_ptr<Storage> storage, Configuration configuration)
+    : storage_(std::move(storage)), configuration_(configuration) {}
+Frame::~Frame() { discard(); }
+Frame::Frame(Frame &&) noexcept = default;
+Frame &Frame::operator=(Frame &&other) noexcept {
+  if (this != &other) {
+    discard();
+    storage_ = std::move(other.storage_);
+    configuration_ = other.configuration_;
+  }
+  return *this;
+}
+void Frame::discard() {
+  if (storage_) {
+    storage_->ownership.discard();
+    storage_.reset();
+  }
+}
+bool Frame::valid() const { return storage_ && storage_->ownership.writable(); }
+Surface Frame::surface() const { return valid() ? storage_->surface : Surface{}; }
+
+Window::Window(base::Executor &executor) : executor_(executor) {}
 Window::~Window() = default;
+bool Window::valid() const { return state_ && !stopped_; }
 
 void Window::stop() {
+  stopped_ = true;
   if (state_) {
     state_->windowTransport.stop();
-    state_->compositorTransport.stop();
   }
 }
 
 void Window::close() {
-  // The channel going is what destroys the window, so this is said here rather than left to the
-  // process exiting: a compositor learns a client has gone from the far end closing, and a client
-  // that waited for its own teardown to do that is one whose window is still on the screen.
   state_.reset();
-  surface_ = {};
-  pages_ = {};
-  mapping_ = {};
-  buffer_ = 0;
-  retired_.clear();
+  buffers_.clear();
+  configuration_ = {};
 }
 
 base::Async<bool> Window::open(const char *title) {
+  if (state_ || acquiring_) {
+    co_return false;
+  }
+  stopped_ = false;
   auto bootstrap = base::bootstrapChannel();
   if (!bootstrap.isValid()) {
     base::logWarning("Created holding no channel, so there is no compositor to reach.");
@@ -97,6 +117,7 @@ base::Async<bool> Window::open(const char *title) {
     co_return false;
   }
 
+  base::Channel compositorChannel{base::ChannelRef(compositor)};
   desktop::ChannelHandle window;
 
   {
@@ -119,115 +140,140 @@ base::Async<bool> Window::open(const char *title) {
   }
 
   if (!window.isValid()) {
-    (void)base::Channel(base::ChannelRef(compositor));
     co_return false;
   }
 
-  state_ = std::make_unique<State>(executor_, compositor, window);
+  co_return co_await attach(base::Channel(base::ChannelRef(window)));
+}
 
-  // The first configuration, which the compositor has already made by placing the window -- so this
-  // is answered rather than left pending. Generation zero is what nothing has been told yet, so
-  // asking about it is asking for whatever there is.
-  co_return co_await reconfigured();
+base::Async<bool> Window::attach(base::Channel channel) {
+  if (state_ || acquiring_ || !channel.valid()) {
+    co_return false;
+  }
+  stopped_ = false;
+  state_ = std::make_unique<State>(executor_, std::move(channel));
+  if (!co_await configure(0)) {
+    stop();
+    co_return false;
+  }
+  co_return true;
 }
 
 base::Async<bool> Window::retire() {
-  for (auto entry = retired_.begin(); entry != retired_.end();) {
+  for (size_t index = 0; index < buffers_.size();) {
+    auto buffer = buffers_[index];
+    if (!buffer->ownership.available() ||
+        (buffer->surface.width == configuration_.pixelWidth() &&
+         buffer->surface.height == configuration_.pixelHeight())) {
+      ++index;
+      continue;
+    }
     auto request = state_->window.releaseRequest();
-    request.setBuffer(entry->buffer);
-
+    request.setBuffer(buffer->identifier);
     auto released = co_await request.send();
     if (!released.ok()) {
-      // kNotReady is the compositor still showing it, which the next frame settles. Anything else
-      // is a buffer that is already gone as far as this is concerned.
-      if (released.status() == desktop::SystemCallError::kNotReady) {
-        ++entry;
-        continue;
+      co_return false;
+    }
+    buffers_.erase(buffers_.begin() + index);
+  }
+  co_return true;
+}
+
+base::Async<Frame> Window::acquire() {
+  if (!valid() || acquiring_) {
+    co_return Frame{};
+  }
+  for (const auto &buffer : buffers_) {
+    if (buffer->ownership.busy()) {
+      co_return Frame{};
+    }
+  }
+  acquiring_ = true;
+  struct Reset {
+    bool &flag;
+    ~Reset() { flag = false; }
+  } reset{acquiring_};
+
+  for (;;) {
+    if (!co_await retire() || !valid()) {
+      co_return Frame{};
+    }
+    auto configuration = configuration_;
+    for (auto &buffer : buffers_) {
+      if (buffer->surface.width == configuration.pixelWidth() &&
+          buffer->surface.height == configuration.pixelHeight() && buffer->ownership.acquire()) {
+        co_return Frame(buffer, configuration);
       }
     }
 
-    entry = retired_.erase(entry);
-  }
+    auto request = state_->window.acquireRequest();
+    request.setWidth(configuration.pixelWidth());
+    request.setHeight(configuration.pixelHeight());
+    auto acquired = co_await request.send();
+    if (!acquired.ok()) {
+      co_return Frame{};
+    }
 
-  co_return retired_.empty();
+    auto buffer = std::make_shared<Frame::Storage>();
+    buffer->identifier = acquired.results().getBuffer();
+    auto extent = acquired.results().getSize();
+    auto stride = acquired.results().getStride();
+    buffer->pages =
+        base::Pageset(base::PagesetRef(acquired.handles.pages, static_cast<size_t>(extent)));
+    bool mapped = false;
+    if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4 &&
+        extent >= uint64_t(stride) * configuration.pixelHeight()) {
+      try {
+        buffer->mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+        auto *pixels = reinterpret_cast<uint32_t *>(
+            buffer->mapping.map(buffer->pages, extent, desktop::MemoryPermissions::kReadWrite,
+                                desktop::MemoryCache::kWriteBack, 0, buffer->mapping.start()));
+        buffer->surface = {pixels, configuration.pixelWidth(), configuration.pixelHeight(), stride};
+        mapped = true;
+      } catch (const std::exception &thrown) {
+        base::logError("Could not map a window buffer: %s.", thrown.what());
+      }
+    }
+    if (!mapped) {
+      auto release = state_->window.releaseRequest();
+      release.setBuffer(buffer->identifier);
+      (void)co_await release.send();
+      co_return Frame{};
+    }
+    buffers_.push_back(buffer);
+    if (!valid()) {
+      co_return Frame{};
+    }
+    if (configuration.generation != configuration_.generation) {
+      continue;
+    }
+    (void)buffer->ownership.acquire();
+    co_return Frame(buffer, configuration);
+  }
 }
 
-base::Async<bool> Window::take() {
-  auto width = configuration_.pixelWidth();
-  auto height = configuration_.pixelHeight();
-
-  if (width == 0 || height == 0) {
-    base::logWarning("A window of no size has nothing to draw into.");
+base::Async<bool> Window::configure(uint32_t since) {
+  if (!valid()) {
     co_return false;
   }
-
-  // Before asking for another, because a window may hold only so many and one that resized twice
-  // without drawing would otherwise run out of them.
-  (void)co_await retire();
-
-  auto request = state_->window.acquireRequest();
-  request.setWidth(width);
-  request.setHeight(height);
-
-  auto acquired = co_await request.send();
-  if (!acquired.ok()) {
-    base::logWarning("The compositor refused a %ux%u buffer with %ld.", width, height,
-                     static_cast<long>(acquired.status()));
+  auto request = state_->window.configureRequest();
+  request.setSince(since);
+  auto answered = co_await request.send();
+  if (!answered.ok() || !valid()) {
     co_return false;
   }
-
-  auto extent = static_cast<size_t>(acquired.results().getSize());
-  auto stride = acquired.results().getStride();
-  auto identifier = acquired.results().getBuffer();
-
-  base::Pageset pages;
-  base::Vmar mapping;
-  uint32_t *pixels = nullptr;
-
-  try {
-    pages = base::Pageset(base::PagesetRef(acquired.handles.pages, extent));
-    mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-    pixels = reinterpret_cast<uint32_t *>(
-        mapping.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
-                    desktop::MemoryCache::kWriteBack, 0, mapping.start()));
-  } catch (const std::exception &thrown) {
-    base::logWarning("Could not map a window buffer: %s.", thrown.what());
-    co_return false;
+  auto generation = answered.results().getGeneration();
+  // A concurrent watch or refresh may already have delivered a newer configuration.
+  if (configuration_.generation == 0 ||
+      static_cast<int32_t>(generation - configuration_.generation) > 0) {
+    configuration_ = {answered.results().getWidth(), answered.results().getHeight(),
+                      answered.results().getScale(), generation};
   }
-
-  // The one this replaces goes back at the next attempt: the compositor is still showing it, and
-  // will refuse to take it until something else has been committed.
-  if (buffer_ != 0) {
-    retired_.push_back(Retired{buffer_, std::move(pages_), std::move(mapping_)});
-  }
-
-  pages_ = std::move(pages);
-  mapping_ = std::move(mapping);
-  buffer_ = identifier;
-  surface_ = {pixels, width, height, stride};
-
   co_return true;
 }
 
 base::Async<bool> Window::reconfigured() {
-  if (!state_) {
-    co_return false;
-  }
-
-  auto request = state_->window.configureRequest();
-  request.setSince(configuration_.generation);
-
-  auto answered = co_await request.send();
-  if (!answered.ok()) {
-    base::logWarning("Asking the compositor what to be failed with %ld.",
-                     static_cast<long>(answered.status()));
-    co_return false;
-  }
-
-  configuration_ = {answered.results().getWidth(), answered.results().getHeight(),
-                    answered.results().getScale(), answered.results().getGeneration()};
-
-  co_return co_await take();
+  co_return co_await configure(configuration_.generation);
 }
 
 namespace {
@@ -261,7 +307,7 @@ Input kindOf(::InputKind kind) {
 base::Async<bool> Window::input(std::vector<Event> &into) {
   into.clear();
 
-  if (!state_) {
+  if (!valid()) {
     co_return false;
   }
 
@@ -292,16 +338,27 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
   co_return true;
 }
 
-base::Async<bool> Window::commit(const Rectangle *damage, size_t count) {
-  if (!state_ || buffer_ == 0) {
-    co_return false;
+base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, size_t count) {
+  if (!valid() || !frame.valid() || count > UINT32_MAX || (count && !damage)) {
+    co_return CommitResult::kFailed;
   }
-
+  auto buffer = frame.storage_;
+  bool owned = false;
+  for (const auto &candidate : buffers_) {
+    owned |= candidate == buffer;
+  }
+  if (!owned) {
+    co_return CommitResult::kFailed;
+  }
+  const auto configuration = frame.configuration();
+  if (configuration.generation != configuration_.generation) {
+    co_return CommitResult::kReconfigured;
+  }
+  (void)buffer->ownership.submit();
   auto request = state_->window.commitRequest();
-  request.setBuffer(buffer_);
-  request.setScale(configuration_.scale);
-  request.setGeneration(configuration_.generation);
-
+  request.setBuffer(buffer->identifier);
+  request.setScale(configuration.scale);
+  request.setGeneration(configuration.generation);
   auto rectangles = request.initDamage(static_cast<unsigned>(count));
   for (unsigned index = 0; index < rectangles.size(); ++index) {
     rectangles[index].setX(damage[index].x);
@@ -309,15 +366,27 @@ base::Async<bool> Window::commit(const Rectangle *damage, size_t count) {
     rectangles[index].setWidth(damage[index].width);
     rectangles[index].setHeight(damage[index].height);
   }
-
   auto shown = co_await request.send();
   if (!shown.ok()) {
-    base::logWarning("Showing a frame failed with %ld.", static_cast<long>(shown.status()));
-    co_return false;
+    // A lost reply does not establish ownership. Stop using this connection unless
+    // the compositor explicitly rejected the frame before accepting it.
+    if (shown.status() == desktop::SystemCallError::kInvalid) {
+      buffer->ownership.reject();
+      if (co_await configure(0) && configuration.generation != configuration_.generation) {
+        co_return CommitResult::kReconfigured;
+      }
+    }
+    stop();
+    co_return CommitResult::kFailed;
   }
-
-  // What came back is what this may draw into next, which for one buffer is the one it already
-  // has. A program that keeps two reads this instead of assuming.
-  co_return true;
+  buffer->ownership.present();
+  for (auto identifier : shown.results().getReleased()) {
+    for (auto &candidate : buffers_) {
+      if (candidate->identifier == identifier) {
+        candidate->ownership.release();
+      }
+    }
+  }
+  co_return CommitResult::kPresented;
 }
 } // namespace desktop::window

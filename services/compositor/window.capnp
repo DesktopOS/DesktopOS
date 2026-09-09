@@ -119,17 +119,18 @@ interface Window {
   acquire @1 (width :UInt32, height :UInt32)
       -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64, stride :UInt32);
 
-  # Gives one back. Refused while it is the buffer on the screen, because what would replace it is
-  # nothing.
+  # Disposes of a buffer. Returns kNotReady while displayed or referenced by an
+  # outstanding commit, and kNotFound for an unknown buffer.
   release @2 (buffer :UInt32) -> ();
 
   # Submit buffer, rendered scale, configuration generation and damage atomically.
-  # The scale can differ from the configured scale; stale generations are rejected.
+  # The scale can differ from the configured scale. Stale generations and zero scale
+  # return kInvalid without changing the scene. An overlapping commit returns kNotReady.
   # The reply follows presentation work and names buffers no longer being read.
   # Reuse released buffers for tear-free rendering.
   #
-  # Recommitting the current buffer is allowed and releases nothing. Single-buffer clients
-  # such as the Console accept concurrent compositor reads to avoid copying prior contents.
+  # Recommitting the current buffer is allowed and releases nothing. Clients using
+  # this raw protocol must not modify displayed buffers if they require safe ownership.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage))
       -> (released :List(UInt32));
 

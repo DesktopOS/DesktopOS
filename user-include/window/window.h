@@ -7,9 +7,8 @@
  **********************************************************/
 #pragma once
 #include <base/async.h>
+#include <base/channel.h>
 #include <base/executor.h>
-#include <base/pageset.h>
-#include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
 #include <desktop/export.h>
@@ -87,74 +86,76 @@ struct Surface {
   }
 };
 
-// One window.
-//
-// **One buffer.** This keeps the frame it drew and draws into it again, which is what a program
-// that changes a little of its picture at a time wants and is what the console had when it owned
-// the framebuffer. What it gives up is that the compositor may be reading while it writes; what it
-// saves is copying the last frame forward every time one character changed. A program that wants
-// two buffers and no tearing speaks the schema directly -- commit's answer names what it may draw
-// into next, and that is the whole of what double buffering needs.
+// A writable lease. Initialize the entire surface before committing; reused contents are
+// unspecified. Surface pointers are usable only while this frame owns the lease.
+class Export Frame {
+public:
+  Frame();
+  ~Frame();
+  Frame(Frame &&) noexcept;
+  Frame &operator=(Frame &&) noexcept;
+  Frame(const Frame &) = delete;
+  Frame &operator=(const Frame &) = delete;
+
+  bool valid() const;
+  Surface surface() const;
+  const Configuration &configuration() const { return configuration_; }
+
+private:
+  struct Storage;
+  Frame(std::shared_ptr<Storage> storage, Configuration configuration);
+  void discard();
+
+  std::shared_ptr<Storage> storage_;
+  Configuration configuration_;
+  friend class Window;
+};
+
+enum class CommitResult { kPresented, kReconfigured, kFailed };
+
+// Owned by one executor thread. Only one acquisition/lease/commit may be active at a
+// time; input and configuration watches may run concurrently. See services/windows.md.
 class Export Window {
 public:
   explicit Window(base::Executor &executor);
   ~Window();
 
-  // Lets go of the compositor: the window is destroyed, which is what closing its channel means.
-  //
-  // Every call still outstanding is answered as a failure, but not here -- stopping a transport
-  // queues its waiters rather than resuming them, so they are resumed by the next Executor::run.
-  // Everything those coroutines name has to still exist then, which is why this is two calls and
-  // not one: stop, run the executor once more so those come back, then close.
+  // Stop, drain outstanding coroutines on the executor, then close. Keep the Window
+  // and everything those coroutines reference alive until draining finishes.
   void stop();
   void close();
 
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;
 
-  // Opens the compositor, makes a window, and takes its first configuration and a buffer to match.
   base::Async<bool> open(const char *title);
-
-  bool valid() const { return surface_.valid(); }
+  // Takes ownership of an existing dedicated Window channel.
+  base::Async<bool> attach(base::Channel channel);
+  bool valid() const;
   const Configuration &configuration() const { return configuration_; }
-  const Surface &surface() const { return surface_; }
 
-  // Shows what has been drawn, saying which of the buffer's pixels changed. Answered when it has
-  // reached the screen, which is also the cue to draw the next frame.
-  base::Async<bool> commit(const Rectangle *damage, size_t count);
+  // Returns an invalid frame on failure or overlapping acquisition. Dropping a
+  // frame without submitting it makes its buffer available for another acquisition.
+  base::Async<Frame> acquire();
 
-  // Pending until the compositor says this window is a different size or density, and then takes a
-  // buffer to match. False when the compositor has gone.
+  // Consumes the lease. Damage is relative to the last accepted image, in pixels.
+  // A configuration change requires acquiring and fully redrawing a new frame.
+  base::Async<CommitResult> commit(Frame frame, const Rectangle *damage, size_t count);
+
+  // Updates configuration without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
-
-  // What has happened to this window since it last asked. Pending while nothing has, so a caller
-  // loops on it rather than polling. `into` is cleared first, and is empty only on failure.
   base::Async<bool> input(std::vector<Event> &into);
 
 private:
-  // A buffer of the configuration's pixel size, and the old one on its way back.
-  base::Async<bool> take();
-
-  // Memory this has finished with and the compositor has not. It refuses to take back the buffer
-  // on the screen, so a retired one goes back at the next attempt rather than at the first.
-  struct Retired {
-    uint32_t buffer = 0;
-    base::Pageset pages;
-    base::Vmar mapping;
-  };
-
+  base::Async<bool> configure(uint32_t since);
   base::Async<bool> retire();
-
   struct State;
 
   base::Executor &executor_;
   std::unique_ptr<State> state_;
-
   Configuration configuration_;
-  Surface surface_;
-  base::Pageset pages_;
-  base::Vmar mapping_;
-  uint32_t buffer_ = 0;
-  std::vector<Retired> retired_;
+  std::vector<std::shared_ptr<Frame::Storage>> buffers_;
+  bool acquiring_ = false;
+  bool stopped_ = false;
 };
 } // namespace desktop::window

@@ -73,3 +73,11 @@ window_shared_library = custom_target(
 
 user_libraries += {'window': window_shared_library[0]}
 user_library_schemas += {'window': ['window']}
+
+buffer_state_test = executable(
+  'buffer-state-test',
+  files('buffer-state_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('window buffer ownership', buffer_state_test)
