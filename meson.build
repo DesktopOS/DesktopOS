@@ -595,14 +595,16 @@ if user_space_supported
     'freetype-native',
     freetype_sources,
     sources: [freetype_ftmodule_h],
-    c_args: freetype_include + freetype_defines + freetype_warning_flags,
+    c_args: ['-O3'] + freetype_include + freetype_defines + freetype_warning_flags,
     native: true,
   )
 
+  # Host CPU comparisons use the same optimization level as target rendering.
   font_native_library = static_library(
     'font-native',
     files('library/font/face.cpp'),
     cpp_args: [
+      '-O3',
       '-std=gnu++23',
       '-I' + src_root / 'common-include',
       '-I' + src_root / 'user-include',
@@ -618,6 +620,8 @@ if user_space_supported
     '-I' + src_root / 'user-include',
     '-DFONT_DIRECTORY="' + src_root / 'fonts' + '/"',
   ]
+
+  subdir('ports/skia')
 
   subdir('services')
   subdir('drivers')
@@ -1067,6 +1071,7 @@ if user_space_supported
     'libwindow.so': window_shared_library[0],
     'libfont.so': font_shared_library[0],
     'libtestplugin.so': test_plugin_library[0],
+    'libskia.so': skia_shared_library[0],
   }
 
   # And the ones the archive carries: the three every program links, and the three

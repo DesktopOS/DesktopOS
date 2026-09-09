@@ -25,6 +25,7 @@ subdir('base-cpp')
 # interfaces they speak. A program names one of these in program_libraries.
 subdir('window')
 subdir('font')
+subdir('skia')
 subdir('filesystem')
 subdir('pci')
 subdir('virtio')

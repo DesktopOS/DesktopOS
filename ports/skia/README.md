@@ -1,0 +1,37 @@
+# Skia CPU port
+
+The source submodule is pinned to `9bb16a741cdbcbde46a0d4caf8ac73f4d07a89e2`
+(upstream `chrome/m149`). Its BSD license is in
+[external/skia/LICENSE](../../external/skia/LICENSE). No upstream files are patched.
+Initialize it with `git submodule update --init external/skia`.
+
+[meson.build](meson.build) reads the pinned checkout's exported GN source lists
+through [skia-sources.py](../../tools/skia-sources.py). The parser accepts literal
+lists and verifies their files; this is an explicit Meson port, not a general GN
+interpreter. Review the selections against upstream `BUILD.gn` when updating the
+submodule. SkSL's checked-in generated module data is used without regeneration.
+
+The build includes CPU raster surfaces, paths, image filters, gradients, SkSL
+runtime effects, path operations, BMP/WBMP decoding and the bundled skcms color
+management implementation. Ganesh, Graphite, native font discovery, Skia's
+FreeType adapter, shaping, PDF/SVG, other codecs, Perfetto and GPU dependencies
+are not enabled. Effect deserialization is disabled. The demo uses the existing
+DesktopOS FreeType faces for identical glyph coverage in both renderers.
+
+Skia is compiled with Clang at `-O3`, `SK_RELEASE`, little-endian BGRA channel
+order and baseline SIMD. The x86 target also builds Skia's AVX2 dispatch object;
+Skia selects it only when CPU feature detection permits it. skcms uses its
+baseline implementation; its separate AVX2/AVX512 objects are disabled. These
+choices are part of the measured configuration, not a claim of optimal tuning.
+Host tests use the same CPU sources, with the host allocator and C++ runtime.
+On macOS only the allocator source uses the upstream macOS capacity query.
+
+[libskia.so](../../library/skia/meson.build) links against DesktopOS libc++ and
+libbase. It is installed on the system volume and is not needed in the boot
+archive. It exports Skia's annotated API; service protocols carry no Skia types.
+This library revision is a private dependency of the comparison demo, not a
+stable system graphics ABI or a requirement for a later Chromium port.
+
+See the [CPU comparison](../../apps/ui-demo/README.md) for tests, measurements,
+and limits. The [native UI document](../../library/ui.md#rendering-and-text)
+describes the GPU direction and remaining framework work.

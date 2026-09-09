@@ -37,3 +37,6 @@
 [submodule "external/cpython"]
 	path = external/cpython
 	url = https://github.com/python/cpython.git
+[submodule "external/skia"]
+	path = external/skia
+	url = https://github.com/google/skia.git
