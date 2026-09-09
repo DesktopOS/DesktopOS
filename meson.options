@@ -16,7 +16,7 @@ option(
 option(
   'qemu_memory',
   type: 'string',
-  value: '512',
+  value: '1024',
   description: 'RAM (in MB) given to QEMU by the "run" and "debug" targets',
 )
 
