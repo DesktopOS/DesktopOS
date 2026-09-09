@@ -193,6 +193,7 @@ program_sources += {
     'testsuite/window.cpp',
     '../services/compositor/scene.cpp',
     '../services/console/screen.cpp',
+    'ui-demo/drawing.cpp',
   ) + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + usb_hid_report_source,
   'Hello': files('hello/hello.cpp'),
   'zsh': zsh_sources,
@@ -568,3 +569,17 @@ python_stdlib = custom_target(
 )
 
 app_programs += ['python']
+
+program_sources += {'ui-demo': files('ui-demo/main.cpp', 'ui-demo/drawing.cpp')}
+program_libraries += {'ui-demo': ['window', 'font']}
+program_schemas += {'ui-demo': ['keyboard']}
+app_programs += ['ui-demo']
+
+drawing_test = executable(
+  'drawing-test',
+  files('ui-demo/drawing_test.cpp', 'ui-demo/drawing.cpp'),
+  link_with: [font_native_library, freetype_native_library],
+  cpp_args: font_native_flags + first_party_warning_flags,
+  native: true,
+)
+test('native drawing', drawing_test)

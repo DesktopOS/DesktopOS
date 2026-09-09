@@ -2,7 +2,8 @@
 
 The Compositor owns the display framebuffer. Clients render into shared pagesets
 and submit them through the [Window interface](compositor/window.capnp).
-The Console is one client; the test suite also creates windows.
+The Console and [drawing demo](../apps/ui-demo/README.md) are clients; the test
+suite also creates windows.
 
 | Component | Responsibility |
 |---|---|
@@ -21,12 +22,17 @@ identifiers and damage rectangles.
 Window dimensions and input coordinates use logical units. Scale is an integer in
 120ths: 120 means 1.0, 180 means 1.5 and 240 means 2.0. Buffer dimensions and damage
 use pixels. Use the shared conversion helpers so allocation and rendering agree
-on rounding.
+on rounding. Placement uses whole logical units; output pixels outside the
+rounded logical extent remain background.
 
 Clients report the scale they rendered at. When it differs from the output scale,
 the compositor resamples. The Console recreates its font faces at the configured
 scale while retaining mapped font files. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
+
+The Meson `display_scale` option selects the output scale (120–480, default 240).
+For example, `meson configure build-aarch64 -Ddisplay_scale=180` selects 1.5×.
+Rebuild before booting; scale selection currently applies to the whole output.
 
 ## Window and buffer lifetime
 
@@ -77,7 +83,8 @@ remain pending for the next frame.
 
 Commit returns `kPresented`, `kReconfigured`, or `kFailed`. A stale lease returns
 `kReconfigured`; a server rejection refreshes configuration to detect a change the
-client has not yet observed. Redraw the complete image for the new configuration.
+client has not yet observed. Redraw the complete image and submit full damage for
+the new configuration.
 An uncertain commit failure stops the connection because it does not establish
 which buffers the compositor accepted. Stop the window, drain its outstanding
 coroutines with their referenced objects alive, then close it. An unsubmitted
@@ -125,10 +132,12 @@ need a terminal/session API; creating another window alone does not create one.
 
 ## Validation
 
-On 2026-09-09, the presentation and Console tests passed with
+On 2026-09-09, the presentation, Console and demo tests passed with
 `tools/run.py test aarch64 --headless` and the corresponding `x86_64` command,
-both with and without `--hardware`, at scale 240. Host buffer ownership,
-composition, frame, input-routing and font tests also passed. Target tests run
-the window service against a controlled presentation callback to check pending
+both with and without `--hardware`, at scales 240 and 180. Host buffer ownership,
+composition, frame, input-routing, font and drawing tests also passed. Target tests
+run the window service against controlled presentation completion to check pending
 commits, protected releases, repeated configuration changes and shutdown. The
 Console test compares edits made during presentation against a full redraw.
+The demo additionally checks pause, resize and close while presentation is pending.
+See the [demo validation and measurements](../apps/ui-demo/README.md#tests).

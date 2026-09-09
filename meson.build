@@ -193,13 +193,8 @@ home_volume_identifier = 'desktopfs:' + data_volume_uuid
 display_width = 2560
 display_height = 1920
 
-# And how dense it is taken to be, in 120ths of a logical pixel: 120 is 1.0, 180 is 1.5, 240 is
-# 2.0. There is nothing to ask -- virtio-gpu negotiates no EDID, so the device knows how many
-# pixels it has and nothing about how large they are -- so like the size above it is decided here,
-# once. 240 makes the numbers above a 1280 by 960 logical screen, on which the console's cell --
-# Cascadia Code at fourteen logical units -- comes to sixteen pixels across and thirty-three down,
-# so the screen is a hundred and sixty columns. See services/windows.md.
-display_scale = 240
+# Logical scale is configured separately from the pixel mode; see services/windows.md.
+display_scale = get_option('display_scale')
 
 # And what boots. The test build starts the test suite, which runs everything and then starts a
 # shell of its own with an environment it chooses; the product starts the shell directly, so the

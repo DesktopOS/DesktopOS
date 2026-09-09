@@ -1,7 +1,8 @@
-# Declarative native UI: proposed architecture
+# Native UI: presentation support and proposed framework
 
-Status: proposal, reviewed on 2026-09-09 against DesktopOS at `f7df5d29`.
-No toolkit or renderer port is selected or implemented by this document.
+Status on 2026-09-09: presentation leases, the Console migration and the drawing
+demo are implemented. Framework selection and external renderer evaluation remain
+proposals; no toolkit or additional renderer port has been selected.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
@@ -147,12 +148,13 @@ be a separate application framework, not support for existing Electron apps.
 
 ## Sequence and evidence
 
-Presentation leases and the Console migration are implemented. The drawing demo
-and renderer comparison remain phase 1 work; subsequent phases are proposals.
+The [drawing demo](../apps/ui-demo/README.md) exercises the presentation foundation.
+The CPU renderer comparison remains phase 1 work; subsequent phases are proposals.
 
-1. **Presentation and drawing:** strengthen the window client and build a resizable
-   test window with clipping, text and paced updates. Compare CPU rendering options
-   using the same presentation backend. Test buffer lifetime and fractional scale.
+1. **Presentation and drawing:** acquired frame leases, safe Console presentation,
+   a resizable demo, clipped shapes/text and paced updates are implemented, with
+   buffer-lifetime and fractional-scale tests. Next, compare CPU rendering options
+   using this presentation backend.
 2. **Declarative controls:** build a small Settings application with a bound field,
    buttons, checkboxes and a scrolling list. Demonstrate keyboard operation,
    preserved focus after state changes and clean shutdown during async work.

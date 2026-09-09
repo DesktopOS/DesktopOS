@@ -8114,18 +8114,20 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // One window fills the screen, and what a client is given of it is what the frame around it
-  // leaves. The compositor's own arithmetic, compiled in here rather than restated, so that this
-  // checks the two sides agree instead of checking a second copy of one of them. Asked of the
-  // display rather than of the build, so that a screen somebody has resized still checks.
+  // Placement uses whole logical units before frame geometry is converted to pixels.
+  auto frameWidth =
+      desktop::window::pixelsFor(desktop::window::logicalFor(displayWidth, scale), scale);
+  auto frameHeight =
+      desktop::window::pixelsFor(desktop::window::logicalFor(displayHeight, scale), scale);
   desktop::compositor::Frame frame(scale);
-  auto content = frame.content({0, 0, displayWidth, displayHeight});
+  auto content = frame.content({0, 0, frameWidth, frameHeight});
   auto wantedWidth = desktop::window::logicalFor(content.width, scale);
   auto wantedHeight = desktop::window::logicalFor(content.height, scale);
 
   if (width != wantedWidth || height != wantedHeight) {
-    debugf("  a %ux%u window inside a %ux%u screen at %u/120, which should have been %ux%u.\n",
-           width, height, displayWidth, displayHeight, scale, wantedWidth, wantedHeight);
+    desktop::base::logError("A %ux%u window inside a %ux%u screen at %u/120; expected %ux%u.",
+                            width, height, displayWidth, displayHeight, scale, wantedWidth,
+                            wantedHeight);
     ++failures;
   }
 
@@ -8305,8 +8307,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Committing the buffer already on the screen is a client that keeps one and draws into it,
-  // which is what a terminal is. It releases nothing and is not an error.
+  // Raw protocol clients can recommit the displayed buffer; this releases nothing.
   auto again = co_await show(secondBuffer, 0, 0, 8, 8);
   if (!again.ok()) {
     debugf("  redrawing into the buffer on the screen failed with %ld.\n",

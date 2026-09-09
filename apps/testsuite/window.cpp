@@ -1,9 +1,11 @@
 #include "../../services/compositor/window-service.h"
 #include "../../services/console/screen.h"
+#include "../ui-demo/application.h"
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/rpc/client.h>
+#include <base/spawn.h>
 #include <window/window.h>
 
 namespace desktop {
@@ -260,6 +262,47 @@ base::Task consoleTests(Harness &test) {
   test.executor.stop();
 }
 
+base::Task demoTests(Harness &test, demo::Application &application) {
+  test.service.reconfigure(120, 80, 150);
+  test.hold = true;
+  test.executor.spawn(application.start(std::move(test.libraryPair.second)));
+  co_await test.submitted;
+  compositor::Event space;
+  space.kind = compositor::Input::kKey;
+  space.code = static_cast<uint16_t>(::Key::SPACE);
+  space.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  test.service.post(space);
+  test.present();
+  // The pause changes the status text and schedules one final image.
+  co_await test.submitted;
+  test.present();
+  auto timer = base::Timer::create();
+  timer.set(kSystemCallTimerRelative, 100000);
+  (void)co_await base::Awaitable(test.executor, timer.handle());
+  auto paused = application.frames();
+  test.check(paused == 2, "pause produces a final status image and then stops drawing");
+  timer.set(kSystemCallTimerRelative, 100000);
+  (void)co_await base::Awaitable(test.executor, timer.handle());
+  test.check(application.frames() == paused && !test.submitted.signaled,
+             "paused event loop submits no periodic frames");
+
+  test.service.reconfigure(121, 81, 180);
+  co_await test.submitted;
+  test.present();
+  timer.set(kSystemCallTimerRelative, 50000);
+  (void)co_await base::Awaitable(test.executor, timer.handle());
+  test.check(application.frames() == paused + 1, "resize redraws a paused window once");
+
+  test.service.post(space);
+  co_await test.submitted;
+  test.check(application.frames() == paused + 1, "resume waits for presentation completion");
+  compositor::Event close;
+  close.kind = compositor::Input::kClose;
+  test.service.post(close);
+  // Application shutdown stops the shared executor; the caller drains it with
+  // the application and the pending presentation context still alive.
+}
+
 } // namespace
 
 int testWindowPresentation() {
@@ -295,6 +338,33 @@ int testWindowPresentation() {
     test.executor.run();
     test.window.close();
     failures += test.failures;
+  }
+  {
+    Harness test;
+    demo::Application application(test.executor, 0);
+    test.executor.spawn(demoTests(test, application));
+    test.executor.run();
+    application.stop();
+    test.stop();
+    test.executor.spawn(stopExecutor(test.executor));
+    test.executor.run();
+    test.check(application.result == 0, "close during presentation drains the demo cleanly");
+    application.close();
+    failures += test.failures;
+  }
+  {
+    const char *arguments[] = {"ui-demo", "--frames=120"};
+    base::SpawnRequest request;
+    request.name = "ui-demo";
+    request.arguments = arguments;
+    request.argumentCount = 2;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status != 0) {
+      base::logError("Native drawing demo failed its 120-frame smoke test.");
+      ++failures;
+    }
   }
   base::logInfo("Window presentation tests: %d failures.", failures);
   return failures;

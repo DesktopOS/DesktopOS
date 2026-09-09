@@ -315,9 +315,11 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
   request.setCount(64);
 
   auto received = co_await request.send();
-  if (!received.ok()) {
-    base::logWarning("Reading this window's input failed with %ld.",
-                     static_cast<long>(received.status()));
+  if (!received.ok() || !valid()) {
+    if (valid()) {
+      base::logWarning("Reading this window's input failed with %ld.",
+                       static_cast<long>(received.status()));
+    }
     co_return false;
   }
 
