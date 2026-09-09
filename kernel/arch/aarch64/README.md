@@ -27,6 +27,10 @@ initrd properties under `/chosen`. The wrapper preserves the kernel ELF headers
 used for segment mappings and unwinding. The boot header is placed at `0x40100000`
 and kernel bytes at `0x40200000`.
 
+This is the protocol a Raspberry Pi's firmware also produces, which is why the
+architecture stays on it rather than moving to UEFI as the PC has. See
+[boot.md](../../boot.md).
+
 The virtual layout uses `kernel_mapping_addr = 0xffffffff80000000` and
 `kDirectMapBase = 0xffffff0000000000`, with 48-bit virtual addresses and 4 KiB pages.
 Early block mappings make the low MMIO region, including PL011, accessible before

@@ -36,9 +36,10 @@
 namespace desktop::volumes {
 namespace {
 
-// The master boot record is the whole of the on-disk format read here. GPT is absent for the reason
-// tools/mkfatimage.py gives: the firmwares this has to survive contact with want an MBR, and the
-// one thing that would argue for GPT is UEFI, which this system deliberately does not boot through.
+// The master boot record is the whole of the on-disk format read here, and every image this system
+// builds has one: the PC's EFI system partition is an MBR partition of type 0xef, and the Raspberry
+// Pi's firmware reads nothing else. A UEFI machine is entitled to a GPT, so this will have to grow
+// one; see kernel/boot.md.
 constexpr size_t kRecordSize = 512;
 constexpr size_t kTableOffset = 446;
 constexpr size_t kEntrySize = 16;

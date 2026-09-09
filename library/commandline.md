@@ -23,9 +23,10 @@ tools/run.py test aarch64 --headless --trace=loader,rpc
 
 `--trace` appends a `trace=` option after the supplied command line. On QEMU virt,
 `-append` becomes `/chosen/bootargs` in the devicetree. On the PC, the runner uses
-`mcopy` to update `grub.cfg` in the boot image after building it. It writes the
-configuration on every run, including an empty command line, so options from a
-previous run do not persist. Changing these options requires no recompilation.
+`mcopy` to write `/Desktop/System/CommandLine.txt` into the boot image after
+building it, which is where the EFI loader reads it. It writes the file on every
+run, including an empty command line, so options from a previous run do not
+persist. Changing these options requires no recompilation.
 
 ## Kernel interface
 

@@ -12,93 +12,44 @@ char **__environ;
 
 namespace desktop::kernel::boot {
 
-struct MultibootHeader {
-  multiboot_uint32_t magic;
-  multiboot_uint32_t architecture;
-  multiboot_uint32_t size;
-  multiboot_uint32_t checksum;
+// What the EFI loader left behind, copied out of the loader's page rather than read in place: the
+// block is a couple of kilobytes, and the copy is what lets the pages holding it go back to the
+// allocator with the rest of what the loader used.
+static BootInfo Boot;
 
-  struct {
-    multiboot_uint16_t type;
-    multiboot_uint16_t flags;
-    multiboot_uint32_t size;
-    multiboot_uint32_t tagTypes[6];
-  } information;
+static_assert(sizeof(BootRange) == sizeof(MemoryRange) &&
+                  offsetof(BootRange, start) == offsetof(MemoryRange, start) &&
+                  offsetof(BootRange, size) == offsetof(MemoryRange, size),
+              "A BootRange has to be a MemoryRange, since the loader writes one and the page "
+              "database reads the other");
 
-  struct {
-    multiboot_uint16_t type;
-    multiboot_uint16_t flags;
-    multiboot_uint32_t size;
-  } end;
-} Packed(4);
+static_assert(kBootInfoMaxRanges == kMaxMemoryRanges,
+              "The loader and the page database have to agree on how many ranges fit");
 
-static const multiboot_tag *Multiboot;
-static size_t MultibootSize;
-
-static const MultibootHeader kMultibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used = {
-    .magic = MULTIBOOT2_HEADER_MAGIC,
-    .architecture = MULTIBOOT_ARCHITECTURE_I386,
-    .size = sizeof(kMultibootHeader),
-    .checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC +
-                                                 MULTIBOOT_ARCHITECTURE_I386 +
-                                                 sizeof(kMultibootHeader)),
-
-    .information = {.type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
-                    .size = sizeof(MultibootHeader::information),
-                    .tagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
-                                 MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_CMDLINE,
-                                 MULTIBOOT_TAG_TYPE_END, 0}},
-
-    .end = {.type = MULTIBOOT_HEADER_TAG_END, .size = sizeof(MultibootHeader::end)}};
-
-static_assert(countof(kMultibootHeader.information.tagTypes) % 2 == 0,
-              "Even number of tag types required (null is acceptable)");
-
-static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
-
-static void markModulePages() {
-  // The first tag-sized structure is a header.
-  for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
-    if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
-      continue;
-    }
-
-    auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    DbgPrintf("Marking module '%s' at %x, size %x", module->cmdline, module->modStart,
-              module->modEnd - module->modStart);
-    markPageRangeInUse(module->modStart, module->modEnd - module->modStart);
+// The loader's own allocations. They are in its memory map as usable, because the kernel image and
+// the boot archive are among them and the page database has to know about a page before anything
+// can reserve it -- so what must not be handed out is named here instead. The image and the archive
+// are absent: those two are marked from the program headers and from BootInfo::archiveBase, and
+// marking a page twice is a panic.
+static void markLoaderPages() {
+  for (uint32_t i = 0; i < Boot.reservedCount; ++i) {
+    DbgPrintf("Marking loader allocation at %llx, size %llx",
+              static_cast<unsigned long long>(Boot.reserved[i].start),
+              static_cast<unsigned long long>(Boot.reserved[i].size));
+    markPageRangeInUse(Boot.reserved[i].start, Boot.reserved[i].size);
   }
 }
 
-// GRUB supplies the boot archive as the sole Multiboot2 module, named by its command line.
-static const multiboot_tag_module *findBootArchiveModule() {
-  // The first tag-sized structure is a header.
-  for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
-    if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
-      continue;
-    }
-
-    auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    if (!strcmp(module->cmdline, "BootArchive")) {
-      return module;
-    }
-  }
-
-  panic("The boot loader did not supply a boot archive");
-}
+static void markBootArchivePages() { markPageRangeInUse(Boot.archiveBase, Boot.archiveSize); }
 
 // The loader process's initial thread, suspended. Holding the thread holds the process, which holds
 // its address space, so this is the only reference boot has to keep.
 static ThreadRef LoaderThread;
 
 static void loadBootArchive() {
-  auto module = findBootArchiveModule();
-  size_t size = module->modEnd - module->modStart;
-  void *address = mapIoSpace(module->modStart, size, MemoryPermissions::kRead);
+  void *address = mapIoSpace(Boot.archiveBase, Boot.archiveSize, MemoryPermissions::kRead);
 
-  BootArchive archive(address, size);
+  BootArchive archive(address, Boot.archiveSize);
   if (!archive) {
     panic(bootArchiveStatusMessage(archive.status()));
   }
@@ -119,7 +70,8 @@ static void loadBootArchive() {
   // having to hand out one file at a time. It costs the archive's own size and nothing else, since
   // this is the copy the boot loader already placed rather than a second one.
   unmapIoSpace(address);
-  BootArchivePageset = Pageset::createPhysical(module->modStart, alignUp(size, kPageSize));
+  BootArchivePageset =
+      Pageset::createPhysical(Boot.archiveBase, alignUp(Boot.archiveSize, kPageSize));
 }
 
 static void markKernelPages() {
@@ -135,92 +87,25 @@ static void markKernelPages() {
   }
 }
 
-static void parseMultibootInfo() {
-  // The first tag-sized structure is a header.
-  const multiboot_tag *tag;
-  for (tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
-    switch (tag->type) {
-    case MULTIBOOT_TAG_TYPE_MMAP:
-      parseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
-      break;
+// The ACPI root system description pointer, which the firmware published in its configuration
+// table and the loader carried across. Answered here rather than searched for: AcpiFindRootPointer
+// reads the BIOS data area and the read-only region below a megabyte, and UEFI firmware is not
+// obliged to have left a copy in either.
+physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 
-    // What binaries/boot/grub/grub.cfg put after the kernel's path. Copied now rather than
-    // remembered, because the structure holding it is unmapped once the modules have been read.
-    case MULTIBOOT_TAG_TYPE_CMDLINE: {
-      auto line = reinterpret_cast<const multiboot_tag_string *>(tag);
-      setCommandLine(line->string, tag->size - sizeof(*line));
-      break;
-    }
-
-    default:
-      break;
-    }
-  }
-
-  MultibootSize =
-      reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
-
-  // The structure itself, which GRUB placed in memory it then reported as available.
-  //
-  // initializationThread maps it again and reads the module list out of it long after the
-  // allocator went live, so the pages have to stop being allocatable before anything can take
-  // them. Nothing noticed while the free list handed out the highest page first and this
-  // structure sits near the bottom of memory; a buddy allocator makes no such promise.
-  markPageRangeInUse(virtualAddressToPhysical(Multiboot), MultibootSize);
-}
-
-static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
-  MemoryRange ranges[kMaxMemoryRanges];
-  size_t count = 0;
-
-  for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
-       entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
-       entry = addPtr(entry, mmap->entrySize)) {
-    if (entry->type == MULTIBOOT_MEMORY_AVAILABLE) {
-      if (count == countof(ranges)) {
-        panic("The memory map provided by the boot loader has more ranges than this kernel "
-              "expects");
-      }
-
-      ranges[count++] = MemoryRange{entry->addr, entry->len};
-    }
-
+static void describeMemory() {
 #ifdef DBG
-    const char *type = "Unknown";
-    switch (entry->type) {
-    case MULTIBOOT_MEMORY_AVAILABLE:
-      type = "Available";
-      break;
-
-    case MULTIBOOT_MEMORY_RESERVED:
-      type = "Reserved";
-      break;
-
-    case MULTIBOOT_MEMORY_ACPI_RECLAIMABLE:
-      type = "Reclaimable";
-      break;
-
-    case MULTIBOOT_MEMORY_NVS:
-      type = "Non-volatile storage";
-      break;
-
-    case MULTIBOOT_MEMORY_BADRAM:
-      type = "Bad";
-      break;
-
-    default:
-      break;
-    }
-
-    DbgPrintf("%llx-%llx (%llu KB) %s", entry->addr, entry->addr + entry->len, entry->len / 0x400,
-              type);
-#endif
+  for (uint32_t i = 0; i < Boot.rangeCount; ++i) {
+    DbgPrintf("%llx-%llx (%llu KB) Available",
+              static_cast<unsigned long long>(Boot.ranges[i].start),
+              static_cast<unsigned long long>(Boot.ranges[i].start + Boot.ranges[i].size),
+              static_cast<unsigned long long>(Boot.ranges[i].size / 0x400));
   }
+#endif
 
-  // Everything the map did not call available is simply not in a region, so there is nothing left
-  // to say about it.
-  initializePageDatabase(ranges, count);
+  // Everything the firmware did not describe as memory the kernel may use is simply not in a
+  // range, so there is nothing left to say about it.
+  initializePageDatabase(reinterpret_cast<const MemoryRange *>(Boot.ranges), Boot.rangeCount);
 }
 
 // What the machine has, out of the namespace the firmware describes it with, written where user
@@ -237,16 +122,7 @@ void buildDeviceTable() {
 }
 
 int initializationThread(void *context) {
-  // After switching to the new page tables, the existing multiboot mapping may no longer be
-  // valid.
-  Multiboot = reinterpret_cast<multiboot_tag *>(
-      mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::kRead));
-
   loadBootArchive();
-
-  // Unmap the multiboot structure. The boot loader may have placed this structure within an
-  // already in-use page, so it is not safe to free the physical pages.
-  unmapIoSpace(const_cast<multiboot_tag *>(Multiboot));
 
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
@@ -289,20 +165,23 @@ int initializationThread(void *context) {
   return 0;
 }
 
-void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
-  Multiboot = multiboot;
-
+void startup(const BootInfo *bootInfo) {
   initializeExceptionHandling();
   initializeDebugging();
 
-  DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
-  if (magic != 0x36d76289) {
-    panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
+  if (bootInfo->magic != kBootInfoMagic || bootInfo->version != kBootInfoVersion) {
+    panic("Desktop must be loaded by the boot loader that was built with it");
   }
 
-  parseMultibootInfo();
+  // Copied whole, and before anything else reads it: everything below either reserves memory or
+  // hands it to the allocator, and the block itself is in the memory being handed over.
+  memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
+  setCommandLine(Boot.commandLine, sizeof(Boot.commandLine));
+
+  describeMemory();
   markKernelPages();
-  markModulePages();
+  markBootArchivePages();
+  markLoaderPages();
   initializeMemory();
 
   initializeKernel();

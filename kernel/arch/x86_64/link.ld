@@ -2,7 +2,7 @@
 OUTPUT_FORMAT("elf64-x86-64", "elf64-x86-64",
         "elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
-ENTRY(start32)
+ENTRY(start)
 kernel_mapping_addr = 0xffffffff80000000;
 physical_load_addr = 0x00100000;
 virtual_load_addr = kernel_mapping_addr + physical_load_addr;
@@ -40,10 +40,6 @@ SECTIONS
   /* Read-only data */
   .rodata         : AT(ADDR(.rodata) - kernel_mapping_addr)
     {
-      /* KEEP because the only thing that reads this is the firmware, which
-         --gc-sections cannot see: nothing in the image refers to the header,
-         so without this it is collected and the kernel stops being bootable.  */
-      KEEP (*(.multiboot))
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
   .interp         : { *(.interp) }

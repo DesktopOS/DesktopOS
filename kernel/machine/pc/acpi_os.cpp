@@ -5,6 +5,7 @@
  *   ACPI OS services layer
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "boot_int.h"
 #include <algorithm>
 #include <arch/descriptor.h>
 #include <arch/port.h>
@@ -111,10 +112,10 @@ void AcpiOsFree(void *Memory) { free(Memory); }
 
 ACPI_PHYSICAL_ADDRESS
 AcpiOsGetRootPointer(void) {
-  ACPI_PHYSICAL_ADDRESS address;
-  auto status = AcpiFindRootPointer(&address);
-  assert(status == AE_OK);
-  return address;
+  // Not AcpiFindRootPointer: that reads the BIOS data area and scans the read-only region below a
+  // megabyte, and UEFI firmware is not obliged to have left a copy of the pointer in either. The
+  // firmware published it in its configuration table and the boot loader carried it across.
+  return desktop::kernel::boot::acpiRootPointer();
 }
 
 ACPI_THREAD_ID

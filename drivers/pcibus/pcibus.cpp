@@ -368,9 +368,9 @@ private:
     busAddresses.push_back(addresses.back());
     sizes.push_back(uint64_t{1} << kFunctionShift);
 
-    // The base address registers, as firmware left them. A direct QEMU boot has no UEFI PCI
-    // enumerator, so a zero BAR is assigned from a host-bridge memory range; firmware-assigned
-    // functions keep their addresses.
+    // The base address registers, as firmware left them. Not every machine's firmware enumerates
+    // PCI -- the ARM board's does not -- so a zero BAR is assigned from a host-bridge memory
+    // range; firmware-assigned functions keep their addresses.
     // One slot per register, empty ones included, so that a register's number is its index here. A
     // driver reads which register a structure is in out of a capability, and that number has to
     // mean something without it having to know which of them this driver decided to leave out.

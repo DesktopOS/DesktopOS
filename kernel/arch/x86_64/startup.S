@@ -37,7 +37,7 @@
 .extern _init
 .extern _ZN7desktop6kernel4boot12InitialStackE
 .extern _ZN7desktop6kernel6GdtBspE
-.extern _ZN7desktop6kernel4boot7startupEjPK13multiboot_tag
+.extern _ZN7desktop6kernel4boot7startupEPKNS1_8BootInfoE
 .global starthigh
 starthigh:
 .cfi_startproc
@@ -48,9 +48,6 @@ starthigh:
     mov fs, ax
     mov gs, ax
     mov ss, ax
-
-    # Save multiboot magic number
-    mov r12d, ebp
 
     # Disable the PIC
     mov al, 0xff
@@ -76,12 +73,13 @@ starthigh:
     # Initialize exception handling and call global constructors
     call _init
 
-    # Call C++ startup function
-    mov edi, r12d
-    mov esi, ebx
+    # Call C++ startup function. boot.S left the BootInfo's physical address in r12; the kernel
+    # reads it through the alias of low memory at kernel_mapping_addr, which is why the loader
+    # places the block in the first gigabyte.
+    mov rdi, r12
     mov rax, 0xffffffff80000000
-    or rsi, rax
-    call _ZN7desktop6kernel4boot7startupEjPK13multiboot_tag
+    or rdi, rax
+    call _ZN7desktop6kernel4boot7startupEPKNS1_8BootInfoE
 .cfi_endproc
 
 

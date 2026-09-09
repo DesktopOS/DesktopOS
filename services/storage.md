@@ -130,9 +130,10 @@ extended attributes and atime are unsupported.
 | `Volume.img` | desktopfs | Sealed, read-only `/Desktop` install |
 | `Data.img` | desktopfs | Writable data and home directory |
 
-Images have MBR partition tables. PC boot uses GRUB from `Boot.disk`; QEMU virt
-receives its kernel and archive directly. Raspberry Pi boot support is incomplete.
-There is no combined installation image builder or GPT support.
+Images have MBR partition tables. The PC boots the EFI system partition on
+`Boot.disk`; QEMU virt receives its kernel and archive directly. Raspberry Pi boot
+support is incomplete. There is no combined installation image builder and no GPT
+support. See [kernel/boot.md](../kernel/boot.md).
 
 `Boot.json` selects boot, system and home volumes by identity. `/Home` is a VFS link
 to the configured volume's `Home` directory, also reachable under `/Volumes`.

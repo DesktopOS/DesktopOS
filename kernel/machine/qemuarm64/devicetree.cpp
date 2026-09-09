@@ -323,7 +323,7 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
 
 // The boot command line, from /chosen. This is where every devicetree firmware leaves what it was
 // told to pass -- QEMU writes -append here, the Pi's firmware writes cmdline.txt -- and it is the
-// counterpart of the PC's Multiboot2 command line tag.
+// counterpart of the file the PC's EFI loader reads off the boot volume.
 //
 // What comes back points into the blob and is not necessarily terminated, so the length comes with
 // it. The caller copies; nothing here may keep a pointer into a tree that stops being mapped.

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build an MBR disk with one FAT32 partition using mtools.
-LBA 0 holds the partition table and optional GRUB boot sector. The partition
-starts at LBA 2048, leaving room for GRUB's core image.
+LBA 0 holds the partition table; the partition starts at LBA 2048.
 FAT32 requires at least 65525 clusters; the default image is 64 MiB.
 Use a fixed volume serial and SOURCE_DATE_EPOCH timestamps for reproducibility."""
 
@@ -9,10 +8,8 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,41 +37,9 @@ SECTORS_PER_TRACK = 63
 
 PARTITION_TYPE_FAT32_LBA = 0x0C
 
-# Where GRUB's core image goes and how much of the gap in front of the partition it may use.
-CORE_LBA = 1
-
-# Within GRUB's boot sector: the sector its core image starts at, and the part of the record that
-# belongs to whoever wrote the partition table rather than to GRUB.
-BOOT_KERNEL_SECTOR = 0x5C
-BOOT_TABLE_START = 0x1B8
-
-# Within the first sector of the core image: the block list saying where the rest of it is. The
-# defaults it is built with already say "the sector after this one" and the right load segment, so
-# only the length has to be filled in -- which is true because the core image goes at LBA 1.
-CORE_LIST_SECTOR = SECTOR_SIZE - 12
-CORE_LIST_LENGTH = SECTOR_SIZE - 4
-
-MKIMAGE_NAMES = [
-    "grub-mkimage",
-    "grub2-mkimage",
-    "i686-elf-grub-mkimage",
-    "i386-elf-grub-mkimage",
-    "x86_64-elf-grub-mkimage",
-]
-
-# What the core image has to be able to do before it can read grub.cfg: reach the disk, understand
-# the partition table, read the file system this partition holds, and run a configuration file.
-# multiboot2 is what hands the kernel over; see binaries/boot/grub/grub.cfg.
-GRUB_MODULES = [
-    "biosdisk",
-    "part_msdos",
-    "fat",
-    "multiboot2",
-    "normal",
-    "configfile",
-    "echo",
-    "test",
-]
+# What an EFI system partition is marked with. UEFI firmware looks for this type when it boots a
+# disk partitioned this way, and reads \EFI\BOOT\BOOTX64.EFI off it.
+PARTITION_TYPE_ESP = 0xEF
 
 
 # What a desktopfs partition is marked with. 0x7f is the type set aside for a system that has not
@@ -135,77 +100,6 @@ def partitions(entries: list[tuple[int, int, int, bool]]) -> bytes:
 
     record[510:512] = b"\x55\xaa"
     return bytes(record)
-
-
-def find_mkimage() -> str:
-    for name in MKIMAGE_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
-
-    sys.stderr.write("mkfatimage: no grub-mkimage on this machine.\n Install one with: brew install i686-elf-grub\n")
-    raise SystemExit(1)
-
-
-def module_directory(tool: str) -> str:
-    """Where grub-mkimage's i386-pc modules are.
-
-    Homebrew's cross GRUB nests a target triple where grub-mkimage expects <prefix>/lib/grub.
-    """
-    prefix = os.path.dirname(os.path.dirname(os.path.abspath(tool)))
-    wanted = os.path.join("grub", "i386-pc")
-
-    direct = os.path.join(prefix, "lib", wanted)
-    if os.path.isdir(direct):
-        return direct
-
-    library = os.path.join(prefix, "lib")
-    if os.path.isdir(library):
-        for entry in sorted(os.listdir(library)):
-            nested = os.path.join(library, entry, wanted)
-            if os.path.isdir(nested):
-                return nested
-
-    sys.stderr.write(f"mkfatimage: no i386-pc modules under {prefix}\n")
-    raise SystemExit(1)
-
-
-def boot_code(prefix: str, limit: int) -> tuple[bytes, bytes]:
-    """GRUB's boot sector and core image, built to look for its configuration at `prefix`."""
-    tool = find_mkimage()
-    modules = module_directory(tool)
-
-    with open(os.path.join(modules, "boot.img"), "rb") as handle:
-        boot = bytearray(handle.read(SECTOR_SIZE))
-
-    with tempfile.TemporaryDirectory() as scratch:
-        core_path = os.path.join(scratch, "core.img")
-        command = [tool, "-O", "i386-pc", "-d", modules, "-p", prefix, "-o", core_path, *GRUB_MODULES]
-
-        result = subprocess.run(command, capture_output=True)
-        if result.returncode != 0:
-            sys.stderr.write(f"mkfatimage: {' '.join(command)} failed:\n")
-            sys.stderr.write(result.stderr.decode(errors="replace"))
-            raise SystemExit(1)
-
-        with open(core_path, "rb") as handle:
-            core = bytearray(handle.read())
-
-    if len(core) > limit:
-        sys.stderr.write(f"mkfatimage: GRUB's core image is {len(core)} bytes and the gap holds {limit}\n")
-        raise SystemExit(1)
-
-    # Where the boot sector goes looking for the rest of it.
-    boot[BOOT_KERNEL_SECTOR : BOOT_KERNEL_SECTOR + 8] = CORE_LBA.to_bytes(8, "little")
-
-    # And how much of it there is. The sector it starts at and the segment it loads to are already
-    # what the defaults say, which is only true because CORE_LBA is 1.
-    core += bytes(-len(core) % SECTOR_SIZE)
-    following = len(core) // SECTOR_SIZE - 1
-    assert int.from_bytes(core[CORE_LIST_SECTOR : CORE_LIST_SECTOR + 8], "little") == CORE_LBA + 1
-    core[CORE_LIST_LENGTH : CORE_LIST_LENGTH + 2] = following.to_bytes(2, "little")
-
-    return bytes(boot), bytes(core)
 
 
 def path_error(path: str) -> str | None:
@@ -308,11 +202,11 @@ def main() -> int:
         help="where the partition begins, in bytes (default: %(default)d)",
     )
     parser.add_argument(
-        "--boot-code",
-        metavar="PREFIX",
-        help="install GRUB's boot sector and core image in front of the partition, built to look"
-        " for its configuration at PREFIX; without one the record is a partition table and nothing"
-        " else, for a disk something other than GRUB starts",
+        "--partition-type",
+        type=lambda value: int(value, 0),
+        default=PARTITION_TYPE_FAT32_LBA,
+        help=f"the partition's MBR type byte (default: 0x{PARTITION_TYPE_FAT32_LBA:02x};"
+        f" 0x{PARTITION_TYPE_ESP:02x} marks an EFI system partition)",
     )
     parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
@@ -380,21 +274,11 @@ def main() -> int:
     if directory:
         os.makedirs(directory, exist_ok=True)
 
-    record = bytearray(master_boot_record(first_lba, sectors))
-    core = b""
-    if options.boot_code:
-        boot, core = boot_code(options.boot_code, options.partition_offset - SECTOR_SIZE)
-
-        # GRUB's code, with the table this wrote kept: everything from the disk signature on is
-        # whoever partitioned the disk's, and grub-setup preserves it for the same reason.
-        record[:BOOT_TABLE_START] = boot[:BOOT_TABLE_START]
+    record = master_boot_record(first_lba, sectors, options.partition_type)
 
     with open(options.output, "wb") as handle:
         handle.truncate(0)
-        handle.write(bytes(record))
-        if core:
-            handle.seek(CORE_LBA * SECTOR_SIZE)
-            handle.write(core)
+        handle.write(record)
         handle.truncate(options.size)
 
     volume = Volume(options.output, options.partition_offset, options.label, options.serial)

@@ -14,7 +14,7 @@ namespace desktop::kernel {
 // at the moment of booting rather than at the moment of building.
 //
 // The kernel reads none of it and gives none of it meaning. It is captured here because this is the
-// only place it passes through -- a Multiboot2 tag on the PC, /chosen/bootargs on a board with a
+// only place it passes through -- a file on the boot volume on the PC, /chosen/bootargs on a
 // devicetree, both of them in memory that is unmapped long before any program runs -- and it is
 // answered to user space by systemCommandLine, where the words are given their meaning. See
 // library/commandline.md.

@@ -22,7 +22,7 @@ kernel_cpp_sources += files(
   'time.cpp',
 )
 
-# boot.S is the 32-bit entry point GRUB hands control to; the rest is 64-bit.
+# boot.S is where the EFI loader enters, already in long mode; see kernel/boot.md.
 # kernel.S and startup.S are not here: they read the generated offsets and are
 # assembled from the copies produced below.
 kernel_asm_sources += files(

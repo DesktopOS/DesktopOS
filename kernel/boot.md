@@ -1,0 +1,84 @@
+# Boot
+
+One boot protocol per architecture, chosen by what the real hardware behind each
+architecture requires rather than by what is convenient under emulation.
+
+| Machine | Firmware | Protocol |
+|---|---|---|
+| PC, and QEMU `q35` under edk2 | UEFI | [`machine/pc/efi`](machine/pc/efi/loader.cpp) loads the kernel and the boot archive off the EFI system partition |
+| Raspberry Pi | VideoCore | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
+| QEMU `virt` | QEMU's Linux loader | the same |
+
+The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. Both ARM
+machines speak the arm64 Linux boot protocol, which is what the Pi's firmware
+produces from `config.txt`, so the path QEMU `virt` exercises every day is the
+path a Pi will take. Raspberry Pi bring-up itself is incomplete; see
+[arch/aarch64/README.md](arch/aarch64/README.md).
+
+## The PC
+
+`tools/link-efi.py` builds `BOOTX64.EFI` from [`machine/pc/efi`](machine/pc/efi):
+a PE32+ application compiled for `x86_64-unknown-windows-msvc` and linked with
+`lld-link`. It is a separate program from the kernel and shares one header with
+it, [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h).
+
+`tools/mkfatimage.py` writes it to `\EFI\BOOT\BOOTX64.EFI` on an MBR partition of
+type `0xEF`, beside `\Desktop\System\Kernel` and `\Desktop\System\Boot.img`. The
+firmware runs the removable-media path because a fresh variable store names no
+boot entry.
+
+The loader reads those two files off the volume it was itself loaded from, places
+the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in a
+`BootInfo`, leaves boot services and enters the kernel with the block's physical
+address in `rdi`.
+
+`BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
+line and where the boot archive was placed. Four things about it are easy to
+break:
+
+- **The block must be below one gigabyte physical.** The kernel reads it as
+  `physical | kernel_mapping_addr`, and the boot page tables map that range with a
+  single one-gigabyte page. The loader allocates it with `AllocateMaxAddress`.
+- **The memory map includes the loader's own allocations**, because a page has to
+  be in the page database before anything can reserve it. `BootInfo::reserved`
+  names what must not be handed out. The kernel image and the boot archive are
+  deliberately not in that list: they are marked from the kernel's program headers
+  and from `archiveBase`, and marking a page twice is a panic.
+- **The kernel is not relocatable.** It is linked non-PIC at
+  `physical_load_addr`, so the loader allocates that exact address and fails if
+  the firmware owns it.
+- **`p_paddr` must be page aligned**, which `markKernelPages` checks and the
+  linker script's `AT(ADDR(.rodata) - kernel_mapping_addr)` is written to preserve.
+
+The ACPI root pointer comes from the EFI configuration table rather than from
+ACPICA's `AcpiFindRootPointer`, which scans the BIOS data area and the read-only
+region below a megabyte. UEFI firmware is not obliged to have left a copy in
+either.
+
+[`arch/x86_64/boot.S`](arch/x86_64/boot.S) is entered in long mode with paging
+already on, so it replaces state rather than establishing it: its own GDT, its own
+page tables, and the `EFER` and `CR0` bits the firmware does not set. Nothing in
+it may use a stack until after `CR3` is loaded — the firmware's stack is not
+mapped by the new tables, and the identity entry in them is read only, so the
+kernel's own stack is taken at its high alias.
+
+The kernel command line is a file, `\Desktop\System\CommandLine.txt`, because UEFI
+boots a file rather than a command. Its absence is an empty line. See
+[library/commandline.md](../library/commandline.md).
+
+## The ARM boards
+
+`tools/mkarm64image.py` wraps the kernel ELF in the 64-byte arm64 boot header,
+preserving the ELF headers inside the flat image because the kernel reads its own
+program headers for segment mappings and for unwinding. The firmware places the
+image, builds a devicetree, records the ramdisk under `/chosen/linux,initrd-start`
+and `linux,initrd-end`, and branches to the image with the devicetree's physical
+address in `x0`.
+
+QEMU `virt` is given the image and the archive directly with `-kernel` and
+`-initrd`. A Raspberry Pi reads them off the first FAT partition, named by
+[`binaries/boot/config.txt`](../binaries/boot/config.txt); that layout is built but
+nothing in this tree exercises it.
+
+`machine/qemuarm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
+reservation handling is the boot protocol; the rest of it describes devices.

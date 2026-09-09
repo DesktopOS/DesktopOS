@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <arch/boot.h>
+#include <cstddef>
 #include <cstring>
 #include <desktop/types.h>
 #include <kernel/acpi.h>
@@ -20,7 +21,7 @@
 #include <kernel/loader.h>
 #include <kernel/memory.h>
 #include <kernel/runtime.h>
-#include <machine/multiboot2.h>
+#include <machine/boot_info.h>
 
 namespace desktop::kernel::boot {
 // Every device the ACPI namespace describes, added to the builder. Returns how many, which is how
@@ -30,4 +31,12 @@ namespace desktop::kernel::boot {
 // AcpiInitializeObjects has run, so a walk before that reports devices the firmware would have said
 // were not there.
 size_t acpiDevices(DeviceTableBuilder &builder);
+
+// Where the kernel arrives from the EFI loader, with the BootInfo already aliased into the kernel's
+// view of low memory. Named by kernel/arch/x86_64/startup.S, which is why the signature may not
+// change without changing the mangled name there.
+void startup(const BootInfo *bootInfo);
+
+// The ACPI root system description pointer the firmware published, for AcpiOsGetRootPointer.
+physaddr_t acpiRootPointer();
 } // namespace desktop::kernel::boot

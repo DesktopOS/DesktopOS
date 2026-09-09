@@ -7,6 +7,13 @@ option(
 )
 
 option(
+  'uefi_firmware',
+  type: 'string',
+  value: '',
+  description: 'Directory holding the UEFI firmware images the PC boots under -- edk2-x86_64-code.fd and the edk2-i386-vars.fd variable store it is paired with. Empty derives it from the QEMU binary, which is where a package manager puts both',
+)
+
+option(
   'qemu_memory',
   type: 'string',
   value: '512',

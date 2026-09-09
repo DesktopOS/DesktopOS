@@ -24,9 +24,10 @@ struct MemoryRange {
 };
 
 // The most ranges a machine may hand to initializePageDatabase. A devicetree names one node per
-// bank and a PC's map rarely calls four entries available, so this is room to spare rather than a
-// number anything is near.
-constexpr size_t kMaxMemoryRanges = 16;
+// bank and stays in single figures; a UEFI memory map is dozens of descriptors, which the loader
+// coalesces into runs before it gets here but cannot promise a bound on. This is room to spare for
+// both rather than a number either is near.
+constexpr size_t kMaxMemoryRanges = 64;
 
 int initializationThread(void *context);
 

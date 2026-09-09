@@ -105,6 +105,17 @@ if not cross_tools['ld'].found()
   )
 endif
 
+# The same lld under its PE driver, which is what links the EFI boot loader. It is beside ld.lld
+# because it is the same program, so a tree that can link the kernel can link the loader.
+if arch == 'x86_64'
+  lld_link = find_program('lld-link', dirs: extra_bin_dirs, required: false)
+  if not lld_link.found()
+    error(
+      'Required cross tool "lld-link" was not found on PATH.\n' + 'Install it with:  brew install lld',
+    )
+  endif
+endif
+
 # The compiler, the archiver, the linker and external/llvm-project are four
 # separate installs, and -flto=thin makes the first three pieces of one code
 # generator rather than independent tools. Check they are one LLVM here, where
@@ -134,6 +145,7 @@ message('Toolchain: ' + toolchain_check.stdout().strip())
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inline-offsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
+link_efi_tool = find_program(meson.project_source_root() / 'tools' / 'link-efi.py')
 mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdesktopfs.py')
@@ -985,16 +997,40 @@ if user_space_supported
   #############################################################
   # Boot medium
   #
-  # NOTE: `qemu -kernel` cannot boot this kernel on the PC. kernel/machine/pc/main.cpp
-  # emits only a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1
-  # fallback, and QEMU's -kernel loader implements Multiboot1 only. So there is a real
-  # GRUB, installed into the boot disk's boot sector and the gap behind it, reading its
-  # configuration off the FAT partition -- which is also what a PC booting this off a
-  # USB stick would do.
+  # One protocol per architecture, and neither is a preference: the PC requires UEFI,
+  # so it boots the EFI application below off an EFI system partition, and an ARM board
+  # -- QEMU virt and, when it comes, the Raspberry Pi -- takes the architecture's own
+  # flat image with a devicetree. See kernel/boot.md.
   #############################################################
 
-  grub_cfg = src_root / 'binaries' / 'boot' / 'grub' / 'grub.cfg'
   pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
+
+  if machine == 'pc'
+    # The boot loader, which is a PE32+ EFI application rather than an ELF and so is built
+    # by explicit compiler and linker commands. See tools/link-efi.py for why.
+    efi_loader = custom_target(
+      'BOOTX64.EFI',
+      output: 'BOOTX64.EFI',
+      input: files('kernel/machine/pc/efi/loader.cpp'),
+      depend_files: files(
+        'kernel/machine/pc/efi/efi.h',
+        'kernel/machine/pc/include/machine/boot_info.h',
+      ),
+      command: [
+        link_efi_tool,
+        '--clang',
+        meson.get_compiler('cpp').cmd_array()[0],
+        '--link',
+        lld_link.full_path(),
+        '--include',
+        src_root / 'kernel' / 'machine' / 'pc' / 'include',
+        '--output',
+        '@OUTPUT@',
+        '@INPUT@',
+      ],
+      build_by_default: true,
+    )
+  endif
 
   if machine != 'pc'
     # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
@@ -1021,17 +1057,17 @@ if user_space_supported
     )
   endif
 
-  # FAT boot disk containing GRUB, the kernel and boot archive at grub.cfg's paths.
-  # QEMU attaches this and the system/data volumes as separate disks.
+  # The FAT boot disk: an EFI system partition on the PC, and what the Raspberry Pi's
+  # firmware reads on ARM. QEMU attaches this and the system/data volumes as separate disks.
 
   boot_disk_command = [
     mkfatimage_tool,
     '--output',
     '@OUTPUT@',
-    # The whole disk: a megabyte in front for the boot code, and the partition behind it. What is
-    # left is above the FAT32 floor with room to spare, and not because the files need it -- below
-    # about 33 MB the same bytes are a FAT16 volume and a strict reader is right to refuse them.
-    # See the note in tools/mkfatimage.py.
+    # The whole disk: a megabyte in front for the partition table, and the partition behind it.
+    # What is left is above the FAT32 floor with room to spare, and not because the files need it
+    # -- below about 33 MB the same bytes are a FAT16 volume and a strict reader is right to refuse
+    # them. See the note in tools/mkfatimage.py.
     '--size',
     '50331648',
     '--label',
@@ -1041,22 +1077,23 @@ if user_space_supported
   ]
 
   if machine == 'pc'
-    boot_disk_inputs = [kernel_image, boot_archive]
+    # An EFI system partition: the firmware looks for the removable-media path on a partition of
+    # this type and runs what it finds there, which is the loader that reads the other two files.
+    # The command line is not here -- tools/run.py writes /Desktop/System/CommandLine.txt into the
+    # partition on every run, and the loader treats its absence as an empty line.
+    boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
     boot_disk_command += [
-      # GRUB in the boot sector and the gap behind it, told where to find the rest of itself. The
-      # virt board has no firmware that reads a disk, so there it is left out and the record is a
-      # partition table and nothing else.
-      '--boot-code',
-      '(hd0,msdos1)/boot/grub',
+      '--partition-type',
+      '0xef',
       '--entry',
-      '/boot/grub/grub.cfg',
-      grub_cfg,
-      '--entry',
-      '/Desktop/System/Kernel',
+      '/EFI/BOOT/BOOTX64.EFI',
       '@INPUT0@',
       '--entry',
-      '/Desktop/System/Boot.img',
+      '/Desktop/System/Kernel',
       '@INPUT1@',
+      '--entry',
+      '/Desktop/System/Boot.img',
+      '@INPUT2@',
     ]
   else
     # What the Raspberry Pi's firmware reads: a configuration file, the kernel under the name it
@@ -1083,7 +1120,7 @@ if user_space_supported
     output: 'Boot.disk',
     input: boot_disk_inputs,
     command: boot_disk_command,
-    depend_files: machine == 'pc' ? [grub_cfg] : [pi_configuration],
+    depend_files: machine == 'pc' ? [] : [pi_configuration],
     build_by_default: true,
   )
 
@@ -1258,13 +1295,43 @@ if user_space_supported
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
-# preference. The PC needs a GRUB ISO because it boots Multiboot2 and QEMU's
-# -kernel implements Multiboot1 only (see the note above the ISO target). The
-# virt board takes the architecture's own flat image, which tools/mkarm64image.py
-# wraps the kernel ELF in -- the ELF the same loader will also accept is a
-# dead end, because that path hands over neither the devicetree nor the ramdisk.
+# preference. The PC requires UEFI, so QEMU runs the same edk2 firmware a real
+# machine has and boots the EFI system partition on Boot.disk. The virt board
+# takes the architecture's own flat image, which tools/mkarm64image.py wraps the
+# kernel ELF in -- the ELF the same loader will also accept is a dead end,
+# because that path hands over neither the devicetree nor the ramdisk.
 if machine == 'pc'
   qemu_binary = 'qemu-system-x86_64'
+
+  # The firmware, which the machine needs before any of its arguments can be written. A package
+  # manager puts it beside the emulator it ships with, so it is found from there unless a build
+  # names a directory of its own.
+  uefi_firmware = get_option('uefi_firmware')
+  if uefi_firmware == ''
+    qemu_for_firmware = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
+    if qemu_for_firmware.found()
+      uefi_firmware = fs.parent(fs.parent(qemu_for_firmware.full_path())) / 'share' / 'qemu'
+    endif
+  endif
+
+  # Split code and variables, which is how edk2 is packaged and what lets the store be per build
+  # directory: the code is read only and shared, and the copy below is what the firmware writes its
+  # boot entries into. A fresh store has none, which is why the loader is at the removable-media
+  # path the firmware falls back to.
+  uefi_code = uefi_firmware / 'edk2-x86_64-code.fd'
+  uefi_variables_template = uefi_firmware / 'edk2-i386-vars.fd'
+  if uefi_firmware == '' or not fs.exists(uefi_code)
+    error(
+      'The UEFI firmware this machine boots under was not found at "' + uefi_code + '".\n' + 'Install it with:  brew install qemu\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.',
+    )
+  endif
+
+  uefi_variables = custom_target(
+    'Uefi-vars.fd',
+    output: 'Uefi-vars.fd',
+    command: [find_program('cp'), uefi_variables_template, '@OUTPUT@'],
+    build_by_default: true,
+  )
 
   # -cpu core2duo to match the -march=core2 in standard_flags. QEMU's default
   # model is qemu64, which is deliberately conservative and stops short of
@@ -1279,6 +1346,12 @@ if machine == 'pc'
   qemu_machine_args = [
     '-M',
     'q35',
+    # The firmware. Its variable store is a copy rather than the installed file, because the
+    # firmware writes to it and a build directory may not write into a package manager's prefix.
+    '-drive',
+    'if=pflash,unit=0,format=raw,readonly=on,file=' + uefi_code,
+    '-drive',
+    'if=pflash,unit=1,format=raw,file=' + uefi_variables.full_path(),
     # Everything the kernel emits goes out QEMU's debug console at port 0xe9 --
     # see kernel/machine/pc/debugcon.cpp. The 16550 at 0x3f8 is left alone
     # rather than removed with -serial none: nothing drives it any more, but it
@@ -1306,8 +1379,8 @@ if machine == 'pc'
     'none',
     '-device',
     'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
-    # The boot disk, which SeaBIOS runs GRUB out of. bootindex says to boot it rather than any of
-    # the drives behind it, none of which has a boot sector.
+    # The boot disk, whose EFI system partition the firmware runs the loader out of. bootindex says
+    # to boot it rather than any of the drives behind it, none of which the firmware can start.
     '-drive',
     'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
     '-device',
@@ -1340,7 +1413,14 @@ if machine == 'pc'
     '-device',
     'virtio-tablet-pci',
   ]
-  qemu_depends = [boot_disk, volume_image, data_image, disk_image, usb_test_image]
+  qemu_depends = [
+    boot_disk,
+    uefi_variables,
+    volume_image,
+    data_image,
+    disk_image,
+    usb_test_image,
+  ]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1378,8 +1458,8 @@ else
     arm64_image.full_path(),
     # The boot archive, which this board takes as a ramdisk. QEMU records where
     # it put it in /chosen, and the kernel reads it from there rather than
-    # guessing -- see devicetreeInitrd. The PC gets the same bytes as the sole
-    # Multiboot2 module instead.
+    # guessing -- see devicetreeInitrd. On the PC the EFI loader reads the same
+    # bytes off the boot volume instead.
     '-initrd',
     boot_archive.full_path(),
     # Modern virtio, which is what drivers/virtio implements. QEMU's virtio-mmio

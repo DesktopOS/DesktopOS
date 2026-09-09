@@ -1,5 +1,7 @@
-# PC firmware and machine support: Multiboot2 handoff, ACPI/ACPICA services and
-# port-0xe9 debug output. User-space drivers own the display.
+# PC firmware and machine support: the UEFI handoff, ACPI/ACPICA services and
+# port-0xe9 debug output. User-space drivers own the display. The EFI application
+# that produces the handoff is built separately -- see the root meson.build and
+# kernel/boot.md -- because it is a PE image for a different target.
 
 kernel_cpp_sources += files(
   'acpi.cpp',

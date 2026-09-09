@@ -51,9 +51,9 @@ MONITOR_PORTS = {
 # reach a file inside it. tools/mkfatimage.py's default, which meson.build does not override.
 BOOT_PARTITION_OFFSET = 1024 * 1024
 
-# The line in binaries/boot/grub/grub.cfg that hands the kernel over. What follows the kernel's path
-# on it is the command line, and that is the whole of what this file has to know about GRUB.
-GRUB_KERNEL = re.compile(r"^(\s*multiboot2\s+\S+).*$", re.MULTILINE)
+# Where the EFI loader looks for the kernel command line on the boot volume. See
+# kernel/machine/pc/efi/loader.cpp.
+COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
 
 
 HOTPLUG_MARKERS = (
@@ -290,8 +290,8 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
 
     Neither machine needs a rebuild for it and neither carries it the same way. The virt board takes
     it from QEMU, which writes it into /chosen/bootargs in the devicetree it builds. The PC has no
-    such channel: its command line is what GRUB puts after the kernel's path, so grub.cfg is
-    rewritten inside the boot disk the build just produced.
+    such channel: UEFI firmware boots a file rather than a command, so the line is written into a
+    file on the EFI system partition of the boot disk the build just produced.
 
     Written every run, the empty line included. Nothing in the build knows the image was touched, so
     a line left behind by an earlier run would boot again with nothing saying so -- and the first
@@ -301,9 +301,6 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
         command += ["-append", line]
         return
 
-    with open(os.path.join(ROOT, "binaries", "boot", "grub", "grub.cfg"), encoding="utf-8") as source:
-        configuration = GRUB_KERNEL.sub(lambda match: (match.group(1) + " " + line).rstrip(), source.read(), count=1)
-
     disk = os.path.join(directory, "Boot.disk")
     environment = dict(os.environ)
     # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
@@ -311,8 +308,8 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
     environment["MTOOLS_SKIP_CHECK"] = "1"
 
     result = subprocess.run(
-        ["mcopy", "-o", "-i", f"{disk}@@{BOOT_PARTITION_OFFSET:d}", "-", "::/boot/grub/grub.cfg"],
-        input=configuration.encode("utf-8"),
+        ["mcopy", "-o", "-i", f"{disk}@@{BOOT_PARTITION_OFFSET:d}", "-", COMMAND_LINE_PATH],
+        input=(line + "\n").encode("utf-8"),
         env=environment,
         capture_output=True,
     )

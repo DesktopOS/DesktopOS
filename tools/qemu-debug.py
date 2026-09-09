@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -32,7 +33,7 @@ def wait_for_port(host: str, port: int, process: subprocess.Popen, timeout: floa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--boot", required=True, help="the disk GRUB is on")
+    parser.add_argument("--boot", required=True, help="the disk the EFI system partition is on")
     parser.add_argument("--volume", help="the system install")
     parser.add_argument("--data", help="the writable volume")
     parser.add_argument("--memory", default="512")
@@ -46,6 +47,14 @@ def main() -> int:
         action="store_true",
         help="let the kernel run immediately instead of halting at reset",
     )
+    parser.add_argument(
+        "--firmware-code",
+        help="the UEFI firmware image; found beside the QEMU binary when not given",
+    )
+    parser.add_argument(
+        "--firmware-vars",
+        help="the firmware's writable variable store; defaults to Uefi-vars.fd beside the boot disk",
+    )
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("extra", nargs="*", help="extra QEMU arguments")
     options = parser.parse_args()
@@ -55,6 +64,24 @@ def main() -> int:
             f"qemu-debug: {options.boot} not found -- build it first with:\n    meson compile -C build-x86_64 disk\n"
         )
         return 1
+
+    # The PC boots through UEFI, so the machine needs firmware before it needs a disk. Found the way
+    # meson.build finds it -- beside the emulator, which is where a package manager puts it -- and
+    # paired with the variable store the build made, because the firmware writes to that one.
+    if not options.firmware_code:
+        found = shutil.which(options.qemu)
+        if found:
+            options.firmware_code = os.path.join(
+                os.path.dirname(os.path.dirname(found)), "share", "qemu", "edk2-x86_64-code.fd"
+            )
+
+    if not options.firmware_vars:
+        options.firmware_vars = os.path.join(os.path.dirname(options.boot), "Uefi-vars.fd")
+
+    for what, path in (("firmware", options.firmware_code), ("variable store", options.firmware_vars)):
+        if not path or not os.path.isfile(path):
+            sys.stderr.write(f"qemu-debug: the UEFI {what} was not found at {path!r}\n")
+            return 1
 
     # The same machine meson.build's "run" target builds, which this used to
     # differ from: without -M q35 there is no MCFG and so no PCI configuration
@@ -75,9 +102,11 @@ def main() -> int:
         # 16550 is left in place though nothing drives it, because ACPI still
         # describes it and the device table is one device poorer without it.
         "-debugcon", "stdio",
+        "-drive", "if=pflash,unit=0,format=raw,readonly=on,file=" + options.firmware_code,
+        "-drive", "if=pflash,unit=1,format=raw,file=" + options.firmware_vars,
         "-device", "virtio-rng-pci",
-        # The boot disk: GRUB lives in its first sectors and reads its configuration off the FAT
-        # partition, which is the same thing a PC booting this off a stick does.
+        # The boot disk: the firmware runs the loader off its EFI system partition, which is the
+        # same thing a PC booting this off a stick does.
         "-drive", "if=none,format=raw,id=boot0,file=" + options.boot,
         "-device", "virtio-blk-pci,drive=boot0,bootindex=0",
         "-no-reboot",

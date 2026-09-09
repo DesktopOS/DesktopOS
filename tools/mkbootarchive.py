@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Pack the boot archive -- the single path tree the kernel is handed at boot.
 
-This replaces the list of separate GRUB `module2` lines that used to carry one file each.
+This replaces the list of separate boot loader modules that used to carry one file each.
 One blob rather than N is what makes the same set of files deliverable on machines whose
-firmware has no concept of multiple modules: the PC gets it as a Multiboot2 module, and an
+firmware has no concept of multiple modules: the PC's EFI loader reads it off the boot volume,
 ARM board gets it as a ramdisk pointed at by the device tree.
 Only the delivery differs; common/boot_archive.cpp is the reader on both sides of the system.
 

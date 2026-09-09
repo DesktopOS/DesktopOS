@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Compile and link the EFI boot loader, which is a PE32+ image rather than an ELF.
+Meson drives one target triple per build directory and the kernel owns it, so the
+loader is built by explicit clang and lld-link invocations from a custom_target --
+the same arrangement, and for the same reason, as tools/link-and-split.py."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+# The loader runs before there is an operating system and inside firmware that owns the stack it is
+# called on. -mno-red-zone is not a preference: an interrupt taken in firmware would write over the
+# 128 bytes below the stack pointer that the System V ABI lets a leaf function use.
+COMPILE_FLAGS = [
+    "-target",
+    "x86_64-unknown-windows-msvc",
+    "-ffreestanding",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-stack-protector",
+    "-fno-builtin",
+    "-mno-red-zone",
+    "-mno-sse",
+    "-std=c++20",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+# /nodefaultlib because there is no C runtime to link against, and the subsystem is what makes the
+# firmware willing to run the result.
+LINK_FLAGS = [
+    "-subsystem:efi_application",
+    "-entry:efi_main",
+    "-nodefaultlib",
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--clang", required=True, help="the C++ compiler to build with")
+    parser.add_argument("--link", required=True, help="the lld-link beside it")
+    parser.add_argument("--include", action="append", default=[], help="an include directory")
+    parser.add_argument("--output", required=True, help="the PE image to produce")
+    parser.add_argument("sources", nargs="+", help="the loader's translation units")
+    arguments = parser.parse_args()
+
+    includes = [f"-I{path}" for path in arguments.include]
+    with tempfile.TemporaryDirectory(prefix="desktop-efi-") as work:
+        objects = []
+        for source in arguments.sources:
+            obj = os.path.join(work, os.path.basename(source) + ".obj")
+            objects.append(obj)
+            command = [arguments.clang, *COMPILE_FLAGS, *includes, "-c", source, "-o", obj]
+            result = subprocess.run(command, check=False)
+            if result.returncode:
+                return result.returncode
+
+        command = [arguments.link, *LINK_FLAGS, f"-out:{arguments.output}", *objects]
+        return subprocess.run(command, check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
