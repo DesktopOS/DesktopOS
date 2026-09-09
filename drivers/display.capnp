@@ -8,10 +8,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # of it changed -- which is the same bargain File.map makes in services/files.md, for the same
 # reason: the pixels should cross no channel.
 #
-# This is deliberately the whole of it. There is no drawing here, no text, no cursor and no
-# ownership of what the picture means; a console renders glyphs into the memory this hands out, and
-# a window system later would do the same thing with more of it. What a display is, is somewhere to
-# put pixels and a way to say you have.
+# The Compositor draws windows, decorations and the cursor into this framebuffer and flushes
+# damaged regions. The display interface supplies storage and presentation, not drawing operations.
 interface Display {
   # How big the picture is and how far apart its rows are. The stride is given rather than assumed
   # from the width, because a device is free to want its rows aligned and a caller that computed

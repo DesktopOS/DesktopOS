@@ -1,0 +1,180 @@
+# Electron port: proposed scope and gaps
+
+Status: high-level proposal, based on repository inspection and upstream sources
+reviewed on 2026-09-09, with DesktopOS at `13827b42`. No Electron, Chromium or
+Node.js build has been attempted. Upstream links track moving branches; the first
+implementation milestone must replace them with the selected release revisions.
+The milestones below describe proposed work, not supported functionality.
+
+Porting Electron means adding a browser-class application platform to DesktopOS.
+The largest work is below Electron: Chromium's process, memory, IPC, networking
+and graphics integration, plus the operating-system facilities these depend on.
+An offline demonstration is a smaller target than a platform that can run existing
+Electron applications reliably.
+
+## Target and approach
+
+Start with a source port for aarch64 in QEMU, followed by x86_64. Keep the shared
+OS contracts portable and run their existing tests on both architectures. Existing
+Linux Electron binaries, native modules and bundled helper executables would not
+be compatible just because DesktopOS uses ELF and provides some POSIX APIs.
+
+Use three levels of compatibility to keep scope explicit:
+
+1. **Demonstration:** a packaged local HTML/CSS/JavaScript application in one
+   software-rendered window, with a Node main process, a separate renderer and
+   working Electron IPC. A trusted offline test can precede a finished sandbox.
+2. **Useful application platform:** HTTPS, persistent profiles, clipboard and
+   dialogs, multiple windows, reliable child processes, renderer isolation and
+   an application installation format. Validate selected real applications.
+3. **Broader compatibility:** native addons and helpers, acceleration, media,
+   accessibility, desktop integrations and an ongoing security update process.
+   Individual applications may need these earlier.
+
+Electron combines Node in its main process with Chromium renderer and helper
+processes. A Node port alone does not provide Electron, and a Chromium window
+alone does not provide its main-process APIs.
+See Electron's [process model](https://www.electronjs.org/docs/latest/tutorial/process-model).
+
+| Strategy | Scope and tradeoff |
+|---|---|
+| Native DesktopOS target — proposed | Add OS backends in Chromium, V8, libuv and Electron; use native channels, pagesets and the Compositor. Extend reusable libc facilities where their semantics fit. Preserves the OS architecture but requires maintaining a new platform across several upstream projects. |
+| Reuse the Linux source paths | Implement a much larger POSIX/Linux compatibility surface and port the selected Linux desktop libraries. This can reduce some upstream changes, but Linux-specific process, IPC, sandbox and device assumptions remain. Defining a Linux build flag does not supply those contracts. |
+| Linux binary compatibility | Add the Linux syscall ABI, dynamic loader/library environment and desktop services expected by distributed binaries. This is a separate OS compatibility project, substantially beyond a source port. |
+
+A native Ozone backend is a suitable window-system boundary. Ozone abstracts input,
+windows, displays and rendering surfaces; it does not abstract all of Chromium's
+OS dependencies. Wayland is an alternative if running other Wayland clients is
+also a goal, but would add a server/protocol integration project.
+See Chromium's [Ozone overview](https://chromium.googlesource.com/chromium/src/+/main/docs/ozone_overview.md).
+
+## Existing foundations and OS work
+
+These are gaps against the proposed target, not a claim that every corresponding
+Linux API must be implemented. Native backends can often supply the required
+behavior without reproducing Linux's implementation.
+
+| Area | Current foundation | Work to close the gap |
+|---|---|---|
+| Toolchain and ABI | Cross-built ELF programs on aarch64 and x86_64; mlibc, libc++, compiler-rt and shared libraries. [Library architecture](../../library/README.md). | Produce a versioned target SDK/sysroot and GN toolchain. Audit platform detection, ABI flags, atomics, unwinding, symbol visibility and generated configuration. Reconcile Chromium's compiler/C++ runtime requirements with the OS runtime; avoid incompatible C++ runtimes across native API boundaries. Add a Rust target/runtime configuration if required by the selected Chromium dependency graph. |
+| Virtual memory and JIT | Demand paging, reservations, shared pagesets, copy-on-write and protection changes exist. [VM sysdeps](../../library/base/mlibc/sysdeps.cpp), [memory contracts](../../kernel/memory/memory.md). | Adapt V8 and Chromium allocation paths: aligned reservations, guard regions, commit/decommit/discard semantics, executable-memory transitions and instruction-cache synchronization on aarch64. Validate WebAssembly fault/trap handling and profiling against the absence of general signal delivery. Audit address-space randomization and JIT permissions. |
+| Processes | The Loader launches ELF images with arguments, environment, standard streams and an observable/control-capable process handle. [Launch protocol](../../services/loader/loader.capnp). | Add explicit inherited IPC/capability grants, child launch policies, working-directory support and reliable asynchronous exit/cancellation handling. Adapt Chromium child launch and libuv spawn to this model. A Linux-style fork/exec or zygote implementation is an alternative, not a prerequisite for a native backend. |
+| Threads and asynchronous I/O | Native threads, TLS, futexes, timers, waitable objects and ports. libc poll/select repeatedly check descriptor readiness. [Sysdeps](../../library/base/mlibc/sysdeps.cpp), [Executor](../../library/executor.md). | Supply scalable notifications for streams/sockets, nonblocking behavior, wakeups, shutdown and cancellation. Integrate Chromium message pumps and libuv loops with ports. Expand pthread/clock/signal behavior where required, or adapt the callers. Existing descriptor serialization and RPC ownership need to support worker-pool use without serializing unrelated blocking I/O. |
+| IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../common-include/base/system/channel.h). | Implement Mojo platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. Unix sockets/socketpair and descriptor passing are an alternative compatibility route. |
+| Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes. [File contracts](../../services/files.md), [durability](../../services/storage.md). | Add correct open-file lifetime after unlink, locking, cross-directory/atomic rename contracts, change notifications and required metadata/path operations. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. Browser storage cannot safely rely on successful no-op locking. |
+| Runtime loading | ELF dependency graphs, relocations, TLS and constructors are resolved before entry. [Loader](../../library/loader.md). | Implement runtime loading and symbol lookup, including TLS growth, initialization, synchronization and failure rollback. Needed for native addons and dynamically selected libraries. A restricted demonstration can link its known components at startup. |
+| Networking | No network stack or socket-backed networking in the current port set. [Python limitations](../python/README.md), [drivers](../../drivers/README.md). | Add a NIC driver, initially virtio-net, and choose a TCP/IP stack to port or implement. Provide sockets, nonblocking readiness, loopback, DNS, configuration/routing and connection lifecycle; plan IPv4 and IPv6 coverage. TLS additionally needs trusted certificates and policy, reliable entropy and wall time. Later cover proxies, network changes and application-specific protocols. |
+| Windows, input and software graphics | The Compositor accepts shared CPU-rendered buffers, damage, configuration and input. One output and opaque windows. [Window contracts](../../services/windows.md). | Implement Ozone window/screen/surface/input backends. Map Skia/Viz software output into compositor buffers with correct stride, format, resize and release behavior. Extend window state/control, popup/child windows, cursors, focus and text input/IME; add clipboard and drag-and-drop protocols. Stage transparency and multi-display support according to application needs. |
+| Fonts and internationalization | FreeType and installed fonts; filename-based lookup and simple codepoint rendering. [Font library](../../library/font/README.md). | Bring Chromium's shaping and Unicode stack, provide family/style discovery and fallback, and install suitable font and locale/timezone data. Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
+| Security and authority | Kernel handle rights can be reduced on duplication; drivers receive selected grants. Applications currently receive service discovery, and VFS supplies a common root. [Handle rights](../../kernel/syscall/handle.cpp), [Loader](../../services/loader/loader.cpp), [VFS](../../services/files.md). | Add per-process bootstrap policy, restricted service discovery/filesystem access and brokers for allowed operations. Define renderer, GPU and utility-process authority separately. Audit shared-memory permissions, executable mappings and resource abuse. Test that a compromised renderer cannot reacquire broad authority through the Loader, registry or device services. |
+| Desktop and devices | Console/window services and diagnostic logging exist; no complete Electron desktop integration layer. [Services](../../services), [drivers](../../drivers/README.md). | Add or adapt menus, file dialogs, notifications, URL/file launching, application identity, secret storage, accessibility and power/session reporting. Audio needs drivers, streams/mixing and a Chromium backend; capture needs additional devices and permission controls. Crash reporting needs process/thread inspection, dumps and symbolization. Printing and device APIs can follow selected applications. |
+
+Several details deserve early design work:
+
+- **Address-space allocation:** libc currently allocates within a fixed 1 TiB
+  process VMAR in [memory.cpp](../../library/base/memory.cpp). V8's sandbox uses
+  very large virtual reservations, with additional alignment and guard needs.
+  Evaluate dedicated reservations and the selected V8 configuration before using
+  the libc allocator unchanged. Virtual reservation size is not resident RAM use.
+  See the [V8 sandbox design](https://v8.dev/blog/sandbox).
+- **Readiness is a common OS contract:** improve it once for libc, libuv and
+  Chromium. The current `poll` loop sleeps between checks; `F_SETFL` succeeds
+  without changing flags, and `pipe2(O_NONBLOCK)` is rejected. Declared or linkable
+  APIs do not establish compatibility. See [sysdeps](../../library/base/mlibc/sysdeps.cpp).
+- **Isolation belongs at process creation:** restricted children must begin with
+  restricted authority. Add explicit grants to launch rather than giving every
+  child the usual registry and relying on it to discard access later. The V8 heap
+  sandbox and Electron's context isolation do not replace an OS process sandbox.
+  See [Chromium sandbox principles](https://chromium.googlesource.com/chromium/src/+/main/docs/design/sandbox.md)
+  and [Electron sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox).
+- **Entropy is more than an API:** a virtio entropy service exists, but the Loader
+  currently supplies zero-filled `AT_RANDOM` bytes in
+  [image.cpp](../../services/loader/image.cpp). Audit startup randomness and
+  address placement alongside the runtime crypto interface.
+- **Database correctness comes before profiles:** filesystem checkpointing is
+  useful, but does not supply all application-level locking and lifetime rules.
+  SQLite provides a concrete consumer for these contracts; see its
+  [locking and recovery requirements](https://sqlite.org/lockingv3.html).
+
+## Third-party port inventory
+
+Choose an Electron release and pin its Chromium, Node and transitive dependencies
+together. Electron maintains patches against these projects; independently
+choosing current releases would add integration work. The authoritative manifests
+are Electron's [DEPS](https://github.com/electron/electron/blob/main/DEPS) and the
+corresponding Chromium revision's [DEPS](https://chromium.googlesource.com/chromium/src/+/main/DEPS).
+The following is a work inventory, not an exhaustive package list or a promise
+that every listed library is enabled in every release.
+
+| Component | Porting work and staging |
+|---|---|
+| Chromium base, content, Blink, Mojo and Viz | The main platform port: build flags, OS utilities, processes, scheduling, storage, IPC, rendering and sandbox backends. Blink remains the web engine; it is not replaced by the OS UI library. Mojo already abstracts messages, data pipes and shared buffers, but needs a native transport. [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/main/mojo/README.md). |
+| V8 and Chromium allocators | Native platform support, JIT/Wasm, memory reservation/protection, worker threads, clocks, entropy and snapshots. Audit PartitionAlloc as well as V8; the presence of mimalloc in the OS does not satisfy Chromium's allocator contracts. [V8 POSIX platform implementation](https://github.com/v8/v8/blob/main/src/base/platform/platform-posix.cc). |
+| libuv and Node.js | Port libuv's event loop, streams, filesystem operations/watchers, process control, TTY and library loading, then Node's OS-specific code. Stage timers/files/workers before full network and child-process coverage. Electron also needs its Node/Chromium event-loop integration. [libuv design](https://docs.libuv.org/en/v1.x/design.html). |
+| Skia, FreeType, HarfBuzz and ICU | Build rasterization, shaping and Unicode support; adapt font discovery and data packaging. Reuse the FreeType port where versions/configurations permit. Fontconfig is an optional reuse choice versus a native font manager. |
+| Network and crypto dependencies | Port BoringSSL and selected resolver/protocol/compression dependencies such as c-ares, llhttp, nghttp2, zlib and Brotli. Use the pinned build graph to settle the exact set. Electron currently builds Node against Chromium's BoringSSL; standalone Node normally brings its own OpenSSL dependency, so these should not be planned as interchangeable builds. [Electron build arguments](https://github.com/electron/electron/blob/main/build/args/all.gn), [Node dependencies](https://github.com/nodejs/node/blob/main/doc/contributing/maintaining/maintaining-dependencies.md). |
+| TCP/IP stack and certificate data | Select a stack separately from the browser's networking libraries; [lwIP](https://www.nongnu.org/lwip/) is one candidate to evaluate, not a chosen dependency. Compare socket semantics, IPv6, throughput and service isolation. Plan trust-store distribution/updates and any platform certificate integration selected by Chromium; a crypto library alone supplies neither IP networking nor trust policy. |
+| SQLite, LevelDB and content libraries | Build browser storage and the selected image/compression libraries, for example PNG, JPEG, WebP and AVIF support. These generally have smaller OS interfaces, but still need threading, SIMD/toolchain configuration, file semantics and resource packaging validated. |
+| ANGLE, Dawn and a graphics implementation | Later acceleration work: ANGLE for GL translation, Dawn for WebGPU, and an actual supported graphics API/driver path beneath them. Mesa plus an appropriate virtual GPU stack is a candidate, not something the existing virtio-gpu framebuffer already provides. Buffer sharing, synchronization and GPU-process isolation are additional OS work. SwiftShader is a possible software API implementation, with its own port and performance cost. |
+| FFmpeg, WebRTC and selected codecs | Add playback and real-time communication with Chromium audio/capture backends. Codecs alone do not supply sound devices, microphones, cameras or accelerated decoding. PDFium, printing and spellchecking can be staged by feature selection. Track third-party distribution requirements with the chosen feature set. |
+| Crashpad and diagnostics | Provide a native crash capture backend or a scoped local reporting alternative, plus symbols, stacks and logs. Keep host-side debugging usable from the first executable onward; complete crashReporter compatibility can follow. |
+| Linux desktop libraries, if reusing their backends | GTK/GLib, D-Bus, X11 or Wayland, libxkbcommon, NSS integration, ALSA/PulseAudio and CUPS are conditional work, not a mandatory native-port checklist. Each retained Linux backend brings its own OS assumptions. Replace or disable the selected paths explicitly. [Electron build selection](https://github.com/electron/electron/blob/main/BUILD.gn). |
+
+Keep GN, Ninja, depot_tools, Python, Node/npm and resource/snapshot generators on a
+supported development host initially. Export DesktopOS libraries and headers into
+a sysroot; let the Electron build own its dependency graph and let the OS build
+package the resulting binaries/data. Self-hosting the browser toolchain is a
+separate goal. Cross-OS target support and host-generated snapshots need work;
+setting `target_os` is not sufficient. See the
+[Electron build instructions](https://www.electronjs.org/docs/latest/development/build-instructions-gn).
+
+## Proposed milestones
+
+Each milestone should produce a runnable artifact and smaller tested OS changes.
+Networking and desktop services can proceed independently once their common I/O
+and authority contracts are defined; they need not wait for the complete renderer.
+
+| Milestone | Exit evidence |
+|---|---|
+| 1. Select scope and prove the toolchain | Pin an Electron release, choose one representative application, generate its actual dependency/feature inventory, and cross-build a small GN target against the OS SDK. Record required runtime/compiler adjustments and disabled features. |
+| 2. Prove runtime primitives | Run V8 JavaScript, JIT/Wasm tests and a focused libuv harness. Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. A reduced Node executable can follow without claiming complete Node support. |
+| 3. Run Chromium content | Build `content_shell`, first with headless/software output, then through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. |
+| 4. Run the Electron demonstration | Open a local packaged app with BrowserWindow, preload/contextBridge, main/renderer messages, Node file I/O and clean shutdown. Record every missing API and temporary restriction. |
+| 5. Support a useful selected application | Add HTTPS and persistent storage, complete renderer confinement, and supply the selected app's window/desktop APIs. Prove profile restart/recovery and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. |
+| 6. Expand and maintain compatibility | Port required addons/helpers, add media/acceleration and other integrations, support x86_64, and establish release packaging, updates, regression tests and repeatable upstream rebases. |
+
+OS changes use `tools/run.py test aarch64 --headless` and the x86_64 equivalent,
+with both default and `--hardware` device sets. Add focused upstream tests and
+end-to-end browser fixtures as each port becomes runnable. Rendering needs pixel
+and interactive checks beyond a successful boot. Measure cold startup, resident
+memory, idle CPU, input/frame latency, IPC load and failure cleanup; do not infer
+browser performance from the current terminal workload. See [tracing](../../library/trace.md).
+
+## Application compatibility and ongoing cost
+
+Pure JavaScript applications using a supported API subset are the first candidates.
+An existing application's package may also contain `.node` addons, terminal/pty
+code, platform checks, shell commands, native executables or update/install tools.
+Each is part of that application's port. Node-API can reduce version coupling but
+does not make Linux binaries work on another OS. Electron-specific native modules
+must be built against the selected Electron headers/configuration and target ABI.
+See [native modules](https://www.electronjs.org/docs/latest/tutorial/using-native-node-modules).
+
+Define a platform identifier, application/resource layout, writable profile/cache
+paths and a launch manifest. Extend packaging tools or initially assemble bundles
+on the host; on-device npm is not required to run a prepackaged app. Existing
+auto-updaters, keychains, single-instance coordination, URL handlers and developer
+tools need explicit support decisions. DRM modules and proprietary helpers may
+not be available for a new target, even after the open-source runtime works.
+
+The largest uncertainties are upstream platform assumptions, memory/JIT behavior,
+secure process bootstrap, asynchronous I/O semantics and graphics performance.
+A first window leaves substantial compatibility work. Treat this as a sustained
+OS and upstream-port effort, with ownership for dependency updates and security
+fixes, rather than assigning a calendar estimate before the early build/runtime
+milestones expose the actual patch surface.
+
+The first detailed follow-ups should cover the SDK/build target, VM/JIT contract,
+event-driven I/O, restricted process launch/Mojo transport, networking, profile
+filesystem semantics and the Ozone software backend. These close reusable OS gaps
+and provide independent evidence for deciding how far to take Electron support.

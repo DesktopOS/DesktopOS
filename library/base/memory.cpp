@@ -13,9 +13,7 @@ namespace {
 using namespace desktop;
 using namespace desktop::base;
 
-// How much address space the process keeps for itself. Large enough that nothing a program does
-// reaches the end of it, and small enough that the arena still has room for reservations a program
-// makes on its own.
+// Default reservation for libc allocations. Programs can reserve additional VMARs directly.
 constexpr size_t kProcessVmarSize = 0x10000000000;
 
 // The reservation, or zero before there is one. Written once, by whichever caller wins the exchange
