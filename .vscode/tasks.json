@@ -42,7 +42,7 @@
     {
       "label": "qemu-debug",
       "type": "shell",
-      "command": "python3 tools/qemu-debug.py --boot build-x86_64/Boot.disk --volume build-x86_64/Volume.img --data build-x86_64/Data.img",
+      "command": "python3 tools/qemu-debug.py --boot build-x86_64/Boot.disk --desktop build-x86_64/Desktop.img --data build-x86_64/Data.img",
       "dependsOn": "disk",
       "isBackground": true,
       "problemMatcher": {

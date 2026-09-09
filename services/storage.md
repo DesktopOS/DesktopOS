@@ -127,7 +127,7 @@ extended attributes and atime are unsupported.
 | Image | Partition | Use |
 |---|---|---|
 | `Boot.disk` | FAT32 | Kernel, boot archive and firmware boot files |
-| `Volume.img` | desktopfs | Sealed, read-only `/Desktop` install |
+| `Desktop.img` | desktopfs | Sealed, read-only `/Desktop` install |
 | `Data.img` | desktopfs | Writable data and home directory |
 
 The PC's `Boot.disk` carries a GUID partition table with one EFI system partition,

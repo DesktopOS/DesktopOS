@@ -1132,12 +1132,12 @@ if user_space_supported
     build_by_default: true,
   )
 
-  # System image: one MBR partition containing the complete /Desktop install.
-  # The boot archive duplicates only bootstrap dependencies. Sectors.txt exercises
+  # The /Desktop install, which is what the image is named for: one MBR partition holding it
+  # complete. The boot archive duplicates only bootstrap dependencies. Sectors.txt exercises
   # multi-block reads with self-identifying data. tools/mkdesktopfs.py --check
   # validates the generated image; see services/storage.md.
 
-  volume_command = [
+  desktop_command = [
     mkdesktopfs_tool,
     '--output',
     '@OUTPUT@',
@@ -1155,33 +1155,33 @@ if user_space_supported
     # afterwards. It also makes the seal cheaper: what is verified at mount is what is stored.
     '--compress',
   ]
-  volume_inputs = []
+  desktop_inputs = []
 
   foreach name : app_programs
-    volume_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
-    volume_inputs += program_bin_map[name]
+    desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
+    desktop_inputs += program_bin_map[name]
   endforeach
 
   # Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
   # one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See
   # apps/meson.build for why it is a zip and not a tree.
-  volume_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
-  volume_inputs += python_stdlib
+  desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
+  desktop_inputs += python_stdlib
 
   foreach name, file : system_libraries
-    volume_command += ['--entry', '/Libraries/' + name, file]
-    volume_inputs += file
+    desktop_command += ['--entry', '/Libraries/' + name, file]
+    desktop_inputs += file
   endforeach
 
   # The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in
   # the boot archive for the reason libfont.so and libwindow.so are: nothing that boots draws.
   # fonts/README.md says where each file came from and what it is for.
   foreach name : font_files
-    volume_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
-    volume_inputs += files('fonts' / name)
+    desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
+    desktop_inputs += files('fonts' / name)
   endforeach
 
-  volume_command += [
+  desktop_command += [
     '--entry',
     '/Configuration/Boot.json',
     boot_configuration,
@@ -1189,37 +1189,37 @@ if user_space_supported
     '/Configuration/Log.json',
     log_configuration[0],
   ]
-  volume_inputs += boot_configuration
-  volume_inputs += log_configuration
+  desktop_inputs += boot_configuration
+  desktop_inputs += log_configuration
 
   # Every toybox command, linked to the one binary that holds them all. This is how upstream
   # installs a multicall binary and it is the whole of what gives a command a name: the shell finds
   # the link on PATH, the Loader walks through it to the image, and the image reads the name it was
   # entered under out of argv[0]. Nothing in the shell has to know the list.
   foreach name : toybox_commands
-    volume_command += ['--symlink', '/Apps/' + name, 'toybox']
+    desktop_command += ['--symlink', '/Apps/' + name, 'toybox']
   endforeach
 
   foreach name : service_programs
-    volume_command += ['--entry', '/Services/' + name, program_bin_map[name]]
-    volume_inputs += program_bin_map[name]
+    desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
+    desktop_inputs += program_bin_map[name]
   endforeach
 
   foreach manifest : service_manifests
-    volume_command += [
+    desktop_command += [
       '--entry',
       '/Manifests/Packages/' + fs.name(manifest),
       manifest,
     ]
-    volume_inputs += manifest
+    desktop_inputs += manifest
   endforeach
 
-  volume_command += ['--fixture', '/Test/Sectors.txt', '600']
+  desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
 
   # Two links to that fixture, one named from where it sits and one from the root, because those
   # are the two things a walk has to do differently: a relative target continues from the directory
   # the link was found in, and an absolute one starts again from the root the walk was given.
-  volume_command += [
+  desktop_command += [
     '--symlink',
     '/Test/Relative.txt',
     'Sectors.txt',
@@ -1228,12 +1228,12 @@ if user_space_supported
     '/Desktop/Test/Sectors.txt',
   ]
 
-  volume_image = custom_target(
-    'Volume.img',
-    output: 'Volume.img',
+  desktop_image = custom_target(
+    'Desktop.img',
+    output: 'Desktop.img',
     depend_files: mkdisk_source,
-    input: volume_inputs,
-    command: volume_command,
+    input: desktop_inputs,
+    command: desktop_command,
     build_by_default: true,
   )
 
@@ -1286,7 +1286,7 @@ if user_space_supported
 
   # The four media, which a plain `ninja` already builds. The name is kept because that is what
   # .vscode/tasks.json and habit ask for.
-  alias_target('disk', boot_disk, volume_image, data_image, usb_test_image)
+  alias_target('disk', boot_disk, desktop_image, data_image, usb_test_image)
 
 endif  # user_space_supported
 
@@ -1389,9 +1389,9 @@ if machine == 'pc'
     '-device',
     'virtio-blk-pci,drive=boot0,bootindex=0',
     '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'virtio-blk-pci,drive=volume0',
+    'virtio-blk-pci,drive=desktop0',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
@@ -1408,9 +1408,9 @@ if machine == 'pc'
     '-device',
     'ide-hd,drive=boot0,bus=ide.0,bootindex=0',
     '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'ide-hd,drive=volume0,bus=ide.1',
+    'ide-hd,drive=desktop0,bus=ide.1',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
@@ -1430,7 +1430,7 @@ if machine == 'pc'
   qemu_depends = [
     boot_disk,
     uefi_variables,
-    volume_image,
+    desktop_image,
     data_image,
     usb_test_image,
   ]
@@ -1510,9 +1510,9 @@ else
     '-device',
     'virtio-blk-device,drive=boot0',
     '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'virtio-blk-device,drive=volume0',
+    'virtio-blk-device,drive=desktop0',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
@@ -1532,9 +1532,9 @@ else
     '-device',
     'ide-hd,drive=boot0,bus=ahci.0',
     '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'ide-hd,drive=volume0,bus=ahci.1',
+    'ide-hd,drive=desktop0,bus=ahci.1',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
@@ -1552,7 +1552,7 @@ else
     arm64_image,
     boot_archive,
     boot_disk,
-    volume_image,
+    desktop_image,
     data_image,
     usb_test_image,
   ]

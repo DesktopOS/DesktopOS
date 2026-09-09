@@ -268,7 +268,7 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
 
     Stored, not deflated: there is no zlib in this build, so zipimport could not inflate an entry.
     That costs nothing, because the volume compresses what it holds anyway -- see the --compress in
-    meson.build's volume_command.
+    meson.build's desktop_command.
 
     Bytecode goes in beside the source. The bytecode is what makes start-up not a compile of the
     whole import chain, and the source is what lets a traceback show the line it names. Compiling
