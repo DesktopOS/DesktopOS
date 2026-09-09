@@ -47,6 +47,9 @@ windows, displays and rendering surfaces; it does not abstract all of Chromium's
 OS dependencies. Wayland is an alternative if running other Wayland clients is
 also a goal, but would add a server/protocol integration project.
 See Chromium's [Ozone overview](https://chromium.googlesource.com/chromium/src/+/main/docs/ozone_overview.md).
+The [native UI proposal](../../library/ui.md) describes how a declarative toolkit
+could develop shared window, input, rendering and desktop-service foundations
+before Chromium is available.
 
 ## Existing foundations and OS work
 
