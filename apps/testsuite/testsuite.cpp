@@ -7777,30 +7777,14 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // The block class, and a disk whose every sector says which sector it is. What that buys is the
-  // difference between a driver that reads and one that reads the right thing: an image of
-  // identical sectors would come back correct from a driver off by a sector in either direction.
-  //
-  // Which of the disks that is has to be asked rather than assumed. There are two -- the pattern
-  // image and the volume the system mounts -- and which of them the bus enumerates first is a
-  // property of the machine. The pattern disk is the one whose first sector says it is.
+  // The block class: every disk the bus enumerated can be opened and asked about itself. What is
+  // on them is not read here -- the volumes mounted off them are, by the file system tests below,
+  // which is where a driver that reads the wrong block shows up as a file that does not match.
   auto blockRequest = devices.listRequest();
   blockRequest.setClass("block");
 
   auto blockList = co_await blockRequest.send();
   if (blockList.ok() && blockList.results().getDevices().size()) {
-    // Somewhere to read into. Its pages are wherever the allocator had one, which is exactly why
-    // the driver cannot point the device at it and has to copy through the pool it was given.
-    constexpr size_t kBufferSize = 0x1000;
-    auto buffer = desktop::base::PagesetRef::create(kBufferSize);
-    buffer.alloc(0, kBufferSize);
-
-    auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
-    auto mapped = reinterpret_cast<const unsigned char *>(
-        vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
-                 desktop::MemoryCache::kWriteBack, 0, vmar.start()));
-
-    bool checked = false;
     for (auto name : blockList.results().getDevices()) {
       auto openBlock = devices.openRequest();
       openBlock.setName(name);
@@ -7833,65 +7817,8 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              described.results().getBlockSize(),
              described.results().getReadOnly() ? ", read only" : "");
 
-      // Sector zero and a sector further in, because a driver that ignores the block it was asked
-      // for reads the same thing twice and one that is off by one reads a neighbour. The number the
-      // sector carries catches both. Sector zero is read first on every disk, because it is also
-      // what says whether this is the pattern disk at all.
-      constexpr uint64_t kSectors[] = {0, 7};
-      bool pattern = false;
-      for (auto sector : kSectors) {
-        // Duplicated because sending a handle gives it away, and this buffer is wanted again.
-        auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
-
-        auto request = disk.readRequest();
-        request.setBlock(sector);
-        request.setCount(1);
-        request.setOffset(0);
-        request.handles.buffer = copy.handle();
-
-        auto answer = co_await request.send();
-        if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-          debugf("  reading block %llu failed with %ld.\n", static_cast<unsigned long long>(sector),
-                 static_cast<long>(answer.status()));
-          ++failures;
-          break;
-        }
-
-        copy.release();
-
-        if (!sector) {
-          pattern = memcmp(mapped, "DTOPDISK", 8) == 0;
-          if (!pattern) {
-            break;
-          }
-
-          if (described.results().getBlockCount() != 2048) {
-            debugf("  the pattern disk the build makes is 2048 blocks.\n");
-            ++failures;
-          }
-        }
-
-        uint64_t number = 0;
-        memcpy(&number, mapped + 8, sizeof(number));
-        debugf("  block %llu reads \"%.8s\", sector %llu, filled with %02x.\n",
-               static_cast<unsigned long long>(sector), mapped,
-               static_cast<unsigned long long>(number), mapped[16]);
-
-        if ((memcmp(mapped, "DTOPDISK", 8) != 0) || (number != sector) ||
-            (mapped[16] != (sector & 0xff))) {
-          debugf("  that is not what tools/mkdisk.py wrote there.\n");
-          ++failures;
-        }
-      }
-
-      checked = checked || pattern;
       blockTransport.stop();
       desktop::base::handleClose(blockDevice.handles.device);
-    }
-
-    if (!checked) {
-      debugf("  no disk on this machine holds what tools/mkdisk.py writes.\n");
-      ++failures;
     }
   }
 
@@ -9484,8 +9411,8 @@ static int useVolumes() {
   return failures;
 }
 
-// What tools/mkfatimage.py wrote into /Desktop/Test/Sectors.txt at one byte of it, which is the
-// same self-describing sector tools/mkdisk.py fills the pattern disk with.
+// What tools/mkfatimage.py wrote into /Desktop/Test/Sectors.txt at one byte of it: the
+// self-describing sector tools/mkdisk.py builds for every --fixture file.
 static unsigned char expectedByte(uint64_t offset) {
   constexpr uint64_t kSectorSize = 512;
   auto sector = offset / kSectorSize;

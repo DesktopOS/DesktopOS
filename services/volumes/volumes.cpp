@@ -669,8 +669,8 @@ private:
   }
 
   // Cuts the front of one disk into volumes. A record with no signature is not a partitioned disk,
-  // which is an ordinary thing for a disk to be and not an error: the pattern image the block
-  // driver is checked against is exactly that.
+  // which is an ordinary thing for a disk to be -- a blank or unformatted medium is one -- and so
+  // is logged rather than treated as an error.
   void cut(Disk &disk, const uint8_t *front, uint32_t blocks) {
     if ((front[kSignatureOffset] != 0x55) || (front[kSignatureOffset + 1] != 0xaa)) {
       desktop::base::logDebug("%s carries no partition table.", disk.name.c_str());

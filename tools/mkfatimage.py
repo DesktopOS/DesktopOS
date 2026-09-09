@@ -16,8 +16,8 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# The fixture files below are the same self-describing sectors the pattern disk is made of, so the
-# test that reads one through the filesystem checks it the same way the block test already does.
+# Fixture files are built from self-describing sectors, so that a test reading one through the
+# filesystem catches a wrong or misaligned block rather than only a short read.
 from mkdisk import SECTOR, sector
 
 SECTOR_SIZE = SECTOR
