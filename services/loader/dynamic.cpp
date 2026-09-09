@@ -89,27 +89,68 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
   }
 }
 
-// What a name resolves to across the whole graph.
+// The objects a name may be found in, in the order they are asked.
 //
-// The search order is the executable first and then its dependencies, which is the order that makes
-// a definition in the program win over one in a library. `objects` is held in initialisation order
-// -- dependencies first -- so this walks it backwards.
+// Within a group the order is the reverse of the initialisation order, which puts the object the
+// group is rooted at -- the executable in group zero, whatever was opened in any other -- ahead of
+// what it needed. That is what makes a definition in the program win over one in a library.
+//
+// Across groups it is the order they were loaded in, so everything the process started with answers
+// before anything opened afterwards. A group nothing else can see is not in that order at all and
+// is asked last, which is what makes two objects opened separately, each defining the same name,
+// bind to the one they each brought.
+using Scope = std::vector<const Object *>;
+
+Scope scopeFor(const std::vector<Object> &objects, size_t group) {
+  Scope scope;
+  scope.reserve(objects.size());
+
+  // How many groups there are, and whether the one being bound is already part of the global scope.
+  // Every object in a group carries the same answer to the second, this being a property of the
+  // load rather than of any one object in it.
+  size_t groups = 0;
+  auto reachable = false;
+  for (const auto &object : objects) {
+    groups = object.group > groups ? object.group : groups;
+    reachable = reachable || ((object.group == group) && object.global);
+  }
+
+  for (size_t which = 0; which <= groups; ++which) {
+    for (auto i = objects.size(); i-- > 0;) {
+      if ((objects[i].group == which) && objects[i].global) {
+        scope.push_back(&objects[i]);
+      }
+    }
+  }
+
+  // A group nothing else can see answers after everything that can be seen, and only for itself.
+  if (!reachable) {
+    for (auto i = objects.size(); i-- > 0;) {
+      if (objects[i].group == group) {
+        scope.push_back(&objects[i]);
+      }
+    }
+  }
+
+  return scope;
+}
+
+// What a name resolves to within a scope.
 //
 // A symbol that is undefined in an object is not a definition of it: an object referring to a name
 // it does not have is exactly what is being resolved here.
-const Elf64_Sym *resolve(const std::vector<Object> &objects, const char *name,
-                         const Object *&definer, const Object *skip = nullptr) {
+const Elf64_Sym *resolve(const Scope &scope, const char *name, const Object *&definer,
+                         const Object *skip = nullptr) {
   auto hash = hashName(name);
 
-  for (auto i = objects.size(); i-- > 0;) {
-    const auto &object = objects[i];
-    if (&object == skip) {
+  for (const auto *object : scope) {
+    if (object == skip) {
       continue;
     }
 
-    auto symbol = lookupIn(object, name, hash);
+    auto symbol = lookupIn(*object, name, hash);
     if (symbol && (symbol->st_shndx != SHN_UNDEF)) {
-      definer = &object;
+      definer = object;
       return symbol;
     }
   }
@@ -319,6 +360,27 @@ const void *Object::at(uintptr_t address) const {
   return nullptr;
 }
 
+uintptr_t Object::placedHeaders() const {
+  // PT_PHDR says the answer outright. Without one, the headers are wherever the segment covering
+  // their file offset put them.
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
+  uintptr_t placed = 0;
+
+  for (size_t i = 0; i < phdrCount; ++i) {
+    const auto &phdr = phdrs[i];
+    if (phdr.p_type == PT_PHDR) {
+      return base + phdr.p_vaddr;
+    }
+
+    if ((phdr.p_type == PT_LOAD) && (header->e_phoff >= phdr.p_offset) &&
+        (header->e_phoff - phdr.p_offset < phdr.p_filesz)) {
+      placed = base + phdr.p_vaddr + (header->e_phoff - phdr.p_offset);
+    }
+  }
+
+  return placed;
+}
+
 bool isDynamic(const Payload &payload) {
   if (payload.size < sizeof(Elf64_Ehdr)) {
     return false;
@@ -406,6 +468,117 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
     std::swap(objects[i], objects[j]);
   }
 
+  return true;
+}
+
+bool extendGraph(const Source &libraries, const std::string &name, bool global,
+                 std::vector<Object> &objects, size_t &added, size_t &root) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "extendGraph");
+  added = objects.size();
+
+  // A name the process already has is answered with what it already has. Opening one twice is
+  // ordinary -- two libraries needing a third do it -- and the second open must bind to the first
+  // object rather than place a second copy of it.
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (objects[i].name != name) {
+      continue;
+    }
+
+    // Asked for globally, having been loaded some other way. What that changes is only the scope
+    // later loads resolve against, and it changes it for the whole group: an object and the ones
+    // that came in with it are reachable together or not at all.
+    if (global && !objects[i].global) {
+      auto promoted = objects[i].group;
+      for (auto &object : objects) {
+        object.global = object.global || (object.group == promoted);
+      }
+    }
+
+    root = i;
+    return true;
+  }
+
+  // One more than any group in the graph, so that nothing already bound is in the scope this one
+  // will be bound against unless it was global.
+  size_t group = 0;
+  for (const auto &object : objects) {
+    group = object.group > group ? object.group : group;
+  }
+
+  ++group;
+
+  Located found;
+  if (!libraries.find(name, found)) {
+    desktop::base::logDebug("%s has no %s.", libraries.describe(), name.c_str());
+    return false;
+  }
+
+  Object opened;
+  if (!readObject(found, name.c_str(), opened)) {
+    return false;
+  }
+
+  if (opened.executable) {
+    desktop::base::logWarning("%s is an executable, which cannot be opened as an object.",
+                              name.c_str());
+    return false;
+  }
+
+  opened.group = group;
+  opened.global = global;
+  objects.push_back(std::move(opened));
+
+  // Breadth first from what was asked for, over the new objects only: anything already in the graph
+  // brought its own dependencies with it.
+  for (size_t i = added; i < objects.size(); ++i) {
+    // By value, because loading below can grow the vector and move what a reference named.
+    auto needed = objects[i].needed;
+
+    for (const auto &required : needed) {
+      auto known = false;
+      for (const auto &loaded : objects) {
+        if (loaded.name == required) {
+          known = true;
+          break;
+        }
+      }
+
+      if (known) {
+        continue;
+      }
+
+      Located image;
+      if (!libraries.find(required, image)) {
+        desktop::base::logError("%s has no %s, which %s needs.", libraries.describe(),
+                                required.c_str(), objects[i].name.c_str());
+        return false;
+      }
+
+      Object object;
+      if (!readObject(image, required.c_str(), object)) {
+        return false;
+      }
+
+      if (object.executable) {
+        desktop::base::logError("%s is an executable, which %s cannot need.", required.c_str(),
+                                objects[i].name.c_str());
+        return false;
+      }
+
+      object.group = group;
+      object.global = global;
+      objects.push_back(std::move(object));
+    }
+  }
+
+  // Dependencies first within the new range, for the reason resolveGraph reverses the whole of one:
+  // the initialisers run in this order, and a dependency has to be initialised before whatever
+  // needed it. What was already in the graph keeps the order it had.
+  for (size_t i = added, j = objects.size() - 1; i < j; ++i, --j) {
+    std::swap(objects[i], objects[j]);
+  }
+
+  root = objects.size() - 1;
   return true;
 }
 
@@ -530,8 +703,8 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
 constexpr const char *kTlsDescriptorResolver = "__desktop_tlsdesc_static";
 
 // Applies one object's relocations, writing through the placement rather than into the process.
-void relocateObject(const std::vector<Object> &objects, const Object &object,
-                    const Placement &placement, size_t &applied, size_t &unresolved) {
+void relocateObject(const Scope &scope, const Object &object, const Placement &placement,
+                    size_t &applied, size_t &unresolved) {
   auto apply = [&](const Elf64_Rela &entry, bool knownRelative) {
     auto type = ELF64_R_TYPE(entry.r_info);
     auto address = object.base + entry.r_offset;
@@ -567,7 +740,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       // A copy takes its value from somewhere else by definition: the executable has room for the
       // object in its own memory and the definition being copied is the library's. Searching itself
       // would find the room it just made and copy it onto itself.
-      symbol = resolve(objects, name, definer, type == kRelocationCopy ? &object : nullptr);
+      symbol = resolve(scope, name, definer, type == kRelocationCopy ? &object : nullptr);
 
       // A weak reference that nothing defines is zero, which is what makes it possible to ask
       // whether something is there.
@@ -631,7 +804,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       auto descriptor = reinterpret_cast<uint64_t *>(at(2 * sizeof(uint64_t)));
 
       const Object *resolverDefiner = nullptr;
-      auto resolver = resolve(objects, kTlsDescriptorResolver, resolverDefiner);
+      auto resolver = resolve(scope, kTlsDescriptorResolver, resolverDefiner);
       if (!resolver) {
         desktop::base::logWarning("%s wants thread-local descriptors and nothing defines %s.",
                                   object.name.c_str(), kTlsDescriptorResolver);
@@ -801,12 +974,14 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "relocateObjects");
 
+  auto scope = scopeFor(objects, 0);
+
   size_t applied = 0;
   size_t unresolved = 0;
   for (const auto &object : objects) {
     size_t each = 0;
     size_t missing = 0;
-    relocateObject(objects, object, placement, each, missing);
+    relocateObject(scope, object, placement, each, missing);
     desktop::base::traceCounter(desktop::TraceCategory::kLoader, "relocations", each);
 
     // One call rather than three, because a log line is a line and its parts have to arrive
@@ -867,6 +1042,115 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
       static_cast<unsigned long long>(unresolved));
 }
 
+void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
+               std::vector<desktop::base::Vmar> &reservations) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadAdded");
+  if (added >= objects.size()) {
+    return;
+  }
+
+  // Thread-local storage is what the initial set can have and a later one cannot. Every offset the
+  // loader hands out is measured into a block each thread allocated when it was created, and there
+  // is no way to reach the threads of a process that is already running to give them another one.
+  // Said here rather than at the relocation that would need it, because an object with a PT_TLS
+  // fails whether or not it happens to relocate against it.
+  for (size_t i = added; i < objects.size(); ++i) {
+    if (objects[i].tlsSize) {
+      desktop::base::logWarning(
+          "%s has thread-local storage of its own, which cannot be added to the threads of a "
+          "process that is already running.",
+          objects[i].name.c_str());
+      throw desktop::NotImplementedException();
+    }
+  }
+
+  // Held apart from the caller's list until every one of them is bound. A load that raises part way
+  // through gives back the addresses it had taken as this goes out of scope, which leaves the
+  // process as it was rather than holding reservations nothing describes.
+  std::vector<desktop::base::Vmar> placed(objects.size() - added);
+
+  for (size_t i = added; i < objects.size(); ++i) {
+    auto &object = objects[i];
+
+    // Wherever there is room. Nothing here is an executable -- extendGraph refuses one -- so
+    // nothing asks for a particular address, and the process is running in the addresses it already
+    // has.
+    auto reservation = desktop::base::Vmar::reserve(space, alignUp(object.span));
+    object.base = reservation.start();
+    placed[i - added] = std::move(reservation);
+  }
+
+  Placement placement;
+  for (size_t i = added; i < objects.size(); ++i) {
+    placeObject(placed[i - added], objects[i], placement);
+  }
+
+  // Against the whole graph rather than only the new part: what these objects refer to is mostly
+  // the C library the process was already built against.
+  auto scope = scopeFor(objects, objects[added].group);
+
+  size_t applied = 0;
+  const Object *incomplete = nullptr;
+  size_t unresolved = 0;
+  for (size_t i = added; i < objects.size(); ++i) {
+    size_t each = 0;
+    size_t missing = 0;
+    relocateObject(scope, objects[i], placement, each, missing);
+
+    desktop::base::logDebug("  %s at %llx: %llu relocations applied.", objects[i].name.c_str(),
+                            static_cast<unsigned long long>(objects[i].base),
+                            static_cast<unsigned long long>(each));
+    applied += each;
+
+    if (missing && !incomplete) {
+      incomplete = &objects[i];
+      unresolved = missing;
+    }
+  }
+
+  // A name nothing answers is a failure here, unlike at start-up. A graph rooted at the executable
+  // is legitimately incomplete until the executable completes it; one rooted at an object opened
+  // into a process that is already running has everything it is ever going to have, so an
+  // unanswered name is a call that would fault the moment it was made.
+  if (incomplete) {
+    desktop::base::logWarning("%s leaves %llu names unanswered.", incomplete->name.c_str(),
+                              static_cast<unsigned long long>(unresolved));
+    throw desktop::UnresolvedSymbolException();
+  }
+
+  for (auto &span : placement.spans) {
+    mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
+    span.scratchVmar.reset();
+    span.pageset.reset();
+  }
+
+  // As in loadGraph, after every mapping: a RELRO range may cross two of them. Unlike loadGraph
+  // there are threads running while this happens, but none of them can reach an object whose
+  // address it has not been told yet.
+  for (size_t i = added; i < objects.size(); ++i) {
+    const auto &object = objects[i];
+
+    for (size_t j = 0; j < object.phdrCount; ++j) {
+      const auto &phdr = object.phdrs[j];
+      if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
+        continue;
+      }
+
+      auto start = alignDown(object.base + phdr.p_vaddr);
+      auto limit = alignUp(object.base + phdr.p_vaddr + phdr.p_memsz);
+      placed[i - added].protect(start, limit - start, desktop::MemoryPermissions::kRead);
+    }
+  }
+
+  desktop::base::logDebug("Placed %llu further objects and applied %llu relocations.",
+                          static_cast<unsigned long long>(objects.size() - added),
+                          static_cast<unsigned long long>(applied));
+
+  for (auto &reservation : placed) {
+    reservations.push_back(std::move(reservation));
+  }
+}
+
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
                                  const std::vector<Object> &objects, uintptr_t &address) {
   // The names go after the table, in the same page, so that one mapping carries the whole of it and
@@ -909,25 +1193,8 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
 
     // The program headers as the process sees them, which is not where they were read from and is
     // not the file offset the header gives either. An executable maps file offset zero at its link
-    // address, so the two differ by exactly the thing that has to be worked out here.
-    //
-    // PT_PHDR says the answer outright. Without one, the headers are wherever the segment covering
-    // their file offset put them.
-    auto header64 = static_cast<const Elf64_Ehdr *>(object.payload.data);
-    module.phdrs = 0;
-
-    for (size_t j = 0; j < object.phdrCount; ++j) {
-      const auto &phdr = object.phdrs[j];
-      if (phdr.p_type == PT_PHDR) {
-        module.phdrs = object.base + phdr.p_vaddr;
-        break;
-      }
-
-      if ((phdr.p_type == PT_LOAD) && (header64->e_phoff >= phdr.p_offset) &&
-          (header64->e_phoff - phdr.p_offset < phdr.p_filesz)) {
-        module.phdrs = object.base + phdr.p_vaddr + (header64->e_phoff - phdr.p_offset);
-      }
-    }
+    // address, so the two differ by exactly the thing placedHeaders works out.
+    module.phdrs = object.placedHeaders();
 
     if (!module.phdrs) {
       desktop::base::logError(

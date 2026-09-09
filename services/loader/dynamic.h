@@ -84,10 +84,25 @@ struct Object {
   // The names this object says it needs, in the order it says them.
   std::vector<std::string> needed;
 
+  // Which load this object arrived in. Zero for everything the process started with; one more for
+  // each openObject that had to place something. What it decides is only what a name may be
+  // resolved against -- see scopeFor.
+  size_t group = 0;
+
+  // Whether names defined here are visible to loads that come later. True for everything in group
+  // zero, and for a group opened as RTLD_GLOBAL. An object in a local group answers only the
+  // objects loaded with it.
+  bool global = true;
+
   // Where a virtual address lands in the file image, or null if no PT_LOAD covers it. A dynamic
   // section is written in terms of where things will be, and this is what reads them from where
   // they are.
   const void *at(uintptr_t address) const;
+
+  // Where this object's own program headers are once it is placed, which is neither where they were
+  // read from nor the file offset the ELF header gives. Zero for an object that does not load them,
+  // which nothing could then walk.
+  uintptr_t placedHeaders() const;
 };
 
 // The whole of what a program is built from, in the order the objects have to be initialised: a
@@ -104,6 +119,16 @@ bool isDynamic(const Payload &payload);
 bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
                   std::vector<Object> &objects);
 
+// Adds `name` and whatever it needs to an already-resolved graph, for a process that is already
+// running. Appends dependencies first and the named object last, all in one new group.
+//
+// `added` receives where the new objects begin, which is `objects.size()` when the name and
+// everything it needs were already there -- a load that has nothing to place. `root` receives the
+// index of the named object either way. False, having said which name, for a name this source does
+// not hold or an image this cannot link.
+bool extendGraph(const Source &libraries, const std::string &name, bool global,
+                 std::vector<Object> &objects, size_t &added, size_t &root);
+
 // Places and relocates a resolved graph. Read-only segments share source pages; writable
 // segments use private pagesets filled here. Relocations must target writable staging
 // segments, so the child needs no interpreter for startup binding.
@@ -117,4 +142,18 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 // its object locations, constructors and TLS layout. Retain it for the process lifetime.
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
                                  const std::vector<Object> &objects, uintptr_t &address);
+
+// Places and relocates the objects from `added` onwards, into a process that is already running.
+//
+// The same placement and binding loadGraph does, resolving against the whole of `objects` rather
+// than only the new ones. What it will not do is thread-local storage: an object with a PT_TLS
+// needs a slot in every existing thread's vector, and there is no way to reach one from here.
+// Raises NotImplementedException for such an object, having said which it was.
+//
+// `reservations` is appended to, one entry per placed object, and the caller retains them for as
+// long as the process may reach the objects. Nothing is appended on a load that raised: what had
+// been placed is released as this returns, which leaves the graph the caller passed in unusable and
+// is why the caller drops the objects it added along with it.
+void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
+               std::vector<desktop::base::Vmar> &reservations);
 } // namespace loader

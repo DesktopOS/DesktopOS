@@ -280,13 +280,15 @@
 
 #define WITH_PYMALLOC 1
 
-// Not a shared libpython, and nothing is loaded after start-up. Leaving HAVE_DYNAMIC_LOADING
-// undefined is what makes _imp omit create_dynamic() and importlib skip ExtensionFileLoader, so
-// the absence is stated once here rather than being discovered by an import that half works.
+// Not a shared libpython, and no extension module is built as a shared object. dlopen itself works
+// -- see library/loader.md -- so this is a decision about how this interpreter is assembled rather
+// than about what the system can do. Leaving HAVE_DYNAMIC_LOADING undefined is what makes _imp omit
+// create_dynamic() and importlib skip ExtensionFileLoader, so the absence is stated once here
+// rather than being discovered by an import that half works.
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-// Disabled facilities include fork/exec, general signal delivery, networking, runtime
-// loading, ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
+// Disabled facilities include fork/exec, general signal delivery, networking, extension
+// module loading, ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
 // headers do not establish runtime support. See ports/python/README.md and
 // library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.
 // waitpid supports known children; dl_iterate_phdr exists for unwinding even though

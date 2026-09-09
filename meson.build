@@ -721,6 +721,66 @@ if user_space_supported
   # that had to be a list of source files instead.
   subdir('library')
 
+  #############################################################
+  # The runtime loading fixture
+  #
+  # A shared object nothing links against, placed beside the libraries on the
+  # system volume so that the test suite can open it while it is running. Here
+  # rather than in apps/meson.build because that is read before library/, and
+  # this links against three shared objects that do not exist until it has been.
+  #
+  # See apps/testsuite/plugin.cpp for what the suite asks of it.
+  #############################################################
+
+  test_plugin_flags = user_flags + user_type_visibility_flags + user_include + [
+    '-fmacro-prefix-map=../apps/=',
+  ]
+
+  test_plugin_object = static_library(
+    'testplugin',
+    files('apps/testsuite/plugin.cpp'),
+    sources: system_call_generated_headers,
+    cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+    pic: true,
+  )
+
+  test_plugin_library = custom_target(
+    'libtestplugin.so',
+    output: ['libtestplugin.so', 'libtestplugin.so.dbg'],
+    input: [
+      test_plugin_object,
+      cxx_shared_library[0],
+      base_shared_library[0],
+    ],
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'shared',
+      '--',
+      '-shared',
+      '-soname',
+      'libtestplugin.so',
+      '--no-undefined',
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      '@INPUT1@',
+      '@INPUT2@',
+      '-z',
+      'max-page-size=0x1000',
+      '--eh-frame-hdr',
+    ],
+  )
+
   # The link address. It has to be page aligned, comfortably above zero so that a
   # null dereference still faults, and inside the lower half.
   #
@@ -934,6 +994,7 @@ if user_space_supported
     'libvirtio.so': virtio_shared_library[0],
     'libwindow.so': window_shared_library[0],
     'libfont.so': font_shared_library[0],
+    'libtestplugin.so': test_plugin_library[0],
   }
 
   # And the ones the archive carries: the three every program links, and the three

@@ -190,6 +190,7 @@ program_sources += {
   # and checks it was given the screen less exactly the frame this draws.
   'TestSuite': files(
     'testsuite/testsuite.cpp',
+    'testsuite/objects.cpp',
     'testsuite/window.cpp',
     '../services/compositor/scene.cpp',
     '../services/console/screen.cpp',

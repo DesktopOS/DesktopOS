@@ -73,7 +73,7 @@ process, collecting each once; group and any-child waits are unsupported.
 | `multiprocessing`, `concurrent` | Excluded from the archive; the latter includes `ThreadPoolExecutor` |
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
 | Networking modules | No network stack |
-| `ctypes`, runtime extension loading | No `dlopen` implementation |
+| `ctypes`, runtime extension loading | libffi is not built and no extension module is built as a shared object, so `HAVE_DYNAMIC_LOADING` is off; `dlopen` itself works -- see [library/loader.md](../../library/loader.md) |
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Compressed ZIP and gzip | zlib is not built |
 | Runtime symlink/hard-link/FIFO creation | No creation API |

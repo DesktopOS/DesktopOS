@@ -7,7 +7,7 @@ See [loader.md](loader.md) for dynamic linking and process startup.
 |---|---|---|
 | `libbase.so` | System calls, mlibc, mimalloc, libc++abi and libunwind | Loader runtime symbols supplied by each executable |
 | `libc++.so` | C++ standard library | `libbase.so` |
-| `libbase-cpp.so` | Executor, RPC, Cap'n Proto, file, log, entropy and statistics clients | `libc++.so`, `libbase.so` |
+| `libbase-cpp.so` | Executor, RPC, Cap'n Proto, file, log, entropy, statistics and runtime-loading clients | `libc++.so`, `libbase.so` |
 | `libfilesystem.so` | Filesystem servers, pager and block reader | Base C++ libraries |
 | `libwindow.so` | Window client | Base C++ libraries |
 | `libfont.so` | Font mapping and FreeType rasterization | `libc++.so`, `libbase.so` |

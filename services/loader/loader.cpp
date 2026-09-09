@@ -37,6 +37,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem/name.h>
 #include <loader.rpc.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
@@ -460,8 +461,27 @@ struct Launched {
   desktop::base::Vmar stack;
 
   // What holds the addresses the image is at. One for a static program, and one per object plus the
-  // module table for a dynamic one.
+  // module table for a dynamic one. Objects opened after start-up append to it.
   std::vector<desktop::base::Vmar> image;
+
+  // Where the program's own bytes are, for one read off a volume. Held because the graph below
+  // points into this mapping of them and not into the process: a symbol table is read here to bind
+  // an object opened later. Null for a program out of the archive, whose mapping is permanent.
+  std::unique_ptr<MappedImage> program;
+
+  // And where further objects come from, shared with every process built from the same install.
+  // Declared before the graph so that it outlives what points into it.
+  std::shared_ptr<const loader::Source> libraries;
+
+  // Everything the process is made of, in initialisation order, retained for as long as it runs. An
+  // object opened after start-up is placed and bound against these, so they are the difference
+  // between a loader that can answer dlopen and one that cannot.
+  std::vector<loader::Object> objects;
+
+  // What openObject has handed out, by the base address of the object each open named, against the
+  // number of opens outstanding. Nothing is unloaded while the process lives, so this decides what
+  // closeObject will accept rather than when something goes.
+  std::map<uint64_t, size_t> opened;
 };
 
 // Everything the loader holds for one program it started: the process, its memory, and the channel
@@ -471,6 +491,12 @@ struct Launched {
 // coroutines refer to one of these for as long as it exists -- the server's loop and the reaper --
 // and a vector that grew underneath them would move what they are holding.
 struct Session {
+  // What names this session for as long as it exists, and is not reused. A connection to the
+  // Loader's own interface outlives the session it was opened from -- both end when the process
+  // does, in whichever order the two loops happen to wake -- so it holds one of these rather than a
+  // pointer that erasing the session would leave dangling.
+  uint64_t id = 0;
+
   // The program's logical name. Its own copy rather than the caller's, because what asked for it is
   // gone long before it ends and this is what says which one ended -- and because it is what a
   // later open matches against to find this instance already running.
@@ -485,6 +511,10 @@ struct Session {
   // after everything declared later: a Server does not own the channel it reads, so the channel has
   // to outlive it rather than the other way round.
   desktop::base::Channel channel;
+
+  // What that server routes to: the loader's own answers with this session attached, so that a call
+  // arriving here is known to have come from this process.
+  std::unique_ptr<desktop::rpc::ServiceRegistry::Service> registry;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
   // The other direction, for a program some manifest declared: the loader's end of the channel its
@@ -594,7 +624,10 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   if (loader::isDynamic(payload)) {
     // Everything it is made of, placed and bound before it runs. The table is what tells it what
     // those objects were, since nothing in a relocated image says so.
-    std::vector<loader::Object> objects;
+    //
+    // Kept rather than discarded once the process is running: an object opened afterwards is bound
+    // against these, and their symbol tables are readable here and nowhere else.
+    auto &objects = launched.objects;
     if (!loader::resolveGraph(libraries, image, name, objects)) {
       throw desktop::InvalidFormatException();
     }
@@ -637,18 +670,57 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   });
 }
 
+class LoaderService;
+
+// One program's view of the service registry.
+//
+// A registry channel belongs to exactly one process -- it is the end the loader kept when it made
+// that process -- so this is where a call stops being anonymous. What it does is the loader's; what
+// it adds is which session asked, which is what the object calls need and what nothing in the
+// message itself could say.
+class SessionRegistry final : public desktop::rpc::ServiceRegistry::Service {
+public:
+  SessionRegistry(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
+
+  desktop::base::rpc::Handled open(OpenContext context) override;
+
+private:
+  LoaderService &loader_;
+  const uint64_t session_;
+};
+
+// And one program's view of the Loader itself.
+//
+// It names its session by identifier rather than by pointer for the reason the identifier exists:
+// this connection and the session it was opened from both end when the process does, and nothing
+// orders the two. A call arriving after the session has been collected finds nothing, which is the
+// honest answer.
+class ConnectionLoader final : public desktop::rpc::Loader::Service {
+public:
+  ConnectionLoader(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
+
+  desktop::base::rpc::Handled launch(LaunchContext context) override;
+  desktop::base::rpc::Handled openObject(OpenObjectContext context) override;
+  desktop::base::rpc::Handled closeObject(CloseObjectContext context) override;
+
+private:
+  LoaderService &loader_;
+  const uint64_t session_;
+};
+
 // What the loader does, both for itself and for whoever asks.
 //
 // It answers two interfaces. ServiceRegistry is what every process is created holding and is how
 // anything reaches anything: a name goes in and a channel comes back, and the program that provides
 // that name is started if it was not running. Loader is one of the services reachable that way, and
-// is how a program asks for another to be started outright.
+// is how a program asks for another to be started outright, or for a shared object to be placed in
+// the memory of the process that asked.
 //
 // One object for both because they are one question. A program started because the kernel said so,
 // a program started because another asked, and a program started because somebody opened a name it
 // declared are all built by the same path; what differs is only who was told about it afterwards.
-class LoaderService : public desktop::rpc::Loader::Service,
-                      public desktop::rpc::ServiceRegistry::Service {
+// The two classes above are the per-caller front to it and hold no state of their own.
+class LoaderService {
 public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
@@ -810,7 +882,7 @@ public:
                      Streams streams = {}, std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
     ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
-    ArchiveSource libraries(archive_, kLibrariesDirectory);
+    auto libraries = std::make_shared<ArchiveSource>(archive_, kLibrariesDirectory);
 
     loader::Located image;
     if (!programs.find(name, image)) {
@@ -821,16 +893,17 @@ public:
       return nullptr;
     }
 
-    return startWith(name, service, systemRights, image, libraries, std::move(streams),
-                     std::move(arguments), std::move(environment));
+    return startWith(name, service, systemRights, image, std::move(libraries), nullptr,
+                     std::move(streams), std::move(arguments), std::move(environment));
   }
 
   // The rest of starting one, once somebody has said where its bytes are and where its libraries
   // will be found. Everything below here is the same for a program out of the archive and one off a
   // volume, which is the point of the split.
   Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
-                     const loader::Located &image, const loader::Source &libraries,
-                     Streams streams = {}, std::vector<std::string> arguments = {},
+                     const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
+                     std::unique_ptr<MappedImage> program, Streams streams = {},
+                     std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
     // Everything the loader builds inherits the request, which is what makes one key in Boot.json
     // reach a service the loader started as well as a program somebody ran.
@@ -868,10 +941,16 @@ public:
       sweep();
 
       auto session = std::make_unique<Session>();
+      session->id = ++lastSessionId_;
       session->name = name;
 
+      // Before the graph is resolved, because everything in it points into one or the other: the
+      // program's own mapping for the executable, and the source's for each library.
+      session->launched.program = std::move(program);
+      session->launched.libraries = libraries;
+
       desktop::base::traceBegin(kTrace, "buildProcess");
-      buildProcess(image, libraries, name, registry.second, provided.second, system, streams,
+      buildProcess(image, *libraries, name, registry.second, provided.second, system, streams,
                    arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
@@ -883,8 +962,9 @@ public:
       // The program can now ask for what it was just shown how to ask for. Started after the
       // process is, rather than before, only because there is nothing to read until there is
       // somebody to write: a channel holds what arrives either way.
+      session->registry = std::make_unique<SessionRegistry>(*this, session->id);
       session->server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
-          executor_, session->channel.handle(), *this);
+          executor_, session->channel.handle(), *session->registry);
       session->server->start();
 
       // And the loader can now ask it for connections. The call it will make can go before the
@@ -909,7 +989,8 @@ public:
     }
   }
 
-  desktop::base::rpc::Handled open(OpenContext context) override {
+  desktop::base::rpc::Handled openService(uint64_t session,
+                                          desktop::rpc::ServiceRegistry::OpenContext context) {
     std::string name = context.params().getName().cStr();
 
     // The loader answers this one itself, so there is nobody to ask. A service registry does not
@@ -919,8 +1000,9 @@ public:
 
       Connection connection;
       connection.channel = std::move(pair.first);
+      connection.service = std::make_unique<ConnectionLoader>(*this, session);
       connection.server = std::make_unique<desktop::rpc::Loader::Server>(
-          executor_, connection.channel.handle(), *this);
+          executor_, connection.channel.handle(), *connection.service);
       connection.server->start();
       local_.push_back(std::move(connection));
 
@@ -1081,47 +1163,25 @@ public:
       co_return nullptr;
     }
 
-    MappedImage program;
-    program.name = name;
+    auto program = std::make_unique<MappedImage>();
+    program->name = name;
     desktop::base::traceBegin(kTrace, "mapProgram");
-    auto mapped = co_await mapImage(executor_, opened.file, program);
+    auto mapped = co_await mapImage(executor_, opened.file, *program);
     desktop::base::traceEnd(kTrace, "mapProgram");
     if (!mapped) {
       co_return nullptr;
     }
 
-    // Everything it could need, mapped before the graph is resolved. Resolving one is straight-line
-    // code and walking a namespace is not, which is why the libraries are fetched by the directory
-    // rather than by the name each DT_NEEDED asks for.
-    desktop::base::traceBegin(kTrace, "walkToLibraries");
-    auto found = co_await desktop::vfs::openPath(executor_, root, librariesPath);
-    desktop::base::traceEnd(kTrace, "walkToLibraries");
-    if (!found.ok() || !found.directory.isValid()) {
-      desktop::base::logDebug("Walking to %s said %ld.", librariesPath.c_str(),
-                              static_cast<long>(found.status));
+    auto libraries = co_await librariesAt(root, librariesPath);
+    if (!libraries) {
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client librariesTransport(executor_, found.directory,
-                                                  desktop::rpc::Directory::kInterfaceId);
-    desktop::rpc::Directory::Client libraryDirectory(librariesTransport);
-    librariesTransport.start();
-
-    NamespaceSource libraries;
-    desktop::base::traceBegin(kTrace, "fillLibraries");
-    auto filled = co_await libraries.fill(executor_, libraryDirectory, librariesPath);
-    desktop::base::traceEnd(kTrace, "fillLibraries");
-    librariesTransport.stop();
-    desktop::base::handleClose(found.directory);
-
-    if (!filled) {
-      co_return nullptr;
-    }
-
-    loader::Located image{program.payload, program.pages};
+    loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), asService, systemRights, image, libraries,
-                              std::move(streams), std::move(arguments), std::move(environment));
+    auto *session = startWith(name.c_str(), asService, systemRights, image, std::move(libraries),
+                              std::move(program), std::move(streams), std::move(arguments),
+                              std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
 
     rootTransport.stop();
@@ -1131,7 +1191,7 @@ public:
     co_return session;
   }
 
-  desktop::base::rpc::Handled launch(LaunchContext context) override {
+  desktop::base::rpc::Handled launch(desktop::rpc::Loader::LaunchContext context) {
     std::string requested = context.params().getName().cStr();
     desktop::base::logDebug("A program asked for %s to be started.", requested.c_str());
 
@@ -1188,6 +1248,116 @@ public:
     co_return;
   }
 
+  // Places a shared object in the memory of the process that asked, and everything that object
+  // needs along with it.
+  //
+  // The same placement and binding a launch does, against a graph the loader kept rather than one
+  // it has just built. Which process it goes into is not in the message: it is the session the
+  // connection was opened from, and there is no way to name another.
+  //
+  // Nothing here calls into the process. The initialisers of what was placed are named in the reply
+  // and run by the caller, because a constructor runs on the caller's stack in the caller's address
+  // space and the loader has neither.
+  desktop::base::rpc::Handled openObject(uint64_t sessionId,
+                                         desktop::rpc::Loader::OpenObjectContext context) {
+    std::string name = context.params().getName().cStr();
+    auto global = context.params().getGlobal();
+
+    auto *session = sessionById(sessionId);
+    if (!session || session->ended) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+
+    auto &launched = session->launched;
+
+    // A statically linked program is made of itself: there is no graph to add to and no relocation
+    // in it that could reach what was added.
+    if (launched.objects.empty() || !launched.libraries) {
+      desktop::base::logDebug("%s is not made of objects, so %s cannot be opened in it.",
+                              session->name.c_str(), name.c_str());
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    // What to go back to if this does not finish. Everything appended below describes memory that
+    // was never mapped, and leaving it in the graph would let a later open bind against an object
+    // that is not there.
+    auto before = launched.objects.size();
+
+    size_t added = 0;
+    size_t root = 0;
+    if (!loader::extendGraph(*launched.libraries, name, global, launched.objects, added, root)) {
+      launched.objects.resize(before);
+      desktop::base::logWarning("%s asked for %s, which could not be resolved.",
+                                session->name.c_str(), name.c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    try {
+      loader::loadAdded(launched.space, launched.objects, added, launched.image);
+    } catch (const std::exception &thrown) {
+      launched.objects.resize(before);
+      desktop::base::logWarning("%s asked for %s, which would not load: %s.", session->name.c_str(),
+                                name.c_str(), thrown.what());
+      context.fail(desktop::base::errorOf(thrown));
+      co_return;
+    }
+
+    auto base = launched.objects[root].base;
+
+    // Counted before the reply, because the reply is what the caller turns into a handle: an open
+    // that was answered and not counted is one no close could ever balance.
+    ++launched.opened[base];
+
+    auto results = context.results();
+    results.setBase(base);
+
+    auto placed = results.initObjects(static_cast<unsigned>(launched.objects.size() - added));
+    for (unsigned index = 0; index < placed.size(); ++index) {
+      const auto &object = launched.objects[added + index];
+      auto entry = placed[index];
+
+      entry.setName(object.name.c_str());
+      entry.setBase(object.base);
+      entry.setPhdrs(object.placedHeaders());
+      entry.setPhdrCount(object.phdrCount);
+      entry.setInitArray(object.initArray ? object.base + object.initArray : 0);
+      entry.setInitCount(object.initCount);
+    }
+
+    desktop::base::logDebug("%s opened %s at %llx, placing %u object(s).", session->name.c_str(),
+                            name.c_str(), static_cast<unsigned long long>(base), placed.size());
+
+    context.reply();
+    co_return;
+  }
+
+  // Gives back one reference. The object stays where it is; see loader.capnp.
+  desktop::base::rpc::Handled closeObject(uint64_t sessionId,
+                                          desktop::rpc::Loader::CloseObjectContext context) {
+    auto *session = sessionById(sessionId);
+    if (!session || session->ended) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+
+    auto &opened = session->launched.opened;
+    auto found = opened.find(context.params().getBase());
+    if (found == opened.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!--found->second) {
+      opened.erase(found);
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
   // The name the loader answers itself. Not declared by a manifest, because the program providing
   // it is this one and it is already running.
@@ -1214,6 +1384,53 @@ private:
 
     image.name = path;
     co_return co_await mapImage(executor_, opened.file, image);
+  }
+
+  // The library directory at `path`, mapped once and shared by every process built from it.
+  //
+  // Held rather than rebuilt per launch for two reasons. A process keeps its object graph for as
+  // long as it runs, and that graph reads symbol tables out of these mappings, so the source has to
+  // outlive the launch that used it. And walking a directory and mapping every file in it is the
+  // slowest part of starting a program off the volume, which the second launch out of an install
+  // now skips entirely.
+  //
+  // Safe to hold because /Desktop is mounted read-only and sealed -- see services/storage.md -- so
+  // there is no moment at which one of these files becomes something else.
+  desktop::base::Async<std::shared_ptr<const loader::Source>>
+  librariesAt(desktop::rpc::Directory::Client &root, const std::string &path) {
+    if (auto found = librarySources_.find(path); found != librarySources_.end()) {
+      co_return found->second;
+    }
+
+    desktop::base::traceBegin(kTrace, "walkToLibraries");
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    desktop::base::traceEnd(kTrace, "walkToLibraries");
+    if (!opened.ok() || !opened.directory.isValid()) {
+      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+                              static_cast<long>(opened.status));
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client transport(executor_, opened.directory,
+                                         desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client directory(transport);
+    transport.start();
+
+    auto source = std::make_shared<NamespaceSource>();
+    desktop::base::traceBegin(kTrace, "fillLibraries");
+    auto filled = co_await source->fill(executor_, directory, path);
+    desktop::base::traceEnd(kTrace, "fillLibraries");
+    transport.stop();
+    desktop::base::handleClose(opened.directory);
+
+    if (!filled) {
+      co_return nullptr;
+    }
+
+    // Asked again, because filling one suspends and another launch may have finished the same walk
+    // in the meantime. Whichever arrived first is the one everything uses; this one's mapping goes
+    // as the pointer does.
+    co_return librarySources_.emplace(path, std::move(source)).first->second;
   }
 
   // Lists the files directly in one installed directory. Subdirectories do not name programs or
@@ -1473,6 +1690,17 @@ private:
     return nullptr;
   }
 
+  // The session an identifier names, or null for one that has been collected. See Session::id.
+  Session *sessionById(uint64_t id) {
+    for (const auto &session : sessions_) {
+      if (session->id == id) {
+        return session.get();
+      }
+    }
+
+    return nullptr;
+  }
+
   // The running instance of a program, or null. A scan of a handful, which is cheaper than the map
   // that would avoid it -- and it answers from the sessions themselves rather than from a pointer
   // kept beside the declaration, so there is no second place for a collected session to be
@@ -1555,9 +1783,10 @@ private:
 
   // One connection to the loader's own Loader interface. The channel is here beside the server
   // because a Server does not own the channel it reads, and is declared first so that it is
-  // destroyed after it.
+  // destroyed after it. The service the server routes to is between them for the same reason.
   struct Connection {
     desktop::base::Channel channel;
+    std::unique_ptr<ConnectionLoader> service;
     std::unique_ptr<desktop::rpc::Loader::Server> server;
   };
 
@@ -1565,6 +1794,13 @@ private:
   const Archive &archive_;
   std::vector<loader::Declaration> declarations_;
   std::vector<std::unique_ptr<Session>> sessions_;
+
+  // Never reused, so that a connection holding one names either the session it was opened from or
+  // nothing at all.
+  uint64_t lastSessionId_ = 0;
+
+  // By the path they were walked from. See librariesAt.
+  std::map<std::string, std::shared_ptr<const loader::Source>> librarySources_;
   CatalogState catalogState_ = CatalogState::kBootstrap;
   std::vector<desktop::base::Channel> activationWaiters_;
 
@@ -1579,6 +1815,24 @@ private:
   // here. Collected when their loops end, which is when the process that opened them went.
   std::vector<Connection> local_;
 };
+
+// Out of line because each of these is the loader's answer with a session attached, and the loader
+// is what they are attached to. None of them is a coroutine: what they hand the context to is.
+desktop::base::rpc::Handled SessionRegistry::open(OpenContext context) {
+  return loader_.openService(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::launch(LaunchContext context) {
+  return loader_.launch(std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::openObject(OpenObjectContext context) {
+  return loader_.openObject(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext context) {
+  return loader_.closeObject(session_, std::move(context));
+}
 } // namespace
 
 int main(int, char *argv[], char *[]) {

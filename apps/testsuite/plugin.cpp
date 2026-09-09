@@ -1,0 +1,59 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Runtime loading fixture
+ *   Desktop Test Suite
+ **********************************************************/
+#include <desktop/export.h>
+#include <stddef.h>
+#include <stdexcept>
+#include <string>
+
+// An object nothing links against, which exists to be opened after the process is running.
+//
+// It is on the system volume beside the libraries a program is built against, because that is where
+// the Loader looks for a name -- a DT_NEEDED and a dlopen are the same lookup. Nothing has it as a
+// dependency, so a build that stopped placing it would be caught by the suite and by nothing else.
+//
+// What it is for is the four things that can only be checked from the far side of a boundary the
+// linker never saw: that a name in here can be found, that a name out there can be reached from in
+// here, that a constructor ran before either, and that an exception thrown here is caught out
+// there with the type it was thrown as.
+namespace {
+
+// Set before anything in this object is called, by the initialiser the Loader names in its reply
+// and the process runs. A caller reads it through pluginConstructed to check the ordering held.
+std::string *Constructed = nullptr;
+
+struct Construct {
+  Construct() { Constructed = new std::string("constructed"); }
+};
+
+const Construct Ran;
+} // namespace
+
+extern "C" {
+
+// The plainest thing an opened object can be asked for: a name that resolves to a function, called
+// through a pointer the caller was handed rather than through a relocation.
+Export int pluginAnswer() { return 42; }
+
+// A name the process finds through the handle rather than in the global scope, and one whose value
+// is written by a constructor.
+Export const char *pluginConstructed() { return Constructed ? Constructed->c_str() : nullptr; }
+
+// A call out of this object and back. What it exercises is the direction the loader's relocations
+// go: this object was bound against the C library the process was already built on, so the string
+// below is the process's allocator and its length is the process's C library.
+Export size_t pluginMeasure(const char *text) { return std::string(text).size(); }
+
+// Thrown here, caught by the caller. The unwinder has to find this object's frame descriptions
+// through dl_iterate_phdr and match the type against the one in libc++, which is the whole point:
+// both are things a runtime-loaded object has to join in with rather than bring its own of.
+Export void pluginThrow() { throw std::runtime_error("thrown from an opened object"); }
+
+// Data rather than a function, so that dlsym is checked against both kinds and dladdr has something
+// in a writable segment to name.
+Export int pluginValue = 7;
+}

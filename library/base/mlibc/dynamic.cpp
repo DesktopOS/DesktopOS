@@ -13,6 +13,7 @@
 #include <base/log.h>
 #include <base/memory.h>
 #include <base/module.h>
+#include <base/objects.h>
 #include <base/process.h>
 #include <base/system/debug.h>
 #include <base/system/thread.h>
@@ -176,55 +177,82 @@ uintptr_t *__dlapi_entrystack() { return EntryStack; }
 
 const mlibc::RtldConfig &__dlapi_get_config() { return kConfig; }
 
+// The hooks below are the C library's whole view of a dynamic linker, and none of them does any of
+// the work: the objects a process is made of are library/base-cpp/objects.cpp's, which is where the
+// executor and the channel to the loader are. This file is in the program rather than in a library,
+// so keeping the work here would mean a copy of it in every program.
+
 // Every object, for whoever is walking them. This is what dl_iterate_phdr becomes, and the reason
 // it matters is unwinding: libunwind finds an object's frame descriptions through it, so an
 // exception thrown in one object and caught in another needs this to be right. It fails at the
 // first throw that crosses a boundary and nowhere earlier.
 int __dlapi_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data) {
-  if (!Modules) {
-    return 0;
+  // What the callback is told, beside the callback itself, so that walking the objects can be a
+  // plain loop in a library that has never heard of <link.h>.
+  struct Walk {
+    int (*callback)(struct dl_phdr_info *, size_t, void *);
+    void *data;
+    uint64_t loaded;
+  } walk{callback, data, desktop::base::objectsLoaded()};
+
+  return desktop::base::iterateObjects(
+      [](const desktop::base::LoadedObject &object, void *state) {
+        auto &walking = *static_cast<Walk *>(state);
+
+        dl_phdr_info info{};
+        info.dlpi_addr = object.base;
+        info.dlpi_name = object.name;
+        info.dlpi_phdr = static_cast<const Elf64_Phdr *>(object.phdrs);
+        info.dlpi_phnum = static_cast<Elf64_Half>(object.phdrCount);
+
+        // How many objects have ever been loaded, which an unwinder caches against. It grows when
+        // something is opened, which is what makes a cache taken before the open stale.
+        info.dlpi_adds = walking.loaded;
+        info.dlpi_subs = 0;
+        info.dlpi_tls_modid = object.tlsIndex;
+        info.dlpi_tls_data = nullptr;
+
+        return walking.callback(&info, sizeof(info), walking.data);
+      },
+      &walk);
+}
+
+const char *__dlapi_error() { return desktop::base::objectError(); }
+
+// The third argument is the caller's return address, which dlopen passes so that a relative name
+// could be resolved against the object that asked. Nothing here resolves names that way -- a
+// DT_NEEDED and a dlopen are looked up in the same library directory -- so it is unused.
+void *__dlapi_open(const char *name, int flags, void *) {
+  return desktop::base::openObject(name, flags);
+}
+
+void *__dlapi_resolve(void *handle, const char *name, void *caller, const char *version) {
+  return desktop::base::resolveSymbol(handle, name, caller, version);
+}
+
+int __dlapi_reverse(const void *address, __dlapi_symbol *into) {
+  desktop::base::ObjectSymbol found{};
+  if (desktop::base::describeAddress(address, found)) {
+    return -1;
   }
 
-  for (uint64_t i = 0; i < Modules->count; ++i) {
-    const auto &module = Modules->modules[i];
+  into->file = found.file;
+  into->base = found.base;
+  into->symbol = found.symbol;
+  into->address = found.address;
 
-    dl_phdr_info info{};
-    info.dlpi_addr = module.base;
-    info.dlpi_name = reinterpret_cast<const char *>(module.name);
-    info.dlpi_phdr = reinterpret_cast<const Elf64_Phdr *>(module.phdrs);
-    info.dlpi_phnum = static_cast<Elf64_Half>(module.phdrCount);
-    info.dlpi_adds = Modules->count;
-    info.dlpi_subs = 0;
-    info.dlpi_tls_modid = module.tlsIndex;
-    info.dlpi_tls_data = nullptr;
-
-    if (auto result = callback(&info, sizeof(info), data)) {
-      return result;
-    }
-  }
-
+  // Neither is reachable from what this system keeps. dladdr1 asks for them and is behind mlibc's
+  // glibc option, which this build does not enable.
+  into->elf_symbol = nullptr;
+  into->link_map = nullptr;
   return 0;
 }
 
-// Loading something after the fact, which nothing does yet.
-//
-// The loader is a process rather than a library here, so this is not work that belongs in this file
-// at all: opening an object means asking the loader over the channel every process is created
-// holding, and it can map and relocate one exactly as it does at start-up. Until something wants
-// it, saying so honestly is better than a partial answer.
-const char *__dlapi_error() { return "this system does not load objects after start-up yet"; }
-
-void *__dlapi_open(const char *, int, void *) { return nullptr; }
-
-void *__dlapi_resolve(void *, const char *, void *, const char *) { return nullptr; }
-
-int __dlapi_reverse(const void *, __dlapi_symbol *) { return -1; }
-
-int __dlapi_close(void *) { return -1; }
+int __dlapi_close(void *handle) { return desktop::base::closeObject(handle); }
 
 // What runs when the process is on its way out. Destructors registered against an object are run by
-// the C library's own exit path; there is nothing here that unloading would additionally have to
-// undo, because nothing was loaded after start-up.
+// the C library's own exit path, and nothing is unloaded before then, so there is nothing here that
+// closing an object would additionally have to undo.
 void __dlapi_exit() {}
 
 // The step between _start and main, in place of the one a static program has.
@@ -245,6 +273,11 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   if (!Modules) {
     fail("This program is dynamically linked and was started without a module table.\n");
   }
+
+  // Before the control block, because it is only a pointer being remembered and everything read out
+  // of it is read later: dl_iterate_phdr and dlopen both need thread-local state to be working, and
+  // neither can be reached before the line below has run.
+  desktop::base::recordObjects(Modules);
 
   auto tcb = __rtld_allocateTcb();
   if (!tcb) {

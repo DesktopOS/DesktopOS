@@ -1,0 +1,232 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Runtime object loading
+ *   Desktop Test Suite
+ **********************************************************/
+// dladdr and Dl_info are POSIX 2024's, and mlibc declares them only for a translation unit that
+// asks for that revision. Asked here rather than for the whole program, because it is the one place
+// that wants them and turning a revision on for a program turns it on for every header the program
+// includes. _DEFAULT_SOURCE goes with it: naming a revision otherwise turns the default set off.
+#define _DEFAULT_SOURCE 1
+#define _POSIX_C_SOURCE 202405L
+
+#include <base/log.h>
+#include <dlfcn.h>
+#include <link.h>
+#include <stddef.h>
+#include <stdexcept>
+#include <stdint.h>
+#include <string.h>
+
+// What dlopen and its friends do once the process is running. See library/loader.md.
+//
+// A translation unit of its own for the feature-test macros above, and because what it checks is
+// one story: an object nothing linked against is opened, asked for its names, called into, thrown
+// out of, and found again by address.
+namespace desktop {
+int testRuntimeObjects();
+
+namespace {
+
+// The object the suite opens. Nothing links against it -- see apps/testsuite/plugin.cpp -- so this
+// name is the only thing that reaches it.
+constexpr const char *kPlugin = "libtestplugin.so";
+
+int report(const char *what) {
+  base::logError("Runtime loading: %s.", what);
+  return 1;
+}
+
+// dlerror answers once and then answers nothing, so a check that something failed is a check that
+// it said why. Reading it here is also what leaves it clear for the next check.
+int said(const char *what) {
+  if (dlerror()) {
+    return 0;
+  }
+
+  return report(what);
+}
+
+// What dl_iterate_phdr is asked to look for.
+struct Search {
+  uintptr_t wanted;
+  bool found;
+};
+
+int findObject(struct dl_phdr_info *info, size_t, void *state) {
+  auto &search = *static_cast<Search *>(state);
+  if (info->dlpi_addr == search.wanted) {
+    search.found = true;
+  }
+
+  return 0;
+}
+} // namespace
+} // namespace desktop
+
+int desktop::testRuntimeObjects() {
+  int failures = 0;
+
+  // Nothing has failed yet, so there is nothing to say.
+  if (dlerror()) {
+    failures += report("dlerror answered before anything had failed");
+  }
+
+  // The plugin's names are not reachable until it is opened, which is the whole claim being made
+  // about what an object is before anything asks for it.
+  if (dlsym(RTLD_DEFAULT, "pluginAnswer")) {
+    failures += report("pluginAnswer resolved before the object was opened");
+  }
+  failures += said("dlsym did not say why it found nothing");
+
+  if (dlopen("libnothingprovidesthis.so", RTLD_NOW)) {
+    failures += report("a library that does not exist was opened");
+  }
+  failures += said("dlopen did not say why a missing library failed");
+
+  // RTLD_NOLOAD asks whether it is there rather than putting it there.
+  if (dlopen(kPlugin, RTLD_NOW | RTLD_NOLOAD)) {
+    failures += report("RTLD_NOLOAD answered for an object that was not loaded");
+  }
+  failures += said("RTLD_NOLOAD did not say why it found nothing");
+
+  auto *handle = dlopen(kPlugin, RTLD_NOW);
+  if (!handle) {
+    base::logError("Runtime loading: %s could not be opened: %s.", kPlugin, dlerror());
+    return failures + 1;
+  }
+
+  if (dlerror()) {
+    failures += report("dlerror answered after a successful open");
+  }
+
+  auto *answer = reinterpret_cast<int (*)()>(dlsym(handle, "pluginAnswer"));
+  if (!answer) {
+    base::logError("Runtime loading: pluginAnswer was not found: %s.", dlerror());
+    return failures + 1;
+  }
+
+  if (answer() != 42) {
+    failures += report("pluginAnswer did not answer what it is written to answer");
+  }
+
+  // Data as well as a function: the two are in different segments and only one of them is what a
+  // caller usually wants a handle for.
+  if (auto *value = static_cast<int *>(dlsym(handle, "pluginValue")); !value || (*value != 7)) {
+    failures += report("pluginValue was not found, or did not hold what it is written to hold");
+  }
+
+  // The Loader cannot call into the process it placed the object in, so the initialisers arrive in
+  // its reply and the process runs them. This is what says that happened, and that it happened
+  // before anything else in the object was called.
+  auto *constructed = reinterpret_cast<const char *(*)()>(dlsym(handle, "pluginConstructed"));
+  if (!constructed || !constructed() || strcmp(constructed(), "constructed")) {
+    failures += report("the opened object's constructor did not run before it was called");
+  }
+
+  // A call out of the object and back into the C library the process was already built on, which is
+  // the direction the relocations the Loader applied point.
+  auto *measure = reinterpret_cast<size_t (*)(const char *)>(dlsym(handle, "pluginMeasure"));
+  if (!measure || (measure("hello") != 5)) {
+    failures += report("a call from the opened object into the C library did not work");
+  }
+
+  // Thrown there and caught here. The unwinder finds the object's frame descriptions through
+  // dl_iterate_phdr, so this fails if an opened object is missing from the walk -- and it fails
+  // nowhere earlier.
+  auto *thrower = reinterpret_cast<void (*)()>(dlsym(handle, "pluginThrow"));
+  if (!thrower) {
+    failures += report("pluginThrow was not found");
+  } else {
+    auto caught = false;
+    try {
+      thrower();
+    } catch (const std::runtime_error &thrown) {
+      caught = !strcmp(thrown.what(), "thrown from an opened object");
+    } catch (...) {
+      failures += report("an exception from the opened object arrived as the wrong type");
+    }
+
+    if (!caught) {
+      failures += report("an exception thrown in the opened object was not caught here");
+    }
+  }
+
+  // Which object an address is in, and which name it falls within.
+  Dl_info located{};
+  if (!dladdr(reinterpret_cast<void *>(answer), &located)) {
+    failures += report("dladdr did not recognise an address in the opened object");
+  } else {
+    if (!located.dli_sname || strcmp(located.dli_sname, "pluginAnswer")) {
+      failures += report("dladdr put the wrong name to pluginAnswer");
+    }
+
+    if (located.dli_saddr != reinterpret_cast<void *>(answer)) {
+      failures += report("dladdr put pluginAnswer at an address it is not at");
+    }
+
+    if (!located.dli_fname || !strstr(located.dli_fname, kPlugin)) {
+      failures += report("dladdr put pluginAnswer in the wrong object");
+    }
+  }
+
+  // And that the object is in the walk at all, at the base dladdr just reported.
+  Search search{reinterpret_cast<uintptr_t>(located.dli_fbase), false};
+  dl_iterate_phdr(findObject, &search);
+  if (!search.found) {
+    failures += report("dl_iterate_phdr does not report the opened object");
+  }
+
+  // Opened without RTLD_GLOBAL, so its names answer through its own handle and not to a lookup that
+  // named no object.
+  if (dlsym(RTLD_DEFAULT, "pluginAnswer")) {
+    failures += report("an object opened RTLD_LOCAL answered a global lookup");
+  }
+  failures += said("dlsym did not say why a local object was not found globally");
+
+  // And now with it, which promotes what is already there rather than placing a second copy.
+  auto *shared = dlopen(kPlugin, RTLD_NOW | RTLD_GLOBAL);
+  if (shared != handle) {
+    failures += report("opening the same object twice answered with two different handles");
+  }
+
+  if (dlsym(RTLD_DEFAULT, "pluginAnswer") != reinterpret_cast<void *>(answer)) {
+    failures += report("an object opened RTLD_GLOBAL did not answer a global lookup");
+  }
+
+  // Now that it is loaded, asking whether it is answers.
+  auto *asked = dlopen(kPlugin, RTLD_NOW | RTLD_NOLOAD);
+  if (asked != handle) {
+    failures += report("RTLD_NOLOAD did not answer for an object that is loaded");
+  }
+
+  // The handle standing for the process itself, which is what a lookup with no object in mind
+  // searches. malloc rather than anything of this program's: a program's own names are not in its
+  // dynamic symbol table unless something outside it needed one.
+  auto *self = dlopen(nullptr, RTLD_NOW);
+  if (!self) {
+    failures += report("dlopen(nullptr) did not answer with a handle on the process");
+  } else if (dlsym(self, "malloc") != dlsym(RTLD_DEFAULT, "malloc")) {
+    failures += report("the process handle and a global lookup disagree about malloc");
+  }
+
+  if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(self)) {
+    failures += report("closing an open handle failed");
+  }
+
+  // Closing gives back a reference and unloads nothing, so what was resolved through the handle
+  // still works afterwards. It is a promise this system makes rather than one POSIX makes, and it
+  // is what stops a close from turning every pointer taken out of the object into a fault.
+  if (answer() != 42) {
+    failures += report("the opened object stopped working once its handle was closed");
+  }
+
+  if (dlclose(handle) != -1) {
+    failures += report("a handle with no references left was closed again and accepted");
+  }
+  failures += said("closing a handle too often did not say why it failed");
+
+  return failures;
+}

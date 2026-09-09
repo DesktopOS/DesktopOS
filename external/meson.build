@@ -1028,8 +1028,10 @@ mlibc_internal_conf.set10('MLIBC_STATIC_BUILD', true)
 mlibc_internal_conf.set_quoted('MLIBC_DEFAULT_LIBRARY_PATHS', '/lib')
 mlibc_internal_conf.set('MLIBC_NUM_DEFAULT_LIBRARY_PATHS', 1)
 
-# All three concern loading shared objects and mapping files, none of which
-# this system can do yet.
+# All three configure mlibc's own dynamic linker, which this system does not use:
+# the Loader places and binds every object, before start-up and after it, and
+# nothing in this tree links mlibc's rtld into a program that has one. See
+# library/loader.md.
 mlibc_internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', false)
 mlibc_internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
 mlibc_internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', false)

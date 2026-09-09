@@ -108,7 +108,8 @@
 
 namespace desktop {
 int testWindowPresentation();
-}
+int testRuntimeObjects();
+} // namespace desktop
 
 // System integration tests, running in a dynamically linked process built by Loader.
 // Failures and suite results use the captured debug console.
@@ -13977,6 +13978,13 @@ int main(int argc, char *argv[], char *[]) {
   // And writing through it, which is the same namespace and the one volume on this machine that
   // allows it.
   if (auto result = runTest("useWritableFiles", useWritableFiles)) {
+    return result;
+  }
+
+  // After the Loader has been asked to start a program and before anything is asked of the system
+  // volume, because opening an object is the same walk a launch makes and this is where a failure
+  // reads as that rather than as whatever came next.
+  if (auto result = runTest("runtime objects", desktop::testRuntimeObjects)) {
     return result;
   }
 
