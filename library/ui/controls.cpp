@@ -1,0 +1,391 @@
+#include <algorithm>
+#include <cmath>
+#include <ui/controls.h>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace desktop::ui {
+Element column(Id id, std::vector<Element> children) {
+  Element result;
+  result.id = std::move(id);
+  result.role = Role::Column;
+  result.children = std::move(children);
+  return result;
+}
+Element scroll(Id id, std::vector<Element> children, float height) {
+  auto result = column(std::move(id), std::move(children));
+  result.role = Role::Scroll;
+  result.height = height;
+  return result;
+}
+Element label(Id id, std::string text) {
+  Element result;
+  result.id = std::move(id);
+  result.label = std::move(text);
+  return result;
+}
+Element field(Id id, std::string name, Binding<std::string> value) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::TextField;
+  result.text = std::move(value);
+  return result;
+}
+Element button(Id id, std::string name, Action action, bool available) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Button;
+  result.action = std::move(action);
+  result.enabled = available;
+  return result;
+}
+Element checkbox(Id id, std::string name, Binding<bool> value) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Checkbox;
+  result.checked = std::move(value);
+  return result;
+}
+bool Rect::contains(float px, float py) const {
+  return px >= x && py >= y && px < x + width && py < y + height;
+}
+bool enabled(const Element &e) {
+  if (!e.enabled) {
+    return false;
+  }
+  switch (e.role) {
+  case Role::TextField:
+    return e.text.valid();
+  case Role::Checkbox:
+    return e.checked.valid();
+  case Role::Button:
+    return e.action.valid();
+  default:
+    return false;
+  }
+}
+namespace {
+constexpr float kGap = 8;
+Rect intersect(Rect a, Rect b) {
+  float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+  return {x, y, std::max(0.0f, std::min(a.x + a.width, b.x + b.width) - x),
+          std::max(0.0f, std::min(a.y + a.height, b.y + b.height) - y)};
+}
+template <typename F> void visit(Node &node, F &&fn) {
+  fn(node);
+  for (auto &child : node.children) {
+    visit(child, fn);
+  }
+}
+float measure(const Node &node) {
+  switch (node.element.role) {
+  case Role::Label:
+    return 24;
+  case Role::TextField:
+    return 60;
+  case Role::Button:
+  case Role::Checkbox:
+    return 32;
+  case Role::Scroll:
+    return node.element.height > 0 ? node.element.height : 240;
+  case Role::Column: {
+    float height = 0;
+    for (const auto &child : node.children) {
+      height += measure(child) + kGap;
+    }
+    return std::max(0.0f, height - kGap);
+  }
+  }
+  return 0;
+}
+void arrange(Node &node, Rect bounds, Rect clip) {
+  node.bounds = bounds;
+  node.clip = intersect(bounds, clip);
+  if (node.children.empty()) {
+    node.contentHeight = 0;
+    node.offset = 0;
+    return;
+  }
+  node.contentHeight = 0;
+  for (const auto &child : node.children) {
+    node.contentHeight += measure(child) + kGap;
+  }
+  node.contentHeight -= kGap;
+  bool scrollable = node.element.role == Role::Scroll;
+  node.offset =
+      scrollable ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
+                 : 0;
+  float y = bounds.y - node.offset;
+  float width = std::max(0.0f, bounds.width - (scrollable ? 12 : 0));
+  for (auto &child : node.children) {
+    float height = measure(child);
+    arrange(child, {bounds.x, y, width, height}, node.clip);
+    y += height + kGap;
+  }
+}
+template <typename N> N *lookup(N &node, const Id &id) {
+  if (node.element.id == id) {
+    return &node;
+  }
+  for (auto &child : node.children) {
+    if (auto found = lookup(child, id)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+Node *hit(Node &node, float x, float y, bool scrolling) {
+  if (!node.clip.contains(x, y)) {
+    return nullptr;
+  }
+  for (auto &child : node.children) {
+    if (auto found = hit(child, x, y, scrolling)) {
+      return found;
+    }
+  }
+  return (scrolling ? node.element.role == Role::Scroll : enabled(node.element)) ? &node : nullptr;
+}
+bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
+  parents.push_back(&node);
+  if (node.element.id == id) {
+    return true;
+  }
+  for (auto &child : node.children) {
+    if (path(child, id, parents)) {
+      return true;
+    }
+  }
+  parents.pop_back();
+  return false;
+}
+} // namespace
+
+bool Tree::update(Element root) {
+  std::unordered_set<Id> ids;
+  auto validate = [&](auto &&self, const Element &e) -> bool {
+    if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0) {
+      return false;
+    }
+    if (!e.children.empty() && e.role != Role::Column && e.role != Role::Scroll) {
+      return false;
+    }
+    for (const auto &child : e.children) {
+      if (!self(self, child)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!validate(validate, root)) {
+    return false;
+  }
+  struct Kept {
+    Role role;
+    size_t caret;
+    float offset;
+  };
+  std::unordered_map<Id, Kept> kept;
+  visit(root_,
+        [&](Node &n) { kept.emplace(n.element.id, Kept{n.element.role, n.caret, n.offset}); });
+  auto build = [&](auto &&self, Element e) -> Node {
+    Node node;
+    auto children = std::move(e.children);
+    e.children.clear();
+    node.element = std::move(e);
+    auto previous = kept.find(node.element.id);
+    if (previous != kept.end() && previous->second.role == node.element.role) {
+      node.caret = previous->second.caret;
+      node.offset = previous->second.offset;
+    } else {
+      node.caret = node.element.text.get().size();
+    }
+    node.caret = std::min(node.caret, node.element.text.get().size());
+    for (auto &child : children) {
+      node.children.push_back(self(self, std::move(child)));
+    }
+    return node;
+  };
+  auto previous = kept.find(focus_);
+  root_ = build(build, std::move(root));
+  auto focused = findMutable(focus_);
+  if (!focused || !enabled(focused->element) || previous == kept.end() ||
+      previous->second.role != focused->element.role) {
+    focus_.clear();
+  }
+  changed(true);
+  layout(width_, height_);
+  return true;
+}
+void Tree::layout(float width, float height) {
+  width_ = std::max(0.0f, width);
+  height_ = std::max(0.0f, height);
+  Rect bounds{16, 16, std::max(0.0f, width_ - 32), std::max(0.0f, height_ - 32)};
+  arrange(root_, bounds, bounds);
+  changed(true);
+}
+Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
+const Node *Tree::find(const Id &id) const { return lookup(root_, id); }
+void Tree::changed(bool layout) {
+  invalidation_.layout |= layout;
+  invalidation_.paint = true;
+  invalidation_.semantics = true;
+}
+void Tree::revealFocus() {
+  std::vector<Node *> parents;
+  if (focus_.empty() || !path(root_, focus_, parents)) {
+    return;
+  }
+  for (size_t i = parents.size(); i > 1; --i) {
+    auto &parent = *parents[i - 2];
+    if (parent.element.role != Role::Scroll) {
+      continue;
+    }
+    auto focused = findMutable(focus_);
+    auto visible = intersect(focused->bounds, parents[i - 1]->bounds);
+    float delta =
+        visible.y < parent.bounds.y
+            ? visible.y - parent.bounds.y
+            : std::max(0.0f, visible.y + visible.height - parent.bounds.y - parent.bounds.height);
+    parent.offset += delta;
+    layout(width_, height_);
+  }
+}
+void Tree::focusWindow(bool focused) {
+  active_ = focused;
+  changed();
+}
+bool Tree::key(Key key, bool reverse, bool repeat) {
+  if (!active_) {
+    return false;
+  }
+  if (key == Key::Tab) {
+    std::vector<Id> order;
+    visit(root_, [&](Node &n) {
+      if (enabled(n.element)) {
+        order.push_back(n.element.id);
+      }
+    });
+    if (order.empty()) {
+      return false;
+    }
+    auto found = std::find(order.begin(), order.end(), focus_);
+    size_t index =
+        found == order.end()
+            ? (reverse ? order.size() - 1 : 0)
+            : (size_t(found - order.begin()) + (reverse ? order.size() - 1 : 1)) % order.size();
+    focus_ = order[index];
+    revealFocus();
+    changed();
+    return true;
+  }
+  auto node = findMutable(focus_);
+  if (!node || !enabled(node->element)) {
+    return false;
+  }
+  auto role = node->element.role;
+  if ((key == Key::Space || key == Key::Enter) && role != Role::TextField) {
+    if (repeat) {
+      return false;
+    }
+    auto action = node->element.action;
+    if (role == Role::Checkbox) {
+      node->element.checked.set(!node->element.checked.get());
+    }
+    changed();
+    action.invoke();
+    return true;
+  }
+  if (key == Key::Up || key == Key::Down || key == Key::PageUp || key == Key::PageDown) {
+    std::vector<Node *> parents;
+    path(root_, focus_, parents);
+    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+      if ((*it)->element.role != Role::Scroll) {
+        continue;
+      }
+      float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : 40;
+      (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
+      layout(width_, height_);
+      return true;
+    }
+  }
+  if (role != Role::TextField) {
+    return false;
+  }
+  auto value = node->element.text.get();
+  auto &caret = node->caret;
+  caret = std::min(caret, value.size());
+  switch (key) {
+  case Key::Left:
+    if (caret) {
+      --caret;
+    }
+    break;
+  case Key::Right:
+    caret = std::min(caret + 1, value.size());
+    break;
+  case Key::Home:
+    caret = 0;
+    break;
+  case Key::End:
+    caret = value.size();
+    break;
+  case Key::Backspace:
+    if (caret) {
+      value.erase(--caret, 1);
+    }
+    break;
+  case Key::Delete:
+    if (caret < value.size()) {
+      value.erase(caret, 1);
+    }
+    break;
+  default:
+    return false;
+  }
+  node->element.text.set(std::move(value));
+  changed();
+  return true;
+}
+bool Tree::text(std::string value) {
+  auto node = findMutable(focus_);
+  if (!active_ || !node || !enabled(node->element) || node->element.role != Role::TextField ||
+      value.empty() || !std::all_of(value.begin(), value.end(), [](unsigned char c) {
+        return c >= 32 && c <= 126;
+      })) {
+    return false;
+  }
+  auto current = node->element.text.get();
+  if (current.size() + value.size() > 64) {
+    return false;
+  }
+  node->caret = std::min(node->caret, current.size());
+  current.insert(node->caret, value);
+  node->caret += value.size();
+  node->element.text.set(std::move(current));
+  changed();
+  return true;
+}
+bool Tree::pointer(float x, float y) {
+  auto node = hit(root_, x, y, false);
+  if (!node) {
+    return false;
+  }
+  focus_ = node->element.id;
+  if (node->element.role == Role::TextField) {
+    node->caret = node->element.text.get().size();
+  }
+  auto action = node->element.action;
+  if (node->element.role == Role::Checkbox) {
+    node->element.checked.set(!node->element.checked.get());
+  }
+  changed();
+  action.invoke();
+  return true;
+}
+bool Tree::wheel(float x, float y, float distance) {
+  auto node = hit(root_, x, y, true);
+  if (!node) {
+    return false;
+  }
+  node->offset += distance;
+  layout(width_, height_);
+  return true;
+}
+} // namespace desktop::ui

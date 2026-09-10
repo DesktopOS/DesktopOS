@@ -1080,6 +1080,7 @@ if user_space_supported
     'libtestplugin.so': test_plugin_library[0],
     'libskia.so': skia_shared_library[0],
     'libdrawing.so': drawing_shared_library[0],
+    'libui.so': ui_shared_library[0],
   }
 
   # And the ones the archive carries: the three every program links, and the three

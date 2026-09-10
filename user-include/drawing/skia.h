@@ -22,6 +22,7 @@ public:
   int32_t draw(SkCanvas &canvas, char32_t codepoint, int32_t pen, int32_t baseline, SkColor color);
   int32_t draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
                SkColor color);
+  int32_t measure(std::string_view text) const;
   bool valid() const;
 
 private:

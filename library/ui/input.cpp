@@ -1,0 +1,105 @@
+#include <keyboard.capnp.h>
+#include <pointer.capnp.h>
+#include <ui/input.h>
+
+namespace desktop::ui {
+bool Input::accept(Tree &tree, const window::Event &event) {
+  if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
+      event.kind == window::Input::kFocused) {
+    leftShift_ = rightShift_ = caps_ = false;
+    leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
+    tree.focusWindow(event.kind == window::Input::kFocused);
+    return true;
+  }
+  if (event.kind == window::Input::kButton &&
+      event.button == static_cast<uint16_t>(::Button::LEFT) &&
+      event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
+    return tree.pointer(event.x, event.y);
+  }
+  if (event.kind == window::Input::kScroll) {
+    return tree.wheel(event.x, event.y, -float(event.scrollVertical) * 40);
+  }
+  if (event.kind != window::Input::kKey) {
+    return false;
+  }
+  bool press = event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
+  bool repeat = event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT);
+  auto physical = static_cast<::Key>(event.key);
+  switch (physical) {
+  case ::Key::LEFT_SHIFT:
+    leftShift_ = press;
+    return false;
+  case ::Key::RIGHT_SHIFT:
+    rightShift_ = press;
+    return false;
+  case ::Key::LEFT_CONTROL:
+    leftControl_ = press;
+    return false;
+  case ::Key::RIGHT_CONTROL:
+    rightControl_ = press;
+    return false;
+  case ::Key::LEFT_ALT:
+    leftAlt_ = press;
+    return false;
+  case ::Key::RIGHT_ALT:
+    rightAlt_ = press;
+    return false;
+  case ::Key::CAPS_LOCK:
+    if (press && !repeat) {
+      caps_ = !caps_;
+    }
+    return false;
+  default:
+    break;
+  }
+  if (!press || leftControl_ || rightControl_ || leftAlt_ || rightAlt_) {
+    return false;
+  }
+  bool shift = leftShift_ || rightShift_;
+  auto key = [&](Key value) { return tree.key(value, shift, repeat); };
+  switch (physical) {
+  case ::Key::TAB:
+    return key(Key::Tab);
+  case ::Key::ENTER:
+    return key(Key::Enter);
+  case ::Key::BACKSPACE:
+    return key(Key::Backspace);
+  case ::Key::DELETE:
+    return key(Key::Delete);
+  case ::Key::LEFT:
+    return key(Key::Left);
+  case ::Key::RIGHT:
+    return key(Key::Right);
+  case ::Key::HOME:
+    return key(Key::Home);
+  case ::Key::END:
+    return key(Key::End);
+  case ::Key::UP:
+    return key(Key::Up);
+  case ::Key::DOWN:
+    return key(Key::Down);
+  case ::Key::PAGE_UP:
+    return key(Key::PageUp);
+  case ::Key::PAGE_DOWN:
+    return key(Key::PageDown);
+  case ::Key::SPACE:
+    if (key(Key::Space)) {
+      return true;
+    }
+    return tree.text(" ");
+  default:
+    break;
+  }
+  char character = 0;
+  if (physical >= ::Key::A && physical <= ::Key::Z) {
+    character = (shift != caps_ ? 'A' : 'a') + event.key - static_cast<uint16_t>(::Key::A);
+  } else if (physical >= ::Key::DIGIT0 && physical <= ::Key::DIGIT9) {
+    auto index = event.key - static_cast<uint16_t>(::Key::DIGIT0);
+    character = shift ? ")!@#$%^&*("[index] : '0' + index;
+  } else if (physical >= ::Key::GRAVE && physical <= ::Key::SLASH) {
+    auto index = event.key - static_cast<uint16_t>(::Key::GRAVE);
+    character = shift ? "~_+{}|:\"<>?"[index] : "`-=[]\\;',./"[index];
+  }
+  return character && tree.text(std::string(1, character));
+}
+} // namespace desktop::ui

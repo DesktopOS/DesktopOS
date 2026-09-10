@@ -3,7 +3,8 @@
 DesktopOS owns its native UI framework and uses Skia for general drawing. The
 framework owns controls, layout, state, interaction, theme and accessibility;
 Skia supplies drawing. This is the selected direction, including eventual GPU
-rendering. The framework runtime and controls remain to be implemented.
+rendering. The initial [declarative controls](ui/README.md) and
+[Settings preview](../apps/settings/README.md) are implemented.
 
 Presentation leases, the Console migration and the resizable drawing demo are
 implemented. The demo, Console and compositor use the pinned CPU Skia port.
@@ -74,9 +75,10 @@ Some existing limits affect the first native framework:
   completion supplies no physical vblank guarantee. The
   [firmware framebuffer driver](../drivers/firmwarefb/README.md) supplies the same
   CPU presentation contract for UEFI PCs.
-- [Input queues](../services/windows.md) may discard old events. Define recovery
-  for dropped key/button releases and focus changes before maintaining control
-  state across events. Keep physical key events distinct from composed text.
+- [Input queues](../services/windows.md#input-and-current-limits) report overflow
+  with a reset followed by current focus state. The native adapter clears held
+  modifiers on reset and focus changes. Physical key events remain distinct from
+  the future composed-text protocol.
 - [Executor](executor.md) is single-threaded and `stop()` does not wake a blocked
   port wait. A UI runtime needs reliable cross-thread posting/wakeup and shutdown,
   while keeping its trees and callbacks on the owning UI thread. A full worker
@@ -154,11 +156,12 @@ application model, native conventions and public UI API with the OS project.
 Layout, control state, accessibility and async work belong in the framework;
 painting belongs in Skia. A toolkit port is not a prerequisite for this path.
 
-The proposed first runtime uses typed C++ declarative builders and explicit state
-bindings over a retained tree. For example, an application can declare a column
-containing a bound text field and an enabled Save button. The runtime must
-preserve focus and editing state while those declarations change, recompute
-layout, invalidate painting and cancel callbacks when their owner disappears.
+The initial runtime uses typed C++ declarative builders and explicit state
+bindings over a control tree with retained interaction state. See its
+[implemented contracts and limits](ui/README.md). Applications can declare a column
+containing a bound text field and an enabled button. The runtime preserves focus
+and caret state for matching control IDs, recomputes layout and invalidates
+painting on declaration updates. Actions are guarded by their owner's lifetime.
 A markup language or scripting frontend can be considered after these contracts
 are established; neither V8 nor a JavaScript runtime is required.
 
@@ -179,14 +182,16 @@ be a separate application framework, not support for existing Electron apps.
 
 The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Console and compositor
-use the same drawing engine. The framework and accelerated presentation remain
-future work.
+use the same drawing engine. Settings exercises the first declarative controls.
+Text composition, richer layout, an accessibility service and accelerated
+presentation remain future work.
 
 The next increments are proposals:
 
-1. **Declarative controls:** build a small Settings application with a bound field,
-   buttons, checkboxes and a scrolling list. Demonstrate keyboard operation,
-   preserved focus after state changes and clean shutdown during async work.
+1. **Extend declarative controls:** the Settings preview now has a bound field,
+   buttons, checkboxes, scrolling, keyboard operation, preserved focus and canceled
+   async completion. Add width-dependent measurement, richer layout, incremental
+   invalidation and actual preference services beyond the in-window preview.
 2. **Native integration:** add robust text editing, menus/popups, clipboard, a file
    dialog and an accessibility provider. Implement services independently of the
    toolkit so other clients can consume them.

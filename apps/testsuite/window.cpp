@@ -1,5 +1,6 @@
 #include "../../services/compositor/window-service.h"
 #include "../../services/console/screen.h"
+#include "../settings/application.h"
 #include "../ui-demo/application.h"
 #include <base/channel.h>
 #include <base/executor.h>
@@ -343,6 +344,100 @@ base::Task demoTests(Harness &test, demo::Application &application) {
   // the application and the pending presentation context still alive.
 }
 
+template <typename Predicate> base::Async<bool> eventually(Harness &test, Predicate ready) {
+  auto timer = base::Timer::create();
+  for (unsigned attempt = 0; attempt < 100; ++attempt) {
+    if (ready()) {
+      co_return true;
+    }
+    timer.set(kSystemCallTimerRelative, 20000);
+    (void)co_await base::Awaitable(test.executor, timer.handle());
+  }
+  co_return ready();
+}
+
+base::Task settingsTests(Harness &test, settings::Application &application, bool cancel) {
+  test.service.reconfigure(480, 660, 150);
+  test.executor.spawn(application.start(std::move(test.libraryPair.second)));
+  co_await test.submitted;
+  test.check(co_await eventually(test, [&] { return application.frames == 1; }),
+             "Settings presents its initial declaration");
+  auto timer = base::Timer::create();
+  auto frames = application.frames;
+  timer.set(kSystemCallTimerRelative, 100000);
+  (void)co_await base::Awaitable(test.executor, timer.handle());
+  test.check(frames == 1 && application.frames == frames, "idle Settings does not submit frames");
+  compositor::Event event;
+  event.kind = compositor::Input::kFocused;
+  test.service.post(event);
+  event.kind = compositor::Input::kKey;
+  event.code = static_cast<uint16_t>(::Key::TAB);
+  event.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  test.service.post(event);
+  event.code = static_cast<uint16_t>(::Key::LEFT_SHIFT);
+  test.service.post(event);
+  event.code = static_cast<uint16_t>(::Key::B);
+  test.service.post(event);
+  test.check(
+      co_await eventually(test, [&] { return application.model.name.get() == "My DesktopB"; }),
+      "Settings receives Tab and holds Shift before overflow");
+  event.code = static_cast<uint16_t>(::Key::BACKSPACE);
+  test.service.post(event);
+  test.check(
+      co_await eventually(test, [&] { return application.model.name.get() == "My Desktop"; }),
+      "Settings edits before overflowing input");
+  // Satisfy the pending read, then overflow the backlog containing Shift's release.
+  event.kind = compositor::Input::kMotion;
+  test.service.post(event);
+  event.kind = compositor::Input::kKey;
+  event.code = static_cast<uint16_t>(::Key::LEFT_SHIFT);
+  event.action = static_cast<uint8_t>(::KeyAction::RELEASE);
+  test.service.post(event);
+  event.kind = compositor::Input::kMotion;
+  for (int i = 0; i < 300; ++i) {
+    test.service.post(event);
+  }
+  auto field = application.tree.find("name")->bounds;
+  event.kind = compositor::Input::kButton;
+  event.code = static_cast<uint16_t>(::Button::LEFT);
+  event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
+  event.x = field.x + 4;
+  event.y = field.y + 30;
+  test.service.post(event);
+  event.kind = compositor::Input::kKey;
+  event.code = static_cast<uint16_t>(::Key::A);
+  test.service.post(event);
+  test.check(
+      co_await eventually(test, [&] { return application.model.name.get() != "My Desktop"; }),
+      "Settings processes input following overflow");
+  test.check(application.model.name.get() == "My Desktopa",
+             "input loss clears held Shift before editing");
+  test.check(application.tree.focus() == "name", "Settings binding refresh preserves focus");
+  frames = application.frames;
+  test.service.reconfigure(320, 420, 180);
+  test.check(co_await eventually(test,
+                                 [&] {
+                                   return application.tree.root().bounds.width == 288 &&
+                                          application.frames > frames;
+                                 }),
+             "Settings presents the resized declaration");
+  test.check(application.tree.focus() == "name", "Settings resize preserves focus");
+  test.hold = cancel;
+  test.submitted.signaled = false;
+  application.model.save();
+  if (cancel) {
+    co_await test.submitted;
+    test.check(application.model.busy && application.work == 4,
+               "Settings has async work during held presentation");
+  } else {
+    test.check(co_await eventually(test, [&] { return !application.model.busy; }) &&
+                   application.model.status.starts_with("Preview updated"),
+               "Settings async completion updates the declaration");
+  }
+  event.kind = compositor::Input::kClose;
+  test.service.post(event);
+}
+
 } // namespace
 
 int testWindowPresentation() {
@@ -391,6 +486,34 @@ int testWindowPresentation() {
     test.check(application.result == 0, "close during presentation drains the demo cleanly");
     application.close();
     failures += test.failures;
+  }
+  for (bool cancel : {false, true}) {
+    Harness test;
+    settings::Application application(test.executor);
+    test.executor.spawn(settingsTests(test, application, cancel));
+    test.executor.run();
+    application.stop();
+    test.stop();
+    test.executor.spawn(stopExecutor(test.executor));
+    test.executor.run();
+    test.check(application.result == 0 && application.work == 0,
+               "Settings drains input, configuration, presentation and async work on close");
+    application.close();
+    failures += test.failures;
+  }
+  {
+    const char *arguments[] = {"Settings", "--smoke"};
+    base::SpawnRequest request;
+    request.name = "Settings";
+    request.arguments = arguments;
+    request.argumentCount = 2;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status != 0) {
+      base::logError("Settings failed its smoke test.");
+      ++failures;
+    }
   }
   const char *modes[] = {nullptr, "--scene=paths"};
   for (auto mode : modes) {

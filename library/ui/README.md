@@ -1,0 +1,92 @@
+# Declarative controls
+
+`libui.so` owns the client-side control tree and Skia painting. The first client is
+[Settings](../../apps/settings/README.md). Public declarations live in
+[controls.h](../../user-include/ui/controls.h); window input translation is in
+[input.cpp](input.cpp), compiled with the client's keyboard and pointer schemas.
+
+## State and identity
+
+Applications declare columns, scroll regions, labels, text fields, buttons and
+checkboxes using typed C++ builders. Every element has a nonempty ID unique within
+the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
+without replacing the current tree. It replaces declarations and callbacks while
+preserving caret and scroll positions for matching IDs and roles. Focus remains
+on an enabled control with the same ID and role; removing, disabling or changing
+its role clears focus. Reusing a removed ID starts with new interaction state.
+
+`State<T>` owns a value. `Binding<T>` holds a weak reference: expired bindings
+return a default value, ignore writes and disable their controls. State does not
+subscribe to rendering. The application calls `Tree::update` after changes to
+state or declarations and schedules painting. Settings does this after accepted
+input and async completion. Updates conservatively invalidate layout, paint and
+local semantics; there is no incremental dependency graph yet.
+
+Actions carry a weak `Lifetime` token. Canceling or destroying the owner disables
+the action. Dispatch copies an action before invoking it, so a callback can replace
+the tree. These objects and callbacks belong to the UI thread. The token suppresses
+completion callbacks; it does not cancel I/O or make captured pointers thread safe.
+
+## Layout and interaction
+
+Coordinates are logical units. Columns stack children with an eight-unit gap.
+Controls currently have fixed single-line heights and take the available width;
+labels clip rather than wrap. The root fills the window with a sixteen-unit inset.
+A nested scroll region takes its declared height (240 units by default), clamps its
+offset after changes, clips drawing and hit testing, and shows a position indicator.
+Width-dependent intrinsic measurement, horizontal layout and virtualization remain
+future work.
+
+Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
+new focus through enclosing scroll regions. Enter and Space activate buttons and
+checkboxes; repeats do not reactivate them. Up/Down and Page Up/Down scroll the
+nearest enclosing region. Wheel input targets the innermost region under the
+pointer. Pointer presses activate controls immediately and place a field's caret
+at the end. There is no held button or release-triggered action to become stuck.
+
+The initial field accepts printable ASCII input up to 64 bytes, with insertion,
+Backspace/Delete and Left/Right/Home/End. Applications must bind printable ASCII
+values. The US physical-key adapter handles Shift and Caps Lock; Control/Alt
+combinations do not insert text. `Tree::text` is separate from physical key
+navigation, but there is no composition protocol, selection, clipboard, grapheme
+editing, pointer caret placement or international layout support yet.
+
+The adapter clears modifier state on focus transitions and on the window
+protocol's [input reset](../../services/windows.md#input-and-current-limits).
+Control focus survives window focus changes, while keyboard dispatch and its
+visual focus indicator are inactive while the window is unfocused.
+
+Nodes expose roles, labels, bound values, enabled state and focus locally. An OS
+accessibility provider and semantic change delivery remain future work.
+
+## Drawing and shutdown
+
+`ui::paint` takes a caller-owned `SkCanvas` and `drawing::Text` sized for the window
+scale. It requires no pixel mapping or presentation API. Settings separately wraps
+an acquired CPU frame, paints the entire image, destroys the raster wrapper and
+commits the lease with full damage. Its event loop blocks while idle. Shared
+[theme colors](../../user-include/ui/theme.h) supply controls and compositor chrome.
+
+Settings overlaps input, configuration, presentation and a timer-backed preview
+update on one executor. Closing first cancels the view token, stops the window,
+closes the timer and wakes the renderer. The executor continues until all
+application coroutines finish, including timer cancellation delivered through its
+port. The owner then drains ready continuations before closing and destroying
+resources. This exercises cancellation on the existing executor; it does not
+provide cross-thread posting or a worker pool.
+
+## Validation
+
+`meson test -C build-aarch64 'declarative controls' --print-errorlogs` runs host
+checks for bindings, owner cancellation, identity, focus, editing, scrolling and
+raster clipping at narrow widths and multiple scales. Recorded pictures are
+replayed after destroying the font face and glyph cache and compared with direct
+painting. The host executable also accepts a PPM output path for visual inspection.
+
+The target window tests exercise Settings through the window RPC path: input
+queue recovery, bound editing, focus through resize, idle frame counts, normal
+async completion and close during pending presentation and async work. They also
+launch `Settings --smoke` through the Loader. Run with `tools/run.py test <arch>
+--headless`, both architectures, with and without `--hardware`. These tests do not
+replace human keyboard, focus and accessibility checks or establish performance
+guarantees.

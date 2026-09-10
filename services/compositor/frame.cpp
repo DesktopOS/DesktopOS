@@ -10,22 +10,23 @@
 #include <font/font.h>
 #include <font/utf8.h>
 #include <string_view>
+#include <ui/theme.h>
 
 namespace desktop::compositor {
 namespace {
 
 // The Windows 2000 "Windows Standard" scheme. Named rather than spelt at each use, because a bevel
 // is only readable as a bevel when the same four greys appear in the same order every time.
-constexpr uint32_t kFace = 0x00d4d0c8;
-constexpr uint32_t kHighlight = 0x00ffffff;
-constexpr uint32_t kShadow = 0x00808080;
-constexpr uint32_t kDarkShadow = 0x00000000;
+constexpr uint32_t kFace = ui::theme::face;
+constexpr uint32_t kHighlight = ui::theme::background;
+constexpr uint32_t kShadow = ui::theme::shadow;
+constexpr uint32_t kDarkShadow = ui::theme::text;
 
 // A caption is a horizontal gradient, which is what says at a glance which window is being typed
 // at. The inactive pair is the same shape in grey rather than a flat fill, so that the two read as
 // the same object in two states.
-constexpr uint32_t kActiveLeft = 0x000a246a;
-constexpr uint32_t kActiveRight = 0x00a6caf0;
+constexpr uint32_t kActiveLeft = ui::theme::accent;
+constexpr uint32_t kActiveRight = ui::theme::accentEnd;
 constexpr uint32_t kActiveText = 0x00ffffff;
 constexpr uint32_t kInactiveLeft = 0x00808080;
 constexpr uint32_t kInactiveRight = 0x00c0c0c0;

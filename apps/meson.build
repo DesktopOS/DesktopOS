@@ -651,3 +651,21 @@ program_extra_flags += {
   'ui-demo': skia_public_flags,
   'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags,
 }
+
+ui_input_source = files('../library/ui/input.cpp')
+program_sources += {'Settings': files('settings/main.cpp') + ui_input_source}
+program_libraries += {'Settings': ['ui', 'window', 'font', 'skia', 'drawing']}
+program_schemas += {'Settings': ['keyboard', 'pointer']}
+program_extra_flags += {'Settings': skia_public_flags}
+app_programs += ['Settings']
+program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
+program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['ui']}
+
+ui_test = executable(
+  'ui-test',
+  files('settings/controls_test.cpp', '../library/ui/controls.cpp', '../library/ui/paint.cpp'),
+  native: true,
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
+)
+test('declarative controls', ui_test)

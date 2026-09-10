@@ -18,6 +18,15 @@ struct Text::State {
 };
 Text::Text(font::Face &face) : state_(std::make_unique<State>(State{face, {}, false})) {}
 Text::~Text() = default;
+int32_t Text::measure(std::string_view text) const {
+  int32_t width = 0;
+  for (size_t offset = 0; offset < text.size();) {
+    if (auto glyph = state_->face.glyph(font::next(text, offset))) {
+      width += glyph->advance;
+    }
+  }
+  return width;
+}
 bool Text::valid() const { return !state_->failed; }
 
 int32_t Text::draw(SkCanvas &canvas, char32_t codepoint, int32_t pen, int32_t baseline,
