@@ -115,10 +115,20 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
     return;
   }
 
-  // Nothing is damaged here. A commit says which of its pixels changed and that is what the caller
-  // passes to damageWindow; a window that swapped to the other of two buffers it had already drawn
-  // the same thing into has changed nothing.
+  // Nothing is damaged for a window that was already being drawn. A commit says which of its pixels
+  // changed and that is what the caller passes to damageWindow; a window that swapped to the other
+  // of two buffers it had already drawn the same thing into has changed nothing.
+  //
+  // A first buffer is different. Until one arrives the window is skipped whole, chrome included, so
+  // the damage that placed it is spent painting the background over it -- and the commit that
+  // follows damages only the content. The frame has to be marked at the moment there is something
+  // to draw it around, or a window keeps the borders it never got.
+  auto drawn = existing->shown();
   existing->buffer = buffer;
+
+  if (existing->shown() != drawn) {
+    damage(existing->frame);
+  }
 }
 
 void Scene::damage(const Rectangle &what) {

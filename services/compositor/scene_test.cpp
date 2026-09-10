@@ -258,6 +258,38 @@ int main() {
     checkValue("a window that has not committed shows nothing", count(screen, kRed), 64u * 32);
   }
 
+  // And the frame around it is drawn once there is. The damage that placed a window is spent while
+  // there is nothing to draw, so a window's first buffer is what marks its chrome; the commit that
+  // carries it says only which of the content's pixels changed.
+  {
+    Picture screen(64, 32, kNothing);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+
+    Rectangle frame{0, 0, 64, 32};
+    auto content = scene.frame().content(frame);
+    Picture red(content.width, content.height, kRed);
+
+    scene.place(1, frame, content);
+    (void)scene.composite();
+    checkValue("a window nothing has committed to draws no chrome", count(screen, kBackground),
+               64u * 32);
+
+    scene.show(1, red.asBuffer(kUnitScale));
+    check("a first buffer is a change to the screen", scene.dirty());
+
+    auto shown = scene.composite();
+    checkValue("which is the whole of the window", shown.size(), 1);
+    checkRectangle("frame and all", shown[0], frame);
+    checkValue("so the content is drawn", count(screen, kRed), content.width * content.height);
+    checkValue("and nothing of the background is left", count(screen, kBackground), 0);
+
+    // A second buffer is not: what changed is what the commit said changed.
+    scene.show(1, red.asBuffer(kUnitScale));
+    check("a later buffer is not", !scene.dirty());
+  }
+
   // Damage in a window's own pixels reaches the screen where that window is.
   {
     Picture screen(64, 32, kNothing);
