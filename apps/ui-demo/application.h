@@ -1,9 +1,11 @@
 #pragma once
 #include "drawing.h"
 #include <base/log.h>
+#include <base/stats.h>
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <keyboard.capnp.h>
+#include <unistd.h>
 #include <utility>
 #include <window/window.h>
 
@@ -33,16 +35,17 @@ class Application {
   };
 
 public:
-  Application(base::Executor &owner, uint32_t frameLimit)
-      : executor(owner), frameLimit_(frameLimit) {}
+  Application(base::Executor &owner, uint32_t frameLimit, bool skia = false, bool paths = false)
+      : executor(owner), frameLimit_(frameLimit), skia_(skia), paths_(paths) {}
   base::Executor &executor;
   int result = 0;
 
   uint32_t frames() const { return frames_; }
 
   base::Task start(base::Channel channel = {}) {
-    auto opened = channel.valid() ? co_await window_.attach(std::move(channel))
-                                  : co_await window_.open("Native drawing");
+    auto opened = channel.valid()
+                      ? co_await window_.attach(std::move(channel))
+                      : co_await window_.open(skia_ ? "Skia CPU drawing" : "Native drawing");
     if (!opened) {
       fail("Could not open the drawing window.");
       co_return;
@@ -139,6 +142,7 @@ private:
       }
       const auto configuration = frame.configuration();
       if (faceScale_ != configuration.scale) {
+        raster_.reset();
         title_ = font_->at(window::pixelsFor(22, configuration.scale));
         body_ = font_->at(window::pixelsFor(14, configuration.scale));
         faceScale_ = configuration.scale;
@@ -147,14 +151,25 @@ private:
         fail("Could not create drawing fonts.");
         break;
       }
+      if (skia_ && !raster_) {
+        raster_ = std::make_unique<SkiaRaster>(*title_, *body_);
+      }
       auto full = std::exchange(full_, false) || generation != configuration.generation;
       dirty_ = false;
       const auto surface = frame.surface();
       const auto start = micros();
-      auto moving =
-          paint({surface.pixels, surface.width, surface.height, surface.stride},
-                {configuration.width, configuration.height, configuration.scale, tick_, playing_},
-                *title_, *body_);
+      const font::Target target{surface.pixels, surface.width, surface.height, surface.stride};
+      const Drawing drawing{configuration.width, configuration.height, configuration.scale, tick_,
+                            playing_};
+      window::Rectangle moving;
+      if (skia_) {
+        if (!raster_->paint(target, drawing, moving, paths_)) {
+          fail("Could not wrap the drawing frame for Skia.");
+          break;
+        }
+      } else {
+        moving = paint(target, drawing, *title_, *body_);
+      }
       const auto painted = micros();
       auto damage =
           full ? window::Rectangle{0, 0, surface.width, surface.height} : previous.join(moving);
@@ -178,12 +193,27 @@ private:
       ++frames_;
       if (frameLimit_ && frames_ == frameLimit_) {
         base::logInfo(
-            "ui-demo: %u frames, %ux%u pixels, scale %u/120, paint mean %llu us, "
+            "ui-demo: %s, %u frames, %ux%u pixels, scale %u/120, paint mean %llu us, "
             "commit mean %llu us, two-buffer pixel storage %llu bytes.",
-            frames_, surface.width, surface.height, configuration.scale,
+            skia_ ? "skia" : "native", frames_, surface.width, surface.height, configuration.scale,
             static_cast<unsigned long long>(paintTime_ / frames_),
             static_cast<unsigned long long>(commitTime_ / frames_),
             static_cast<unsigned long long>(uint64_t(surface.stride) * surface.height * 2));
+        std::vector<stats::Process> processes;
+        if (stats::readProcesses(processes)) {
+          for (const auto &process : processes) {
+            if (process.id == static_cast<uint64_t>(getpid())) {
+              base::logInfo("ui-demo: %s memory snapshot: resident %llu, private %llu, page tables "
+                            "%llu pages.",
+                            skia_ ? "skia" : "native",
+                            static_cast<unsigned long long>(process.residentPages),
+                            static_cast<unsigned long long>(process.privatePages),
+                            static_cast<unsigned long long>(process.tablePages));
+            }
+          }
+        } else {
+          base::logInfo("ui-demo: memory snapshot unavailable.");
+        }
         stop();
         break;
       }
@@ -206,12 +236,15 @@ private:
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> title_;
   std::unique_ptr<font::Face> body_;
+  std::unique_ptr<SkiaRaster> raster_;
   uint32_t faceScale_ = 0;
   uint32_t frameLimit_ = 0;
   uint32_t frames_ = 0;
   uint64_t tick_ = 0;
   uint64_t paintTime_ = 0;
   uint64_t commitTime_ = 0;
+  bool skia_ = false;
+  bool paths_ = false;
   bool running_ = true;
   bool playing_ = true;
   bool dirty_ = true;

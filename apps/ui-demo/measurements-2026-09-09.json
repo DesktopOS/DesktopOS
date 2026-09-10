@@ -1,0 +1,3331 @@
+{
+  "date": "2026-09-09",
+  "host": {
+    "cpu": "Apple M1 Pro",
+    "cpus": 10,
+    "memory_bytes": 17179869184,
+    "os": "macOS 26.6.2",
+    "compiler": "Apple clang 21.0.0"
+  },
+  "target": {
+    "compiler": "Homebrew clang 23.1.0",
+    "qemu": "11.1.1",
+    "cpus": 4,
+    "memory_mib": 512,
+    "display": [
+      2560,
+      1920
+    ],
+    "aarch64_cpu": "cortex-a72 (TCG), host (HVF if named)",
+    "x86_64_cpu": "core2duo",
+    "page_bytes": 4096
+  },
+  "skia_revision": "9bb16a741cdbcbde46a0d4caf8ac73f4d07a89e2",
+  "port_commit": "1c07cbc7",
+  "notes": [
+    "Runs initiated by this task were serial; the host was not otherwise isolated.",
+    "Host raster and FreeType sources built at -O3. Target Skia is SK_RELEASE with -O3 and ThinLTO.",
+    "CPU results use owned cached FreeType masks; they do not benchmark Skia text blobs or GPU rendering.",
+    "Each CPU row has 12 warmup pairs and 60 measured pairs in alternating backend order.",
+    "Window means include cold initial drawing; memory is a final whole-process snapshot, not heap peak.",
+    "median_us is the upper median (sorted sample 31 of 60); p95_us uses nearest rank."
+  ],
+  "library_bytes": {
+    "aarch64": {
+      "library/skia/libskia.so": 3624856,
+      "library/font/libfont.so": 536680,
+      "ui-demo": 38432
+    },
+    "x86_64": {
+      "library/skia/libskia.so": 4437152,
+      "library/font/libfont.so": 582224,
+      "ui-demo": 42576
+    }
+  },
+  "runs": [
+    {
+      "name": "host-1",
+      "command": [
+        "build-aarch64/apps/drawing-test",
+        "--compare"
+      ],
+      "exit_code": 0,
+      "seconds": 0.18,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19,
+          "median_us": 19,
+          "p95_us": 19,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 105,
+          "median_us": 105,
+          "p95_us": 108,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 47,
+          "median_us": 48,
+          "p95_us": 48,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 169,
+          "median_us": 168,
+          "p95_us": 176,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 28,
+          "median_us": 28,
+          "p95_us": 29,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 122,
+          "median_us": 122,
+          "p95_us": 126,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 70,
+          "median_us": 70,
+          "p95_us": 73,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 205,
+          "median_us": 205,
+          "p95_us": 213,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 39,
+          "median_us": 40,
+          "p95_us": 41,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 141,
+          "median_us": 141,
+          "p95_us": 143,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 99,
+          "median_us": 100,
+          "p95_us": 103,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 241,
+          "median_us": 241,
+          "p95_us": 245,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 71,
+          "median_us": 71,
+          "p95_us": 74,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 175,
+          "median_us": 176,
+          "p95_us": 179,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 181,
+          "median_us": 180,
+          "p95_us": 190,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 334,
+          "median_us": 330,
+          "p95_us": 358,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [],
+      "memory": []
+    },
+    {
+      "name": "host-2",
+      "command": [
+        "build-aarch64/apps/drawing-test",
+        "--compare"
+      ],
+      "exit_code": 0,
+      "seconds": 0.16,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19,
+          "median_us": 19,
+          "p95_us": 20,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 107,
+          "median_us": 107,
+          "p95_us": 111,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 48,
+          "median_us": 48,
+          "p95_us": 48,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 169,
+          "median_us": 169,
+          "p95_us": 173,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 27,
+          "median_us": 28,
+          "p95_us": 29,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 122,
+          "median_us": 122,
+          "p95_us": 124,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 70,
+          "median_us": 70,
+          "p95_us": 72,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 206,
+          "median_us": 206,
+          "p95_us": 209,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 40,
+          "median_us": 40,
+          "p95_us": 41,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 142,
+          "median_us": 142,
+          "p95_us": 146,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 99,
+          "median_us": 100,
+          "p95_us": 102,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 243,
+          "median_us": 242,
+          "p95_us": 253,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 70,
+          "median_us": 71,
+          "p95_us": 72,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 177,
+          "median_us": 177,
+          "p95_us": 180,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 180,
+          "median_us": 179,
+          "p95_us": 186,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 332,
+          "median_us": 331,
+          "p95_us": 345,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [],
+      "memory": []
+    },
+    {
+      "name": "host-3",
+      "command": [
+        "build-aarch64/apps/drawing-test",
+        "--compare"
+      ],
+      "exit_code": 0,
+      "seconds": 0.16,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 18,
+          "median_us": 19,
+          "p95_us": 19,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 105,
+          "median_us": 105,
+          "p95_us": 108,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 49,
+          "median_us": 48,
+          "p95_us": 53,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 171,
+          "median_us": 168,
+          "p95_us": 196,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 28,
+          "median_us": 28,
+          "p95_us": 29,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 123,
+          "median_us": 122,
+          "p95_us": 132,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 71,
+          "median_us": 70,
+          "p95_us": 76,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 207,
+          "median_us": 205,
+          "p95_us": 216,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 40,
+          "median_us": 40,
+          "p95_us": 41,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 141,
+          "median_us": 141,
+          "p95_us": 143,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 100,
+          "median_us": 100,
+          "p95_us": 101,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 242,
+          "median_us": 241,
+          "p95_us": 248,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 72,
+          "median_us": 72,
+          "p95_us": 78,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 177,
+          "median_us": 177,
+          "p95_us": 185,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 182,
+          "median_us": 182,
+          "p95_us": 187,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 330,
+          "median_us": 329,
+          "p95_us": 340,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [],
+      "memory": []
+    },
+    {
+      "name": "aarch64-240-default",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 84.5,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 251,
+          "median_us": 249,
+          "p95_us": 270,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 11607,
+          "median_us": 11564,
+          "p95_us": 11892,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 423,
+          "median_us": 423,
+          "p95_us": 436,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 18310,
+          "median_us": 18281,
+          "p95_us": 18612,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 349,
+          "median_us": 346,
+          "p95_us": 375,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 17121,
+          "median_us": 17016,
+          "p95_us": 17775,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 607,
+          "median_us": 605,
+          "p95_us": 632,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 27795,
+          "median_us": 27758,
+          "p95_us": 28075,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 449,
+          "median_us": 447,
+          "p95_us": 471,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 21565,
+          "median_us": 21485,
+          "p95_us": 22124,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 827,
+          "median_us": 802,
+          "p95_us": 976,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 37384,
+          "median_us": 35579,
+          "p95_us": 38875,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 660,
+          "median_us": 655,
+          "p95_us": 702,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 29295,
+          "median_us": 29258,
+          "p95_us": 30019,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1280,
+          "median_us": 1283,
+          "p95_us": 1327,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 51721,
+          "median_us": 51689,
+          "p95_us": 52277,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6173,
+          "commit_mean_us": 2120,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 130269,
+          "commit_mean_us": 1549,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 9999,
+          "private_pages": 80,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10330,
+          "private_pages": 88,
+          "table_pages": 31
+        }
+      ]
+    },
+    {
+      "name": "aarch64-240-hardware",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless",
+        "--hardware"
+      ],
+      "exit_code": 0,
+      "seconds": 84.52,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 252,
+          "median_us": 251,
+          "p95_us": 262,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 11602,
+          "median_us": 11595,
+          "p95_us": 11719,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 418,
+          "median_us": 416,
+          "p95_us": 442,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 18202,
+          "median_us": 18195,
+          "p95_us": 18316,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 344,
+          "median_us": 343,
+          "p95_us": 355,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 16989,
+          "median_us": 16978,
+          "p95_us": 17179,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 601,
+          "median_us": 598,
+          "p95_us": 625,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 27723,
+          "median_us": 27699,
+          "p95_us": 27868,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 443,
+          "median_us": 441,
+          "p95_us": 467,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 21346,
+          "median_us": 21324,
+          "p95_us": 21562,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 784,
+          "median_us": 779,
+          "p95_us": 808,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 35510,
+          "median_us": 35471,
+          "p95_us": 35859,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 650,
+          "median_us": 647,
+          "p95_us": 676,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 29083,
+          "median_us": 29121,
+          "p95_us": 29309,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1222,
+          "median_us": 1218,
+          "p95_us": 1273,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 51610,
+          "median_us": 51570,
+          "p95_us": 52037,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6241,
+          "commit_mean_us": 1484,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 131067,
+          "commit_mean_us": 1488,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 9999,
+          "private_pages": 80,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10330,
+          "private_pages": 88,
+          "table_pages": 31
+        }
+      ]
+    },
+    {
+      "name": "x86_64-240-default",
+      "command": [
+        "tools/run.py",
+        "test",
+        "x86_64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 90.74,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 191,
+          "median_us": 189,
+          "p95_us": 211,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 12277,
+          "median_us": 12276,
+          "p95_us": 12408,
+          "raster_bytes": 312336,
+          "checksum": 396934823916
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 335,
+          "median_us": 335,
+          "p95_us": 349,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19251,
+          "median_us": 19231,
+          "p95_us": 19402,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 265,
+          "median_us": 263,
+          "p95_us": 286,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 18923,
+          "median_us": 18914,
+          "p95_us": 19152,
+          "raster_bytes": 488032,
+          "checksum": 585305289948
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 498,
+          "median_us": 492,
+          "p95_us": 533,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 30313,
+          "median_us": 30279,
+          "p95_us": 30627,
+          "raster_bytes": 1694700,
+          "checksum": 2164279188972
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 344,
+          "median_us": 343,
+          "p95_us": 366,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 24057,
+          "median_us": 24075,
+          "p95_us": 24179,
+          "raster_bytes": 699384,
+          "checksum": 868013203272
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 663,
+          "median_us": 660,
+          "p95_us": 723,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 39076,
+          "median_us": 39016,
+          "p95_us": 39498,
+          "raster_bytes": 2436840,
+          "checksum": 3203446717152
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 522,
+          "median_us": 519,
+          "p95_us": 550,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 33114,
+          "median_us": 33148,
+          "p95_us": 33389,
+          "raster_bytes": 1235848,
+          "checksum": 1511157721968
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1098,
+          "median_us": 1098,
+          "p95_us": 1147,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 56806,
+          "median_us": 56727,
+          "p95_us": 57604,
+          "raster_bytes": 4324320,
+          "checksum": 5643418767480
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6019,
+          "commit_mean_us": 1419,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 135428,
+          "commit_mean_us": 1833,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10050,
+          "private_pages": 80,
+          "table_pages": 32
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10409,
+          "private_pages": 88,
+          "table_pages": 33
+        }
+      ]
+    },
+    {
+      "name": "x86_64-240-hardware",
+      "command": [
+        "tools/run.py",
+        "test",
+        "x86_64",
+        "--headless",
+        "--hardware"
+      ],
+      "exit_code": 0,
+      "seconds": 90.78,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 193,
+          "median_us": 192,
+          "p95_us": 207,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 12368,
+          "median_us": 12365,
+          "p95_us": 12492,
+          "raster_bytes": 312336,
+          "checksum": 396934823916
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 343,
+          "median_us": 340,
+          "p95_us": 358,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19350,
+          "median_us": 19326,
+          "p95_us": 19442,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 265,
+          "median_us": 263,
+          "p95_us": 291,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 18942,
+          "median_us": 18930,
+          "p95_us": 19220,
+          "raster_bytes": 488032,
+          "checksum": 585305289948
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 503,
+          "median_us": 493,
+          "p95_us": 574,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 30503,
+          "median_us": 30391,
+          "p95_us": 31322,
+          "raster_bytes": 1694700,
+          "checksum": 2164279188972
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 345,
+          "median_us": 341,
+          "p95_us": 370,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 24156,
+          "median_us": 24135,
+          "p95_us": 24352,
+          "raster_bytes": 699384,
+          "checksum": 868013203272
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 665,
+          "median_us": 663,
+          "p95_us": 707,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 39059,
+          "median_us": 39044,
+          "p95_us": 39379,
+          "raster_bytes": 2436840,
+          "checksum": 3203446717152
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 528,
+          "median_us": 523,
+          "p95_us": 558,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 33161,
+          "median_us": 33204,
+          "p95_us": 33414,
+          "raster_bytes": 1235848,
+          "checksum": 1511157721968
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1099,
+          "median_us": 1099,
+          "p95_us": 1151,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 56760,
+          "median_us": 56756,
+          "p95_us": 57027,
+          "raster_bytes": 4324320,
+          "checksum": 5643418767480
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6061,
+          "commit_mean_us": 1379,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 135056,
+          "commit_mean_us": 1803,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10050,
+          "private_pages": 80,
+          "table_pages": 32
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10409,
+          "private_pages": 88,
+          "table_pages": 33
+        }
+      ]
+    },
+    {
+      "name": "aarch64-180-default",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 106.35,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 251,
+          "median_us": 250,
+          "p95_us": 260,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 11640,
+          "median_us": 11599,
+          "p95_us": 12001,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 435,
+          "median_us": 433,
+          "p95_us": 470,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 18507,
+          "median_us": 18449,
+          "p95_us": 18934,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 347,
+          "median_us": 346,
+          "p95_us": 358,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 17167,
+          "median_us": 17122,
+          "p95_us": 17623,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 619,
+          "median_us": 618,
+          "p95_us": 643,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 28040,
+          "median_us": 27993,
+          "p95_us": 28398,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 450,
+          "median_us": 450,
+          "p95_us": 473,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 21584,
+          "median_us": 21596,
+          "p95_us": 21741,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 879,
+          "median_us": 854,
+          "p95_us": 1016,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 38542,
+          "median_us": 35997,
+          "p95_us": 42127,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 834,
+          "median_us": 714,
+          "p95_us": 837,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 32497,
+          "median_us": 29765,
+          "p95_us": 40828,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1589,
+          "median_us": 1577,
+          "p95_us": 1704,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 52850,
+          "median_us": 52587,
+          "p95_us": 54739,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 6096,
+          "commit_mean_us": 2197,
+          "pixel_bytes": 38185688
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 126047,
+          "commit_mean_us": 1572,
+          "pixel_bytes": 38185688
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10040,
+          "private_pages": 79,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10369,
+          "private_pages": 85,
+          "table_pages": 31
+        }
+      ]
+    },
+    {
+      "name": "aarch64-180-hardware",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless",
+        "--hardware"
+      ],
+      "exit_code": 0,
+      "seconds": 74.02,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 241,
+          "median_us": 241,
+          "p95_us": 245,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 8068,
+          "median_us": 8076,
+          "p95_us": 8111,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 414,
+          "median_us": 414,
+          "p95_us": 436,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 12602,
+          "median_us": 12569,
+          "p95_us": 12798,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 337,
+          "median_us": 335,
+          "p95_us": 358,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 11917,
+          "median_us": 11916,
+          "p95_us": 12008,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 597,
+          "median_us": 596,
+          "p95_us": 619,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 19170,
+          "median_us": 19140,
+          "p95_us": 19541,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 437,
+          "median_us": 438,
+          "p95_us": 458,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 15035,
+          "median_us": 15033,
+          "p95_us": 15181,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 790,
+          "median_us": 789,
+          "p95_us": 811,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 24502,
+          "median_us": 24485,
+          "p95_us": 24668,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 647,
+          "median_us": 646,
+          "p95_us": 669,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 20418,
+          "median_us": 20402,
+          "p95_us": 20682,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1278,
+          "median_us": 1273,
+          "p95_us": 1316,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 35610,
+          "median_us": 35435,
+          "p95_us": 36308,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 6489,
+          "commit_mean_us": 1346,
+          "pixel_bytes": 38185688
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 83211,
+          "commit_mean_us": 1429,
+          "pixel_bytes": 38185688
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10040,
+          "private_pages": 79,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10369,
+          "private_pages": 85,
+          "table_pages": 31
+        }
+      ]
+    },
+    {
+      "name": "x86_64-180-default",
+      "command": [
+        "tools/run.py",
+        "test",
+        "x86_64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 111.9,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 191,
+          "median_us": 190,
+          "p95_us": 204,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 12411,
+          "median_us": 12386,
+          "p95_us": 12593,
+          "raster_bytes": 312336,
+          "checksum": 396934823916
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 338,
+          "median_us": 336,
+          "p95_us": 367,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19414,
+          "median_us": 19376,
+          "p95_us": 19637,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 262,
+          "median_us": 262,
+          "p95_us": 268,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 19049,
+          "median_us": 19059,
+          "p95_us": 19162,
+          "raster_bytes": 488032,
+          "checksum": 585305289948
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 493,
+          "median_us": 491,
+          "p95_us": 523,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 30536,
+          "median_us": 30516,
+          "p95_us": 30880,
+          "raster_bytes": 1694700,
+          "checksum": 2164279188972
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 345,
+          "median_us": 343,
+          "p95_us": 370,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 24270,
+          "median_us": 24284,
+          "p95_us": 24505,
+          "raster_bytes": 699384,
+          "checksum": 868013203272
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 674,
+          "median_us": 663,
+          "p95_us": 730,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 39415,
+          "median_us": 39355,
+          "p95_us": 39994,
+          "raster_bytes": 2436840,
+          "checksum": 3203446717152
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 524,
+          "median_us": 522,
+          "p95_us": 555,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 33388,
+          "median_us": 33423,
+          "p95_us": 33760,
+          "raster_bytes": 1235848,
+          "checksum": 1511157721968
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1155,
+          "median_us": 1148,
+          "p95_us": 1271,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 58090,
+          "median_us": 58083,
+          "p95_us": 59121,
+          "raster_bytes": 4324320,
+          "checksum": 5643418767480
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 6133,
+          "commit_mean_us": 2645,
+          "pixel_bytes": 38185688
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 130068,
+          "commit_mean_us": 1768,
+          "pixel_bytes": 38185688
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10091,
+          "private_pages": 79,
+          "table_pages": 32
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10448,
+          "private_pages": 85,
+          "table_pages": 33
+        }
+      ]
+    },
+    {
+      "name": "x86_64-180-hardware",
+      "command": [
+        "tools/run.py",
+        "test",
+        "x86_64",
+        "--headless",
+        "--hardware"
+      ],
+      "exit_code": 0,
+      "seconds": 101.92,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 196,
+          "median_us": 196,
+          "p95_us": 202,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 15430,
+          "median_us": 15426,
+          "p95_us": 15572,
+          "raster_bytes": 312336,
+          "checksum": 396934823916
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 344,
+          "median_us": 343,
+          "p95_us": 358,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 24414,
+          "median_us": 24350,
+          "p95_us": 24858,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 271,
+          "median_us": 270,
+          "p95_us": 283,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 23367,
+          "median_us": 23365,
+          "p95_us": 23598,
+          "raster_bytes": 488032,
+          "checksum": 585305289948
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 507,
+          "median_us": 503,
+          "p95_us": 549,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 37841,
+          "median_us": 37758,
+          "p95_us": 38175,
+          "raster_bytes": 1694700,
+          "checksum": 2164279188972
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 351,
+          "median_us": 351,
+          "p95_us": 369,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 29597,
+          "median_us": 29554,
+          "p95_us": 29990,
+          "raster_bytes": 699384,
+          "checksum": 868013203272
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 677,
+          "median_us": 676,
+          "p95_us": 719,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 48588,
+          "median_us": 48578,
+          "p95_us": 48979,
+          "raster_bytes": 2436840,
+          "checksum": 3203446717152
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 531,
+          "median_us": 528,
+          "p95_us": 555,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 40539,
+          "median_us": 40570,
+          "p95_us": 40972,
+          "raster_bytes": 1235848,
+          "checksum": 1511157721968
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1133,
+          "median_us": 1123,
+          "p95_us": 1268,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 70739,
+          "median_us": 70682,
+          "p95_us": 71809,
+          "raster_bytes": 4324320,
+          "checksum": 5643418767480
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 6021,
+          "commit_mean_us": 1496,
+          "pixel_bytes": 38185688
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2543,
+          "pixel_height": 1877,
+          "scale": 180,
+          "paint_mean_us": 164441,
+          "commit_mean_us": 1564,
+          "pixel_bytes": 38185688
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10091,
+          "private_pages": 79,
+          "table_pages": 32
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10448,
+          "private_pages": 85,
+          "table_pages": 33
+        }
+      ]
+    },
+    {
+      "name": "aarch64-240-paths",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 104.61,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 249,
+          "median_us": 248,
+          "p95_us": 258,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 11442,
+          "median_us": 11450,
+          "p95_us": 11563,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 429,
+          "median_us": 431,
+          "p95_us": 448,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 18215,
+          "median_us": 18199,
+          "p95_us": 18369,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 347,
+          "median_us": 346,
+          "p95_us": 369,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 17019,
+          "median_us": 16987,
+          "p95_us": 17413,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 613,
+          "median_us": 614,
+          "p95_us": 623,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 27707,
+          "median_us": 27680,
+          "p95_us": 27891,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 448,
+          "median_us": 450,
+          "p95_us": 468,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 21364,
+          "median_us": 21356,
+          "p95_us": 21565,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 843,
+          "median_us": 845,
+          "p95_us": 867,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 35632,
+          "median_us": 35645,
+          "p95_us": 35847,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 697,
+          "median_us": 696,
+          "p95_us": 731,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 29169,
+          "median_us": 29198,
+          "p95_us": 29525,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1568,
+          "median_us": 1570,
+          "p95_us": 1594,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 52163,
+          "median_us": 52155,
+          "p95_us": 52462,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6245,
+          "commit_mean_us": 1521,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 129491,
+          "commit_mean_us": 1553,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 9999,
+          "private_pages": 80,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10332,
+          "private_pages": 88,
+          "table_pages": 31
+        }
+      ]
+    },
+    {
+      "name": "x86_64-240-paths",
+      "command": [
+        "tools/run.py",
+        "test",
+        "x86_64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 112.14,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 189,
+          "median_us": 189,
+          "p95_us": 192,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 12325,
+          "median_us": 12326,
+          "p95_us": 12412,
+          "raster_bytes": 312336,
+          "checksum": 396934823916
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 340,
+          "median_us": 338,
+          "p95_us": 356,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 19291,
+          "median_us": 19248,
+          "p95_us": 19639,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 265,
+          "median_us": 264,
+          "p95_us": 281,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 18963,
+          "median_us": 18939,
+          "p95_us": 19207,
+          "raster_bytes": 488032,
+          "checksum": 585305289948
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 497,
+          "median_us": 491,
+          "p95_us": 553,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 30428,
+          "median_us": 30348,
+          "p95_us": 30825,
+          "raster_bytes": 1694700,
+          "checksum": 2164279188972
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 377,
+          "median_us": 377,
+          "p95_us": 399,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 26649,
+          "median_us": 26636,
+          "p95_us": 26996,
+          "raster_bytes": 699384,
+          "checksum": 868013203272
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 812,
+          "median_us": 805,
+          "p95_us": 859,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 39730,
+          "median_us": 39672,
+          "p95_us": 40090,
+          "raster_bytes": 2436840,
+          "checksum": 3203446717152
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 556,
+          "median_us": 551,
+          "p95_us": 600,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 33166,
+          "median_us": 33149,
+          "p95_us": 33601,
+          "raster_bytes": 1235848,
+          "checksum": 1511157721968
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1109,
+          "median_us": 1101,
+          "p95_us": 1191,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 56618,
+          "median_us": 56633,
+          "p95_us": 57090,
+          "raster_bytes": 4324320,
+          "checksum": 5643418767480
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 6080,
+          "commit_mean_us": 1452,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 134626,
+          "commit_mean_us": 1512,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 10050,
+          "private_pages": 80,
+          "table_pages": 32
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10412,
+          "private_pages": 88,
+          "table_pages": 33
+        }
+      ]
+    },
+    {
+      "name": "aarch64-240-hvf",
+      "command": [
+        "tools/run.py",
+        "test",
+        "aarch64",
+        "--headless"
+      ],
+      "exit_code": 0,
+      "seconds": 66.15,
+      "cpu": [
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 33,
+          "median_us": 33,
+          "p95_us": 38,
+          "raster_bytes": 312336,
+          "checksum": 396944205660
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 406,
+          "median_us": 404,
+          "p95_us": 410,
+          "raster_bytes": 312336,
+          "checksum": 396925368084
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 63,
+          "median_us": 61,
+          "p95_us": 63,
+          "raster_bytes": 1086960,
+          "checksum": 1430248953996
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 120,
+          "samples": 60,
+          "mean_us": 665,
+          "median_us": 664,
+          "p95_us": 671,
+          "raster_bytes": 1086960,
+          "checksum": 1430239535172
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 41,
+          "median_us": 41,
+          "p95_us": 42,
+          "raster_bytes": 488032,
+          "checksum": 585286360356
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 582,
+          "median_us": 581,
+          "p95_us": 602,
+          "raster_bytes": 488032,
+          "checksum": 585295834476
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 86,
+          "median_us": 87,
+          "p95_us": 88,
+          "raster_bytes": 1694700,
+          "checksum": 2164260314748
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 150,
+          "samples": 60,
+          "mean_us": 1037,
+          "median_us": 1020,
+          "p95_us": 1048,
+          "raster_bytes": 1694700,
+          "checksum": 2164279299564
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 54,
+          "median_us": 55,
+          "p95_us": 56,
+          "raster_bytes": 699384,
+          "checksum": 868003747656
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 738,
+          "median_us": 738,
+          "p95_us": 762,
+          "raster_bytes": 699384,
+          "checksum": 868003784592
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 116,
+          "median_us": 116,
+          "p95_us": 118,
+          "raster_bytes": 2436840,
+          "checksum": 3203437261464
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 180,
+          "samples": 60,
+          "mean_us": 1334,
+          "median_us": 1331,
+          "p95_us": 1361,
+          "raster_bytes": 2436840,
+          "checksum": 3203451435672
+        },
+        {
+          "renderer": "native",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 77,
+          "median_us": 78,
+          "p95_us": 79,
+          "raster_bytes": 1235848,
+          "checksum": 1511162403192
+        },
+        {
+          "renderer": "skia",
+          "width": 317,
+          "height": 241,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 1027,
+          "median_us": 1029,
+          "p95_us": 1043,
+          "raster_bytes": 1235848,
+          "checksum": 1511162366472
+        },
+        {
+          "renderer": "native",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 217,
+          "median_us": 217,
+          "p95_us": 221,
+          "raster_bytes": 4324320,
+          "checksum": 5643404592768
+        },
+        {
+          "renderer": "skia",
+          "width": 640,
+          "height": 420,
+          "scale": 240,
+          "samples": 60,
+          "mean_us": 2006,
+          "median_us": 2001,
+          "p95_us": 2032,
+          "raster_bytes": 4324320,
+          "checksum": 5643423430488
+        }
+      ],
+      "window": [
+        {
+          "renderer": "native",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 3144,
+          "commit_mean_us": 3502,
+          "pixel_bytes": 38017536
+        },
+        {
+          "renderer": "skia",
+          "frames": 120,
+          "pixel_width": 2544,
+          "pixel_height": 1868,
+          "scale": 240,
+          "paint_mean_us": 7789,
+          "commit_mean_us": 2225,
+          "pixel_bytes": 38017536
+        }
+      ],
+      "memory": [
+        {
+          "renderer": "native",
+          "resident_pages": 9999,
+          "private_pages": 80,
+          "table_pages": 31
+        },
+        {
+          "renderer": "skia",
+          "resident_pages": 10332,
+          "private_pages": 88,
+          "table_pages": 31
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "host_suites": 19,
+    "host_command": [
+      "meson",
+      "test",
+      "-C",
+      "build-aarch64",
+      "--no-rebuild",
+      "--print-errorlogs"
+    ],
+    "matrix_runs": 8,
+    "larger_path_window_runs": 2,
+    "hvf_runs": 1
+  }
+}

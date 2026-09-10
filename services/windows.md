@@ -139,5 +139,7 @@ composition, frame, input-routing, font and drawing tests also passed. Target te
 run the window service against controlled presentation completion to check pending
 commits, protected releases, repeated configuration changes and shutdown. The
 Console test compares edits made during presentation against a full redraw.
-The demo additionally checks pause, resize and close while presentation is pending.
+The demo checks pause, resize and close while presentation is pending with both
+the native and Skia CPU adapters. Renderer commands and caches live in the client;
+the presentation protocol carries no renderer-specific objects.
 See the [demo validation and measurements](../apps/ui-demo/README.md#tests).

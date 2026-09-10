@@ -1,40 +1,72 @@
-# Native drawing demo
+# CPU drawing comparison
 
-Run `ui-demo` from the DesktopOS shell. Resize its frame, press Space to pause or
-resume animation, and use the frame's close button to exit. The demo draws clipped
-opaque shapes and FreeType text in logical coordinates. It recreates font faces
-when scale changes and fully paints every acquired buffer.
+Run these commands from the DesktopOS shell:
 
-[application.h](application.h) owns the window and event loop;
-[drawing.cpp](drawing.cpp) paints a supplied pixel target without accessing window
-transport. A later CPU renderer comparison can reuse the same presentation path.
-There is no toolkit, retained control tree or text editor in this demo.
+```sh
+ui-demo
+ui-demo --renderer=skia
+ui-demo --renderer=skia --scene=paths
+```
 
-Presentation uses the [window frame contract](../../services/windows.md#client-frames).
-Animation awaits commit completion and a monotonic deadline 16,667 microseconds
-after painting began. Slow frames reduce the update rate. Pause cancels the timer;
-input and configuration watches remain pending, with no periodic redraws. Changes
-to size, scale or playback state submit full damage. Animation alone submits the
-union of the previous and current clipped object bounds.
+Resize the window, press Space to pause/resume, and use the close button to exit.
+The default is the native renderer. Both backends draw the same logical scene:
+opaque rectangles, clipping, FreeType text and a moving object. The optional Skia
+scene adds antialiased curves, a translucent gradient blended into the opaque
+window, a rounded outline and a transform. That scene is a capability check, not a like-for-like speed comparison.
+There is no toolkit, retained control tree, shaping or text editor.
+
+[application.h](application.h) owns the window and event loop.
+[drawing.cpp](drawing.cpp) emits the scene's commands through the small demo-only
+[ScenePainter](scene.h) interface. The [native](drawing_native.cpp) and
+[Skia](drawing_skia.cpp) adapters handle CPU storage separately. Skia wraps the
+acquired frame as opaque BGRA and finishes synchronously before commit. Each
+adapter uses the existing FreeType faces; Skia retains owned A8 image masks. This
+measures Skia image-mask drawing, **not Skia's text/glyph-atlas implementation**.
+Font changes recreate the adapter and its masks.
+
+Both use the [window frame contract](../../services/windows.md#client-frames).
+Every acquired frame is completely initialized. Animation damage covers the
+previous and current clipped object bounds; configuration/playback changes use
+full damage. A monotonic deadline 16,667 microseconds after painting began and
+awaited commit completion pace animation. Slow frames reduce the update rate.
+Paused mode waits for input/configuration without periodic redraws. Stop/drain/close
+preserves pending operation storage.
+
+GPU rendering remains a goal. Scene commands require no CPU pointer or window
+channel. The current adapters are explicitly CPU implementations; a future GPU
+backend needs resource import/export and render/release fences, not a CPU readback
+hidden behind this interface. See [rendering direction](../../library/ui.md#rendering-and-text).
+Skia-specific types stay out of service protocols. See the [pinned port and build
+configuration](../../ports/skia/README.md).
 
 ## Tests
 
-`meson test -C build-aarch64 'native drawing'` checks clipping, row padding and
-partial-damage output against full redraws at scales 120, 150, 180 and 240. The
-host executable can also write a PPM image:
-
 ```sh
-build-aarch64/apps/drawing-test /tmp/ui-demo.ppm
+meson test -C build-aarch64 'native drawing' --print-errorlogs
 ```
 
-The target suite exercises the actual application against the window service with
-controlled presentation completion. It pauses during a pending frame, checks that
-submissions stop, resizes while paused, resumes, and closes during presentation.
-It also launches `ui-demo --frames=120` against the normal compositor and checks
-that the process exits successfully. This finite mode logs rendering measurements.
+Host tests run native, Skia and the Skia capability scene at scales 120, 150, 180
+and 240, from tiny clipped windows through 640×420 logical pixels. They check row
+padding and guards, full initialization, exact partial-damage reconstruction within
+each backend, rejected invalid storage and viewport clipping of transformed paths.
+The shared scene permits at most two levels of difference per RGB channel between
+backends for coverage blending; the ignored top byte is excluded from that check.
 
-The full target matrix uses both architectures, both device sets and scales 240
-and 180. For each architecture and scale:
+The host executable writes PPM previews:
+
+```sh
+build-aarch64/apps/drawing-test /tmp/native.ppm
+build-aarch64/apps/drawing-test /tmp/skia-paths.ppm paths
+```
+
+Target tests run both actual application backends against controlled presentation:
+pause during a pending frame, absent paused submissions, resize while paused,
+resume, then close during presentation. They launch both 120-frame demos against
+the compositor and run the paired CPU benchmark. Native/Skia use the same window
+transport and full-initialization policy.
+
+The target matrix covers aarch64/x86_64, default/`--hardware` devices and scales
+240/180. For each architecture, select a scale and run both device configurations:
 
 ```sh
 meson configure build-aarch64 -Ddisplay_scale=180
@@ -42,37 +74,51 @@ tools/run.py test aarch64 --headless
 tools/run.py test aarch64 --headless --hardware
 ```
 
-Substitute `x86_64` for the other architecture, and `240` for the default scale.
-The headless harness captures the metrics in `build-<arch>/run.log`.
-
-Host-rendered output was visually inspected at scale 180. Interactive QEMU checks
-of dragging/resizing and keyboard feel remain manual; automated tests establish
-pixel and event-loop behavior rather than those subjective checks.
+Use `x86_64` for the other architecture and `240` to restore the default scale.
+The captured output is `build-<arch>/run.log`. Host previews have been visually
+inspected. Interactive QEMU resizing, pause/resume, close and Console feel remain
+manual checks; automated tests establish pixel and event-loop behavior.
 
 ## Measurement method
 
-Measurements below use one 120-frame run per configuration on 2026-09-09. QEMU
-uses TCG, four virtual CPUs, 512 MiB RAM and a 2560×1920 display. Other builds and architecture
-runs were active on the host. These are workload observations, not a comparison
-between renderer libraries.
+```sh
+ui-demo --compare
+ui-demo --renderer=native --frames=120
+ui-demo --renderer=skia --frames=120
+```
 
-Paint time includes full-image initialization and drawing into the acquired
-buffer. Commit time measures the awaited RPC, including presentation work; timer
-waiting, acquisition and initial font loading are excluded. Pixel storage is
-`2 × stride × height`, excluding font caches, allocation rounding, other process
-memory and temporary buffers during resize. No input-latency or physical-vblank
-claim is made. The pause test checks for absent submissions over a bounded interval;
-it does not count kernel wakeups.
+The same paired CPU benchmark also runs on the host:
 
-All eight target runs passed.
+```sh
+build-aarch64/apps/drawing-test --compare
+```
 
-| Architecture | Scale | Devices | Buffer pixels | Mean paint (µs) | Mean commit (µs) | Pixel storage (bytes) |
-|---|---:|---|---|---:|---:|---:|
-| aarch64 | 240 | Default | 2544x1868 | 5,890 | 1,751 | 38,017,536 |
-| aarch64 | 240 | Hardware | 2544x1868 | 6,546 | 1,592 | 38,017,536 |
-| aarch64 | 180 | Default | 2543x1877 | 5,721 | 1,666 | 38,185,688 |
-| aarch64 | 180 | Hardware | 2543x1877 | 5,757 | 1,606 | 38,185,688 |
-| x86_64 | 240 | Default | 2544x1868 | 6,095 | 1,731 | 38,017,536 |
-| x86_64 | 240 | Hardware | 2544x1868 | 5,539 | 1,843 | 38,017,536 |
-| x86_64 | 180 | Default | 2543x1877 | 5,674 | 1,760 | 38,185,688 |
-| x86_64 | 180 | Hardware | 2543x1877 | 6,189 | 1,583 | 38,185,688 |
+[comparison.h](comparison.h) tests 317×241 and 640×420 logical images at scales
+120/150/180/240, with seven pixels of row padding. For each size/scale, both backends
+paint the same twelve animation positions into the same allocation, alternating
+which backend runs first. Twelve paired warmup frames precede sixty measured
+pairs. The shared FreeType faces and Skia mask cache are warm. Full-size pixel
+allocation, font loading, checksum calculation and reporting are outside the
+timed sections. Surface wrapping,
+command generation, complete painting and wrapper destruction are inside. Checksums
+observe output. Mean, upper median (sorted sample 31 of 60) and nearest-rank p95 are reported
+in microseconds.
+
+The 120-frame window runs report complete paint and awaited commit means separately.
+Those include cold initial drawing and changing animation positions; acquisition,
+font setup, pacing waits and the later memory query are excluded. Commit completion
+includes compositor/display work, with no physical-vblank or input-latency claim.
+These window runs are sequential, not alternately paired, so their timings are
+supporting observations rather than the controlled CPU comparison.
+
+Pixel storage is `stride × height` for the comparison and twice that for normal
+window presentation. The final window snapshot reports resident, private and
+page-table pages for the whole process, including runtime, fonts and mapped shared
+buffers. It is not a renderer heap peak or a per-renderer allocation count. Both
+window modes load the same executable and Skia shared library; resident pages depend
+on what was touched. Library file sizes are separate from runtime memory.
+
+Results and validation commands are recorded in [measurements.md](measurements.md).
+CPU results do not predict GPU speed, real display latency or the cost of a complete
+toolkit. This comparison does not evaluate Skia shaping, its own font rasterizer,
+text blobs, GPU glyph atlases, buffer-age painting or driver acceleration.

@@ -263,7 +263,7 @@ base::Task consoleTests(Harness &test) {
 }
 
 base::Task demoTests(Harness &test, demo::Application &application) {
-  test.service.reconfigure(120, 80, 150);
+  test.service.reconfigure(320, 260, 150);
   test.hold = true;
   test.executor.spawn(application.start(std::move(test.libraryPair.second)));
   co_await test.submitted;
@@ -286,7 +286,7 @@ base::Task demoTests(Harness &test, demo::Application &application) {
   test.check(application.frames() == paused && !test.submitted.signaled,
              "paused event loop submits no periodic frames");
 
-  test.service.reconfigure(121, 81, 180);
+  test.service.reconfigure(321, 261, 180);
   co_await test.submitted;
   test.present();
   timer.set(kSystemCallTimerRelative, 50000);
@@ -339,9 +339,9 @@ int testWindowPresentation() {
     test.window.close();
     failures += test.failures;
   }
-  {
+  for (bool skia : {false, true}) {
     Harness test;
-    demo::Application application(test.executor, 0);
+    demo::Application application(test.executor, 0, skia, skia);
     test.executor.spawn(demoTests(test, application));
     test.executor.run();
     application.stop();
@@ -352,17 +352,17 @@ int testWindowPresentation() {
     application.close();
     failures += test.failures;
   }
-  {
-    const char *arguments[] = {"ui-demo", "--frames=120"};
+  for (auto mode : {"--renderer=native", "--renderer=skia", "--compare"}) {
+    const char *arguments[] = {"ui-demo", "--frames=120", mode};
     base::SpawnRequest request;
     request.name = "ui-demo";
     request.arguments = arguments;
-    request.argumentCount = 2;
+    request.argumentCount = 3;
     uint64_t id = 0, ended = 0;
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status != 0) {
-      base::logError("Native drawing demo failed its 120-frame smoke test.");
+      base::logError("CPU drawing demo failed its smoke test.");
       ++failures;
     }
   }

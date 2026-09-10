@@ -1,8 +1,9 @@
 # Native UI: presentation support and proposed framework
 
 Status on 2026-09-09: presentation leases, the Console migration and the drawing
-demo are implemented. Framework selection and external renderer evaluation remain
-proposals; no toolkit or additional renderer port has been selected.
+demo are implemented. A pinned CPU Skia port now runs beside the native raster
+backend in the drawing demo. Framework selection remains a proposal; the renderer
+comparison is an experiment, not a toolkit selection.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
@@ -85,9 +86,9 @@ filesystem. These boundaries also help future browser confinement.
 
 ## Rendering and text
 
-Evaluate a CPU-only Skia port as a reusable graphics foundation: paths, clipping,
-transforms, images, blending and raster surfaces. It can render into the existing
-shared-memory presentation path, so initial controls need no GPU driver.
+The [CPU Skia port](../ports/skia/README.md) supplies paths, clipping, transforms,
+images, blending and raster surfaces. The [drawing comparison](../apps/ui-demo/README.md)
+uses the same frame presentation path for Skia and the existing native renderer.
 Skia provides drawing primitives, not buttons, layout, bindings or a complete text
 editor. See [Skia's API overview](https://skia.org/docs/user/api/).
 
@@ -102,10 +103,26 @@ configuration may differ. Keep Skia-specific objects out of public service
 protocols. Sharing pixel/buffer contracts and font resources remains useful even
 when clients ship different rendering libraries.
 
-Begin with CPU buffers. Later add buffer import/export, synchronization, formats
-and presentation feedback for acceleration. Hardware acceleration is a separate
-driver/API project; adopting Skia does not supply it. A toolkit with a different
-software renderer can use the same surface interface throughout.
+GPU rendering is an eventual goal, including compositor acceleration. Keep scene
+commands independent of CPU pixel mappings and window transport. The demo's
+`ScenePainter` is a small experiment boundary, not a public canvas API. Its CPU
+adapters complete drawing synchronously before committing their frame leases.
+
+A future GPU backend must own its device/context and render resources, record
+commands without requiring CPU pixel access, and transfer a render-completion
+fence with the submitted buffer. The compositor must wait before sampling it and
+return a release fence before reuse or retirement. Buffer import/export must
+specify format, planes, stride/modifiers and access rights; configuration
+generations and damage still apply. Device loss and shutdown must drain or cancel
+GPU work before freeing resources. These are proposals, not current protocol
+facilities. Keep GPU details out of layout and control state; avoid a synchronous
+readback or full-frame CPU copy as the default accelerated presentation path.
+
+The shared-glyph experiment keeps owned immutable copies of FreeType masks.
+A deferred GPU text path must retain uploaded glyph resources until commands
+complete. Skia adoption alone supplies neither GPU drivers nor these resource and
+synchronization contracts. Measure a GPU implementation separately; CPU timings
+do not predict GPU performance.
 
 ## Declarative framework options
 
@@ -149,12 +166,12 @@ be a separate application framework, not support for existing Electron apps.
 ## Sequence and evidence
 
 The [drawing demo](../apps/ui-demo/README.md) exercises the presentation foundation.
-The CPU renderer comparison remains phase 1 work; subsequent phases are proposals.
+The CPU comparison and its limits are recorded there; subsequent phases are proposals.
 
 1. **Presentation and drawing:** acquired frame leases, safe Console presentation,
    a resizable demo, clipped shapes/text and paced updates are implemented, with
-   buffer-lifetime and fractional-scale tests. Next, compare CPU rendering options
-   using this presentation backend.
+   buffer-lifetime and fractional-scale tests. Native and Skia CPU rendering now
+   share this presentation backend, with a separate Skia capability scene.
 2. **Declarative controls:** build a small Settings application with a bound field,
    buttons, checkboxes and a scrolling list. Demonstrate keyboard operation,
    preserved focus after state changes and clean shutdown during async work.
@@ -169,8 +186,8 @@ Run host tests for layout, binding lifetime, text and raster output, plus target
 integration tests using the existing headless harness on both architectures and
 device sets. Human checks still matter for focus, editing and accessibility.
 Measure frame time, idle wakeups, memory and input latency on specified workloads
-before selecting acceleration or caching work. This proposal makes no performance
-claim about any candidate on DesktopOS.
+before selecting acceleration or caching work. The demo measurements cover only
+their specified CPU workloads and emulated devices; they establish no input-latency or GPU-performance guarantee.
 
 This work closes a meaningful part of Electron's UI integration gap. Networking,
 V8/JIT, Node/libuv, process isolation, Mojo and browser storage still require the

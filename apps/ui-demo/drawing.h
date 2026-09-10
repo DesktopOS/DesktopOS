@@ -17,4 +17,20 @@ struct Drawing {
 window::Rectangle paint(const font::Target &target, const Drawing &drawing, font::Face &title,
                         font::Face &body);
 
+// Demo CPU adapter with owned immutable glyph masks. Faces must outlive it;
+// recreate it when fonts change. No surface or canvas escapes paint().
+class SkiaRaster {
+public:
+  SkiaRaster(font::Face &title, font::Face &body);
+  ~SkiaRaster();
+  SkiaRaster(const SkiaRaster &) = delete;
+  SkiaRaster &operator=(const SkiaRaster &) = delete;
+  bool paint(const font::Target &target, const Drawing &drawing, window::Rectangle &moving,
+             bool paths = false);
+
+private:
+  struct State;
+  std::unique_ptr<State> state_;
+};
+
 } // namespace desktop::demo
