@@ -15,7 +15,7 @@ base::Task stopExecutor(base::Executor &executor) {
 
 int run(int argc, char **argv) {
   uint32_t frames = 0;
-  bool skia = false, paths = false, compare = false;
+  bool skia = true, paths = false, compare = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strncmp(argv[i], "--frames=", 9) == 0) {
       char *end = nullptr;
@@ -35,7 +35,7 @@ int run(int argc, char **argv) {
       compare = true;
     } else {
       base::logError(
-          "Usage: ui-demo [--renderer=native|skia] [--scene=paths] [--frames=N] [--compare]");
+          "Usage: ui-demo [--renderer=skia|native] [--scene=paths] [--frames=N] [--compare]");
       return 1;
     }
   }

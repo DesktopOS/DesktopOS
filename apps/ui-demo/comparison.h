@@ -19,7 +19,7 @@ bool compareCPU(font::Bytes bytes, Clock clock, Report report) {
     if (!title || !body) {
       return false;
     }
-    SkiaRaster raster(*title, *body);
+    SkiaScene scene(*title, *body);
     for (auto size : {std::pair{317u, 241u}, {640u, 420u}}) {
       auto width = window::pixelsFor(size.first, scale);
       auto height = window::pixelsFor(size.second, scale);
@@ -35,7 +35,7 @@ bool compareCPU(font::Bytes bytes, Clock clock, Report report) {
           window::Rectangle ignored;
           const auto start = clock();
           if (renderer) {
-            if (!raster.paint(target, drawing, ignored)) {
+            if (!paintRaster(scene, target, drawing, ignored)) {
               return false;
             }
           } else {

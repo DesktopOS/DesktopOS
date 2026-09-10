@@ -197,6 +197,7 @@ program_sources += {
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_native.cpp',
     'ui-demo/drawing_skia.cpp',
+    'ui-demo/drawing_raster.cpp',
   ) + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + usb_hid_report_source,
   'Hello': files('hello/hello.cpp'),
   'zsh': zsh_sources,
@@ -625,7 +626,13 @@ exporting_programs += ['python']
 app_programs += ['python']
 
 program_sources += {
-  'ui-demo': files('ui-demo/main.cpp', 'ui-demo/drawing.cpp', 'ui-demo/drawing_native.cpp', 'ui-demo/drawing_skia.cpp'),
+  'ui-demo': files(
+    'ui-demo/main.cpp',
+    'ui-demo/drawing.cpp',
+    'ui-demo/drawing_native.cpp',
+    'ui-demo/drawing_skia.cpp',
+    'ui-demo/drawing_raster.cpp',
+  ),
 }
 program_libraries += {'ui-demo': ['window', 'font', 'skia']}
 program_schemas += {'ui-demo': ['keyboard']}
@@ -633,7 +640,13 @@ app_programs += ['ui-demo']
 
 drawing_test = executable(
   'drawing-test',
-  files('ui-demo/drawing_test.cpp', 'ui-demo/drawing.cpp', 'ui-demo/drawing_native.cpp', 'ui-demo/drawing_skia.cpp'),
+  files(
+    'ui-demo/drawing_test.cpp',
+    'ui-demo/drawing.cpp',
+    'ui-demo/drawing_native.cpp',
+    'ui-demo/drawing_skia.cpp',
+    'ui-demo/drawing_raster.cpp',
+  ),
   link_with: [font_native_library, freetype_native_library, skia_native_library],
   cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
   native: true,

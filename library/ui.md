@@ -1,9 +1,13 @@
-# Native UI: presentation support and proposed framework
+# Native UI architecture
 
-Status on 2026-09-09: presentation leases, the Console migration and the drawing
-demo are implemented. A pinned CPU Skia port now runs beside the native raster
-backend in the drawing demo. Framework selection remains a proposal; the renderer
-comparison is an experiment, not a toolkit selection.
+DesktopOS owns its native UI framework and uses Skia for general drawing. The
+framework owns controls, layout, state, interaction, theme and accessibility;
+Skia supplies drawing. This is the selected direction, including eventual GPU
+rendering. The framework runtime and controls remain to be implemented.
+
+Presentation leases, the Console migration and the resizable drawing demo are
+implemented. The pinned CPU Skia port is the demo's default renderer. The native
+raster backend remains available for comparison and regression tests.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
@@ -14,8 +18,7 @@ desktop services. Chromium would retain its own web layout and rendering stack.
 Here, native means applications use DesktopOS windows, services, interaction
 conventions and controls supplied by its supported toolkit. Controls can render
 inside the application process. They do not need a compositor-owned object or
-kernel object for every button. A ported toolkit with a DesktopOS backend and
-control style can also fulfill this role.
+kernel object for every button.
 
 ## Boundaries
 
@@ -23,7 +26,8 @@ control style can also fulfill this role.
 flowchart TD
   A[Native application] --> B[Declarative toolkit and controls]
   B --> C[Layout, text and drawing in the application]
-  C --> D[DesktopOS surfaces and presentation]
+  C --> K[Skia drawing]
+  K --> D[DesktopOS surfaces and presentation]
   E[Electron application] --> F[Chromium layout and rendering]
   F --> G[DesktopOS Ozone backend]
   G --> D
@@ -86,11 +90,25 @@ filesystem. These boundaries also help future browser confinement.
 
 ## Rendering and text
 
-The [CPU Skia port](../ports/skia/README.md) supplies paths, clipping, transforms,
-images, blending and raster surfaces. The [drawing comparison](../apps/ui-demo/README.md)
-uses the same frame presentation path for Skia and the existing native renderer.
-Skia provides drawing primitives, not buttons, layout, bindings or a complete text
-editor. See [Skia's API overview](https://skia.org/docs/user/api/).
+Skia is the general drawing engine for the DesktopOS-owned framework. As UI
+requirements expand, use its paths, antialiasing, clipping, transforms, images,
+blending and effects instead of growing a parallel general rasterizer. Layout and
+controls may draw through Skia's client-side API; service protocols remain
+renderer-independent. The project owns UI policy and platform integration while
+maintaining a pinned Skia port.
+
+The [CPU port](../ports/skia/README.md) and
+[drawing demo](../apps/ui-demo/README.md) implement the current path. The existing
+Console and compositor keep their specialized fills and FreeType drawing; they
+are not the foundation for another general graphics engine. Skia provides drawing
+primitives, not buttons, layout, bindings or a complete text editor.
+
+The [CPU comparison](../apps/ui-demo/measurements.md) favors the specialized native
+renderer on its simple scene. The selection accepts Skia's dependency size and
+port maintenance in exchange for its broader capabilities and existing GPU
+backends. It is not a claim that Skia makes the current scene faster. Retain the
+native demo mode as a reference for correctness and performance comparisons;
+profile Skia's text integration and realistic UI scenes as they develop.
 
 HarfBuzz and ICU are candidates for shaping and Unicode behavior alongside the
 existing FreeType port. Provide a font catalog and fallback policy; the toolkit
@@ -105,8 +123,12 @@ when clients ship different rendering libraries.
 
 GPU rendering is an eventual goal, including compositor acceleration. Keep scene
 commands independent of CPU pixel mappings and window transport. The demo's
-`ScenePainter` is a small experiment boundary, not a public canvas API. Its CPU
-adapters complete drawing synchronously before committing their frame leases.
+`ScenePainter` is only a comparison interface, not a public canvas API. Skia scene
+drawing takes a caller-owned `SkCanvas`; the CPU adapter separately wraps a frame's
+pixels and completes drawing synchronously before committing the lease. A picture
+recorder can also consume the scene without providing pixel storage. Host tests
+verify playback after destroying the scene's glyph cache and FreeType faces.
+This validates retained image ownership, not GPU synchronization.
 
 A future GPU backend must own its device/context and render resources, record
 commands without requiring CPU pixel access, and transfer a render-completion
@@ -118,39 +140,28 @@ GPU work before freeing resources. These are proposals, not current protocol
 facilities. Keep GPU details out of layout and control state; avoid a synchronous
 readback or full-frame CPU copy as the default accelerated presentation path.
 
-The shared-glyph experiment keeps owned immutable copies of FreeType masks.
+The current text adapter keeps owned immutable copies of FreeType masks.
 A deferred GPU text path must retain uploaded glyph resources until commands
 complete. Skia adoption alone supplies neither GPU drivers nor these resource and
 synchronization contracts. Measure a GPU implementation separately; CPU timings
 do not predict GPU performance.
 
-## Declarative framework options
+## DesktopOS framework
 
-Declarative UI needs a runtime model as well as convenient syntax. For example,
-an application can declare a column containing a bound text field and an enabled
-Save button. The toolkit must preserve focus and editing state while those
-declarations change, recompute layout, invalidate painting and cancel callbacks
-when their owner disappears.
+The framework is owned by DesktopOS. Reusing Skia leaves control over the
+application model, native conventions and public UI API with the OS project.
+Layout, control state, accessibility and async work belong in the framework;
+painting belongs in Skia. A toolkit port is not a prerequisite for this path.
 
-| Option | Fit and remaining cost |
-|---|---|
-| DesktopOS C++ toolkit | Closest fit to the current implementation language and allows control over native conventions. Start with typed declarative builders and explicit state bindings over a retained tree. The OS project owns layout, controls, text editing, accessibility, inspection tools and long-term API design. |
-| Slint with a DesktopOS backend/style | Reuses a declarative language, reactive runtime and controls. Its custom platform/window interfaces and software renderer make it a candidate for a bounded port experiment. Building its C++ integration from source also requires a Rust toolchain/runtime port. Validate desktop requirements such as multiple windows, IME, accessibility and dynamic font fallback; an embedded framebuffer demo would not prove them. |
-| Qt Quick/QML with a DesktopOS platform port | Reuses QML, controls and broader Qt infrastructure. Requires Qt Core/event-dispatch support as well as QPA, fonts, input and other selected modules. Qt Quick has a software rendering path, with feature limitations. This is a substantial toolkit port and may make sense if Qt application compatibility is itself a goal. |
+The proposed first runtime uses typed C++ declarative builders and explicit state
+bindings over a retained tree. For example, an application can declare a column
+containing a bound text field and an enabled Save button. The runtime must
+preserve focus and editing state while those declarations change, recompute
+layout, invalidate painting and cancel callbacks when their owner disappears.
+A markup language or scripting frontend can be considered after these contracts
+are established; neither V8 nor a JavaScript runtime is required.
 
-Sources: [Slint backend/renderer interfaces](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backends_and_renderers/),
-[Slint C++ source build](https://docs.slint.dev/latest/docs/cpp/mcu/generic/),
-[Qt Quick](https://doc.qt.io/qt-6/qtquick-index.html),
-[Qt platform abstraction](https://doc.qt.io/qt-6/qpa.html),
-[Qt Quick software limitations](https://doc.qt.io/qt-6/qtquick-visualcanvas-adaptations-software.html).
-
-The recommended first investment is the shared platform contracts and one small
-native application. Evaluate Slint's porting surface before committing to a new
-UI language. If owning the framework is a project goal, typed C++ declarations
-can establish the model first; a compiled markup language or scripting frontend
-can be added later. Neither V8 nor a JavaScript runtime is required for this path.
-
-For an in-house toolkit, establish these contracts early:
+Establish these framework contracts early:
 
 - Stable component identity and explicit ownership for state, bindings and events.
 - Retained layout/render nodes with separate layout, paint and semantic invalidation.
@@ -163,22 +174,22 @@ Avoid implementing CSS or a DOM just for potential Electron compatibility. Chrom
 would still use Blink. Building React-style syntax over native controls would also
 be a separate application framework, not support for existing Electron apps.
 
-## Sequence and evidence
+## Remaining work and evidence
 
-The [drawing demo](../apps/ui-demo/README.md) exercises the presentation foundation.
-The CPU comparison and its limits are recorded there; subsequent phases are proposals.
+The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
+resizing, clipping, paced updates and both CPU renderers. The CPU comparison and
+its limits are recorded there. Skia is selected and integrated into the demo;
+the framework and accelerated presentation remain future work.
 
-1. **Presentation and drawing:** acquired frame leases, safe Console presentation,
-   a resizable demo, clipped shapes/text and paced updates are implemented, with
-   buffer-lifetime and fractional-scale tests. Native and Skia CPU rendering now
-   share this presentation backend, with a separate Skia capability scene.
-2. **Declarative controls:** build a small Settings application with a bound field,
+The next increments are proposals:
+
+1. **Declarative controls:** build a small Settings application with a bound field,
    buttons, checkboxes and a scrolling list. Demonstrate keyboard operation,
    preserved focus after state changes and clean shutdown during async work.
-3. **Native integration:** add robust text editing, menus/popups, clipboard, a file
+2. **Native integration:** add robust text editing, menus/popups, clipboard, a file
    dialog and an accessibility provider. Implement services independently of the
    toolkit so other clients can consume them.
-4. **Second client:** exercise those protocols from a small client without the
+3. **Second client:** exercise those protocols from a small client without the
    toolkit, then implement an Ozone backend when Chromium's runtime foundations
    are ready. This tests whether the API boundary actually supports both stacks.
 

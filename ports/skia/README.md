@@ -29,8 +29,10 @@ On macOS only the allocator source uses the upstream macOS capacity query.
 [libskia.so](../../library/skia/meson.build) links against DesktopOS libc++ and
 libbase. It is installed on the system volume and is not needed in the boot
 archive. It exports Skia's annotated API; service protocols carry no Skia types.
-This library revision is a private dependency of the comparison demo, not a
-stable system graphics ABI or a requirement for a later Chromium port.
+Skia is the selected general drawing dependency for the DesktopOS-owned native
+UI framework, and `ui-demo` uses it by default. Applications built in this tree
+use the pinned headers and library together; the exported C++ API is not a stable
+system graphics ABI or a requirement for a later Chromium port.
 
 See the [CPU comparison](../../apps/ui-demo/README.md) for tests, measurements,
 and limits. The [native UI document](../../library/ui.md#rendering-and-text)

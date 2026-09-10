@@ -1,15 +1,17 @@
-# CPU drawing comparison
+# Skia drawing demo and CPU comparison
 
 Run these commands from the DesktopOS shell:
 
 ```sh
 ui-demo
-ui-demo --renderer=skia
-ui-demo --renderer=skia --scene=paths
+ui-demo --scene=paths
+ui-demo --renderer=native
 ```
 
 Resize the window, press Space to pause/resume, and use the close button to exit.
-The default is the native renderer. Both backends draw the same logical scene:
+The default is Skia, the selected general drawing engine for the
+[DesktopOS-owned UI framework](../../library/ui.md). The native renderer remains
+an explicit comparison/reference mode. Both backends draw the same logical scene:
 opaque rectangles, clipping, FreeType text and a moving object. The optional Skia
 scene adds antialiased curves, a translucent gradient blended into the opaque
 window, a rounded outline and a transform. That scene is a capability check, not a like-for-like speed comparison.
@@ -18,11 +20,15 @@ There is no toolkit, retained control tree, shaping or text editor.
 [application.h](application.h) owns the window and event loop.
 [drawing.cpp](drawing.cpp) emits the scene's commands through the small demo-only
 [ScenePainter](scene.h) interface. The [native](drawing_native.cpp) and
-[Skia](drawing_skia.cpp) adapters handle CPU storage separately. Skia wraps the
-acquired frame as opaque BGRA and finishes synchronously before commit. Each
-adapter uses the existing FreeType faces; Skia retains owned A8 image masks. This
+[Skia](drawing_skia.cpp) implementations share those comparison commands.
+`SkiaScene::paint` draws into a caller-owned `SkCanvas`, including the additional
+paths through Skia's API. It needs no pixel mapping or window lease. The separate
+[CPU adapter](drawing_raster.cpp) wraps the acquired frame as opaque BGRA and
+finishes synchronously before commit. Both renderers use the existing FreeType
+faces; Skia retains owned A8 image masks. This
 measures Skia image-mask drawing, **not Skia's text/glyph-atlas implementation**.
-Font changes recreate the adapter and its masks.
+Font changes recreate the scene and its masks. Recorded Skia commands retain the
+images they need after the scene and FreeType faces are destroyed.
 
 Both use the [window frame contract](../../services/windows.md#client-frames).
 Every acquired frame is completely initialized. Animation damage covers the
@@ -33,7 +39,9 @@ Paused mode waits for input/configuration without periodic redraws. Stop/drain/c
 preserves pending operation storage.
 
 GPU rendering remains a goal. Scene commands require no CPU pointer or window
-channel. The current adapters are explicitly CPU implementations; a future GPU
+channel. Native UI drawing can use Skia's API directly; `ScenePainter` exists only
+for the controlled comparison and does not constrain future UI drawing features.
+The current presentation adapter is explicitly a CPU implementation; a future GPU
 backend needs resource import/export and render/release fences, not a CPU readback
 hidden behind this interface. See [rendering direction](../../library/ui.md#rendering-and-text).
 Skia-specific types stay out of service protocols. See the [pinned port and build
@@ -51,6 +59,9 @@ padding and guards, full initialization, exact partial-damage reconstruction wit
 each backend, rejected invalid storage and viewport clipping of transformed paths.
 The shared scene permits at most two levels of difference per RGB channel between
 backends for coverage blending; the ignored top byte is excluded from that check.
+Recording tests draw both Skia scenes without a pixel target, destroy the scene
+and font faces, then replay the retained picture. Output must match direct drawing
+at all four scales, including row padding and guards.
 
 The host executable writes PPM previews:
 
@@ -61,8 +72,9 @@ build-aarch64/apps/drawing-test /tmp/skia-paths.ppm paths
 
 Target tests run both actual application backends against controlled presentation:
 pause during a pending frame, absent paused submissions, resize while paused,
-resume, then close during presentation. They launch both 120-frame demos against
-the compositor and run the paired CPU benchmark. Native/Skia use the same window
+resume, then close during presentation. They launch the default Skia and explicit
+native modes for 120 frames against the compositor, smoke-test `--scene=paths`
+without a renderer override, and run the paired CPU benchmark. Native/Skia use the same window
 transport and full-initialization policy.
 
 The target matrix covers aarch64/x86_64, default/`--hardware` devices and scales

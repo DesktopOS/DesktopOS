@@ -35,7 +35,7 @@ class Application {
   };
 
 public:
-  Application(base::Executor &owner, uint32_t frameLimit, bool skia = false, bool paths = false)
+  Application(base::Executor &owner, uint32_t frameLimit, bool skia = true, bool paths = false)
       : executor(owner), frameLimit_(frameLimit), skia_(skia), paths_(paths) {}
   base::Executor &executor;
   int result = 0;
@@ -142,7 +142,7 @@ private:
       }
       const auto configuration = frame.configuration();
       if (faceScale_ != configuration.scale) {
-        raster_.reset();
+        scene_.reset();
         title_ = font_->at(window::pixelsFor(22, configuration.scale));
         body_ = font_->at(window::pixelsFor(14, configuration.scale));
         faceScale_ = configuration.scale;
@@ -151,8 +151,8 @@ private:
         fail("Could not create drawing fonts.");
         break;
       }
-      if (skia_ && !raster_) {
-        raster_ = std::make_unique<SkiaRaster>(*title_, *body_);
+      if (skia_ && !scene_) {
+        scene_ = std::make_unique<SkiaScene>(*title_, *body_);
       }
       auto full = std::exchange(full_, false) || generation != configuration.generation;
       dirty_ = false;
@@ -163,8 +163,8 @@ private:
                             playing_};
       window::Rectangle moving;
       if (skia_) {
-        if (!raster_->paint(target, drawing, moving, paths_)) {
-          fail("Could not wrap the drawing frame for Skia.");
+        if (!paintRaster(*scene_, target, drawing, moving, paths_)) {
+          fail("Could not paint the drawing frame with Skia.");
           break;
         }
       } else {
@@ -236,14 +236,14 @@ private:
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> title_;
   std::unique_ptr<font::Face> body_;
-  std::unique_ptr<SkiaRaster> raster_;
+  std::unique_ptr<SkiaScene> scene_;
   uint32_t faceScale_ = 0;
   uint32_t frameLimit_ = 0;
   uint32_t frames_ = 0;
   uint64_t tick_ = 0;
   uint64_t paintTime_ = 0;
   uint64_t commitTime_ = 0;
-  bool skia_ = false;
+  bool skia_ = true;
   bool paths_ = false;
   bool running_ = true;
   bool playing_ = true;

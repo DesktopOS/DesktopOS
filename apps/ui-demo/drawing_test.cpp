@@ -1,5 +1,9 @@
 #include "comparison.h"
 #include "drawing.h"
+#include "include/core/SkCanvas.h"
+#include "include/core/SkPicture.h"
+#include "include/core/SkPictureRecorder.h"
+#include "include/core/SkSurface.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -40,6 +44,48 @@ struct Image {
     return true;
   }
 };
+
+void recordedScene(desktop::font::Bytes bytes) {
+  for (auto scale : {120u, 150u, 180u, 240u}) {
+    for (bool paths : {false, true}) {
+      const desktop::demo::Drawing drawing{640, 420, scale, 180, true};
+      Image expected(desktop::window::pixelsFor(drawing.width, scale),
+                     desktop::window::pixelsFor(drawing.height, scale));
+      Image replayed(expected.width, expected.height);
+      sk_sp<SkPicture> picture;
+      {
+        auto title = desktop::font::Face::open(bytes, desktop::window::pixelsFor(22, scale));
+        auto body = desktop::font::Face::open(bytes, desktop::window::pixelsFor(14, scale));
+        check(title && body, "recorded scene fonts failed");
+        if (!title || !body) {
+          return;
+        }
+        desktop::demo::SkiaScene scene(*title, *body);
+        desktop::window::Rectangle ignored;
+        check(paintRaster(scene, expected.target(), drawing, ignored, paths),
+              "recorded scene reference failed");
+        SkPictureRecorder recorder;
+        auto *canvas = recorder.beginRecording(expected.width, expected.height);
+        check(scene.paint(*canvas, drawing, expected.width, expected.height, ignored, paths),
+              "painting into a recording canvas failed");
+        picture = recorder.finishRecordingAsPicture();
+      }
+      // Playback occurs after both the scene cache and its FreeType faces are destroyed.
+      auto target = replayed.target();
+      auto surface =
+          SkSurfaces::WrapPixels(SkImageInfo::Make(target.width, target.height,
+                                                   kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
+                                 target.pixels, target.stride);
+      check(picture && surface, "recorded scene playback setup failed");
+      if (!picture || !surface) {
+        return;
+      }
+      surface->getCanvas()->drawPicture(picture);
+      check(replayed.pixels == expected.pixels, "recorded scene differs from direct drawing");
+      check(replayed.guardsIntact(), "recorded scene wrote outside bounds or into row padding");
+    }
+  }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -61,6 +107,7 @@ int main(int argc, char **argv) {
                ? 0
                : 1;
   }
+  recordedScene({bytes.data(), bytes.size()});
   for (int renderer = 0; renderer < 3; ++renderer) {
     for (auto scale : {120u, 150u, 180u, 240u}) {
       auto title = desktop::font::Face::open({bytes.data(), bytes.size()},
@@ -70,16 +117,17 @@ int main(int argc, char **argv) {
       if (!title || !body) {
         return 1;
       }
-      desktop::demo::SkiaRaster raster(*title, *body);
+      desktop::demo::SkiaScene scene(*title, *body);
       Image invalid(16, 16);
       auto badTarget = invalid.target();
       badTarget.stride = 60;
       desktop::window::Rectangle ignored;
-      check(!raster.paint(badTarget, {16, 16, scale}, ignored),
+      check(!paintRaster(scene, badTarget, {16, 16, scale}, ignored),
             "Skia accepted an undersized stride");
       badTarget = invalid.target();
       badTarget.pixels = nullptr;
-      check(!raster.paint(badTarget, {16, 16, scale}, ignored), "Skia accepted null pixel storage");
+      check(!paintRaster(scene, badTarget, {16, 16, scale}, ignored),
+            "Skia accepted null pixel storage");
       check(std::all_of(invalid.pixels.begin(), invalid.pixels.end(),
                         [](auto p) { return p == kGuard; }),
             "invalid Skia target was modified");
@@ -96,7 +144,7 @@ int main(int argc, char **argv) {
           const desktop::demo::Drawing drawing{size.first, size.second, scale, index * 37u, true};
           desktop::window::Rectangle motion;
           if (renderer) {
-            check(raster.paint(image.target(), drawing, motion, renderer == 2),
+            check(paintRaster(scene, image.target(), drawing, motion, renderer == 2),
                   "Skia rejected a valid target");
             if (renderer == 1) {
               Image reference(image.width, image.height);
@@ -129,8 +177,8 @@ int main(int argc, char **argv) {
         if (renderer == 2) {
           Image baseline(image.width, image.height);
           desktop::window::Rectangle ignored;
-          check(raster.paint(baseline.target(), {size.first, size.second, scale, 1295, true},
-                             ignored),
+          check(paintRaster(scene, baseline.target(), {size.first, size.second, scale, 1295, true},
+                            ignored),
                 "Skia baseline failed");
           unsigned changed = 0;
           auto left = desktop::window::pixelsFor(20, scale);
@@ -153,8 +201,8 @@ int main(int argc, char **argv) {
         auto beforePause = image.pixels;
         desktop::window::Rectangle ignored;
         if (renderer) {
-          check(raster.paint(image.target(), {size.first, size.second, scale, 1295, false}, ignored,
-                             renderer == 2),
+          check(paintRaster(scene, image.target(), {size.first, size.second, scale, 1295, false},
+                            ignored, renderer == 2),
                 "paused Skia failed");
         } else {
           (void)desktop::demo::paint(image.target(), {size.first, size.second, scale, 1295, false},
@@ -171,10 +219,10 @@ int main(int argc, char **argv) {
     Image image(960, 630);
     auto title = desktop::font::Face::open({bytes.data(), bytes.size()}, 33);
     auto body = desktop::font::Face::open({bytes.data(), bytes.size()}, 21);
-    desktop::demo::SkiaRaster raster(*title, *body);
+    desktop::demo::SkiaScene scene(*title, *body);
     desktop::window::Rectangle ignored;
     if (argc == 3) {
-      (void)raster.paint(image.target(), {640, 420, 180, 180, true}, ignored, true);
+      (void)paintRaster(scene, image.target(), {640, 420, 180, 180, true}, ignored, true);
     } else {
       (void)desktop::demo::paint(image.target(), {640, 420, 180, 180, true}, *title, *body);
     }

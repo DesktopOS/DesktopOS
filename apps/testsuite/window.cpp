@@ -6,6 +6,7 @@
 #include <base/log.h>
 #include <base/rpc/client.h>
 #include <base/spawn.h>
+#include <cstring>
 #include <window/window.h>
 
 namespace desktop {
@@ -352,12 +353,15 @@ int testWindowPresentation() {
     application.close();
     failures += test.failures;
   }
-  for (auto mode : {"--renderer=native", "--renderer=skia", "--compare"}) {
-    const char *arguments[] = {"ui-demo", "--frames=120", mode};
+  const char *modes[] = {"--renderer=native", nullptr, "--scene=paths", "--compare"};
+  for (auto mode : modes) {
+    const char *arguments[] = {
+        "ui-demo", mode && std::strcmp(mode, "--scene=paths") == 0 ? "--frames=3" : "--frames=120",
+        mode};
     base::SpawnRequest request;
     request.name = "ui-demo";
     request.arguments = arguments;
-    request.argumentCount = 3;
+    request.argumentCount = mode ? 3 : 2;
     uint64_t id = 0, ended = 0;
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||

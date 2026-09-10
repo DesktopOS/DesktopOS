@@ -2,7 +2,7 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPathBuilder.h"
-#include "include/core/SkSurface.h"
+#include "include/core/SkPixmap.h"
 #include "include/effects/SkGradient.h"
 #include "scene.h"
 #include <font/utf8.h>
@@ -76,30 +76,23 @@ private:
   bool failed_ = false;
 };
 } // namespace
-struct SkiaRaster::State {
+struct SkiaScene::State {
   font::Face &title;
   font::Face &body;
   Masks masks;
 };
-SkiaRaster::SkiaRaster(font::Face &title, font::Face &body)
+SkiaScene::SkiaScene(font::Face &title, font::Face &body)
     : state_(std::make_unique<State>(State{title, body, {}})) {}
-SkiaRaster::~SkiaRaster() = default;
+SkiaScene::~SkiaScene() = default;
 
-bool SkiaRaster::paint(const font::Target &target, const Drawing &drawing,
-                       window::Rectangle &moving, bool paths) {
-  auto surface = SkSurfaces::WrapPixels(
-      SkImageInfo::Make(target.width, target.height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
-      target.pixels, target.stride);
-  if (!surface) {
-    return false;
-  }
-  SkiaPainter painter(*surface->getCanvas(), state_->title, state_->body, state_->masks);
-  moving = paintScene(painter, drawing, target.width, target.height);
+bool SkiaScene::paint(SkCanvas &canvas, const Drawing &drawing, uint32_t pixelWidth,
+                      uint32_t pixelHeight, window::Rectangle &moving, bool paths) {
+  SkiaPainter painter(canvas, state_->title, state_->body, state_->masks);
+  moving = paintScene(painter, drawing, pixelWidth, pixelHeight);
   if (painter.failed()) {
     return false;
   }
   if (paths) {
-    auto &canvas = *surface->getCanvas();
     canvas.save();
     auto scale = drawing.scale / 120.0f;
     canvas.scale(scale, scale);

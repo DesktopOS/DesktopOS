@@ -1,9 +1,11 @@
 # CPU renderer measurements — 2026-09-09
 
-The native renderer remains the default for the existing opaque-rectangle and
-FreeType scene. The Skia adapter adds drawing capabilities but does not improve
-CPU time on this workload. These results support retaining Skia as a candidate
-for richer drawing; they do not select a toolkit or predict GPU performance.
+These measurements describe the comparison delivered in commit `72c7f5a0`.
+The specialized native renderer takes less CPU time on this opaque-rectangle and
+FreeType workload. Skia is the selected general drawing engine because the native
+UI needs broader drawing capabilities; see the
+[architecture decision](../../library/ui.md#rendering-and-text).
+The measurements do not predict GPU performance or the cost of a complete toolkit.
 
 ## Configuration and scope
 
@@ -93,7 +95,7 @@ Stripped ELF file sizes from the test builds, measured with `stat` on 2026-09-09
 These sizes exclude separate debug files and compressed system-volume packaging.
 They are file sizes, not resident memory.
 
-## Validation and decision
+## Validation and follow-up
 
 All nineteen host suites passed with
 `meson test -C build-aarch64 --no-rebuild --print-errorlogs` after rebuilding.
@@ -108,10 +110,9 @@ Host raster previews were inspected, and host tests verify clipping, padding,
 partial damage and RGB tolerance. Interactive QEMU resizing, pause/resume, close
 and Console feel remain manual checks.
 
-Keep the specialized native renderer for the current simple scene. Use the Skia
-port to evaluate richer paths, images, blending and later text integration. Before
-selecting a toolkit renderer, profile the image-mask adapter and compare Skia's
-own text caching with the required shaping and font policy. Keep the
+The native renderer remains a comparison baseline. Skia performance work should
+profile the image-mask adapter and compare Skia's own text caching with the
+required shaping and font policy. Keep the
 [GPU resource and synchronization direction](../../library/ui.md#rendering-and-text)
 independent of this CPU result. No GPU, input-latency or physical-vblank guarantee
 follows from these measurements.
