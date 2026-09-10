@@ -205,6 +205,11 @@ DeviceTable::Node DeviceTable::node(uint32_t index) const {
   WireNode wire;
   memcpy(&wire, nodes_ + uint64_t{index} * nodeSize_, sizeof(wire));
 
+  if (nodeSize_ >= sizeof(WireNode) + sizeof(FramebufferLayout)) {
+    memcpy(&result.framebuffer, nodes_ + uint64_t{index} * nodeSize_ + sizeof(WireNode),
+           sizeof(FramebufferLayout));
+  }
+
   result.index = index;
   result.parent = wire.parent;
   result.name = std::string_view(strings_ + wire.name);

@@ -4,7 +4,7 @@ Test builds use build-<arch>; production uses build-<arch>-production.
 Read QEMU arguments from the build's qemu-command.txt.
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
---hardware boots the emulated real devices instead of the virtio ones: SATA disks and USB input.
+--hardware uses SATA disks, USB input, and a UEFI framebuffer display on x86_64.
 --usb adds an unattached drive and monitor support for manual hotplug."""
 
 from __future__ import annotations
@@ -453,7 +453,8 @@ def main() -> int:
         action="store_true",
         help="the emulated real devices rather than the virtio ones: the four images on SATA"
         " behind an AHCI controller, and a USB keyboard and tablet in place of the virtio input"
-        " pair. The same build either way, since what differs is the machine QEMU is given and"
+        " pair; x86_64 also uses a UEFI framebuffer display. The same build either way, since"
+        " what differs is the machine QEMU is given and"
         " not what was compiled for it",
     )
     parser.add_argument(

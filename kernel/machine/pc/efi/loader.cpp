@@ -14,7 +14,7 @@
 // kernel. It is the whole of what used to be GRUB plus a Multiboot2 header.
 //
 // This is a separate program from the kernel, built for a different target by tools/link-efi.py,
-// and shares exactly one header with it: <machine/boot_info.h>. See kernel/boot.md.
+// and shares its handoff through <machine/boot_info.h>. See kernel/boot.md.
 namespace desktop::efi {
 namespace {
 
@@ -274,9 +274,39 @@ void readAcpiPointer(BootInfo *info) {
   }
 }
 
-// The framebuffer the firmware left running, if there is one. Nothing consumes it yet; it is
-// recorded because a machine whose only console is its screen will need it and because adding the
-// fields later would cost a BootInfo version.
+bool framebufferLayout(const GraphicsOutputModeInformation &format, FramebufferLayout &layout) {
+  layout = {};
+  layout.width = format.horizontalResolution;
+  layout.height = format.verticalResolution;
+  if (format.pixelFormat == 0 || format.pixelFormat == 1) {
+    layout.redMask = format.pixelFormat == 0 ? 0xff : 0xff0000;
+    layout.greenMask = 0xff00;
+    layout.blueMask = format.pixelFormat == 0 ? 0xff0000 : 0xff;
+    layout.reservedMask = 0xff000000;
+    layout.bytesPerPixel = 4;
+  } else if (format.pixelFormat == 2) {
+    layout.redMask = format.pixelInformation.redMask;
+    layout.greenMask = format.pixelInformation.greenMask;
+    layout.blueMask = format.pixelInformation.blueMask;
+    layout.reservedMask = format.pixelInformation.reservedMask;
+    auto bits = layout.redMask | layout.greenMask | layout.blueMask | layout.reservedMask;
+    while (bits) {
+      ++layout.bytesPerPixel;
+      bits >>= 8;
+    }
+  } else {
+    return false;
+  }
+
+  auto pitch = uint64_t{format.pixelsPerScanLine} * layout.bytesPerPixel;
+  if (pitch > UINT32_MAX)
+    return false;
+  layout.stride = static_cast<uint32_t>(pitch);
+  return layout.valid(UINT64_MAX);
+}
+
+// Select the largest directly addressable mode before leaving boot services. A failed
+// mode change keeps the firmware's current mode; no GOP entry point is retained by the OS.
 void readFramebuffer(BootInfo *info) {
   GraphicsOutputProtocol *graphics = nullptr;
   if (Boot->locateProtocol(&kGraphicsOutputProtocol, nullptr,
@@ -284,14 +314,43 @@ void readFramebuffer(BootInfo *info) {
       !graphics || !graphics->mode || !graphics->mode->info) {
     return;
   }
-
+  auto bestMode = graphics->mode->mode;
+  FramebufferLayout current{};
+  uint64_t bestArea = framebufferLayout(*graphics->mode->info, current)
+                          ? uint64_t{current.width} * current.height
+                          : 0;
+  for (uint32_t index = 0; index < graphics->mode->maxMode; ++index) {
+    uint64_t size = 0;
+    GraphicsOutputModeInformation *candidate = nullptr;
+    if (graphics->queryMode(graphics, index, &size, &candidate) != kSuccess)
+      continue;
+    FramebufferLayout layout{};
+    if (candidate && size >= sizeof(*candidate) && framebufferLayout(*candidate, layout)) {
+      auto area = uint64_t{layout.width} * layout.height;
+      if (area > bestArea) {
+        bestMode = index;
+        bestArea = area;
+      }
+    }
+    if (candidate)
+      Boot->freePool(candidate);
+  }
+  if (bestMode != graphics->mode->mode && graphics->setMode(graphics, bestMode) != kSuccess) {
+    debug("boot: GOP mode selection failed; retaining current mode\n");
+  }
   const auto *mode = graphics->mode;
+  FramebufferLayout layout{};
+  if (!mode || !mode->info || !framebufferLayout(*mode->info, layout))
+    return;
+  if (!mode->frameBufferBase || !layout.valid(mode->frameBufferSize) ||
+      mode->frameBufferBase > UINT64_MAX - (kPageSize - 1) ||
+      mode->frameBufferSize > UINT64_MAX - mode->frameBufferBase - (kPageSize - 1)) {
+    debug("boot: invalid GOP framebuffer\n");
+    return;
+  }
   info->framebufferBase = mode->frameBufferBase;
   info->framebufferSize = mode->frameBufferSize;
-  info->framebufferWidth = mode->info->horizontalResolution;
-  info->framebufferHeight = mode->info->verticalResolution;
-  info->framebufferPitch = mode->info->pixelsPerScanLine * 4;
-  info->framebufferFormat = mode->info->pixelFormat;
+  info->framebuffer = layout;
 }
 
 // Memory the kernel may hand out. Everything the firmware still owns after ExitBootServices is
@@ -313,32 +372,37 @@ bool usable(MemoryType type) {
 }
 
 void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64_t descriptorSize) {
-  for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
-    const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
-    if (!usable(descriptor->type) || !descriptor->pageCount) {
-      continue;
-    }
-
-    auto start = descriptor->physicalStart;
-    auto end = start + descriptor->pageCount * kPageSize;
-
-    // The map arrives in ascending order, so a run that continues the last one extends it rather
-    // than taking a slot of its own. This is what keeps a firmware map of dozens of descriptors
-    // inside the handful of ranges the kernel accepts.
+  auto append = [&](uint64_t start, uint64_t end) {
+    if (start >= end)
+      return;
     if (info->rangeCount) {
       auto &last = info->ranges[info->rangeCount - 1];
       if (last.start + last.size == start) {
         last.size += end - start;
-        continue;
+        return;
       }
     }
-
     if (info->rangeCount == kBootInfoMaxRanges) {
       fail(u"this machine's memory map has more ranges than the kernel accepts",
            "boot: too many memory ranges");
     }
-
     info->ranges[info->rangeCount++] = BootRange{start, end - start};
+  };
+  auto scanoutStart = info->framebufferBase & ~(kPageSize - 1);
+  auto scanoutEnd =
+      (info->framebufferBase + info->framebufferSize + kPageSize - 1) & ~(kPageSize - 1);
+  for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
+    const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
+    if (!usable(descriptor->type) || !descriptor->pageCount)
+      continue;
+    auto start = descriptor->physicalStart;
+    auto end = start + descriptor->pageCount * kPageSize;
+    if (info->framebufferBase && start < scanoutEnd && end > scanoutStart) {
+      append(start, scanoutStart > start ? scanoutStart : start);
+      append(scanoutEnd < end ? scanoutEnd : end, end);
+    } else {
+      append(start, end);
+    }
   }
 
   if (!info->rangeCount) {

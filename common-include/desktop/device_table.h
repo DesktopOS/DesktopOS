@@ -8,6 +8,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <desktop/framebuffer.h>
 #include <string_view>
 
 namespace desktop {
@@ -118,6 +119,7 @@ public:
     uint32_t registerCount = 0;
     const DeviceInterrupt *interrupts = nullptr;
     uint32_t interruptCount = 0;
+    FramebufferLayout framebuffer{};
   };
 
   class Iterator {

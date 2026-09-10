@@ -38,6 +38,7 @@ struct DeviceTableEntry {
   std::vector<std::string> identifiers;
   std::vector<DeviceRegister> registers;
   std::vector<DeviceInterrupt> interrupts;
+  FramebufferLayout framebuffer{};
 
   void identifier(std::string_view value) { identifiers.emplace_back(value); }
   void reg(uint64_t address, uint64_t size, uint64_t busAddress = 0) {
@@ -51,6 +52,7 @@ struct DeviceTableEntry {
     identifiers.clear();
     registers.clear();
     interrupts.clear();
+    framebuffer = {};
   }
 
   // A device worth writing down is one something could match. A node with no identifiers is a

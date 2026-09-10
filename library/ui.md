@@ -71,7 +71,9 @@ Some existing limits affect the first native framework:
   paced multi-buffer commits. The Console copies its private image into each frame
   so partial damage does not depend on reused-buffer contents. See the
   [presentation contract](../services/windows.md#client-frames). Device flush
-  completion supplies no physical vblank guarantee.
+  completion supplies no physical vblank guarantee. The
+  [firmware framebuffer driver](../drivers/firmwarefb/README.md) supplies the same
+  CPU presentation contract for UEFI PCs.
 - [Input queues](../services/windows.md) may discard old events. Define recovery
   for dropped key/button releases and focus changes before maintaining control
   state across events. Keep physical key events distinct from composed text.

@@ -18,12 +18,13 @@ The kernel normalizes firmware descriptions into a versioned device table, expos
 read-only by `pagesetDeviceTable`. The layout is in
 [device_table.h](../common-include/desktop/device_table.h), with validation shared
 through `common/device_table.cpp`. Nodes contain parent relationships, ordered
-identifiers, status, register windows and interrupt descriptions.
+identifiers, register windows, interrupt descriptions and optional framebuffer layouts.
 
 Identifier prefixes distinguish firmware and bus naming schemes:
 
 - `dt:virtio,mmio`: devicetree compatible string.
 - `acpi:PNP0501`: ACPI hardware or compatible ID.
+- `firmware:framebuffer`: the active UEFI scanout and its pixel layout.
 - `pci:1af4:1001`: PCI vendor/device pair.
 - `pci-class:01:80:00`: PCI class, subclass and programming interface.
 
@@ -219,12 +220,15 @@ command queuing, power management and the packet command set are unsupported.
 Both QEMU machines have a second device set, which replaces virtio devices with the
 emulated equivalents of real ones so that the drivers a real machine needs can be
 booted. `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it
-from the same build. It holds storage and input: the four disk images on SATA behind
+from the same build. Storage and input use the four disk images on SATA behind
 an ICH9 AHCI controller in place of the virtio-blk devices, and a USB keyboard and a
 USB tablet on the xHCI in place of virtio-keyboard and virtio-tablet. q35 carries an
 AHCI controller of its own, so on the PC the drives plug into the machine's and the
 firmware boots the first of them through its own AHCI driver; the virt board has no
-storage controller, so one is added. Everything else is the same machine either way.
+storage controller, so one is added. On x86, hardware mode also replaces virtio-gpu
+with an OVMF-initialized standard VGA adapter, driven through the
+[firmware framebuffer](firmwarefb/README.md). AArch64 retains virtio-gpu. This tests
+the UEFI display handoff without relying on a QEMU-specific display driver.
 
 There is no PCI rescan, general power management, legacy USB- or IDE-controller support
 or automatic driver restart/rebind policy.

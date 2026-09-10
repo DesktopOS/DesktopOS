@@ -30,6 +30,7 @@ program_sources += {
   # The command layout is a file of its own, so that what the device reads is one
   # thing to get right and the order the commands go in is another -- the split
   # services/fatfs keeps between fat.cpp and the code that awaits.
+  'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
   'VirtioGpu': files('virtiogpu/virtiogpu.cpp'),
   'VirtioKeyboard': files('virtiokeyboard/virtiokeyboard.cpp'),
   # A second driver for the same device id. Which of the two takes a virtio input
@@ -74,6 +75,7 @@ program_schemas += {
   'UsbPointer': ['device', 'usb', 'pointer', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
+  'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
@@ -90,6 +92,7 @@ service_programs += [
   'UsbPointer',
   'VirtioEntropy',
   'VirtioBlock',
+  'FirmwareFb',
   'VirtioGpu',
   'VirtioKeyboard',
   'VirtioPointer',
@@ -106,6 +109,7 @@ service_manifests += files(
   'usbhid/usbpointer.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
+  'firmwarefb/firmwarefb.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',

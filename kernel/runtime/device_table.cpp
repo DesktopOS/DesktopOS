@@ -20,10 +20,8 @@ namespace {
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'D', 'E', 'V', 'S'};
 constexpr uint32_t kVersion = 1;
 
-// The same two structures common/device_table.cpp reads, declared again rather than shared, for the
-// reason the boot archive's format is compiled into both sides: the reader is a class with a
-// failure policy and this is the only place that writes, and a header carrying both would put the
-// writer's map and vectors in front of every program that reads a table.
+// The reader in common/device_table.cpp accepts the base node prefix and reads the optional
+// framebuffer extension when nodeSize includes it. Sections remain eight-byte aligned.
 struct Header {
   char magic[8];
   uint32_t version;
@@ -50,10 +48,11 @@ struct WireNode {
   uint32_t registerCount;
   uint32_t interruptFirst;
   uint32_t interruptCount;
+  FramebufferLayout framebuffer;
 } Packed(8);
 
 static_assert(sizeof(Header) == 64);
-static_assert(sizeof(WireNode) == 32);
+static_assert(sizeof(WireNode) == 64);
 
 // The strings section, built as runs rather than as strings.
 //
@@ -134,6 +133,7 @@ bool DeviceTableBuilder::build() {
   for (const auto &device : devices_) {
     WireNode node = {};
     node.parent = device.parent;
+    node.framebuffer = device.framebuffer;
     node.name = strings.name(device.name);
     node.identifiers = strings.identifiers(device.identifiers);
     node.registerFirst = static_cast<uint32_t>(registers.size());

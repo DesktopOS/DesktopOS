@@ -6,12 +6,13 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/framebuffer.h>
 #include <stdint.h>
 
 // What the EFI loader in kernel/machine/pc/efi/ hands the kernel, and the only channel between
 // them. Compiled twice from different toolchains -- once for x86_64-unknown-windows-msvc as part
 // of the loader and once for the kernel's freestanding ELF target -- so nothing here may depend on
-// a project header or on anything but fixed-width integers.
+// anything but fixed-width integers and the shared framebuffer layout.
 //
 // See kernel/boot.md for what the loader guarantees about each field.
 namespace desktop::kernel::boot {
@@ -22,7 +23,7 @@ constexpr uint32_t kBootInfoMagic = 0x504f5444;
 // Incremented when a field's meaning changes. Appending is not a version change: `size` says how
 // much of the structure the loader filled in, so a kernel built against a longer definition can
 // tell what it was given.
-constexpr uint32_t kBootInfoVersion = 1;
+constexpr uint32_t kBootInfoVersion = 2;
 
 // As many ranges as kernel/include/kernel/boot.h will accept, which is what bounds both arrays
 // below. Spelled out rather than included for the reason above.
@@ -58,20 +59,10 @@ struct BootInfo {
   // firmware published none, which on this machine is a failure rather than a configuration.
   uint64_t acpiRsdp;
 
-  // The framebuffer the firmware left running, if it had a Graphics Output Protocol. Nothing
-  // consumes this yet -- the display is a user-space driver over virtio-gpu -- but it is what a
-  // real machine's console will have to be built out of, and a field added later would cost a
-  // version. `framebufferBase` is zero when there is no framebuffer.
+  // The firmware's active scanout, retained after ExitBootServices. Zero base means absent.
   uint64_t framebufferBase;
   uint64_t framebufferSize;
-  uint32_t framebufferWidth;
-  uint32_t framebufferHeight;
-
-  // Bytes per scan line, which is not width times four: a mode may be padded.
-  uint32_t framebufferPitch;
-
-  // The EFI_GRAPHICS_PIXEL_FORMAT the mode was in, carried through unaltered.
-  uint32_t framebufferFormat;
+  FramebufferLayout framebuffer;
 
   // Memory the kernel may use, coalesced and ascending. This includes what the loader itself
   // allocated, which `reserved` then names -- the same division the devicetree machine makes

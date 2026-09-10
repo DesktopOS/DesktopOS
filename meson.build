@@ -1056,6 +1056,7 @@ if user_space_supported
     'drivers/usbhid/usbpointer.json',
     'drivers/virtioentropy/virtioentropy.json',
     'drivers/virtioblock/virtioblock.json',
+    'drivers/firmwarefb/firmwarefb.json',
     'drivers/virtiogpu/virtiogpu.json',
     'drivers/virtiokeyboard/virtiokeyboard.json',
     'drivers/virtiopointer/virtiopointer.json',
@@ -1160,6 +1161,7 @@ if user_space_supported
       input: files('kernel/machine/pc/efi/loader.cpp'),
       depend_files: files(
         'kernel/machine/pc/efi/efi.h',
+        'common-include/desktop/framebuffer.h',
         'kernel/machine/pc/include/machine/boot_info.h',
       ),
       command: [
@@ -1170,6 +1172,8 @@ if user_space_supported
         lld_link.full_path(),
         '--include',
         src_root / 'kernel' / 'machine' / 'pc' / 'include',
+        '--include',
+        src_root / 'common-include',
         '--output',
         '@OUTPUT@',
         '@INPUT@',
@@ -1514,15 +1518,20 @@ if machine == 'pc'
     'virtio-rng-pci',
     '-device',
     'qemu-xhci,id=xhci,msi=off,msix=on',
-    # The display. -vga none because QEMU would otherwise give this machine a
-    # second display adapter nothing drives, and two of them are two consoles in
-    # the window with only one of them painted. The kernel's VGA text mode went
-    # with kernel::console -- see services/output.md -- so there is nothing left
-    # that wants the standard adapter.
+  ]
+  qemu_virtio_display_args = [
     '-vga',
     'none',
     '-device',
     'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
+  ]
+  # OVMF initializes standard VGA through GOP. The OS only uses the inherited
+  # framebuffer, exactly as it does with a physical UEFI graphics adapter.
+  qemu_hardware_display_args = [
+    '-vga',
+    'none',
+    '-device',
+    'VGA,vgamem_mb=32,xres=@0@,yres=@1@'.format(display_width, display_height),
   ]
 
   # The three images, on the bus the virtio device set puts them on.
@@ -1648,6 +1657,9 @@ else
     'stdio',
   ]
 
+  qemu_virtio_display_args = []
+  qemu_hardware_display_args = []
+
   # The three images, on this board's transport: the same files a Pi would be given. This board
   # reads nothing off the boot disk -- it has no firmware that touches one, which is why the kernel
   # and the archive are handed over above -- but it is attached anyway, because what is on it is
@@ -1723,7 +1735,8 @@ if qemu.found()
   # storage half is qemu_hardware_storage_args above, which puts the same four
   # images on SATA.
   #
-  # Everything not named in either half is the same machine both ways, so what a
+  # The PC also selects a firmware framebuffer display in this set. Everything
+  # not named in these device sets is the same machine both ways, so what a
   # run in this set proves is the drivers that differ and nothing else. Devices
   # join it as their drivers arrive; the set is not a claim that this is a real
   # machine.
@@ -1742,10 +1755,10 @@ if qemu.found()
   ] + qemu_display_arguments + get_option('qemu_extra_args')
 
   qemu_common_arguments = (
-    qemu_machine_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+    qemu_machine_args + qemu_virtio_display_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
   )
   qemu_hardware_arguments = (
-    qemu_machine_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+    qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
   )
   qemu_common = [qemu] + qemu_common_arguments
 

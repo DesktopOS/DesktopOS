@@ -1,3 +1,4 @@
+#include "../../drivers/firmwarefb/pixels.h"
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
@@ -3121,6 +3122,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/usbpointer.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
+      "/Desktop/Manifests/Packages/firmwarefb.json",
       "/Desktop/Manifests/Packages/virtiogpu.json",
       "/Desktop/Manifests/Packages/virtiokeyboard.json",
       "/Desktop/Manifests/Packages/virtiopointer.json",
@@ -7909,15 +7911,80 @@ static desktop::base::Task openDevice(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Exercises the display: the mode it is in, the pixels behind it, and saying that some of them
-// changed.
-//
-// What is being shown is that a picture is memory. Nothing here sends a pixel anywhere -- the
-// framebuffer is a pageset this process maps and writes to directly, exactly as a file is -- and
-// the only message is the one that says which rectangle to put on the screen. That is the bargain
-// drivers/display.capnp makes and the reason a console can be a program.
+static int firmwareFramebufferPixels() {
+  int failures = 0;
+  auto expect = [&](bool ok, const char *what) {
+    if (!ok) {
+      desktop::base::logError("Firmware framebuffer: %s", what);
+      ++failures;
+    }
+  };
+  desktop::FramebufferLayout layout{3, 2, 16, 4, 0xff0000, 0xff00, 0xff, 0xff000000};
+  expect(layout.valid(32), "padded XRGB layout rejected");
+  expect(!layout.valid(31), "truncated aperture accepted");
+  auto invalid = layout;
+  invalid.stride = 11;
+  expect(!invalid.valid(32), "short row accepted");
+  invalid = layout;
+  invalid.redMask = 0xff00;
+  expect(!invalid.valid(32), "overlapping channels accepted");
+  invalid = layout;
+  invalid.redMask = 0x550000;
+  expect(!invalid.valid(32), "noncontiguous channel accepted");
+  invalid = layout;
+  invalid.width = UINT32_MAX;
+  expect(!invalid.valid(UINT64_MAX), "overflowing source stride accepted");
+  invalid = layout;
+  invalid.bytesPerPixel = 5;
+  expect(!invalid.valid(UINT64_MAX), "oversized pixel accepted");
+  invalid = layout;
+  invalid.redMask = 0;
+  expect(!invalid.valid(32), "missing channel accepted");
+
+  alignas(4) uint8_t output[40];
+  uint32_t source[] = {0xff112233, 0xffabcdef, 0xff010203, 0xff445566, 0xff778899, 0xffaabbcc};
+  memset(output, 0xa5, sizeof(output));
+  desktop::firmwarefb::copy(layout, output + 4, source, 1, 1, UINT32_MAX, UINT32_MAX);
+  for (size_t i = 0; i < sizeof(output); ++i) {
+    const uint8_t expected[] = {0x99, 0x88, 0x77, 0, 0xcc, 0xbb, 0xaa, 0};
+    expect(output[i] == (i >= 24 && i < 32 ? expected[i - 24] : 0xa5),
+           "clipped copy touched padding, guards, or wrong pixels");
+  }
+  auto unchanged = [&] {
+    uint8_t before[40];
+    memcpy(before, output, sizeof(output));
+    desktop::firmwarefb::copy(layout, output + 4, source, UINT32_MAX, 0, 1, 1);
+    desktop::firmwarefb::copy(layout, output + 4, source, 0, UINT32_MAX, 1, 1);
+    desktop::firmwarefb::copy(layout, output + 4, source, 0, 0, 0, 2);
+    expect(memcmp(before, output, sizeof(output)) == 0, "empty copy wrote pixels");
+  };
+  unchanged();
+  layout = {1, 1, 4, 4, 0xff, 0xff00, 0xff0000, 0xff000000};
+  desktop::firmwarefb::copy(layout, output + 1, source, 0, 0, 1, 1);
+  expect(output[1] == 0x11 && output[2] == 0x22 && output[3] == 0x33 && output[4] == 0,
+         "RGBX conversion or unaligned aperture failed");
+  layout = {1, 1, 3, 3, 0xff0000, 0xff00, 0xff, 0};
+  expect(layout.valid(3), "24-bit layout rejected");
+  desktop::firmwarefb::copy(layout, output, source, 0, 0, 1, 1);
+  expect(output[0] == 0x33 && output[1] == 0x22 && output[2] == 0x11, "24-bit conversion failed");
+  layout = {3, 1, 8, 2, 0xf800, 0x7e0, 0x1f, 0};
+  expect(layout.valid(8), "RGB565 layout rejected");
+  const uint32_t primaries[] = {0xff0000, 0x00ff00, 0x0000ff};
+  desktop::firmwarefb::copy(layout, output, primaries, 0, 0, 3, 1);
+  const uint8_t rgb565[] = {0, 0xf8, 0xe0, 7, 0x1f, 0};
+  expect(memcmp(output, rgb565, sizeof(rgb565)) == 0, "RGB565 conversion failed");
+  layout = {1, 1, 4, 4, 0x3ff00000, 0xffc00, 0x3ff, 0xc0000000};
+  const uint32_t white[] = {0xffffff};
+  desktop::firmwarefb::copy(layout, output, white, 0, 0, 1, 1);
+  const uint8_t rgb10[] = {0xff, 0xff, 0xff, 0x3f};
+  expect(memcmp(output, rgb10, sizeof(rgb10)) == 0, "10-bit scaling failed");
+  return failures;
+}
+
+// Exercise the selected display through the same shared-memory contract as the compositor.
 static desktop::base::Task displayCaller(desktop::base::Executor &executor,
-                                         desktop::rpc::Display::Client &display, int &failures) {
+                                         desktop::rpc::Display::Client &display, int &failures,
+                                         bool firmware) {
   auto mode = co_await display.modeRequest().send();
   if (!mode.ok()) {
     debugf("  asking for the mode failed with %ld.\n", static_cast<long>(mode.status()));
@@ -7939,18 +8006,25 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // The mode the run target asked QEMU for, and not one compiled into the driver. This is the whole
-  // of what "the resolution comes from the device" means: change display_width in meson.build and
-  // this is what has to change with it.
-  if ((width != DESKTOP_DISPLAY_WIDTH) || (height != DESKTOP_DISPLAY_HEIGHT)) {
-    debugf("  the display is %ux%u, and the machine was built asking for %ux%u.\n", width, height,
-           static_cast<unsigned>(DESKTOP_DISPLAY_WIDTH),
-           static_cast<unsigned>(DESKTOP_DISPLAY_HEIGHT));
+  if (firmware) {
+    auto tablePages = desktop::base::PagesetRef::deviceTable();
+    auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, tablePages.size());
+    auto address = mapping.map(tablePages, tablePages.size(), desktop::MemoryPermissions::kRead,
+                               desktop::MemoryCache::kWriteBack, 0, mapping.start());
+    desktop::DeviceTable table(reinterpret_cast<const void *>(address), tablePages.size());
+    desktop::DeviceTable::Node scanout;
+    if (!table.find("firmware:framebuffer", scanout) || scanout.registerCount != 1 ||
+        !scanout.framebuffer.valid(scanout.registers[0].size) ||
+        width != scanout.framebuffer.width || height != scanout.framebuffer.height) {
+      desktop::base::logError("Display mode does not match the firmware handoff.");
+      ++failures;
+    }
+  } else if ((width != DESKTOP_DISPLAY_WIDTH) || (height != DESKTOP_DISPLAY_HEIGHT)) {
+    desktop::base::logError("Display mode differs from the configured QEMU virtio mode.");
     ++failures;
   }
 
-  // A virtio-gpu 2D resource is tightly packed, so a stride that is anything else is a driver
-  // describing memory the device does not read that way.
+  // Both drivers expose packed XRGB RAM regardless of scanout padding or pixel format.
   if (stride != width * 4) {
     debugf("  a stride of %u for a width of %u, which is not how a resource is packed.\n", stride,
            width);
@@ -8859,6 +8933,7 @@ static int useDisplay() {
   }
 
   int failures = 0;
+  bool firmware = false;
   desktop::ChannelHandle device;
 
   {
@@ -8866,6 +8941,23 @@ static int useDisplay() {
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client devices(transport);
     transport.start();
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::DeviceRegistry::Client &devices, bool &firmware,
+                      int &failures) -> desktop::base::Task {
+      auto request = devices.describeRequest();
+      request.setClass("display");
+      auto response = co_await request.send();
+      if (!response.ok() || response.results().getDevices().size() != 1) {
+        desktop::base::logError("Expected exactly one bound display.");
+        ++failures;
+      } else {
+        auto name = response.results().getDevices()[0].getDriver();
+        firmware = std::string_view(name.cStr()) == "driver.firmware-framebuffer";
+        desktop::base::logInfo("Display test driver: %s", name.cStr());
+      }
+      executor.stop();
+    }(executor, devices, firmware, failures));
+    executor.run();
     executor.spawn(openDevice(executor, devices, "display/0", device, failures));
     executor.run();
     transport.stop();
@@ -8881,7 +8973,7 @@ static int useDisplay() {
   desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
   transport.start();
-  executor.spawn(displayCaller(executor, display, failures));
+  executor.spawn(displayCaller(executor, display, failures, firmware));
   executor.run();
 
   desktop::base::handleClose(device);
@@ -14072,6 +14164,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDevices", useDevices)) {
+    return result;
+  }
+
+  if (auto result = runTest("firmwareFramebufferPixels", firmwareFramebufferPixels)) {
     return result;
   }
 

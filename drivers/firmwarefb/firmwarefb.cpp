@@ -1,0 +1,189 @@
+#include "pixels.h"
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/interrupt.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <cstring>
+#include <device.rpc.h>
+#include <display.rpc.h>
+#include <memory>
+#include <service_registry.rpc.h>
+#include <string_view>
+#include <vector>
+
+namespace desktop::firmwarefb {
+namespace {
+constexpr size_t kPageSize = 4096;
+
+class Display final : public rpc::Display::Service, public rpc::DeviceProvider::Service {
+public:
+  Display(base::Executor &executor, FramebufferLayout layout, base::Pageset aperture, size_t offset,
+          size_t extent)
+      : executor_(executor), layout_(layout), aperture_(std::move(aperture)) {
+    apertureMapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
+    scanout_ = reinterpret_cast<volatile uint8_t *>(apertureMapping_.map(
+                   aperture_, extent, MemoryPermissions::kReadWrite, MemoryCache::kWriteCombining,
+                   0, apertureMapping_.start())) +
+               offset;
+    frameSize_ = (size_t{layout.width} * layout.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
+    frame_ = base::PagesetRef::create(frameSize_);
+    frame_.alloc(0, frameSize_);
+    frameMapping_ = base::Vmar::reserve(kCurrentAddressSpace, frameSize_);
+    pixels_ = reinterpret_cast<uint32_t *>(
+        frameMapping_.map(frame_, frameSize_, MemoryPermissions::kReadWrite,
+                          MemoryCache::kWriteBack, 0, frameMapping_.start()));
+    memset(pixels_, 0, frameSize_);
+    copy(layout_, scanout_, pixels_, 0, 0, layout_.width, layout_.height);
+    completeWrites();
+  }
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto caller =
+        std::make_unique<rpc::Display::Server>(executor_, context.paramHandles.client, *this);
+    caller->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mode(ModeContext context) override {
+    answer(context);
+    co_return;
+  }
+
+  base::rpc::Handled frame(FrameContext context) override {
+    auto pages =
+        frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
+                         PagesetRights::kDuplicate | PagesetRights::kObserve);
+    context.handles.pages = pages.release();
+    context.results().setSize(frameSize_);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled flush(FlushContext context) override {
+    auto rectangle = context.params();
+    copy(layout_, scanout_, pixels_, rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
+         rectangle.getHeight());
+    // Completion releases the source to callers; it does not promise a vertical blank.
+    completeWrites();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled watch(WatchContext context) override {
+    if (context.params().getSince() != 1)
+      answer(context);
+    else
+      watchers_.push_back(std::move(context));
+    co_return;
+  }
+
+  void start(base::Channel provider) {
+    provider_ = std::move(provider);
+    server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *this);
+    server_->start();
+  }
+
+private:
+  template <typename Context> void answer(Context &context) {
+    context.results().setWidth(layout_.width);
+    context.results().setHeight(layout_.height);
+    context.results().setStride(layout_.width * 4);
+    context.results().setGeneration(1);
+    context.reply();
+  }
+
+  base::Executor &executor_;
+  FramebufferLayout layout_;
+  base::Pageset aperture_;
+  base::Vmar apertureMapping_;
+  volatile uint8_t *scanout_ = nullptr;
+  base::Pageset frame_;
+  base::Vmar frameMapping_;
+  uint32_t *pixels_ = nullptr;
+  size_t frameSize_ = 0;
+  base::Channel provider_;
+  std::unique_ptr<rpc::DeviceProvider::Server> server_;
+  std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
+  std::vector<WatchContext> watchers_;
+};
+
+class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {
+public:
+  explicit Driver(base::Executor &executor) : executor_(executor) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto caller = std::make_unique<rpc::DriverProvider::Server>(executor_,
+                                                                context.paramHandles.client, *this);
+    caller->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    base::Pageset aperture{base::PagesetRef(context.paramHandles.registers)};
+    base::Pageset dma{base::PagesetRef(context.paramHandles.dma)};
+    base::Interrupt interrupt{base::InterruptRef(context.paramHandles.interrupt)};
+    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
+    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
+    auto wire = description.getFramebuffer();
+    FramebufferLayout layout{wire.getWidth(),         wire.getHeight(),      wire.getStride(),
+                             wire.getBytesPerPixel(), wire.getRedMask(),     wire.getGreenMask(),
+                             wire.getBlueMask(),      wire.getReservedMask()};
+    auto offset = description.getRegisterOffset();
+    auto size = description.getRegisterSize();
+    bool identified = false;
+    for (auto id : description.getIdentifiers()) {
+      if (std::string_view(id.cStr()) == "firmware:framebuffer")
+        identified = true;
+    }
+    if (!identified || !devices_.empty() || !aperture.valid() || !layout.valid(size) ||
+        offset >= kPageSize || size > SIZE_MAX - offset - (kPageSize - 1) ||
+        uint64_t{layout.width} * layout.height * 4 > SIZE_MAX - (kPageSize - 1)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    try {
+      auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
+      auto device =
+          std::make_unique<Display>(executor_, layout, std::move(aperture), offset, extent);
+      auto pair = base::Channel::create();
+      device->start(std::move(pair.first));
+      devices_.push_back(std::move(device));
+      base::logInfo("Firmware framebuffer: %ux%u, scanout stride %u, %u bytes per pixel.",
+                    layout.width, layout.height, layout.stride, layout.bytesPerPixel);
+      context.handles.provider = pair.second.release();
+      context.reply();
+    } catch (const std::exception &error) {
+      base::logError("Could not map firmware framebuffer: %s.", error.what());
+      context.fail(SystemCallError::kUnexpected);
+    }
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Display>> devices_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace
+} // namespace desktop::firmwarefb
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  desktop::base::Executor executor;
+  if (!provider.isValid() || !executor.valid())
+    return 1;
+  desktop::firmwarefb::Driver driver(executor);
+  desktop::rpc::Provider::Server server(executor, provider, driver);
+  server.start();
+  executor.run();
+  return 1;
+}

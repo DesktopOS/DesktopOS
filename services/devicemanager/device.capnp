@@ -42,6 +42,20 @@ struct Device {
   # All firmware-described windows. The first is the one carried by registerAddress/registerSize;
   # later entries let a bus driver see outbound windows without receiving handles for them.
   registers @9 :List(Region);
+
+  # Active firmware scanout; width zero means absent. Its aperture is registers[0].
+  framebuffer @10 :FramebufferLayout;
+}
+
+struct FramebufferLayout {
+  width @0 :UInt32;
+  height @1 :UInt32;
+  stride @2 :UInt32;
+  bytesPerPixel @3 :UInt32;
+  redMask @4 :UInt32;
+  greenMask @5 :UInt32;
+  blueMask @6 :UInt32;
+  reservedMask @7 :UInt32;
 }
 
 # One register window of a device a bus driver found.

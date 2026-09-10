@@ -4,9 +4,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # The display device class.
 #
-# A pageset and a rectangle. Writing to the screen is writing to memory, and flush says which part
-# of it changed -- which is the same bargain File.map makes in services/files.md, for the same
-# reason: the pixels should cross no channel.
+# CPU presentation through a shared RAM pageset and damaged rectangles. Pixel data does not
+# cross the RPC channel. Drivers retain private ownership of hardware scanout storage.
 #
 # The Compositor draws windows, decorations and the cursor into this framebuffer and flushes
 # damaged regions. The display interface supplies storage and presentation, not drawing operations.
@@ -41,7 +40,7 @@ interface Display {
   # not a caller that has to have got the arithmetic exactly right.
   flush @2 (x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
 
-  # The next mode, whenever there is one. Answered at once when `since` is not the generation the
+  # The next mode, whenever there is one. A fixed-mode driver can leave this pending indefinitely. Answered at once when `since` is not the generation the
   # display is on now, and left pending until it is -- so a caller passes back what it last saw and
   # cannot miss a change that happened while it was busy drawing.
   #

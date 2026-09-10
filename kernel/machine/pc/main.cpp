@@ -114,6 +114,17 @@ static void describeMemory() {
 void buildDeviceTable() {
   DeviceTableBuilder builder;
   auto found = acpiDevices(builder);
+  if (Boot.framebufferBase && Boot.framebuffer.valid(Boot.framebufferSize)) {
+    DeviceTableEntry display;
+    display.name = "firmware-framebuffer";
+    display.identifier("firmware:framebuffer");
+    display.reg(Boot.framebufferBase, Boot.framebufferSize);
+    display.framebuffer = Boot.framebuffer;
+    builder.add(display);
+    DbgPrintf("Firmware framebuffer: %ux%u, stride %u at %llx", Boot.framebuffer.width,
+              Boot.framebuffer.height, Boot.framebuffer.stride,
+              static_cast<unsigned long long>(Boot.framebufferBase));
+  }
 
   DbgPrintf("The ACPI namespace describes %llu devices", static_cast<unsigned long long>(found));
   if (!builder.build()) {

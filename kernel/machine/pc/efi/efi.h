@@ -291,8 +291,9 @@ struct GraphicsOutputMode {
 };
 
 struct GraphicsOutputProtocol {
-  void *unusedQueryMode;
-  void *unusedSetMode;
+  Status (*queryMode)(GraphicsOutputProtocol *self, uint32_t mode, uint64_t *size,
+                      GraphicsOutputModeInformation **info);
+  Status (*setMode)(GraphicsOutputProtocol *self, uint32_t mode);
   void *unusedBlt;
   GraphicsOutputMode *mode;
 };

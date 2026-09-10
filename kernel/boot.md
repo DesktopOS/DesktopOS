@@ -53,6 +53,11 @@ break:
 - **`p_paddr` must be page aligned**, which `markKernelPages` checks and the
   linker script's `AT(ADDR(.rodata) - kernel_mapping_addr)` is written to preserve.
 
+The loader selects a directly addressable GOP mode before leaving boot services and
+carries its aperture and pixel layout in `BootInfo` version 2. Scanout pages are
+excluded from usable RAM. The kernel publishes this as a firmware display device;
+see the [firmware framebuffer contract](../drivers/firmwarefb/README.md).
+
 The ACPI root pointer comes from the EFI configuration table rather than from
 ACPICA's `AcpiFindRootPointer`, which scans the BIOS data area and the read-only
 region below a megabyte. UEFI firmware is not obliged to have left a copy in

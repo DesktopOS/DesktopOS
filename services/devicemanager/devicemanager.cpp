@@ -7,6 +7,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -114,6 +115,7 @@ struct Pending {
   std::string name;
   std::vector<std::string> identifiers;
   std::vector<desktop::DeviceRegister> registers;
+  desktop::FramebufferLayout framebuffer{};
   uint32_t interruptNumber = 0;
   uint32_t interruptFlags = 0;
   bool hasInterrupt = false;
@@ -271,6 +273,7 @@ public:
     for (auto device : table) {
       Pending pending;
       pending.node = device.index;
+      pending.framebuffer = device.framebuffer;
       pending.name = std::string(device.name);
 
       for (auto identifier : device.identifiers) {
@@ -299,6 +302,7 @@ public:
   desktop::base::Async<size_t> bindPass(bool bootOnly) {
     size_t count = 0;
     size_t at = 0;
+    bool firmwarePass = false;
 
     for (;;) {
       for (; at < queue_.size(); ++at) {
@@ -309,6 +313,15 @@ public:
           continue;
         }
 
+        const bool firmware = std::find(device.identifiers.begin(), device.identifiers.end(),
+                                        "firmware:framebuffer") != device.identifiers.end();
+        if (firmware != firmwarePass)
+          continue;
+        if (firmware && std::any_of(bound_.begin(), bound_.end(), [](const auto &bound) {
+              return bound->active && bound->deviceClass == "display";
+            }))
+          continue;
+
         auto taken = false;
 
         for (const auto &identifier : device.identifiers) {
@@ -317,6 +330,12 @@ public:
             if (!driver.claims(identifier)) {
               continue;
             }
+
+            if (!firmware && driver.deviceClass == "display" &&
+                std::any_of(queue_.begin(), queue_.end(), [](const auto &pending) {
+                  return pending.taken && pending.framebuffer.width;
+                }))
+              continue;
 
             if (bootOnly && !driver.inArchive) {
               continue;
@@ -405,6 +424,16 @@ public:
             auto description = request.initDevice();
             description.setNode(device.node);
             description.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
+
+            auto framebuffer = description.initFramebuffer();
+            framebuffer.setWidth(device.framebuffer.width);
+            framebuffer.setHeight(device.framebuffer.height);
+            framebuffer.setStride(device.framebuffer.stride);
+            framebuffer.setBytesPerPixel(device.framebuffer.bytesPerPixel);
+            framebuffer.setRedMask(device.framebuffer.redMask);
+            framebuffer.setGreenMask(device.framebuffer.greenMask);
+            framebuffer.setBlueMask(device.framebuffer.blueMask);
+            framebuffer.setReservedMask(device.framebuffer.reservedMask);
 
             auto names =
                 description.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
@@ -518,6 +547,11 @@ public:
       // behind a bus raises the count again on the walk that follows the one in front of it saying
       // it is finished, and that walk is over children that bus had not published before.
       if (!enumerating_) {
+        if (!bootOnly && !firmwarePass) {
+          firmwarePass = true;
+          at = 0;
+          continue;
+        }
         break;
       }
 
