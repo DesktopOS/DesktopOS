@@ -61,16 +61,6 @@ constexpr const char *kMinimizeArt[] = {
     "XXXXXX  ", //
 };
 
-constexpr const char *kMaximizeArt[] = {
-    "XXXXXXXX", //
-    "XXXXXXXX", //
-    "X      X", //
-    "X      X", //
-    "X      X", //
-    "X      X", //
-    "XXXXXXXX", //
-};
-
 // What sits at the left of a caption. One picture for every window, the way there is one arrow for
 // every pointer: which program a window belongs to is not something this protocol carries, and an
 // icon that stood for a particular one would be a promise nothing here can keep. `o` is the
@@ -96,37 +86,28 @@ constexpr const char *kIconArt[] = {
 
 constexpr uint32_t kIconWidth = 16;
 
-// Two overlapping windows, which is what a maximized one offers instead: the button says what
-// pressing it does rather than what the window is.
-constexpr const char *kRestoreArt[] = {
-    "  XXXXXX", //
-    "  XXXXXX", //
-    "  X    X", //
-    "XXXXXX X", //
-    "XXXXXX X", //
-    "X    XXX", //
-    "X    X  ", //
-    "XXXXXX  ", //
-};
-
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
 
 } // namespace
 
 bool resizes(Part part) {
-  switch (part) {
-  case Part::kLeft:
-  case Part::kRight:
-  case Part::kTop:
-  case Part::kBottom:
-  case Part::kTopLeft:
-  case Part::kTopRight:
-  case Part::kBottomLeft:
-  case Part::kBottomRight:
-    return true;
-  default:
-    return false;
-  }
+  return movesLeftEdge(part) || movesRightEdge(part) || movesTopEdge(part) || movesBottomEdge(part);
+}
+
+bool movesLeftEdge(Part part) {
+  return part == Part::kLeft || part == Part::kTopLeft || part == Part::kBottomLeft;
+}
+
+bool movesRightEdge(Part part) {
+  return part == Part::kRight || part == Part::kTopRight || part == Part::kBottomRight;
+}
+
+bool movesTopEdge(Part part) {
+  return part == Part::kTop || part == Part::kTopLeft || part == Part::kTopRight;
+}
+
+bool movesBottomEdge(Part part) {
+  return part == Part::kBottom || part == Part::kBottomLeft || part == Part::kBottomRight;
 }
 
 Frame::Frame(uint32_t scale, desktop::font::Face *title)
@@ -182,9 +163,9 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
     return {};
   }
 
-  // Room for all three or none of them. Two buttons where there should be three is a caption whose
-  // close is somewhere different from every other window's.
-  auto reach = buttonInset_ + closeGap_ + 3 * buttonWidth_;
+  // Room for both or neither. One button where there should be two is a caption whose close is
+  // somewhere different from every other window's.
+  auto reach = buttonInset_ + closeGap_ + 2 * buttonWidth_;
   if (strip.width <= reach) {
     return {};
   }
@@ -198,12 +179,10 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
   case Part::kClose:
     return {close, top, buttonWidth_, buttonHeight_};
 
-  // Minimize and maximize touch, and the gap is before close alone. That is what makes the one
-  // button with consequences the one hardest to press by accident.
-  case Part::kMaximize:
-    return {close - closeGap_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
+  // With a gap before close, which is what makes the one button with consequences the one hardest
+  // to press by accident.
   case Part::kMinimize:
-    return {close - closeGap_ - 2 * buttonWidth_, top, buttonWidth_, buttonHeight_};
+    return {close - closeGap_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
   default:
     return {};
   }
@@ -268,7 +247,7 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
   }
 
   if (!captionOf(frame).meet(point).empty()) {
-    for (auto button : {Part::kClose, Part::kMaximize, Part::kMinimize}) {
+    for (auto button : {Part::kClose, Part::kMinimize}) {
       if (!buttonOf(frame, button).meet(point).empty()) {
         return button;
       }
@@ -382,8 +361,8 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   }
 
   // Minimize has nowhere to go: there is no taskbar for a window to become an entry in. It is drawn
-  // like the other two anyway -- the caption of a window with one button missing, or with one drawn
-  // differently from its neighbours, reads as broken rather than as honest.
+  // like close anyway -- a button drawn differently from its neighbour reads as broken rather than
+  // as honest.
   auto pressed = chrome.pressed == part;
 
   fill(canvas, where, clip, kFace);
@@ -406,12 +385,6 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   if (part == Part::kMinimize) {
     art = kMinimizeArt;
     rows = sizeof(kMinimizeArt) / sizeof(kMinimizeArt[0]);
-  } else if (part == Part::kMaximize && chrome.maximized) {
-    art = kRestoreArt;
-    rows = sizeof(kRestoreArt) / sizeof(kRestoreArt[0]);
-  } else if (part == Part::kMaximize) {
-    art = kMaximizeArt;
-    rows = sizeof(kMaximizeArt) / sizeof(kMaximizeArt[0]);
   }
 
   auto height = rows * art_;
@@ -533,7 +506,7 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
 
   paintCaption(canvas, frame, chrome, clip);
 
-  for (auto part : {Part::kMinimize, Part::kMaximize, Part::kClose}) {
+  for (auto part : {Part::kMinimize, Part::kClose}) {
     paintButton(canvas, buttonOf(frame, part), part, chrome, clip);
   }
 }

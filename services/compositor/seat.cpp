@@ -19,29 +19,12 @@ constexpr uint8_t kMotionRelative = 2;
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
 
-// The one button a frame answers to. A window is moved and resized with the left button and with
-// nothing else; what the others do over chrome is a menu, and there is no menu.
+// The one button a frame answers to. A divider is dragged and a caption button pressed with the
+// left button and with nothing else; what the others do over chrome is a menu, and there is no
+// menu.
 constexpr uint16_t kLeftButton = 1;
 
-bool movesLeftEdge(Part part) {
-  return part == Part::kLeft || part == Part::kTopLeft || part == Part::kBottomLeft;
-}
-
-bool movesRightEdge(Part part) {
-  return part == Part::kRight || part == Part::kTopRight || part == Part::kBottomRight;
-}
-
-bool movesTopEdge(Part part) {
-  return part == Part::kTop || part == Part::kTopLeft || part == Part::kTopRight;
-}
-
-bool movesBottomEdge(Part part) {
-  return part == Part::kBottom || part == Part::kBottomLeft || part == Part::kBottomRight;
-}
-
-bool isButton(Part part) {
-  return part == Part::kMinimize || part == Part::kMaximize || part == Part::kClose;
-}
+bool isButton(Part part) { return part == Part::kMinimize || part == Part::kClose; }
 
 int32_t clamp(int32_t value, int32_t limit) {
   if (value < 0) {
@@ -168,10 +151,13 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
 void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into) {
   windows_ = std::move(windows);
 
-  // The keyboard follows the top of the layout. Nothing has to be clicked on, because nothing here
-  // yet has two windows a person could choose between; what makes this the rule rather than an
-  // accident is that the layout decides, and tiling is where the layout learns to be told.
-  refocus(windows_.empty() ? 0 : windows_.back().window, into);
+  // The keyboard stays where it was put. Laying the windows out again is not somebody choosing a
+  // different one, so a rearrangement -- a window arriving, one leaving, a divider moving -- leaves
+  // the focus alone unless the window holding it has gone. Then it falls to the newest of what is
+  // left, because a screen with windows on it and nothing being typed at swallows every key.
+  if (focus_ == 0 || placementOf(focus_) == nullptr) {
+    refocus(windows_.empty() ? 0 : windows_.back().window, into);
+  }
 
   // A grab on a window that has gone is not a grab. The drag it was part of ends where the window
   // did, which is what stops a release afterwards being a click on nothing.
@@ -187,66 +173,6 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into) {
     under_ = windowAt(x_, y_);
     enter(insideOf(x_, y_), into);
   }
-}
-
-Rectangle Seat::dragged(int32_t x, int32_t y) const {
-  auto dx = static_cast<int64_t>(x) - grabX_;
-  auto dy = static_cast<int64_t>(y) - grabY_;
-
-  auto left = static_cast<int64_t>(grabFrame_.x);
-  auto top = static_cast<int64_t>(grabFrame_.y);
-  auto right = static_cast<int64_t>(grabFrame_.right());
-  auto bottom = static_cast<int64_t>(grabFrame_.bottom());
-
-  auto moving = grab_ == Part::kCaption;
-
-  if (moving) {
-    left += dx;
-    right += dx;
-    top += dy;
-    bottom += dy;
-  } else {
-    left += movesLeftEdge(grab_) ? dx : 0;
-    right += movesRightEdge(grab_) ? dx : 0;
-    top += movesTopEdge(grab_) ? dy : 0;
-    bottom += movesBottomEdge(grab_) ? dy : 0;
-  }
-
-  // An edge pushed past the one opposite stops at the minimum rather than turning the window inside
-  // out. The edge that moves is the one that gives, because the other one is not being dragged.
-  auto minimumWidth = static_cast<int64_t>(chrome_.minimumWidth());
-  auto minimumHeight = static_cast<int64_t>(chrome_.minimumHeight());
-
-  if (right - left < minimumWidth) {
-    if (movesLeftEdge(grab_)) {
-      left = right - minimumWidth;
-    } else {
-      right = left + minimumWidth;
-    }
-  }
-
-  if (bottom - top < minimumHeight) {
-    if (movesTopEdge(grab_)) {
-      top = bottom - minimumHeight;
-    } else {
-      bottom = top + minimumHeight;
-    }
-  }
-
-  // A rectangle is unsigned, so a window dragged off the top left is held at it. A move keeps its
-  // size and a resize gives up the pixels it cannot have.
-  if (left < 0) {
-    right = moving ? right - left : right;
-    left = 0;
-  }
-
-  if (top < 0) {
-    bottom = moving ? bottom - top : bottom;
-    top = 0;
-  }
-
-  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top),
-          static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
 }
 
 Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
@@ -277,24 +203,29 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   }
 
   // A held button on a frame is a drag, and the pointer belongs to that frame until it comes up --
-  // wherever it has got to, because most of an edge resize happens outside the window.
+  // wherever it has got to, because most of an edge drag happens outside the window.
+  //
+  // A drag on the caption reports nothing. There is nowhere for a tiled window to be moved to, and
+  // the grab is kept only so that the drag does not leak into the client underneath.
   if (grabbed_ && grab_ != Part::kContent) {
     gesture.window = grabbed_;
     gesture.pressed = isButton(grab_) ? grab_ : Part::kNone;
 
-    if (resizes(grab_) || grab_ == Part::kCaption) {
-      gesture.moved = true;
-      gesture.frame = dragged(x_, y_);
+    if (resizes(grab_)) {
+      // Where the edges this grip moves have reached, carrying the offset the pointer took hold of
+      // them at so that an edge does not jump to the pointer on the first report of a drag.
+      gesture.dragged = true;
+      gesture.grip = grab_;
+      gesture.x = static_cast<int32_t>(movesLeftEdge(grab_) ? grabFrame_.x : grabFrame_.right()) +
+                  (x_ - grabX_);
+      gesture.y = static_cast<int32_t>(movesTopEdge(grab_) ? grabFrame_.y : grabFrame_.bottom()) +
+                  (y_ - grabY_);
     }
 
     if (button == kLeftButton && action == kRelease) {
       // A button fires only when the release is over the one the press went down on, which is what
       // a Windows 2000 button does and what lets a press be taken back.
-      if (isButton(grab_) && chrome_.hit(grabFrame_, x_, y_) == grab_) {
-        gesture.closed = grab_ == Part::kClose;
-        gesture.maximized = grab_ == Part::kMaximize;
-      }
-
+      gesture.closed = grab_ == Part::kClose && chrome_.hit(grabFrame_, x_, y_) == grab_;
       gesture.pressed = Part::kNone;
       grabbed_ = 0;
       grab_ = Part::kNone;
@@ -310,6 +241,10 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // A press on anything but the content is the frame's. It takes the pointer and nothing of it
     // reaches the client, which is the whole of what makes the chrome the compositor's.
     if (button == kLeftButton && action == kPress && under_) {
+      // Wherever on the window it landed, and before anything else it does. Pressing a window is
+      // how one is chosen, and that holds for its border and its caption as much as its content.
+      refocus(under_, into);
+
       const auto *frame = placementOf(under_);
       auto part = frame ? chrome_.hit(frame->frame, x_, y_) : Part::kNone;
 
@@ -379,6 +314,14 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   }
 
   return gesture;
+}
+
+void Seat::focusOn(uint32_t window, std::vector<Delivery> &into) {
+  if (window != 0 && placementOf(window) == nullptr) {
+    return;
+  }
+
+  refocus(window, into);
 }
 
 void Seat::key(uint16_t code, uint8_t action, std::vector<Delivery> &into) {

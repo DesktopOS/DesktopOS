@@ -82,8 +82,6 @@ const char *nameOf(Part part) {
     return "caption";
   case Part::kMinimize:
     return "minimize";
-  case Part::kMaximize:
-    return "maximize";
   case Part::kClose:
     return "close";
   case Part::kLeft:
@@ -174,7 +172,7 @@ void insets() {
 
   Frame frame(240);
   checkRectangle("a frame with no room for a caption", frame.content({0, 0, 40, 40}), {});
-  check("a minimum wide enough for the three buttons",
+  check("a minimum wide enough for both buttons",
         frame.content({0, 0, frame.minimumWidth(), frame.minimumHeight()}).empty() == false);
   check("and one the buttons fit in",
         !frame.buttonOf({0, 0, frame.minimumWidth(), frame.minimumHeight()}, Part::kMinimize)
@@ -204,7 +202,7 @@ void hits() {
   checkPart("a corner reached along the left edge", frame.hit(whole, 101, 51 + 20), Part::kTopLeft);
   checkPart("a corner reached along the top edge", frame.hit(whole, 101 + 20, 51), Part::kTopLeft);
 
-  for (auto part : {Part::kMinimize, Part::kMaximize, Part::kClose}) {
+  for (auto part : {Part::kMinimize, Part::kClose}) {
     auto button = frame.buttonOf(whole, part);
     check("the button is somewhere", !button.empty());
     checkPart(
@@ -214,18 +212,17 @@ void hits() {
     check("a button is inside the caption", frame.captionOf(whole).holds(button));
   }
 
-  // The three do not overlap, close is the rightmost of them, and the gap is before close alone --
-  // which is what makes the one button with consequences the one hardest to press by accident.
+  // The two do not overlap, close is the rightmost, and there is a gap before it -- which is what
+  // makes the one button with consequences the one hardest to press by accident. There is no
+  // maximize: a tiled window already has all the room the screen can give it.
   auto minimize = frame.buttonOf(whole, Part::kMinimize);
-  auto maximize = frame.buttonOf(whole, Part::kMaximize);
   auto close = frame.buttonOf(whole, Part::kClose);
-  check("minimize and maximize touch", minimize.right() == maximize.x);
-  check("and there is a gap before close", maximize.right() < close.x);
+  check("there is a gap before close", minimize.right() < close.x);
   check("close is inset from the right", close.right() < whole.right() - frame.border());
-  check("the three are the same size and shape",
+  check("the two are the same size and shape",
         minimize.width == close.width && minimize.height == close.height);
   check("a button is wider than it is tall", close.width > close.height);
-  check("and they sit level with each other", minimize.y == close.y && maximize.y == close.y);
+  check("and they sit level with each other", minimize.y == close.y);
 
   // Level in the caption, with as much above them as below.
   auto strip = frame.captionOf(whole);
@@ -240,9 +237,9 @@ void hits() {
   check("centred in it", icon.y - strip.y == strip.bottom() - icon.bottom());
   check("and the title starts after it", icon.right() < minimize.x);
 
-  // A frame too narrow for three buttons has none, and every point in its caption is the caption.
+  // A frame too narrow for both buttons has neither, and every point in its caption is the caption.
   // Nothing may be dragged this small, but a frame is drawn for whatever it is given.
-  Rectangle narrow{0, 0, 120, 300};
+  Rectangle narrow{0, 0, 40, 300};
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
   checkPart("and its caption is all caption",
             frame.hit(narrow, static_cast<int32_t>(narrow.right() - frame.border() - 1),

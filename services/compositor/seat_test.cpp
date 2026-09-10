@@ -84,14 +84,6 @@ constexpr uint16_t kLeft = 1;
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
 
-void checkRectangle(const char *what, const desktop::compositor::Rectangle &got,
-                    const desktop::compositor::Rectangle &wanted) {
-  if (got != wanted) {
-    printf("%s: expected %ux%u at %u,%u, got %ux%u at %u,%u\n", what, wanted.width, wanted.height,
-           wanted.x, wanted.y, got.width, got.height, got.x, got.y);
-    ++failures;
-  }
-}
 } // namespace
 
 int main() {
@@ -151,7 +143,7 @@ int main() {
     checkValue("in both axes", seat.y(), 99);
   }
 
-  // The keyboard follows the top of the layout.
+  // The keyboard is asked for and then stays where it was put.
   {
     Seat seat;
     seat.attach(100, 100, 120);
@@ -161,35 +153,100 @@ int main() {
     checkValue("nobody is typed at when there is nobody", seat.focus(), 0);
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
+    // The first window into an empty layout takes it without being asked, because a screen with a
+    // window on it and nothing being typed at swallows every key.
     seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
     checkValue("the first window is typed at", seat.focus(), 1);
     checkValue("and is told", static_cast<long>(out.size()), 1);
     checkDelivery("the first window", out, 0, 1, Input::kFocused);
 
+    // A second window arriving does not take it. Laying the windows out again is not somebody
+    // choosing a different one.
     out.clear();
-    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120},
-                Placement{2, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}},
+    seat.place({Placement{1, {0, 0, 50, 100}, {0, 0, 50, 100}, 120},
+                Placement{2, {50, 0, 50, 100}, {50, 0, 50, 100}, 120}},
                out);
-    checkValue("a newer window takes it", seat.focus(), 2);
+    checkValue("a newer window does not take it", seat.focus(), 1);
+    checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
+
+    // Being asked for it does, which is what a window arriving costs its caller.
+    seat.focusOn(2, out);
+    checkValue("the window that was asked for has it", seat.focus(), 2);
     checkDelivery("the one that had it", out, 0, 1, Input::kUnfocused);
     checkDelivery("and the one that takes it", out, 1, 2, Input::kFocused);
 
-    // Keys go to that one and nowhere else.
+    // A window nothing has placed cannot be typed at.
     out.clear();
+    seat.focusOn(3, out);
+    checkValue("a window that is not here is not focused", seat.focus(), 2);
+    checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
+
+    // Keys go to that one and nowhere else.
     seat.key(7, kPress, out);
     checkValue("one key, one delivery", static_cast<long>(out.size()), 1);
     checkDelivery("to the focused window", out, 0, 2, Input::kKey);
     checkValue("carrying the key", out[0].event.code, 7);
     checkValue("and what it did", out[0].event.action, kPress);
 
+    // The window being typed at going away hands it to the newest of what is left.
+    out.clear();
+    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
+    checkValue("losing the focused window passes it on", seat.focus(), 1);
+    checkDelivery("and tells the one that takes it", out, 0, 2, Input::kUnfocused);
+    checkDelivery("as well as the one that had it", out, 1, 1, Input::kFocused);
+
     out.clear();
     seat.place({}, out);
     checkValue("losing every window", seat.focus(), 0);
-    checkDelivery("tells the one that had it", out, 0, 2, Input::kUnfocused);
+    checkDelivery("tells the one that had it", out, 0, 1, Input::kUnfocused);
 
     out.clear();
     seat.key(7, kPress, out);
     checkValue("and a key with nobody to read it goes nowhere", static_cast<long>(out.size()), 0);
+  }
+
+  // A press on a window is how one is chosen, wherever on it the press landed.
+  {
+    using desktop::compositor::Frame;
+
+    Frame chrome(120);
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle left{0, 0, 500, 400};
+    Rectangle right{500, 0, 500, 400};
+    seat.place({Placement{1, left, chrome.content(left), 120},
+                Placement{2, right, chrome.content(right), 120}},
+               out);
+    out.clear();
+
+    checkValue("the newest window starts out typed at", seat.focus(), 2);
+
+    // Inside the other window's content.
+    auto content = chrome.content(left);
+    seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
+                 static_cast<int32_t>(content.y + 10), kLeft, kPress, 0, 0, out);
+    checkValue("pressing a window makes it the one typed at", seat.focus(), 1);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    // And on the other one's caption, which is chrome and reaches no client.
+    out.clear();
+    auto caption = chrome.captionOf(right);
+    seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4),
+                 static_cast<int32_t>(caption.y + 2), kLeft, kPress, 0, 0, out);
+    checkValue("pressing its caption does too", seat.focus(), 2);
+    checkDelivery("the window the pointer left is told so first", out, 0, 1, Input::kLeave);
+    checkDelivery("then the one that had the keyboard", out, 1, 1, Input::kUnfocused);
+    checkDelivery("and then the one that takes it", out, 2, 2, Input::kFocused);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    // Merely crossing a window is not choosing it.
+    out.clear();
+    seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
+                 static_cast<int32_t>(content.y + 10), 0, 0, 0, 0, out);
+    checkValue("but pointing at one is not", seat.focus(), 2);
   }
 
   // The pointer follows the pointer, and entering and leaving are its own events.
@@ -328,33 +385,38 @@ int main() {
     checkDelivery("beyond that it lost the pointer", out, 0, 1, Input::kLeave);
     checkValue("and the gesture is that window's", gesture.window, 1);
 
-    // Dragging that corner moves the far edges and leaves the near ones where they were.
+    // Dragging that corner reports where the two edges it moves have reached, and says nothing
+    // about the ones it does not. Where the window ends up is the layout's, not this class's.
     out.clear();
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(frame.right() + 49),
                            static_cast<int32_t>(frame.bottom() + 29), 0, 0, 0, 0, out);
-    check("a drag moves the window", gesture.moved);
-    checkRectangle("by the corner it took hold of", gesture.frame,
-                   Rectangle{frame.x, frame.y, frame.width + 50, frame.height + 30});
+    check("a drag on a corner is a drag", gesture.dragged);
+    check("on the corner it took hold of", gesture.grip == Part::kBottomRight);
+    checkValue("the right edge has moved by fifty", gesture.x,
+               static_cast<int32_t>(frame.right() + 50));
+    checkValue("and the bottom by thirty", gesture.y, static_cast<int32_t>(frame.bottom() + 30));
     checkValue("and the client hears none of it", static_cast<long>(out.size()), 0);
 
-    // A drag that would turn the window inside out stops at the minimum instead.
+    // The edge keeps the offset it was taken hold of at rather than jumping to the pointer: the
+    // press was one pixel inside the corner, so the edge stays one pixel ahead of it.
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(frame.x), static_cast<int32_t>(frame.y),
                            0, 0, 0, 0, out);
-    checkValue("shrinking stops at the minimum width", gesture.frame.width, chrome.minimumWidth());
-    checkValue("and at the minimum height", gesture.frame.height, chrome.minimumHeight());
-    checkValue("with the edge that was not dragged where it was", gesture.frame.x, frame.x);
+    checkValue("an edge dragged inwards carries its offset", gesture.x,
+               static_cast<int32_t>(frame.x + 1));
+    checkValue("in both directions", gesture.y, static_cast<int32_t>(frame.y + 1));
 
     // The grab holds until the button comes up, wherever the pointer has got to.
     gesture = seat.pointer(kAbsolute, 0, 0, 0, 0, 0, 0, out);
-    check("a drag off the window is still that window's", gesture.moved);
+    check("a drag off the window is still that window's", gesture.dragged);
     checkValue("and still that window", gesture.window, 1);
 
     gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     gesture = seat.pointer(kAbsolute, 10, 10, 0, 0, 0, 0, out);
-    check("and once it comes up the drag is over", !gesture.moved);
+    check("and once it comes up the drag is over", !gesture.dragged);
   }
 
-  // The caption moves a window rather than resizing it, and the buttons are clicks.
+  // The caption moves nothing -- a tiled window has nowhere to be moved to -- and the buttons are
+  // clicks.
   {
     using desktop::compositor::Frame;
     using desktop::compositor::Part;
@@ -375,15 +437,11 @@ int main() {
 
     seat.pointer(kAbsolute, grabX, grabY, kLeft, kPress, 0, 0, out);
     auto gesture = seat.pointer(kAbsolute, grabX + 30, grabY + 20, 0, 0, 0, 0, out);
-    check("dragging the caption moves the window", gesture.moved);
-    checkRectangle("without resizing it", gesture.frame,
-                   Rectangle{frame.x + 30, frame.y + 20, frame.width, frame.height});
-
-    // A window dragged past the top left is held there and keeps its size.
-    gesture = seat.pointer(kAbsolute, 0, 0, 0, 0, 0, 0, out);
-    checkRectangle("a window dragged off the corner keeps its size", gesture.frame,
-                   Rectangle{0, 0, frame.width, frame.height});
+    check("dragging the caption drags nothing", !gesture.dragged);
+    checkValue("but it is still that window's drag", gesture.window, 1);
+    checkValue("and the client hears none of it", static_cast<long>(out.size()), 0);
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    out.clear();
 
     // A press on the close button says so, and a release on it is the click.
     auto close = chrome.buttonOf(frame, Part::kClose);
@@ -404,14 +462,6 @@ int main() {
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, kLeft, kRelease,
                            0, 0, out);
     check("a release away from it closes nothing", !gesture.closed);
-
-    // And the maximize button asks for the other thing.
-    auto maximize = chrome.buttonOf(frame, Part::kMaximize);
-    seat.pointer(kAbsolute, static_cast<int32_t>(maximize.x + 2),
-                 static_cast<int32_t>(maximize.y + 2), kLeft, kPress, 0, 0, out);
-    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
-    check("a click on maximize asks to be maximized", gesture.maximized);
-    check("and closes nothing", !gesture.closed);
   }
 
   // A press inside a window keeps the pointer there until it comes up, so a drag that leaves the

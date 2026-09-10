@@ -9,126 +9,334 @@
 #include <algorithm>
 
 namespace desktop::compositor {
+namespace {
+
+// What the whole screen is worth while a window is being placed. Shares are compared rather than
+// rectangles so that which window is halved next does not depend on how large the screen is, or on
+// whether it has a size yet. Large enough that halving it thirty times still tells two tiles apart.
+constexpr uint64_t kShare = 1ull << 32;
+
+Split across(Split split) {
+  return split == Split::kVertical ? Split::kHorizontal : Split::kVertical;
+}
+
+} // namespace
+
+void Layout::halve(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second) {
+  if (node.split == Split::kVertical) {
+    auto width =
+        static_cast<uint32_t>((static_cast<uint64_t>(area.width) * node.ratio) / kRatioUnit);
+    first = {area.x, area.y, width, area.height};
+    second = {area.x + width, area.y, area.width - width, area.height};
+    return;
+  }
+
+  auto height =
+      static_cast<uint32_t>((static_cast<uint64_t>(area.height) * node.ratio) / kRatioUnit);
+  first = {area.x, area.y, area.width, height};
+  second = {area.x, area.y + height, area.width, area.height - height};
+}
+
+uint32_t Layout::extentOf(const Rectangle &area, Split split) {
+  return split == Split::kVertical ? area.width : area.height;
+}
+
+uint32_t Layout::minimumOf(const Node &node, Split along) {
+  if (node.leaf()) {
+    return along == Split::kVertical ? Frame::kMinimumWidth : Frame::kMinimumHeight;
+  }
+
+  auto first = minimumOf(*node.first, along);
+  auto second = minimumOf(*node.second, along);
+
+  return node.split == along ? first + second : std::max(first, second);
+}
+
+uint32_t Layout::ratioFor(uint32_t share, uint32_t extent) {
+  if (extent == 0) {
+    return kRatioUnit / 2;
+  }
+
+  return static_cast<uint32_t>((static_cast<uint64_t>(share) * kRatioUnit + extent - 1) / extent);
+}
+
+uint32_t Layout::allow(const Node &node, uint32_t extent) {
+  if (extent == 0) {
+    return node.ratio;
+  }
+
+  auto least = minimumOf(*node.first, node.split);
+  auto other = minimumOf(*node.second, node.split);
+  if (least + other > extent) {
+    return node.ratio;
+  }
+
+  auto most = extent - other;
+  auto share = static_cast<uint32_t>((static_cast<uint64_t>(extent) * node.ratio) / kRatioUnit);
+  if (share >= least && share <= most) {
+    // Left exactly as it is rather than recomputed from the share it implies, so that repeated
+    // resizing does not walk a divider away from where somebody put it.
+    return node.ratio;
+  }
+
+  return ratioFor(share < least ? least : most, extent);
+}
+
+void Layout::legalize(Node &node, const Rectangle &area) {
+  if (node.leaf()) {
+    return;
+  }
+
+  node.ratio = allow(node, extentOf(area, node.split));
+
+  Rectangle first;
+  Rectangle second;
+  halve(node, area, first, second);
+  legalize(*node.first, first);
+  legalize(*node.second, second);
+}
+
+bool Layout::contains(const Node &node, uint32_t window) {
+  if (node.leaf()) {
+    return node.window == window;
+  }
+
+  return contains(*node.first, window) || contains(*node.second, window);
+}
+
+void Layout::collect(const Node &node, std::vector<const Node *> &leaves) {
+  if (node.leaf()) {
+    leaves.push_back(&node);
+    return;
+  }
+
+  collect(*node.first, leaves);
+  collect(*node.second, leaves);
+}
+
+const Layout::Node *Layout::locate(uint32_t window, Rectangle &area,
+                                   std::vector<Step> *path) const {
+  if (root_ == nullptr || width_ == 0 || height_ == 0) {
+    return nullptr;
+  }
+
+  const auto *node = root_.get();
+  area = {0, 0, width_, height_};
+
+  while (!node->leaf()) {
+    auto first = contains(*node->first, window);
+    if (!first && !contains(*node->second, window)) {
+      return nullptr;
+    }
+
+    Rectangle left;
+    Rectangle right;
+    halve(*node, area, left, right);
+
+    if (path != nullptr) {
+      path->push_back({node, area, first});
+    }
+
+    node = first ? node->first.get() : node->second.get();
+    area = first ? left : right;
+  }
+
+  return node->window == window ? node : nullptr;
+}
 
 void Layout::resize(uint32_t width, uint32_t height) {
   width_ = width;
   height_ = height;
 
-  // The ones filling the screen follow it without being asked. The ones that are not are held
-  // inside the new screen, which is what stops a window vanishing off a display that shrank.
-  for (auto &placed : windows_) {
-    if (!placed.maximized && !placed.area.empty()) {
-      placed.area = allow(placed.area);
-    }
+  if (root_ != nullptr) {
+    legalize(*root_, {0, 0, width_, height_});
   }
 }
 
-const Layout::Placed *Layout::find(uint32_t window) const {
-  for (const auto &placed : windows_) {
-    if (placed.window == window) {
-      return &placed;
+Layout::Node *Layout::largest(Split &direction) {
+  struct Choice {
+    Node *node = nullptr;
+    uint64_t share = 0;
+    uint32_t sequence = 0;
+    Split parent = Split::kHorizontal;
+  };
+
+  // Recursive without a member of its own: this is the one walk that carries three things down and
+  // one back, and naming it in the header would put the Choice there too.
+  auto consider = [](auto &&self, Node &node, uint64_t share, Split parent, Choice &best) -> void {
+    if (node.leaf()) {
+      if (best.node == nullptr || share > best.share ||
+          (share == best.share && node.sequence > best.sequence)) {
+        best = {&node, share, node.sequence, parent};
+      }
+
+      return;
     }
-  }
 
-  return nullptr;
-}
+    auto first = (share * node.ratio) / kRatioUnit;
+    self(self, *node.first, first, node.split, best);
+    self(self, *node.second, share - first, node.split, best);
+  };
 
-Layout::Placed *Layout::find(uint32_t window) {
-  return const_cast<Placed *>(static_cast<const Layout *>(this)->find(window));
+  Choice best;
+  consider(consider, *root_, kShare, Split::kHorizontal, best);
+
+  // Across whatever the chosen window was last split by, which is what alternates the direction.
+  // The root counts as horizontal so that the first split of all comes out vertical: two windows
+  // are side by side rather than stacked.
+  direction = across(best.parent);
+  return best.node;
 }
 
 void Layout::add(uint32_t window) {
-  if (holds(window)) {
+  if (window == 0 || holds(window)) {
     return;
   }
 
-  windows_.push_back(Placed{window, {}, true});
+  auto sequence = ++arrivals_;
+
+  if (root_ == nullptr) {
+    root_ = std::make_unique<Node>();
+    root_->window = window;
+    root_->sequence = sequence;
+    return;
+  }
+
+  Split direction = Split::kVertical;
+  auto *host = largest(direction);
+
+  auto moved = std::make_unique<Node>();
+  moved->window = host->window;
+  moved->sequence = host->sequence;
+
+  auto added = std::make_unique<Node>();
+  added->window = window;
+  added->sequence = sequence;
+
+  // The window already there keeps the first half, so a new one arrives on the right of what it
+  // split or below it rather than displacing what somebody was looking at.
+  host->window = 0;
+  host->sequence = 0;
+  host->split = direction;
+  host->ratio = kRatioUnit / 2;
+  host->first = std::move(moved);
+  host->second = std::move(added);
+
+  legalize(*root_, {0, 0, width_, height_});
 }
 
 void Layout::remove(uint32_t window) {
-  windows_.erase(std::remove_if(windows_.begin(), windows_.end(),
-                                [window](const Placed &placed) { return placed.window == window; }),
-                 windows_.end());
+  if (root_ == nullptr) {
+    return;
+  }
+
+  if (root_->leaf()) {
+    if (root_->window == window) {
+      root_.reset();
+    }
+
+    return;
+  }
+
+  // The split above the window becomes its other child, which hands the area back to whatever the
+  // window was split from and leaves the rest of the screen exactly as it was.
+  auto prune = [](auto &&self, std::unique_ptr<Node> &node, uint32_t leaving) -> bool {
+    if (node->leaf()) {
+      return node->window == leaving;
+    }
+
+    if (self(self, node->first, leaving)) {
+      auto survivor = std::move(node->second);
+      node = std::move(survivor);
+      return false;
+    }
+
+    if (self(self, node->second, leaving)) {
+      auto survivor = std::move(node->first);
+      node = std::move(survivor);
+    }
+
+    return false;
+  };
+
+  prune(prune, root_, window);
+  legalize(*root_, {0, 0, width_, height_});
 }
 
-bool Layout::holds(uint32_t window) const { return find(window) != nullptr; }
+bool Layout::holds(uint32_t window) const { return root_ != nullptr && contains(*root_, window); }
 
 std::vector<uint32_t> Layout::order() const {
   std::vector<uint32_t> order;
-  order.reserve(windows_.size());
+  if (root_ == nullptr) {
+    return order;
+  }
 
-  for (const auto &placed : windows_) {
-    order.push_back(placed.window);
+  std::vector<const Node *> leaves;
+  collect(*root_, leaves);
+  std::sort(leaves.begin(), leaves.end(),
+            [](const Node *left, const Node *right) { return left->sequence < right->sequence; });
+
+  order.reserve(leaves.size());
+  for (const auto *leaf : leaves) {
+    order.push_back(leaf->window);
   }
 
   return order;
 }
 
-Rectangle Layout::allow(const Rectangle &area) const {
-  if (width_ == 0 || height_ == 0) {
-    return {};
-  }
-
-  auto width = area.width < Frame::kMinimumWidth ? Frame::kMinimumWidth : area.width;
-  auto height = area.height < Frame::kMinimumHeight ? Frame::kMinimumHeight : area.height;
-  width = width > width_ ? width_ : width;
-  height = height > height_ ? height_ : height;
-
-  // Held inside the screen rather than merely clipped by it: a window whose caption was off the top
-  // is a window nobody can take hold of again.
-  auto x = area.x + width > width_ ? width_ - width : area.x;
-  auto y = area.y + height > height_ ? height_ - height : area.y;
-
-  return {x, y, width, height};
-}
-
-void Layout::place(uint32_t window, const Rectangle &area) {
-  auto *placed = find(window);
-  if (placed == nullptr) {
-    return;
-  }
-
-  auto within = allow(area);
-  if (within.empty()) {
-    return;
-  }
-
-  placed->area = within;
-  placed->maximized = false;
-}
-
-void Layout::maximize(uint32_t window, bool maximized) {
-  auto *placed = find(window);
-  if (placed == nullptr || placed->maximized == maximized) {
-    return;
-  }
-
-  // Restoring a window nobody ever moved gives it something rather than nothing: three quarters of
-  // the screen, centred, which is a shape somebody can then drag.
-  if (!maximized && placed->area.empty()) {
-    auto width = width_ - width_ / 4;
-    auto height = height_ - height_ / 4;
-    placed->area = allow({(width_ - width) / 2, (height_ - height) / 2, width, height});
-  }
-
-  placed->maximized = maximized;
-}
-
-bool Layout::maximized(uint32_t window) const {
-  const auto *placed = find(window);
-  return placed != nullptr && placed->maximized;
-}
-
 Rectangle Layout::areaOf(uint32_t window) const {
-  const auto *placed = find(window);
-  if (placed == nullptr || width_ == 0 || height_ == 0) {
-    return {};
+  Rectangle area;
+  return locate(window, area, nullptr) != nullptr ? area : Rectangle{};
+}
+
+void Layout::steer(const std::vector<Step> &path, Split split, bool side, int32_t to) {
+  for (auto step = path.rbegin(); step != path.rend(); ++step) {
+    if (step->node->split != split || step->first != side) {
+      continue;
+    }
+
+    auto extent = extentOf(step->area, split);
+    if (extent == 0) {
+      return;
+    }
+
+    // The path is walked as const because it describes where the windows are; this is the one place
+    // that changes a split, and it changes only the ratio it found by walking there.
+    auto &node = *const_cast<Node *>(step->node);
+    auto origin = static_cast<int32_t>(split == Split::kVertical ? step->area.x : step->area.y);
+    auto reached = to <= origin ? 0u : static_cast<uint32_t>(to - origin);
+
+    node.ratio = ratioFor(std::min(reached, extent), extent);
+    return;
+  }
+}
+
+void Layout::divide(uint32_t window, Part grip, int32_t x, int32_t y) {
+  if (!resizes(grip)) {
+    return;
   }
 
-  if (placed->maximized || placed->area.empty()) {
-    return {0, 0, width_, height_};
+  std::vector<Step> path;
+  Rectangle area;
+  if (locate(window, area, &path) == nullptr) {
+    return;
   }
 
-  return placed->area;
+  // A window's left edge is a divider it is on the second side of, and its right edge one it is on
+  // the first side of. An edge with no such split above it is the screen's own, and steer() finds
+  // nothing to move.
+  if (movesLeftEdge(grip)) {
+    steer(path, Split::kVertical, false, x);
+  } else if (movesRightEdge(grip)) {
+    steer(path, Split::kVertical, true, x);
+  }
+
+  if (movesTopEdge(grip)) {
+    steer(path, Split::kHorizontal, false, y);
+  } else if (movesBottomEdge(grip)) {
+    steer(path, Split::kHorizontal, true, y);
+  }
+
+  legalize(*root_, {0, 0, width_, height_});
 }
 } // namespace desktop::compositor

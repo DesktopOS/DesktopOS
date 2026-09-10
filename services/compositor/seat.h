@@ -70,14 +70,20 @@ struct Gesture {
   // button look pressed. Nothing is reported for a hover: a Windows 2000 button has no such state.
   Part pressed = Part::kNone;
 
-  // Where the window should be now, in the output's pixels. A drag on the caption moves it and a
-  // drag on an edge or a corner resizes it, and both arrive here the same way.
-  bool moved = false;
-  Rectangle frame;
+  // A drag on an edge or a corner of the frame. `grip` says which edges are being pulled and so
+  // which of `x` and `y` means anything; both are in the output's pixels, and each is where that
+  // edge has reached -- the pointer less the offset it took hold of the edge at, so the edge stays
+  // under the finger.
+  //
+  // Where the window ends up is not decided here. Windows are tiled, so an edge is either a divider
+  // between two of them or the screen's own, and only the Layout knows which.
+  bool dragged = false;
+  Part grip = Part::kNone;
+  int32_t x = 0;
+  int32_t y = 0;
 
-  // A press and a release on the same button, which is what a click on one is.
+  // A press and a release on the same caption button, which is what a click on one is.
   bool closed = false;
-  bool maximized = false;
 };
 
 // A window and where it is, in the output's pixels, with the scale it was given.
@@ -100,10 +106,10 @@ struct Placement {
 // device reported and nothing more, because turning motion into a position needs to know how large
 // the screen is and only this knows that.
 //
-// Two focuses, not one. The keyboard's follows the layout; the pointer's follows the pointer. They
-// are the same window whenever one window covers the screen, which is every arrangement there is
-// today -- but they are different questions, and a system that had only one of them would have to
-// grow the other rather than rename it.
+// Two focuses, not one. The keyboard's is clicked on and the pointer's follows the pointer: a press
+// anywhere on a window makes it the one being typed at, and it stays that until another one is
+// pressed or it goes away. They are different questions -- a pointer crossing a window is not
+// somebody choosing it -- and a system with only one of them would have to grow the other.
 class Seat {
 public:
   // The screen, in the output's pixels, and how dense it is. The cursor is kept inside it; the
@@ -130,6 +136,10 @@ public:
   // One key, which goes to whichever window is being typed at and nowhere when that is nobody.
   void key(uint16_t code, uint8_t action, std::vector<Delivery> &into);
 
+  // Says who is being typed at, which is what a window arriving asks for. A press does the same
+  // thing without being asked; this is for the windows nobody has clicked on yet.
+  void focusOn(uint32_t window, std::vector<Delivery> &into);
+
   // Where the cursor is, in the output's pixels.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
@@ -155,9 +165,6 @@ private:
   uint32_t insideOf(int32_t x, int32_t y) const;
 
   const Placement *placementOf(uint32_t window) const;
-
-  // Where the frame this drag started on should be now, given where the pointer has reached.
-  Rectangle dragged(int32_t x, int32_t y) const;
 
   // The point, in a window's own logical units. A window is measured in those, so what it is
   // pointed at is in those too -- damage is in pixels because it describes memory, and this

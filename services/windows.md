@@ -8,7 +8,7 @@ suite also creates windows.
 | Component | Responsibility |
 |---|---|
 | `Scene` | Combine window buffers into damaged output regions |
-| `Layout` | Place windows and constrain movement and resizing |
+| `Layout` | Tile the screen and move the dividers between windows |
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
 | Compositor service | Serve clients and coordinate display flushes |
@@ -98,17 +98,32 @@ panel has scanned out the frame.
 ## Layout and decorations
 
 Clients receive content dimensions and do not set screen positions. Layout owns
-placement. A user drag is interpreted by Seat and constrained by Layout: minimum
-size, output bounds and an accessible caption. Frame geometry is converted to output
+placement, and windows are tiled: the screen is a binary tree of splits with one
+window at each leaf, so windows cover the screen exactly and never overlap.
+
+A new window halves the largest existing one and takes the new half, alternating
+direction: the first window fills the screen, the second takes the right half, and
+the next two take the bottoms of those halves, giving one window per quadrant.
+Ties go to the most recent window. Closing a window replaces the split above it with
+its sibling, which restores the arrangement that preceded it.
+
+Each split stores its divider as a fraction of what it divides, so an arrangement
+survives a display of a different size. Dragging a frame edge or corner moves the
+divider that forms that edge; an edge at the screen boundary is not a divider and
+does not move. A divider stops where either side would fall below
+`Frame::kMinimumWidth` or `kMinimumHeight`. Frame geometry is converted to output
 pixels before insetting content, avoiding inconsistent rounding along shared edges.
 
-Frames use a classic raised border, gradient caption and minimize/maximize/close
-buttons. Minimize is drawn but has no action because there is no taskbar. The icon
-is shared by all windows. Metrics live in the frame code rather than in the protocol.
+Frames use a classic raised border, gradient caption and minimize/close buttons.
+Minimize is drawn but has no action because there is no taskbar. There is no
+maximize button: a tiled window already has the room the screen can give it.
+The icon is shared by all windows. Metrics live in the frame code rather than in
+the protocol.
 
 Pressing a frame edge or caption starts a grab that persists until release, including
-outside the window. Caption buttons activate on release over the originally pressed
-button. Content drags likewise retain their target during the grab.
+outside the window. A caption drag moves nothing; the grab exists so the drag does
+not reach the client below. Caption buttons activate on release over the originally
+pressed button. Content drags likewise retain their target during the grab.
 
 Close produces an input event. The client can finish work or decline; the compositor
 does not force termination. Closing the channel removes the window and schedules
@@ -116,7 +131,11 @@ repainting even if no further commits arrive.
 
 ## Input and current limits
 
-Keyboard focus follows layout; pointer focus follows hit testing and grabs.
+Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,
+makes it the window being typed at, and it keeps that until another window is pressed
+or it goes away. A new window is given focus when it is created; when the focused
+window closes, focus falls to the newest remaining one. Rearranging the layout does
+not change it. Pointer focus follows hit testing and grabs.
 `Window.input` waits for events. When its 256-event queue fills, the service clears
 the backlog and queues `reset`, the current `focused` or `unfocused` state, and the
 new event. Clients must clear held keys, buttons and transient interaction on
@@ -130,9 +149,10 @@ supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
 Current limits include one output, opaque window buffers, CPU rendering, no direct
-scanout, no hardware cursor, no client-selected cursors, no popups or subsurfaces,
-no minimize action and no click-to-focus policy. Multiple terminal sessions also
-need a terminal/session API; creating another window alone does not create one.
+scanout, no hardware cursor, no client-selected cursors, no popups or subsurfaces
+and no minimize action. Windows cannot be moved between tiles, and there is no way
+to choose where a new one lands. Multiple terminal sessions also need a
+terminal/session API; creating another window alone does not create one.
 
 ## Validation
 

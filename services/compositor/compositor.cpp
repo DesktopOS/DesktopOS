@@ -95,6 +95,14 @@ using desktop::compositor::Seat;
 
 using desktop::compositor::WindowService;
 
+// A dragged edge in the output's pixels as a logical coordinate. Signed, because a drag can pull an
+// edge past the left or the top of the screen; the layout is what stops it there.
+int32_t logicalPoint(int32_t pixels, uint32_t scale) {
+  auto magnitude = static_cast<int32_t>(
+      desktop::compositor::logicalFor(static_cast<uint32_t>(pixels < 0 ? -pixels : pixels), scale));
+  return pixels < 0 ? -magnitude : magnitude;
+}
+
 // The screen, and everything on it.
 //
 // One of these for the program: there is one display, so there is one of these, which is the same
@@ -238,6 +246,14 @@ desktop::ChannelHandle Screen::createWindow(std::string title) {
   layout_.add(identifier);
   arrange();
 
+  // After the layout, because the seat cannot be told to focus a window it has not been placed yet.
+  // A window nobody has clicked on still has to be typed at, and the newest is the one somebody
+  // just asked for.
+  std::vector<Delivery> deliveries;
+  seat_.focusOn(identifier, deliveries);
+  deliver(deliveries);
+  redecorate();
+
   return pair.second.release();
 }
 
@@ -305,18 +321,11 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     redecorate();
   }
 
-  // A drag says where the window should be in the output's pixels; the layout works in logical
-  // units and is the one that decides whether it may be there.
-  if (gesture.moved) {
-    layout_.place(gesture.window, {desktop::compositor::logicalFor(gesture.frame.x, scale_),
-                                   desktop::compositor::logicalFor(gesture.frame.y, scale_),
-                                   desktop::compositor::logicalFor(gesture.frame.width, scale_),
-                                   desktop::compositor::logicalFor(gesture.frame.height, scale_)});
-    arrange();
-  }
-
-  if (gesture.maximized) {
-    layout_.maximize(gesture.window, !layout_.maximized(gesture.window));
+  // A drag says where an edge of a frame has reached, in the output's pixels. The layout works in
+  // logical units and is the one that knows whether that edge is a divider it may move.
+  if (gesture.dragged) {
+    layout_.divide(gesture.window, gesture.grip, logicalPoint(gesture.x, scale_),
+                   logicalPoint(gesture.y, scale_));
     arrange();
   }
 
@@ -379,7 +388,6 @@ void Screen::redecorate() {
     Chrome chrome;
     chrome.title = entry.service->title();
     chrome.active = identifier == seat_.focus();
-    chrome.maximized = layout_.maximized(identifier);
     chrome.pressed = identifier == pressedWindow_ ? pressed_ : Part::kNone;
 
     scene_.decorate(identifier, chrome);

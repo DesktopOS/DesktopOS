@@ -7870,25 +7870,23 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Placement uses whole logical units before frame geometry is converted to pixels.
-  auto frameWidth =
-      desktop::window::pixelsFor(desktop::window::logicalFor(displayWidth, scale), scale);
-  auto frameHeight =
-      desktop::window::pixelsFor(desktop::window::logicalFor(displayHeight, scale), scale);
-  desktop::compositor::Frame frame(scale);
-  auto content = frame.content({0, 0, frameWidth, frameHeight});
-  auto wantedWidth = desktop::window::logicalFor(content.width, scale);
-  auto wantedHeight = desktop::window::logicalFor(content.height, scale);
-
-  if (width != wantedWidth || height != wantedHeight) {
-    desktop::base::logError("A %ux%u window inside a %ux%u screen at %u/120; expected %ux%u.",
-                            width, height, displayWidth, displayHeight, scale, wantedWidth,
-                            wantedHeight);
-    ++failures;
-  }
-
   auto pixelWidth = desktop::window::pixelsFor(width, scale);
   auto pixelHeight = desktop::window::pixelsFor(height, scale);
+
+  // How much of the screen a window gets is the compositor's tiling and depends on what else is
+  // open -- the Console has a window of its own. What holds whatever else is there is that this is
+  // a real tile of the screen: the frame around it fits on the display and is no smaller than a
+  // frame may be dragged to.
+  desktop::compositor::Frame frame(scale);
+  auto around =
+      frame.around({frame.border(), frame.border() + frame.caption(), pixelWidth, pixelHeight});
+
+  if (around.empty() || around.width > displayWidth || around.height > displayHeight ||
+      around.width < frame.minimumWidth() || around.height < frame.minimumHeight()) {
+    desktop::base::logError("A %ux%u window is not a tile of a %ux%u screen at %u/120.", width,
+                            height, displayWidth, displayHeight, scale);
+    ++failures;
+  }
 
   // A buffer of no size is not a buffer.
   auto refused = co_await [&] {
