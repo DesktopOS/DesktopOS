@@ -67,7 +67,9 @@ struct Gesture {
   uint32_t window = 0;
 
   // The part of that window's frame a button is being held down on, which is what makes a caption
-  // button look pressed. Nothing is reported for a hover: a Windows 2000 button has no such state.
+  // button look pressed. It is reported only while the pointer is over that same part, so dragging
+  // off a held button lets it back up and coming back presses it again. Nothing is reported for a
+  // hover with no button down: a Windows 2000 button has no such state.
   Part pressed = Part::kNone;
 
   // A drag on an edge or a corner of the frame. `grip` says which edges are being pulled and so

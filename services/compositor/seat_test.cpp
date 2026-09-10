@@ -459,6 +459,16 @@ int main() {
     // A press taken back somewhere else does nothing, which is what a button is for.
     gesture = seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
     check("pressed again", gesture.pressed == Part::kClose);
+
+    // And it is seen to be taken back on the way, so the button comes up under a pointer dragged
+    // off it and goes down again when the pointer comes back.
+    gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, 0, 0, 0, 0, out);
+    check("dragging off a held button lets it up", gesture.pressed == Part::kNone);
+    checkValue("without letting go of the window", gesture.window, 1);
+
+    gesture = seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
+    check("and coming back presses it again", gesture.pressed == Part::kClose);
+
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, kLeft, kRelease,
                            0, 0, out);
     check("a release away from it closes nothing", !gesture.closed);

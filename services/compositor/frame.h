@@ -67,7 +67,8 @@ bool movesBottomEdge(Part part);
 //
 // There is no hovered part. A Windows 2000 caption button does not light up under the pointer, it
 // only goes down under a press, so a frame that carried the hover would be a frame redrawn every
-// time the pointer crossed it for a picture nobody could tell apart.
+// time the pointer crossed it for a picture nobody could tell apart. `pressed` does follow the
+// pointer while a button is held, because a press dragged off its button is one being taken back.
 struct Chrome {
   std::string title;
   bool active = false;

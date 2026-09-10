@@ -209,7 +209,12 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   // the grab is kept only so that the drag does not leak into the client underneath.
   if (grabbed_ && grab_ != Part::kContent) {
     gesture.window = grabbed_;
-    gesture.pressed = isButton(grab_) ? grab_ : Part::kNone;
+
+    // A held caption button follows the pointer: it comes back up when the pointer is dragged off
+    // it and goes down again when the pointer returns, so that a press can be seen to be taken
+    // back before the release that would have fired it.
+    gesture.pressed =
+        isButton(grab_) && chrome_.hit(grabFrame_, x_, y_) == grab_ ? grab_ : Part::kNone;
 
     if (resizes(grab_)) {
       // Where the edges this grip moves have reached, carrying the offset the pointer took hold of
