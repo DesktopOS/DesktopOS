@@ -84,9 +84,10 @@ void desktop::kernel::asmoffsets() {
   ENTRY(R11, r11);
   ENTRY(Fpu, fpu);
 
-  // Where fxsave64 places xmm0 within the image it writes at TrFpu. Nothing stores through this;
+  // Where xsave64 places xmm0 within the image it writes at TrFpu. Nothing stores through this;
   // it is what the unwind annotations point the debugger at.
   ENTRY(Xmm, fpu.xmm);
+  ENTRY(ErrorCode, errorCode);
   ENTRY(PreviousIrql, previousIrql);
   ENTRY(Rip, rip);
   ENTRY(Cs, cs);

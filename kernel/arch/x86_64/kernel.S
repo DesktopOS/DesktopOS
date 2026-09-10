@@ -21,15 +21,19 @@
 .cfi_rel_offset r10, TrR10
     mov qword ptr [rsp+TrR11], r11
 .cfi_rel_offset r11, TrR11
-    # The whole floating point state, not just xmm0-15: a thread also owns the x87 register file
-    # and, more easily overlooked, the rounding mode and exception masks in the x87 control word and
-    # mxcsr. Those are processor state that nothing else puts back, so without this a program that
-    # sets a rounding mode imposes it on every other thread and on the kernel.
-    #
-    # Both entry paths reach this with rsp 16 byte aligned, which is what the store requires.
-    # fxsave64 rather than fxsave: the two differ in whether the saved x87 instruction and data
-    # pointers are the full 64 bits.
-    fxsave64 [rsp+TrFpu]
+    # XSAVE leaves reserved header bytes untouched; every fresh stack image needs them zeroed.
+    xor eax, eax
+.irp offset, 512,520,528,536,544,552,560,568
+    mov qword ptr [rsp+TrFpu+\offset], rax
+.endr
+    mov eax, 7
+    xor edx, edx
+    xsave64 [rsp+TrFpu]
+    # Compiled handlers use the default control state, independent of the interrupted thread.
+    fninit
+    mov dword ptr [rsp+TrFpu-8], 0x1f80
+    ldmxcsr [rsp+TrFpu-8]
+    vzeroupper
 .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 .cfi_rel_offset xmm\i, TrXmm + 16 * \i
 .endr
@@ -37,6 +41,9 @@
 
 
 .macro restore_registers
+    mov eax, 7
+    xor edx, edx
+    xrstor64 [rsp+TrFpu]
     mov rax, qword ptr [rsp+TrRax]
     mov rcx, qword ptr [rsp+TrRcx]
     mov rdx, qword ptr [rsp+TrRdx]
@@ -46,15 +53,27 @@
     mov r9, qword ptr [rsp+TrR9]
     mov r10, qword ptr [rsp+TrR10]
     mov r11, qword ptr [rsp+TrR11]
-    fxrstor64 [rsp+TrFpu]
 .endm
 
 
-.macro start_exception
+.macro start_exception has_error=0
 .cfi_startproc simple
 .cfi_signal_frame
-    sub rsp, TrPreviousIrql
-    and rsp, 0xfffffffffffffff0
+    # Normalize the hardware frame before relocating it below a 64-byte aligned XSAVE area.
+.if !\has_error
+    push 0
+.endif
+    push rax
+    mov rax, rsp
+    sub rsp, SizeofTr
+    and rsp, -64
+    mov qword ptr [rsp+TrRdx], rdx
+.irp field, TrErrorCode,TrRip,TrCs,TrRflags,TrRsp,TrSs
+    mov rdx, qword ptr [rax+8+\field-TrErrorCode]
+    mov qword ptr [rsp+\field], rdx
+.endr
+    mov rdx, qword ptr [rsp+TrRdx]
+    mov rax, qword ptr [rax]
 .cfi_def_cfa rsp, SizeofTr
 .cfi_rel_offset rsp, TrRsp
 .cfi_rel_offset rip, TrRip
@@ -130,7 +149,7 @@
 #define define_exception(num, handler) \
 .extern handler; \
 start_function _ZN7desktop6kernel11exception ## num ## Ev; \
-    start_exception; \
+    start_exception ((0x ## num == 8) || ((0x ## num >= 0xa) && (0x ## num <= 0xe)) || (0x ## num == 0x11)); \
     call handler; \
     end_exception
 
@@ -259,6 +278,7 @@ start_function _ZN7desktop6kernel15systemCallEntryEv
     mov qword ptr gs:PcbUserStack, rsp
     mov rsp, qword ptr gs:PcbKernelStack
     sub rsp, SizeofTr
+    and rsp, -64
 .cfi_def_cfa rsp, SizeofTr
 .cfi_rel_offset rsp, TrRsp
 .cfi_rel_offset rip, TrRip

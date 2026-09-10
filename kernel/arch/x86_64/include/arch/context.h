@@ -20,8 +20,7 @@ struct NvContext {
   uint64_t r15;
 };
 
-// The floating point state, in the layout fxsave64 writes and fxrstor64 reads. Only the fields the
-// kernel has to set for itself are named; the rest exist to place them.
+// Standard XSAVE layout for XCR0 = 7: x87, SSE, and the upper halves of YMM0-15.
 struct FpuState {
   uint16_t controlWord;
   uint16_t statusWord;
@@ -35,14 +34,17 @@ struct FpuState {
   uint128_t st[8];
   uint128_t xmm[16];
   uint8_t reserved1[96];
+  uint64_t xstateBv;
+  uint64_t xcompBv;
+  uint64_t reservedHeader[6];
+  uint128_t ymmHigh[16];
 };
 
-static_assert(sizeof(FpuState) == 512);
+static_assert(sizeof(FpuState) == 832);
+static_assert(offsetof(FpuState, xstateBv) == 512);
+static_assert(offsetof(FpuState, ymmHigh) == 576);
 
-// The x87 control word and MXCSR values the processor powers up with: round to nearest, and every
-// x87 and SIMD exception masked. A thread's saved state has to start at these rather than at the
-// zeroes the frame is otherwise cleared to, because fxrstor64 loads both registers wholesale and
-// zero means round to zero with nothing masked.
+// Default round-to-nearest control state, with floating point exceptions masked.
 constexpr uint16_t kInitialControlWord = 0x37f;
 constexpr uint32_t kInitialMxcsr = 0x1f80;
 
@@ -57,8 +59,8 @@ struct TrapFrame {
   uint64_t r10;
   uint64_t r11;
 
-  // Pads fpu up to the alignment fxsave64 requires of it.
-  uint64_t unused;
+  // Entry paths align the frame base to 64 bytes for XSAVE.
+  uint64_t unused[7];
 
   FpuState fpu;
   union {
@@ -72,8 +74,6 @@ struct TrapFrame {
   uint64_t ss;
 } Packed(8);
 
-// fxsave64 and fxrstor64 fault on a misaligned image. The trap entry macro aligns rsp to 16 before
-// anything is stored through it, so this offset is the whole of what the frame layout has to
-// guarantee.
-static_assert(offsetof(TrapFrame, fpu) % 16 == 0);
+static_assert(offsetof(TrapFrame, fpu) % 64 == 0);
+static_assert(sizeof(TrapFrame) % 16 == 0);
 } // namespace desktop::kernel

@@ -1,5 +1,7 @@
 .intel_syntax noprefix
 
+#include <arch/xstate.inc>
+
 #include <arch/asmoffsets.h>
 
 # Page definitions
@@ -12,6 +14,7 @@
 #define PGE 0x80
 #define OSFXSR 0x200
 #define OSXMMEXCPT 0x400
+#define OSXSAVE 0x40000
 
 # EFER flags
 #define IA32_EFER 0xc0000080
@@ -59,6 +62,11 @@ starthigh:
     add rsp, 0x2ff0
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
+    fninit
+    sub rsp, 16
+    mov dword ptr [rsp], 0x1f80
+    ldmxcsr [rsp]
+    add rsp, 16
 
     # Reload GDT at high address
     lea rax, _ZN7desktop6kernel4boot11GdtRegisterE
@@ -86,7 +94,7 @@ starthigh:
 .code16
 .global StartAp16
 .global StartApEnd
-.set CR0MASK, ~(NW | CD)
+.set CR0MASK, ~(NW | CD | 0xc)
 .set GDT, StartApData + SapGdt
 .set GDTR, StartApData + SapGdtr
 .set PAGEDIRECTORY, StartApData + SapPageDirectory
@@ -127,12 +135,14 @@ StartAp32:
     mov gs, ax
     mov ss, ax
 
-    # Enable FXSAVE, SIMD exceptions, global pages, PAE, and large pages. An application processor
+    # Enable XSAVE, SIMD exceptions, global pages, PAE, and large pages. An application processor
     # has its own cr4 and gets the same value as the bootstrap one in boot.S, where the reason for
     # each bit is written down.
+    require_v3
     mov eax, cr4
-    or eax, OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
+    or eax, OSXSAVE | OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
     mov cr4, eax
+    enable_xstate
 
     # Load page directory
     mov edx, PAGEDIRECTORY
@@ -163,6 +173,11 @@ StartAp64:
     add rsp, 0x2ff0
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
+    fninit
+    sub rsp, 16
+    mov dword ptr [rsp], 0x1f80
+    ldmxcsr [rsp]
+    add rsp, 16
 
     # Reload GDT at high address
     mov rax, GDTR

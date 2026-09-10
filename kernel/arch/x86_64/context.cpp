@@ -26,20 +26,14 @@ void Thread::prepareKernelStack() {
   *kernelStackPointer_-- = 0;
   *kernelStackPointer_-- = 0;
 
-  // Align stack pointer down to 16 byte alignment.
-  --kernelStackPointer_;
-
-  // Allocate trap frame on stack.
-  TrapFrame *frame;
-  kernelStackPointer_ -= sizeof(*frame) / sizeof(uintptr_t);
-
-  // Clear trap frame.
-  frame = reinterpret_cast<TrapFrame *>(kernelStackPointer_);
+  auto frameAddress =
+      (reinterpret_cast<uintptr_t>(kernelStackPointer_) - sizeof(TrapFrame)) & ~uintptr_t{63};
+  kernelStackPointer_ = reinterpret_cast<uintptr_t *>(frameAddress);
+  auto *frame = reinterpret_cast<TrapFrame *>(frameAddress);
   memset(frame, 0, sizeof(*frame));
 
-  // A cleared floating point image is not a valid starting state. The trap return reloads the x87
-  // control word and mxcsr from it wholesale, and zero in either means round to zero with every
-  // exception unmasked -- so the thread's first inexact result would fault rather than round.
+  // Mark x87 and SSE present so XRSTOR loads the explicit default control registers.
+  frame->fpu.xstateBv = 3;
   frame->fpu.controlWord = kInitialControlWord;
   frame->fpu.mxcsr = kInitialMxcsr;
 

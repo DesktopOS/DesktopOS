@@ -15,6 +15,7 @@ import tempfile
 # The loader runs before there is an operating system and inside firmware that owns the stack it is
 # called on. -mno-red-zone is not a preference: an interrupt taken in firmware would write over the
 # 128 bytes below the stack pointer that the System V ABI lets a leaf function use.
+# Firmware owns extended state until kernel entry; the loader uses only general registers.
 COMPILE_FLAGS = [
     "-target",
     "x86_64-unknown-windows-msvc",
@@ -24,7 +25,8 @@ COMPILE_FLAGS = [
     "-fno-stack-protector",
     "-fno-builtin",
     "-mno-red-zone",
-    "-mno-sse",
+    "-march=x86-64-v3",
+    "-mgeneral-regs-only",
     "-std=c++20",
     "-O2",
     "-Wall",

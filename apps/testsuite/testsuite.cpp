@@ -34,6 +34,9 @@
 #include <base/system/debug.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
+#ifdef __x86_64__
+#include <base/system/numbers.h>
+#endif
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include "../../drivers/usbhid/report.h"
@@ -11934,17 +11937,73 @@ void *markThreadRun(void *context) {
 }
 } // namespace
 
-// Exercises threads: the sysdeps that put a second one in this process, and what the C and C++
-// libraries build on them.
-//
-// Everything here was unreachable until the process could name itself. mlibc's pthread
-// implementation was linked in the whole time and its thread_create returned ENOSYS, because
-// threadCreate takes the process to put a thread in and nothing handed a program a handle to the
-// one it was running in.
-//
-// It is also the first thing in this program to wake a futex from another thread rather than only
-// park on one. useFutexes above goes as far as one thread can go on its own -- the value test and
-// the timeout -- and the contended mutex below is the other half.
+#ifdef __x86_64__
+// Keep all vector registers live across a blocking syscall without a C++ call boundary.
+static int useExtendedState() {
+  uint32_t xcr0Low, xcr0High;
+  asm volatile("xgetbv" : "=a"(xcr0Low), "=d"(xcr0High) : "c"(0));
+  if (xcr0Low != 7 || xcr0High != 0) {
+    return 1;
+  }
+
+  std::atomic<int> failures{0};
+  auto exercise = [&failures](uint64_t seed) {
+    uint64_t expected[16][4], actual[16][4];
+    for (unsigned reg = 0; reg != 16; ++reg) {
+      for (unsigned lane = 0; lane != 4; ++lane) {
+        expected[reg][lane] = seed ^ (0x102030405060708ULL * (reg * 4 + lane + 1));
+      }
+    }
+    struct ControlState {
+      uint16_t expectedCw = 0x77f, savedCw = 0, actualCw = 0, reserved = 0;
+      uint32_t expectedMx = 0x3f80, savedMx = 0, actualMx = 0;
+      double expectedValue = 1.25, actualValue = 0;
+    } control;
+    static_assert(offsetof(ControlState, expectedValue) == 24);
+    int word = 0;
+    for (unsigned iteration = 0; iteration != 16; ++iteration) {
+      long result = kSystemCallFutexWait;
+      asm volatile(
+          "fnstcw 2(%[control])\n"
+          "stmxcsr 12(%[control])\n"
+          "fldcw 0(%[control])\n"
+          "ldmxcsr 8(%[control])\n"
+          "fldl 24(%[control])\n"
+          ".irp reg, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+          "vmovdqu 32*\\reg(%[expected]), %%ymm\\reg\n"
+          ".endr\n"
+          "syscall\n"
+          ".irp reg, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+          "vmovdqu %%ymm\\reg, 32*\\reg(%[actual])\n"
+          ".endr\n"
+          "vzeroupper\n"
+          "fstpl 32(%[control])\n"
+          "fnstcw 4(%[control])\n"
+          "stmxcsr 16(%[control])\n"
+          "fldcw 2(%[control])\n"
+          "ldmxcsr 12(%[control])\n"
+          : "+a"(result)
+          : "D"(&word), "S"(0),
+            "d"(1000), [expected] "r"(expected), [actual] "r"(actual), [control] "r"(&control)
+          : "rcx", "r11", "memory", "cc", "st", "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5",
+            "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15");
+      if (result != static_cast<long>(desktop::SystemCallError::kTimedOut) ||
+          memcmp(expected, actual, sizeof(expected)) || control.actualCw != control.expectedCw ||
+          control.actualMx != control.expectedMx || control.actualValue != control.expectedValue) {
+        ++failures;
+      }
+    }
+  };
+  std::thread first(exercise, 0x1122334455667788ULL);
+  std::thread second(exercise, 0x8877665544332211ULL);
+  exercise(0xfedcba9876543210ULL);
+  first.join();
+  second.join();
+  return failures.load();
+}
+#endif
+
+// Exercises thread creation, guard pages, TLS, and contended synchronization.
 static int useThreads() {
   // Distinct identifiers matter beyond being printable: mlibc's mutexes record the identifier of
   // the thread holding them, so two threads answering the same number would each look like the
@@ -13711,6 +13770,12 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("useFutexes", useFutexes)) {
     return result;
   }
+
+#ifdef __x86_64__
+  if (auto result = runTest("useExtendedState", useExtendedState)) {
+    return result;
+  }
+#endif
 
   if (auto result = runTest("useThreads", useThreads)) {
     return result;

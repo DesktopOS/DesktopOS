@@ -1,5 +1,7 @@
 .intel_syntax noprefix
 
+#include <arch/xstate.inc>
+
 # Used to convert virtual addresses to physical
 #define OFFSET 0xffffffff80000000
 
@@ -9,6 +11,7 @@
 #define PGE 0x80
 #define OSFXSR 0x200
 #define OSXMMEXCPT 0x400
+#define OSXSAVE 0x40000
 
 # EFER flags
 #define IA32_EFER 0xc0000080
@@ -92,15 +95,17 @@ start:
     mov gs, ax
     mov ss, ax
 
-    # Enable FXSAVE, SIMD exceptions, global pages, PAE, and large pages. PAE is already on -- long
+    # Enable XSAVE, SIMD exceptions, global pages, PAE, and large pages. PAE is already on -- long
     # mode requires it -- and the rest the firmware is not obliged to have set.
     #
     # OSXMMEXCPT is what routes an unmasked SIMD floating point exception to vector 0x13, where the
     # handler for it is. Without it the processor raises an invalid opcode exception instead, which
     # names the instruction rather than what was wrong with its operands.
+    require_v3
     mov rax, cr4
-    or eax, OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
+    or eax, OSXSAVE | OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
     mov cr4, rax
+    enable_xstate
 
     # Direct map PDPT. Only its address is needed: the entries are written by
     # initializeDirectMap once the memory map says how much RAM to cover.
@@ -139,6 +144,7 @@ start:
 
     # Enable alignment, write-protect, and numeric exceptions. Paging is already on.
     mov rax, cr0
+    and eax, ~0xc # Clear EM and TS for eager extended-state switching.
     or eax, MA | WP | NE
     mov cr0, rax
 

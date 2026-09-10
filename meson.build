@@ -311,7 +311,7 @@ font_files = [
 # C++ objects. Whole-program visibility is appropriate only for closed static links.
 # Architecture baselines must agree with the selected QEMU CPU.
 arch_target_flags = {
-  'x86_64': ['-target', 'x86_64-pc-elf', '-march=core2'],
+  'x86_64': ['-target', 'x86_64-pc-elf', '-march=x86-64-v3'],
   'aarch64': ['-target', 'aarch64-unknown-elf', '-march=armv8-a'],
 }
 
@@ -1482,10 +1482,8 @@ if machine == 'pc'
     build_by_default: true,
   )
 
-  # -cpu core2duo to match the -march=core2 in standard_flags. QEMU's default
-  # model is qemu64, which is deliberately conservative and stops short of
-  # SSSE3 -- so a build that targets core2 was always entitled to emit
-  # instructions this VM does not implement.
+  # Haswell-v2 supplies x86-64-v3. Disable optional features unavailable under TCG;
+  # enforce prevents silently running with missing requested instructions.
   # q35 rather than QEMU's default i440FX, which is the difference between a PC
   # whose PCI configuration space can be reached from ring three and one whose
   # cannot. i440FX publishes no MCFG table, so configuration space is only at the
@@ -1510,7 +1508,7 @@ if machine == 'pc'
     '-debugcon',
     'stdio',
     '-cpu',
-    'core2duo',
+    'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,enforce',
     '-smp',
     '4',
     # The same devices the virt board is given, on the bus this machine has them

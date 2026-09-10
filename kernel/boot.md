@@ -17,6 +17,24 @@ path a Pi will take. Raspberry Pi bring-up itself is incomplete; see
 
 ## The PC
 
+The x86_64 target requires x86-64-v3. Shared target compiler flags enable its
+instructions at `-O3` with ThinLTO for both test and production builds. The EFI
+loader also targets v3 but uses only general registers while firmware owns the
+extended processor state. QEMU uses `Haswell-v2` with optional features unsupported
+by TCG disabled and CPU feature enforcement enabled; see [meson.build](../meson.build).
+
+Before compiled kernel code runs, each processor checks the v3 features and the
+standard XSAVE layout, sets `CR4.OSXSAVE`, and enables x87, SSE, and AVX with
+`XCR0 = 7`. Kernel entry reports an unsupported CPU on debug port `0xe9` and halts.
+The kernel initializes the floating point control registers before entering C++.
+[Trap frames](arch/x86_64/include/arch/context.h) contain an 832-byte standard
+XSAVE image, including all YMM upper halves. Interrupt, exception, syscall, and
+initial-thread frames align that image to 64 bytes. XSAVE headers are cleared
+before saving into fresh stack storage. Handlers run with default floating point
+control registers; XRSTOR restores all three components on return.
+Additional state components, including AVX-512, remain disabled and require an
+explicit layout and save-mask change before use.
+
 `tools/link-efi.py` builds `BOOTX64.EFI` from [`machine/pc/efi`](machine/pc/efi):
 a PE32+ application compiled for `x86_64-unknown-windows-msvc` and linked with
 `lld-link`. It is a separate program from the kernel and shares one header with
