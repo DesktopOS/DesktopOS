@@ -331,9 +331,6 @@ static int useMemory() {
   return 0;
 }
 
-// Exercises the C library's anonymous mmap path. Its protection is carried all the way into the
-// VMAR mapping rather than being advisory, and MAP_FIXED replaces an inaccessible reservation
-// instead of being swallowed by vmarAlloc's preserve-existing rule.
 // What the system says about its own memory.
 static int useMemoryInfo() {
   int failures = 0;
@@ -558,10 +555,8 @@ static int offersVolatileMemory() {
 
 // And what it means when the system does need it.
 //
-// Every page the machine has free is taken, which is what makes the sweep look for memory to
-// recover. What it recovers first is what was offered to it, and what it never touches is ordinary
-// memory -- which is the whole of the difference between the two, since nothing in the memory
-// itself says which is which.
+// Create pressure until the sweep recovers the offered cache. Ordinary memory must survive,
+// and releasing the pressure must restore the normal level. Exhaustion belongs to endsTheLargest.
 //
 // Nothing here asserts that a *fault* reclaimed a page. It cannot: the sweep can recover enough
 // memory before the allocation loop ends that no fault ever has to, which is timing and not
@@ -571,10 +566,8 @@ static int purgesVolatileUnderPressure() {
   constexpr size_t kChunkPages = 512;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
 
-  // How far past what is free to go. Small, because every page of it has to come out of the cache:
-  // overshooting by more than the cache holds is how this test would take the system down instead
-  // of measuring it.
-  constexpr uint64_t kOvershootPages = 2048;
+  // Leave room for page tables and other processes while waiting for the reclaim sweep.
+  constexpr uint64_t kReservePages = 4096;
 
   // How often to ask where the pressure level has got to. Often, because the level is what this
   // came for and the answer is wanted from the machine at its tightest rather than after it.
@@ -635,15 +628,13 @@ static int purgesVolatileUnderPressure() {
     return 1;
   }
 
-  auto limit = before.freePages + kOvershootPages;
+  auto limit = before.freePages;
   auto reclaims = before.faultReclaims;
   auto highest = before.pressure;
   std::vector<void *> chunks;
   uint64_t taken = 0;
 
-  // All of it, rather than stopping at the first sign of the machine noticing. Stopping early is
-  // what the fault-reclaim assertion used to do, and where it left the sweep was a different place
-  // every run.
+  // Stop once both observable contracts are exercised, retaining headroom for the sweep.
   while (taken < limit) {
     auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
     if (chunk == MAP_FAILED) {
@@ -669,7 +660,29 @@ static int purgesVolatileUnderPressure() {
         if (now.pressure > highest) {
           highest = now.pressure;
         }
+        // Repeating the current volatility state reports retention without withdrawing the offer.
+        if (highest != desktop::MemoryPressure::kNormal) {
+          failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+                      desktop::SystemCallError::kSuccess;
+        }
+        if ((highest != desktop::MemoryPressure::kNormal && !retained) ||
+            now.freePages <= kReservePages) {
+          limit = taken;
+        }
       }
+    }
+  }
+
+  // At the reserve, allow the background sweep to run without allocating more memory.
+  for (int attempt = 0; retained && attempt < 40; ++attempt) {
+    timespec pause = {0, 50 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+                desktop::SystemCallError::kSuccess;
+    desktop::SystemMemoryInfo now = {};
+    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
+      highest = std::max(highest, now.pressure);
+      reclaims = now.faultReclaims;
     }
   }
 
@@ -677,7 +690,7 @@ static int purgesVolatileUnderPressure() {
     failures += munmap(chunk, kChunkPages * kPageSize) != 0;
   }
 
-  // Taking every page the machine had has to have been noticed.
+  // The pressure must have been observed before the allocations were released.
   if (highest == desktop::MemoryPressure::kNormal) {
     debugf("  taking %llu page(s) never raised the pressure level.\n",
            static_cast<unsigned long long>(taken));
@@ -708,7 +721,7 @@ static int purgesVolatileUnderPressure() {
   failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
               desktop::SystemCallError::kSuccess;
   if (retained) {
-    debugf("  a volatile cache survived the machine running out of memory.\n");
+    debugf("  a volatile cache survived memory pressure.\n");
     ++failures;
   }
 
@@ -716,7 +729,9 @@ static int purgesVolatileUnderPressure() {
   auto offeredBytes = reinterpret_cast<const volatile char *>(offeredAt);
   size_t survivors = 0;
   for (size_t page = 0; page < kCachePages; ++page) {
-    survivors += offeredBytes[page * kPageSize] == kPattern;
+    auto value = offeredBytes[page * kPageSize];
+    survivors += value == kPattern;
+    failures += value != 0;
   }
 
   // The one that was never offered is untouched, whatever the machine went through.
@@ -3745,84 +3760,6 @@ struct SortAbandoned : std::runtime_error {
 // Thrown from inside qsort, which is C and has no landing pad of its own.
 static int abandonCompare(const void *, const void *) { throw SortAbandoned("comparator gave up"); }
 
-// Exercises Cap'n Proto: a message built here, flattened the way one would be to cross a channel,
-// and read back through a reader that has never seen the builder.
-//
-// The flattening is the part worth having. A builder's segments are its own memory and reading out
-// of them proves nothing about the encoding; going through a flat array is what a message does on
-// its way into channelWrite, and what comes back is what a receiver would be decoding.
-//
-// A word is eight bytes, and the array is what the message occupies rather than what was reserved
-// for it -- messageToFlatArray sizes to the segments actually used.
-static int useCapnProto() {
-  capnp::MallocMessageBuilder builder;
-
-  auto sample = builder.initRoot<Sample>();
-  sample.setCount(7);
-  sample.setName("a message that crossed nothing");
-  sample.setKind(Sample::Kind::LOUD);
-  sample.getPayload().setText("in the union");
-
-  auto values = sample.initValues(3);
-  values.set(0, 1);
-  values.set(1, 1ull << 32);
-  values.set(2, ~0ull);
-
-  auto flat = capnp::messageToFlatArray(builder);
-
-  capnp::FlatArrayMessageReader reader(flat.asPtr());
-  auto read = reader.getRoot<Sample>();
-
-  debugf("Cap'n Proto encoded %llu bytes and read back count %lu, name \"%s\", kind %d.\n",
-         static_cast<unsigned long long>(flat.size()) * sizeof(capnp::word),
-         static_cast<unsigned long>(read.getCount()), read.getName().cStr(),
-         static_cast<int>(read.getKind()));
-
-  debugf("  its list holds %llu, %llu and %llu, and its union carries \"%s\".\n",
-         static_cast<unsigned long long>(read.getValues()[0]),
-         static_cast<unsigned long long>(read.getValues()[1]),
-         static_cast<unsigned long long>(read.getValues()[2]), read.getPayload().getText().cStr());
-
-  // What a message arriving from another process gets checked by, which is two different things.
-  //
-  // The segment table is read when the reader is constructed, and a message that does not hold the
-  // segments it claims is refused there -- an exception rather than a walk off the end.
-  try {
-    capnp::FlatArrayMessageReader truncated(flat.asPtr().slice(0, 1));
-    debugf("  a truncated message was accepted, which it should not have been.\n");
-  } catch (const kj::Exception &) {
-    debugf("  a truncated message is refused when the reader is built.\n");
-  }
-
-  // Pointers inside a segment are checked as they are followed instead, one at a time, so a message
-  // whose table is honest and whose contents are not is caught at the field that reads it rather
-  // than by a pass over the whole thing first. The root pointer's offset field is bits 2 through
-  // 31; this aims it far past the end of the segment.
-  //
-  // It throws rather than handing back a default, which is what the RPC layer above this has to be
-  // built for: a decode is a place a hostile sender can raise an exception, so a dispatch loop that
-  // does not catch one is a service a client can stop by writing nonsense to it.
-  // Held as plain words rather than as a kj::Array<capnp::word>: capnp::word cannot be copied, the
-  // type being deliberately opaque so that nothing treats an encoded message as a number.
-  std::vector<uint64_t> words(flat.size());
-  memcpy(words.data(), flat.begin(), flat.size() * sizeof(capnp::word));
-
-  // Word 0 is the segment table, so word 1 is the root pointer.
-  words[1] = (words[1] & ~0xfffffffcull) | 0x0ffffffcull;
-
-  capnp::FlatArrayMessageReader wild(
-      kj::arrayPtr(reinterpret_cast<const capnp::word *>(words.data()), words.size()));
-
-  try {
-    debugf("  a root pointing off the end read a name of \"%s\", which it should not have.\n",
-           wild.getRoot<Sample>().getName().cStr());
-  } catch (const kj::Exception &) {
-    debugf("  a root pointing off the end throws at the field that follows it.\n");
-  }
-
-  return 0;
-}
-
 // Exercises the RPC envelope and the generated interface description over a real channel: a header
 // and a Cap'n Proto payload written as one message, with a handle travelling beside them in the
 // channel's handle array rather than inside the payload.
@@ -3981,6 +3918,11 @@ public:
     sample.setCount(static_cast<uint32_t>(detail.size()));
     sample.setName(detail);
     sample.setKind(Sample::Kind::LOUD);
+    sample.getPayload().setText("in the union");
+    auto values = sample.initValues(3);
+    values.set(0, 1);
+    values.set(1, 1ull << 32);
+    values.set(2, ~0ull);
 
     context.reply();
     co_return;
@@ -4026,8 +3968,15 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
       ++failures;
     } else {
       auto sample = response.results().getSample();
-      debugf("  describe answered count %lu and name \"%s\".\n",
-             static_cast<unsigned long>(sample.getCount()), sample.getName().cStr());
+      auto values = sample.getValues();
+      if (sample.getCount() != strlen("a call and its reply") ||
+          strcmp(sample.getName().cStr(), "a call and its reply") ||
+          sample.getKind() != Sample::Kind::LOUD || values.size() != 3 || values[0] != 1 ||
+          values[1] != (1ull << 32) || values[2] != ~0ull || !sample.getPayload().isText() ||
+          strcmp(sample.getPayload().getText().cStr(), "in the union")) {
+        desktop::base::logError("RPC describe did not preserve the encoded fields.");
+        ++failures;
+      }
     }
   }
 
@@ -4089,42 +4038,46 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
   header.ordinal = static_cast<uint16_t>(TestService::Method::kDescribe);
   header.kind = MessageKind::kCall;
 
-  alignas(8) uint8_t nonsense[sizeof(header) + sizeof(uint64_t)] = {};
-  memcpy(nonsense, &header, sizeof(header));
-
-  // A segment table claiming a hundred words that were not sent.
-  uint64_t table = static_cast<uint64_t>(100) << 32;
-  memcpy(nonsense + sizeof(header), &table, sizeof(table));
-
-  desktop::base::channelWrite(end, nonsense, sizeof(nonsense), nullptr, 0);
-
-  Message reply;
-  for (;;) {
-    auto status = reply.receive(end);
-    if (status == desktop::SystemCallError::kSuccess) {
+  // Exercise both decoding boundaries: a truncated segment and an out-of-bounds root pointer.
+  // The root declares one pointer field so decoding must validate a nonempty object.
+  const uint64_t payloads[][2] = {{100ull << 32, 0}, {1ull << 32, (1ull << 48) | 0x0ffffffcull}};
+  for (const auto &payload : payloads) {
+    alignas(8) uint8_t nonsense[sizeof(header) + sizeof(payload)] = {};
+    memcpy(nonsense, &header, sizeof(header));
+    memcpy(nonsense + sizeof(header), payload, sizeof(payload));
+    if (desktop::base::channelWrite(end, nonsense, sizeof(nonsense), nullptr, 0) !=
+        desktop::SystemCallError::kSuccess) {
+      ++failures;
       break;
     }
 
-    if (status != desktop::SystemCallError::kNotReady) {
-      debugf("  the service did not answer nonsense: %ld.\n", static_cast<long>(status));
-      ++failures;
-      executor.stop();
-      co_return;
+    Message reply;
+    for (;;) {
+      auto status = reply.receive(end);
+      if (status == desktop::SystemCallError::kSuccess) {
+        break;
+      }
+      if (status != desktop::SystemCallError::kNotReady) {
+        desktop::base::logError("RPC malformed-payload reply failed: %ld.",
+                                static_cast<long>(status));
+        ++failures;
+        executor.stop();
+        co_return;
+      }
+      co_await desktop::base::Awaitable(executor, end);
     }
 
-    co_await desktop::base::Awaitable(executor, end);
-  }
-
-  auto answered = reply.validate(TestService::kInterfaceId) == HeaderError::kValid &&
-                  reply.header().kind == MessageKind::kReply &&
-                  has(reply.header().flags, MessageFlags::kError);
-
-  debugf("  a payload that will not decode answered %s, status %ld, transaction %#lx.\n",
-         answered ? "with an error" : "wrongly", static_cast<long>(reply.header().status),
-         static_cast<unsigned long>(reply.header().txid));
-
-  if (!answered) {
-    ++failures;
+    if (reply.validate(TestService::kInterfaceId) != HeaderError::kValid ||
+        reply.header().kind != MessageKind::kReply ||
+        !has(reply.header().flags, MessageFlags::kError) ||
+        reply.header().status != static_cast<int32_t>(desktop::SystemCallError::kInvalid) ||
+        reply.header().txid != header.txid || reply.header().ordinal != header.ordinal) {
+      desktop::base::logError("RPC malformed payload %#lx returned status %d, transaction %#lx.",
+                              static_cast<unsigned long>(header.txid), reply.header().status,
+                              static_cast<unsigned long>(reply.header().txid));
+      ++failures;
+    }
+    ++header.txid;
   }
 
   executor.stop();
@@ -4274,6 +4227,15 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     auto request = loader.launchRequest();
     request.setName("Hello");
 
+    if (turn == 2) {
+      auto arguments = request.initArguments(3);
+      arguments.set(0, "custom-hello");
+      arguments.set(1, "one");
+      arguments.set(2, "two");
+      auto environment = request.initEnvironment(1);
+      environment.set(0, "DESKTOP_LOADER_TEST=passed");
+    }
+
     auto response = co_await request.send();
     if (!response.ok()) {
       debugf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
@@ -4305,36 +4267,6 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
       ++failures;
     }
 
-    desktop::base::handleClose(started);
-  }
-
-  auto withVectors = loader.launchRequest();
-  withVectors.setName("Hello");
-  auto arguments = withVectors.initArguments(3);
-  arguments.set(0, "custom-hello");
-  arguments.set(1, "one");
-  arguments.set(2, "two");
-  auto environment = withVectors.initEnvironment(1);
-  environment.set(0, "DESKTOP_LOADER_TEST=passed");
-
-  auto vectorResponse = co_await withVectors.send();
-  if (!vectorResponse.ok()) {
-    debugf("  launching Hello with argv and environment failed with %ld.\n",
-           static_cast<long>(vectorResponse.status()));
-    ++failures;
-  } else {
-    auto started = vectorResponse.handles.process;
-    if (co_await desktop::base::Awaitable(executor, started) !=
-        desktop::SystemCallError::kSuccess) {
-      ++failures;
-    } else {
-      long code = -1;
-      desktop::base::processGetExitCode(started, &code);
-      if (code != kHelloExitCode) {
-        debugf("  Hello rejected the argv/environment stack with code %ld.\n", code);
-        ++failures;
-      }
-    }
     desktop::base::handleClose(started);
   }
 
@@ -6889,7 +6821,7 @@ static int useConsoleEscapes() {
   return failures;
 }
 
-// Says one thing to the test service over a channel a service registry handed back.
+// Checks manifest authority over each connection returned by the service registry.
 static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
                                              desktop::rpc::TestService::Client &testService,
                                              int turn, int &failures) {
@@ -6926,26 +6858,6 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
        static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
       (authorityResults.getAcknowledge() !=
        static_cast<int64_t>(desktop::SystemCallError::kSuccess))) {
-    ++failures;
-  }
-
-  auto request = testService.describeRequest();
-  request.setDetail("a service somebody had to start");
-
-  auto response = co_await request.send();
-  if (!response.ok()) {
-    debugf("  turn %d: describe failed with %ld.\n", turn, static_cast<long>(response.status()));
-    ++failures;
-    executor.stop();
-    co_return;
-  }
-
-  auto sample = response.results().getSample();
-  debugf("  turn %d: the service answered count %llu and name \"%s\".\n", turn,
-         static_cast<unsigned long long>(sample.getCount()), sample.getName().cStr());
-
-  if (sample.getCount() != strlen("a service somebody had to start")) {
-    debugf("  turn %d: which is not what was asked about.\n", turn);
     ++failures;
   }
 
@@ -12467,11 +12379,8 @@ static int createChildProcess() {
 // Exercises process teardown: what a process ends with, what becomes of the threads it still had
 // when it ended, and how long the record of it lasts.
 //
-// A child cannot be given a program to run -- there is no way to load an image into another address
-// space yet -- so every thread below begins at an address nothing backs and faults as soon as it is
-// scheduled. That is the case worth running anyway. A fault ends the whole process, so the threads
-// that did not fault are terminated from outside, which is the only path that reaches a thread the
-// caller is not running as: one that is ready to run, and one that was created and never started.
+// One thread starts at an unmapped address and faults. The fault must end the whole process,
+// including the suspended threads, without requiring the Loader to construct an image.
 static int exitChildProcess() {
   const char name[] = "Doomed";
   constexpr int kThreads = 4;
@@ -13620,17 +13529,6 @@ int main(int argc, char *argv[], char *[]) {
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
-  auto greeting = static_cast<char *>(malloc(64));
-  if (!greeting) {
-    desktop::base::logError("malloc failed before the allocator checks could run.");
-    printf("Tests failed before the allocator checks could run.\n");
-    return 1;
-  }
-
-  strcpy(greeting, "Allocated from the heap.");
-  debugf("%s\n", greeting);
-  free(greeting);
-
   if (auto result = runTest("RELRO protection", protectRelocations)) {
     return result;
   }
@@ -13782,10 +13680,6 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useExecutor", useExecutor)) {
-    return result;
-  }
-
-  if (auto result = runTest("useCapnProto", useCapnProto)) {
     return result;
   }
 

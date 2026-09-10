@@ -73,24 +73,10 @@ Authority inspectAuthority() {
           arrived.type};
 }
 
-// What this actually answers, which is deliberately the interface apps/testsuite already
-// exercises. The point being demonstrated is the reaching, not the talking.
+// Exercises the authority supplied by the service manifest after activation through the registry.
 class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
   explicit TestServiceImplementation(desktop::SystemHandle system) : system_(system) {}
-
-  desktop::base::rpc::Handled describe(DescribeContext context) override {
-    auto detail = context.params().getDetail();
-    desktop::base::logDebug("Asked to describe \"%s\".", detail.cStr());
-
-    auto sample = context.results().initSample();
-    sample.setCount(static_cast<uint32_t>(detail.size()));
-    sample.setName(detail);
-    sample.setKind(Sample::Kind::LOUD);
-
-    context.reply();
-    co_return;
-  }
 
   desktop::base::rpc::Handled authority(AuthorityContext context) override {
     desktop::PagesetHandle contiguousPages;

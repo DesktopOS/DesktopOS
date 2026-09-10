@@ -1,0 +1,54 @@
+# System tests
+
+`TestSuite` runs inside the OS and reports each suite through `runTest` in
+[testsuite.cpp](testsuite.cpp). Run it with:
+
+```sh
+python3 tools/run.py test aarch64 --headless
+python3 tools/run.py test aarch64 --headless --hardware
+python3 tools/run.py test x86_64 --headless
+python3 tools/run.py test x86_64 --headless --hardware
+```
+
+## Coverage boundaries
+
+The RPC tests own the serialization checks: `useRpc` verifies the scalar, text,
+enum, 64-bit list, and union fields after a generated RPC round trip.
+`useRpcNonsense` sends both a truncated segment and an out-of-bounds root pointer
+through the server, checking the returned error and transaction identity.
+`useRpcEnvelope` separately exercises envelope and handle validation cases that a
+well-formed generated call does not produce.
+
+The [test service](../../services/testservice/testservice.cpp) exercises service
+activation, subsequent connections, and manifest-granted System authority. Both
+connections invoke `authority`; the in-process RPC fixture owns the `describe`
+encoding checks. Keep the external service: an in-process server cannot verify
+Loader startup handles or manifest rights.
+
+[Hello](../hello/hello.cpp) supplies a distinct executable with a recognizable
+exit status. `useLoader` launches it once with default arguments and once with
+explicit arguments and environment. Namespace and redirection tests also use it
+through their respective launch paths. Repeated timed launches belong to the
+[launch benchmark](../../library/trace.md#launch-benchmark).
+
+Higher-level calls do not replace tests of rejected rights, invalid handles,
+protection changes, cancellation, or resource ownership. Likewise, POSIX file
+operations and raw filesystem RPCs exercise different public contracts. The
+runtime [plugin](plugin.cpp) and [object tests](objects.cpp) cover dynamic loading
+and cross-library symbols and exceptions beyond normal executable startup.
+
+Host compositor and UI tests cover local calculations. [Window integration
+tests](window.cpp) additionally exercise protocol ordering, buffer leases, and
+presentation completion; successful drawing alone does not check those contracts.
+
+Some older probes only log observed values without making mismatches fail the
+suite. Do not treat incidental execution by another test as equivalent coverage:
+retain their distinct cases, or move them into explicit checks before removing
+the probes. Allocator and process churn also exercise repeated reclamation and
+contention, which one successful allocation or launch cannot establish.
+
+The volatile-memory pressure test stops after observing pressure and cache purging,
+with a free-page reserve and a bounded wait for background reclamation. It checks
+retention, page contents, notifications, and recovery after releasing allocations.
+`endsTheLargest` separately drives a child process to exhaustion and verifies that
+the parent can still allocate after the child is killed.
