@@ -117,9 +117,13 @@ repainting even if no further commits arrive.
 ## Input and current limits
 
 Keyboard focus follows layout; pointer focus follows hit testing and grabs.
-`Window.input` waits for events. A client that stops reading loses oldest queued
-events rather than blocking other windows. Pointer coordinates are whole logical
-units, so sub-unit precision is lost at higher scales.
+`Window.input` waits for events. When its 256-event queue fills, the service clears
+the backlog and queues `reset`, the current `focused` or `unfocused` state, and the
+new event. Clients must clear held keys, buttons and transient interaction on
+`reset`. A pending close request is replayed after recovery so overflow cannot
+erase it. This does not recover loss in upstream
+device queues. Pointer coordinates are whole logical units, so sub-unit precision
+is lost at higher scales.
 
 The Compositor draws one software cursor after the scene. The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a

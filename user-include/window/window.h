@@ -40,6 +40,9 @@ enum class Input {
   // an order: a client that ignores it keeps its window, and one that means to go closes its own
   // channel, which is what destroys the window.
   kClose,
+
+  // Queued input was lost; clear held keys, buttons and transient interaction.
+  kReset,
 };
 
 // One of them, in this window's own logical units.

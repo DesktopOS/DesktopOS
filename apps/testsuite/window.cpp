@@ -173,6 +173,23 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     test.executor.stop();
     co_return;
   }
+  for (bool focused : {true, false}) {
+    compositor::Event event;
+    event.kind = focused ? compositor::Input::kFocused : compositor::Input::kUnfocused;
+    test.service.post(event);
+    test.service.close();
+    event.kind = compositor::Input::kMotion;
+    for (int i = 0; i < 256; ++i) {
+      test.service.post(event);
+    }
+    std::vector<window::Event> recovered;
+    test.check(co_await test.window.input(recovered), "read after input queue overflow");
+    test.check(recovered.size() >= 3 && recovered[0].kind == window::Input::kReset &&
+                   recovered[1].kind ==
+                       (focused ? window::Input::kFocused : window::Input::kUnfocused) &&
+                   recovered[2].kind == window::Input::kClose,
+               "overflow restores focus state and preserves the close request");
+  }
   for (uint32_t iteration = 0; iteration < 16; ++iteration) {
     auto frame = co_await test.window.acquire();
     test.check(frame.valid(), "acquire across repeated configuration changes");

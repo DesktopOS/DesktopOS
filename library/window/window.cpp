@@ -294,6 +294,8 @@ Input kindOf(::InputKind kind) {
     return Input::kLeave;
   case ::InputKind::FOCUSED:
     return Input::kFocused;
+  case ::InputKind::RESET:
+    return Input::kReset;
   case ::InputKind::UNFOCUSED:
     return Input::kUnfocused;
   case ::InputKind::CLOSE:

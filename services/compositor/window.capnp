@@ -48,11 +48,15 @@ enum InputKind {
   #
   # A request and not an order. The window is the client's until its channel closes, and what
   # closing means -- saving, asking somebody, refusing -- is the client's too; nothing here can
-  # force one that does not answer, and naming that is better than pretending otherwise. Sent once.
+  # force one that does not answer, and naming that is better than pretending otherwise. Replayed after queue overflow.
   #
   # On this queue rather than on a call of its own because the queue is already what has happened
   # to a window, and a close that overtook the keys typed before it would be a close out of order.
   close     @8;
+
+  # Queued input was lost. Clear held keys/buttons and transient interaction.
+  # The next event restores the current window focus state.
+  reset     @9;
 }
 
 # One of them.

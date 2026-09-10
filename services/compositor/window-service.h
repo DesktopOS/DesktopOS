@@ -52,6 +52,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::FOCUSED;
     case desktop::compositor::Input::kUnfocused:
       return ::InputKind::UNFOCUSED;
+    case desktop::compositor::Input::kReset:
+      return ::InputKind::RESET;
     case desktop::compositor::Input::kClose:
       return ::InputKind::CLOSE;
     }
@@ -118,8 +120,24 @@ public:
 
   // Queues one event, and answers a read that was waiting for one.
   void post(const desktop::compositor::Event &event) {
+    if (event.kind == desktop::compositor::Input::kFocused) {
+      focused_ = true;
+    }
+    if (event.kind == desktop::compositor::Input::kUnfocused) {
+      focused_ = false;
+    }
     if (input_.size() == kQueuedInput) {
-      input_.pop_front();
+      input_.clear();
+      desktop::compositor::Event recovery;
+      recovery.kind = desktop::compositor::Input::kReset;
+      input_.push_back(recovery);
+      recovery.kind =
+          focused_ ? desktop::compositor::Input::kFocused : desktop::compositor::Input::kUnfocused;
+      input_.push_back(recovery);
+      if (closing_ && event.kind != desktop::compositor::Input::kClose) {
+        recovery.kind = desktop::compositor::Input::kClose;
+        input_.push_back(recovery);
+      }
     }
 
     input_.push_back(event);
@@ -399,5 +417,6 @@ private:
   std::deque<desktop::compositor::Event> input_;
   std::vector<InputContext> reading_;
   bool closing_ = false;
+  bool focused_ = false;
 };
 } // namespace desktop::compositor

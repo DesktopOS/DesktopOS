@@ -51,6 +51,8 @@ const char *nameOf(Input kind) {
     return "focused";
   case Input::kUnfocused:
     return "unfocused";
+  case Input::kReset:
+    return "reset";
   case Input::kClose:
     return "close";
   }

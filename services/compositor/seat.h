@@ -30,6 +30,9 @@ enum class Input {
   // rather than on a call of its own because the queue is already what has happened to a window,
   // and a close that overtook the keys before it would be a close out of order.
   kClose,
+
+  // Queued input was lost; clear held keys, buttons and transient interaction.
+  kReset,
 };
 
 // One thing that happened, in the coordinates of whichever window it is going to.
