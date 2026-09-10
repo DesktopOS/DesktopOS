@@ -11,14 +11,11 @@
 #include <desktop/export.h>
 #include <memory>
 #include <string_view>
-#include <window/geometry.h>
 
 // Font loading and glyph rasterization for Console and Compositor.
 // Text uses one glyph per codepoint; shaping is unsupported, limiting complex-script
 // rendering. See library/font/README.md.
 namespace desktop::font {
-
-using desktop::window::Rectangle;
 
 // Font data somebody else owns. A Face reads through this and never copies it, so whatever the
 // bytes are in has to outlive the face: catalog.cpp's mapping is one, and a test's array is
@@ -48,16 +45,6 @@ struct Glyph {
   uint32_t height = 0;
   uint32_t advance = 0;
   const uint8_t *coverage = nullptr;
-};
-
-// A destination somebody else owns, in the one opaque format the display has: little-endian
-// 0xXXRRGGBB, with the top byte ignored. `stride` is in bytes and `width` in pixels, because a
-// buffer's rows are spaced by whoever allocated it and are not always its width.
-struct Target {
-  uint32_t *pixels = nullptr;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint32_t stride = 0;
 };
 
 // Font face at one pixel size, owning a FreeType face and cached glyph bitmaps.
@@ -125,36 +112,4 @@ Export uint32_t measure(Face &face, std::string_view text);
 // width asks repeatedly.
 Export uint32_t measure(Face &face, char32_t codepoint);
 
-// Blends text at the signed pen position and baseline. Restricts writes to the
-// intersection of clip and target bounds. Returns the final pen position.
-Export int32_t draw(const Target &into, Face &face, std::string_view text, int32_t pen,
-                    int32_t baseline, uint32_t colour, const Rectangle &clip);
-
-// One codepoint of the same.
-Export int32_t draw(const Target &into, Face &face, char32_t codepoint, int32_t pen,
-                    int32_t baseline, uint32_t colour, const Rectangle &clip);
-
-// Blends each RGB channel independently using 8-bit coverage.
-constexpr uint32_t mix(uint32_t under, uint32_t over, uint8_t coverage) {
-  if (coverage == 0) {
-    return under;
-  }
-  if (coverage == 255) {
-    return over;
-  }
-
-  uint32_t mixed = 0;
-  for (uint32_t shift = 0; shift < 24; shift += 8) {
-    auto from = (under >> shift) & 0xffu;
-    auto to = (over >> shift) & 0xffu;
-
-    // Weighted rather than stepped from `from`, so that neither operand is subtracted from the
-    // other: a difference would be negative half the time, and integer division truncates towards
-    // zero, which would round a channel that is falling differently from one that is rising. The
-    // +127 is the rounding this arrangement can then do symmetrically.
-    auto value = (from * (255u - coverage) + to * coverage + 127u) / 255u;
-    mixed |= value << shift;
-  }
-  return mixed;
-}
 } // namespace desktop::font

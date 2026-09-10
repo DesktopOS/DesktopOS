@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
+#include "include/effects/SkGradient.h"
 #include <font/font.h>
 #include <font/utf8.h>
 #include <string_view>
@@ -107,32 +108,8 @@ constexpr const char *kRestoreArt[] = {
     "XXXXXX  ", //
 };
 
-// One column of a horizontal gradient. Each channel apart, because a gradient blended as one number
-// is a gradient that carries the red into the green.
-uint32_t blend(uint32_t from, uint32_t to, uint32_t step, uint32_t steps) {
-  if (steps <= 1) {
-    return from;
-  }
-
-  uint32_t mixed = 0;
-  for (uint32_t shift = 0; shift < 24; shift += 8) {
-    auto start = (from >> shift) & 0xffu;
-    auto end = (to >> shift) & 0xffu;
-    auto value = start + ((end - start) * static_cast<int64_t>(step)) / (steps - 1);
-    mixed |= static_cast<uint32_t>(value) << shift;
-  }
-
-  return mixed;
-}
-
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
 
-// One row of what is being drawn into. Named because every painter here walks rows, and the cast is
-// the same three lines each time.
-uint32_t *rowAt(const Output &into, uint32_t y) {
-  return reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(into.pixels) +
-                                      static_cast<size_t>(y) * into.stride);
-}
 } // namespace
 
 bool resizes(Part part) {
@@ -152,7 +129,8 @@ bool resizes(Part part) {
 }
 
 Frame::Frame(uint32_t scale, desktop::font::Face *title)
-    : title_(title), scale_(scale ? scale : kUnitScale) {
+    : title_(title), text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
+      scale_(scale ? scale : kUnitScale) {
   ring_ = atLeastOne(pixelsFor(kRing, scale_));
   border_ = ring_ * kRings;
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
@@ -301,31 +279,23 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
   return Part::kContent;
 }
 
-void Frame::fill(const Output &into, const Rectangle &what, const Rectangle &clip,
+void Frame::fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip,
                  uint32_t color) const {
-  auto within = what.meet(clip);
-  if (within.empty() || into.pixels == nullptr) {
-    return;
-  }
-
-  for (uint32_t line = 0; line < within.height; ++line) {
-    auto *pixels = rowAt(into, within.y + line);
-    for (uint32_t offset = 0; offset < within.width; ++offset) {
-      pixels[within.x + offset] = color;
-    }
-  }
+  SkPaint paint;
+  paint.setColor(drawing::opaque(color));
+  canvas.drawRect(drawing::rectangle(what.meet(clip)), paint);
 }
 
-void Frame::bevel(const Output &into, const Rectangle &what, const Rectangle &clip, uint32_t light,
+void Frame::bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
                   uint32_t dark) const {
   if (what.width <= ring_ || what.height <= ring_) {
     return;
   }
 
-  fill(into, {what.x, what.y, what.width, ring_}, clip, light);
-  fill(into, {what.x, what.y, ring_, what.height}, clip, light);
-  fill(into, {what.x, what.bottom() - ring_, what.width, ring_}, clip, dark);
-  fill(into, {what.right() - ring_, what.y, ring_, what.height}, clip, dark);
+  fill(canvas, {what.x, what.y, what.width, ring_}, clip, light);
+  fill(canvas, {what.x, what.y, ring_, what.height}, clip, light);
+  fill(canvas, {what.x, what.bottom() - ring_, what.width, ring_}, clip, dark);
+  fill(canvas, {what.right() - ring_, what.y, ring_, what.height}, clip, dark);
 }
 
 namespace {
@@ -372,10 +342,10 @@ std::string_view fitted(desktop::font::Face &face, std::string_view title, uint3
 }
 } // namespace
 
-void Frame::paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
+void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
                        const Rectangle &clip) const {
   auto within = where.meet(clip);
-  if (within.empty() || chrome.title.empty() || into.pixels == nullptr || title_ == nullptr) {
+  if (within.empty() || chrome.title.empty() || title_ == nullptr) {
     return;
   }
 
@@ -390,20 +360,21 @@ void Frame::paintTitle(const Output &into, const Rectangle &where, const Chrome 
   auto baseline = where.y + (where.height - ink) / 2 + metrics.ascent;
   auto colour = chrome.active ? kActiveText : kInactiveText;
 
-  desktop::font::Target target{into.pixels, into.width, into.height, into.stride};
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(within));
 
   bool shortened = false;
   auto shown = fitted(*title_, chrome.title, where.width, shortened);
 
-  auto pen = desktop::font::draw(target, *title_, shown, static_cast<int32_t>(where.x),
-                                 static_cast<int32_t>(baseline), colour, within);
+  auto pen = text_->draw(canvas, shown, static_cast<int32_t>(where.x),
+                         static_cast<int32_t>(baseline), drawing::opaque(colour));
   if (shortened) {
-    desktop::font::draw(target, *title_, std::string_view(kEllipsis), pen,
-                        static_cast<int32_t>(baseline), colour, within);
+    text_->draw(canvas, std::string_view(kEllipsis), pen, static_cast<int32_t>(baseline),
+                drawing::opaque(colour));
   }
 }
 
-void Frame::paintButton(const Output &into, const Rectangle &where, Part part, const Chrome &chrome,
+void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, const Chrome &chrome,
                         const Rectangle &clip) const {
   if (where.empty()) {
     return;
@@ -414,16 +385,16 @@ void Frame::paintButton(const Output &into, const Rectangle &where, Part part, c
   // differently from its neighbours, reads as broken rather than as honest.
   auto pressed = chrome.pressed == part;
 
-  fill(into, where, clip, kFace);
+  fill(canvas, where, clip, kFace);
 
   if (pressed) {
-    bevel(into, where, clip, kShadow, kFace);
-    bevel(into,
+    bevel(canvas, where, clip, kShadow, kFace);
+    bevel(canvas,
           {where.x + ring_, where.y + ring_, where.width - 2 * ring_, where.height - 2 * ring_},
           clip, kDarkShadow, kFace);
   } else {
-    bevel(into, where, clip, kHighlight, kDarkShadow);
-    bevel(into,
+    bevel(canvas, where, clip, kHighlight, kDarkShadow);
+    bevel(canvas,
           {where.x + ring_, where.y + ring_, where.width - 2 * ring_, where.height - 2 * ring_},
           clip, kFace, kShadow);
   }
@@ -454,31 +425,16 @@ void Frame::paintButton(const Output &into, const Rectangle &where, Part part, c
   auto left = where.x + (where.width - width) / 2 + shift;
   auto top = where.y + (where.height - height) / 2 + shift;
 
-  auto stamp = [&](uint32_t originX, uint32_t originY, uint32_t color) {
-    for (uint32_t line = 0; line < height; ++line) {
-      auto row = originY + line;
-      if (row < clip.y || row >= clip.bottom()) {
-        continue;
-      }
-
-      auto *pixels = rowAt(into, row);
-      const auto *line_art = art[line / art_];
-
-      for (uint32_t offset = 0; offset < width; ++offset) {
-        auto column = originX + offset;
-        if (column < clip.x || column >= clip.right() || line_art[offset / art_] != 'X') {
-          continue;
-        }
-
-        pixels[column] = color;
+  for (uint32_t row = 0; row < rows; ++row) {
+    for (uint32_t column = 0; column < kArtWidth; ++column) {
+      if (art[row][column] == 'X') {
+        fill(canvas, {left + column * art_, top + row * art_, art_, art_}, clip, kDarkShadow);
       }
     }
-  };
-
-  stamp(left, top, kDarkShadow);
+  }
 }
 
-void Frame::paintIcon(const Output &into, const Rectangle &where, const Rectangle &clip) const {
+void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
   if (where.empty()) {
     return;
   }
@@ -492,39 +448,28 @@ void Frame::paintIcon(const Output &into, const Rectangle &where, const Rectangl
   auto left = where.x + (where.width - kIconWidth * factor) / 2;
   auto top = where.y + (where.height - rows * factor) / 2;
 
-  for (uint32_t line = 0; line < rows * factor; ++line) {
-    auto row = top + line;
-    if (row < clip.y || row >= clip.bottom()) {
-      continue;
-    }
-
-    auto *pixels = rowAt(into, row);
-    const auto *art = kIconArt[line / factor];
-
-    for (uint32_t offset = 0; offset < kIconWidth * factor; ++offset) {
-      auto column = left + offset;
-      if (column < clip.x || column >= clip.right()) {
-        continue;
-      }
-
-      switch (art[offset / factor]) {
+  for (uint32_t row = 0; row < rows; ++row) {
+    for (uint32_t column = 0; column < kIconWidth; ++column) {
+      uint32_t color;
+      switch (kIconArt[row][column]) {
       case 'o':
-        pixels[column] = kDarkShadow;
+        color = kDarkShadow;
         break;
       case 'c':
-        pixels[column] = kIconCaption;
+        color = kIconCaption;
         break;
       case 'w':
-        pixels[column] = kHighlight;
+        color = kHighlight;
         break;
       default:
-        break;
+        continue;
       }
+      fill(canvas, {left + column * factor, top + row * factor, factor, factor}, clip, color);
     }
   }
 }
 
-void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrome &chrome,
+void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
                          const Rectangle &clip) const {
   auto strip = captionOf(frame);
   if (strip.meet(clip).empty()) {
@@ -535,18 +480,17 @@ void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrom
   auto to = chrome.active ? kActiveRight : kInactiveRight;
   auto within = strip.meet(clip);
 
-  for (uint32_t offset = 0; offset < within.width; ++offset) {
-    auto column = within.x + offset;
-    fill(into, {column, strip.y, 1, strip.height}, clip,
-         blend(from, to, column - strip.x, strip.width));
-  }
+  SkPaint paint;
+  const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
+  const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
+                              SkColor4f::FromColor(drawing::opaque(to))};
+  paint.setShader(SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
+  canvas.drawRect(drawing::rectangle(within), paint);
 
   auto icon = iconOf(frame);
-  paintIcon(into, icon, clip);
+  paintIcon(canvas, icon, clip);
 
-  // The title runs from whatever is at the left -- the icon, or the caption's own margin when there
-  // is no room for one -- to where the leftmost button starts, and is cut off rather than shortened
-  // with an ellipsis: a name that does not fit is a window too narrow to say much either way.
+  // Titles fit between the icon and buttons, with an ellipsis when shortened.
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
 
@@ -555,38 +499,41 @@ void Frame::paintCaption(const Output &into, const Rectangle &frame, const Chrom
   }
 
   if (edge > left) {
-    paintTitle(into, {left, strip.y, edge - left, strip.height}, chrome, clip);
+    paintTitle(canvas, {left, strip.y, edge - left, strip.height}, chrome, clip);
   }
 }
 
-void Frame::paint(const Output &into, const Rectangle &frame, const Chrome &chrome,
+void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
                   const Rectangle &what) const {
-  auto clip = what.meet(frame).meet({0, 0, into.width, into.height});
-  if (clip.empty() || into.pixels == nullptr) {
+  auto clip = what.meet(frame);
+  if (clip.empty()) {
     return;
   }
+
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(clip));
 
   // Outside in: a raised outer edge, a raised inner one, and two rings of face which are the margin
   // there is to take hold of. Nothing separates the frame from the caption -- a rule around it
   // would box the caption in, and what is drawn around the client is the client's to draw.
-  bevel(into, frame, clip, kHighlight, kDarkShadow);
+  bevel(canvas, frame, clip, kHighlight, kDarkShadow);
 
   Rectangle inner{frame.x + ring_, frame.y + ring_, frame.width - 2 * ring_,
                   frame.height - 2 * ring_};
-  bevel(into, inner, clip, kFace, kShadow);
+  bevel(canvas, inner, clip, kFace, kShadow);
 
   Rectangle margin{inner.x + ring_, inner.y + ring_, inner.width - 2 * ring_,
                    inner.height - 2 * ring_};
-  bevel(into, margin, clip, kFace, kFace);
+  bevel(canvas, margin, clip, kFace, kFace);
 
   Rectangle rule{margin.x + ring_, margin.y + ring_, margin.width - 2 * ring_,
                  margin.height - 2 * ring_};
-  bevel(into, rule, clip, kFace, kFace);
+  bevel(canvas, rule, clip, kFace, kFace);
 
-  paintCaption(into, frame, chrome, clip);
+  paintCaption(canvas, frame, chrome, clip);
 
   for (auto part : {Part::kMinimize, Part::kMaximize, Part::kClose}) {
-    paintButton(into, buttonOf(frame, part), part, chrome, clip);
+    paintButton(canvas, buttonOf(frame, part), part, chrome, clip);
   }
 }
 } // namespace desktop::compositor

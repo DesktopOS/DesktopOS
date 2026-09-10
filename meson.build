@@ -599,7 +599,7 @@ if user_space_supported
     native: true,
   )
 
-  # Host CPU comparisons use the same optimization level as target rendering.
+  # Host glyph rasterization uses the target optimization level.
   font_native_library = static_library(
     'font-native',
     files('library/font/face.cpp'),
@@ -622,6 +622,12 @@ if user_space_supported
   ]
 
   subdir('ports/skia')
+  drawing_host_library = static_library(
+    'drawing-host',
+    files('library/drawing/text.cpp'),
+    cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
+    native: true,
+  )
 
   subdir('services')
   subdir('drivers')
@@ -1072,6 +1078,7 @@ if user_space_supported
     'libfont.so': font_shared_library[0],
     'libtestplugin.so': test_plugin_library[0],
     'libskia.so': skia_shared_library[0],
+    'libdrawing.so': drawing_shared_library[0],
   }
 
   # And the ones the archive carries: the three every program links, and the three

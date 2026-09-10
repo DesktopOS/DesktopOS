@@ -260,6 +260,28 @@ base::Task consoleTests(Harness &test) {
   test.check(screen.resize(), "rebuild Console reference from retained cells");
   test.check(co_await screen.show(), "present complete Console reference");
   test.check(test.pixels == delayed, "incremental Console output matches complete redraw");
+  for (uint32_t scale : {120u, 150u, 180u, 240u}) {
+    test.service.reconfigure(127, 95, scale);
+    test.check(co_await test.window.reconfigured(), "receive Console scale change");
+    test.check(screen.resize(), "resize Skia Console image");
+    screen.eraseDisplay(console::Erase::kAll);
+    screen.moveTo(0, 0);
+    for (uint32_t row = 0; row < screen.rows() + 2; ++row) {
+      screen.put(static_cast<char>('A' + row));
+      screen.put('\n');
+    }
+    screen.put('Z');
+    test.check(co_await screen.show(), "present scrolled Console");
+    auto scrolled = test.pixels;
+    screen.moveTo(0, 0);
+    test.check(co_await screen.showCursor(), "move inverted Console cursor");
+    screen.moveTo(screen.rows() - 1, 1);
+    test.check(co_await screen.showCursor(), "restore inverted Console cursor");
+    test.check(test.pixels == scrolled, "cursor inversion is reversible");
+    test.check(screen.resize(), "rebuild scrolled Console from cells");
+    test.check(co_await screen.show(), "present rebuilt Console");
+    test.check(test.pixels == scrolled, "Skia scrolling matches complete cell redraw");
+  }
   test.executor.stop();
 }
 
@@ -340,9 +362,9 @@ int testWindowPresentation() {
     test.window.close();
     failures += test.failures;
   }
-  for (bool skia : {false, true}) {
+  for (bool paths : {false, true}) {
     Harness test;
-    demo::Application application(test.executor, 0, skia, skia);
+    demo::Application application(test.executor, 0, paths);
     test.executor.spawn(demoTests(test, application));
     test.executor.run();
     application.stop();
@@ -353,7 +375,7 @@ int testWindowPresentation() {
     application.close();
     failures += test.failures;
   }
-  const char *modes[] = {"--renderer=native", nullptr, "--scene=paths", "--compare"};
+  const char *modes[] = {nullptr, "--scene=paths"};
   for (auto mode : modes) {
     const char *arguments[] = {
         "ui-demo", mode && std::strcmp(mode, "--scene=paths") == 0 ? "--frames=3" : "--frames=120",
@@ -366,7 +388,7 @@ int testWindowPresentation() {
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status != 0) {
-      base::logError("CPU drawing demo failed its smoke test.");
+      base::logError("Skia drawing demo failed its smoke test.");
       ++failures;
     }
   }

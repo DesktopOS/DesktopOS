@@ -7,6 +7,7 @@
  **********************************************************/
 #include "frame.h"
 
+#include <drawing/raster.h>
 #include <font/font.h>
 
 #include <memory>
@@ -123,7 +124,9 @@ struct Picture {
   uint32_t width;
   uint32_t height;
 
-  uint32_t at(uint32_t x, uint32_t y) const { return pixels[static_cast<size_t>(y) * width + x]; }
+  uint32_t at(uint32_t x, uint32_t y) const {
+    return pixels[static_cast<size_t>(y) * width + x] & 0xffffff;
+  }
 
   Output asOutput(uint32_t scale) {
     return {pixels.data(), width, height, width * static_cast<uint32_t>(sizeof(uint32_t)), scale};
@@ -247,6 +250,16 @@ void hits() {
             Part::kCaption);
 }
 
+void paint(const Frame &frame, const Output &output, const Rectangle &whole, const Chrome &chrome,
+           const Rectangle &damage) {
+  auto surface =
+      desktop::drawing::wrapRaster({output.pixels, output.width, output.height, output.stride});
+  check("frame target wraps", bool(surface));
+  if (surface) {
+    frame.paint(*surface->getCanvas(), whole, chrome, damage);
+  }
+}
+
 void painting() {
   Frame frame(240);
   Picture picture(400, 300, kNothing);
@@ -257,7 +270,7 @@ void painting() {
   chrome.title = "Console";
   chrome.active = true;
 
-  frame.paint(output, whole, chrome, whole);
+  paint(frame, output, whole, chrome, whole);
 
   check("the outer edge is the highlight", picture.at(0, 0) == kHighlight);
   check("the far edge is the dark shadow", picture.at(399, 299) == kDarkShadow);
@@ -279,7 +292,7 @@ void painting() {
   auto other = inactive.asOutput(240);
   Chrome quiet = chrome;
   quiet.active = false;
-  frame.paint(other, whole, quiet, whole);
+  paint(frame, other, whole, quiet, whole);
 
   check("an inactive caption is not the active colour",
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
@@ -291,7 +304,7 @@ void painting() {
   auto held = pressed.asOutput(240);
   Chrome down = chrome;
   down.pressed = Part::kClose;
-  frame.paint(held, whole, down, whole);
+  paint(frame, held, whole, down, whole);
 
   auto close = frame.buttonOf(whole, Part::kClose);
   auto changed = false;
@@ -335,9 +348,9 @@ void clipping() {
   chrome.title = "Console";
   chrome.active = true;
 
-  frame.paint(everything, whole, chrome, whole);
+  paint(frame, everything, whole, chrome, whole);
   for (uint32_t top = 0; top < 300; top += 17) {
-    frame.paint(strips, whole, chrome, {0, top, 400, 17});
+    paint(frame, strips, whole, chrome, {0, top, 400, 17});
   }
 
   for (uint32_t y = 0; y < 300; ++y) {
@@ -369,14 +382,14 @@ void titles() {
 
   Picture picture(400, 300, kNothing);
   auto output = picture.asOutput(240);
-  frame.paint(output, whole, chrome, whole);
+  paint(frame, output, whole, chrome, whole);
 
   // Ink in the caption that is neither of the gradient's two ends, which is what a glyph mixed into
   // it looks like and what a frame with no face would not have.
   Picture blank(400, 300, kNothing);
   auto empty = blank.asOutput(240);
   Frame wordless(240);
-  wordless.paint(empty, whole, chrome, whole);
+  paint(wordless, empty, whole, chrome, whole);
 
   // Counted rather than merely noticed. "Console" at this size is seven glyphs of twenty-two
   // pixels, so a face that opened but rasterized nothing -- the failure this is really watching
@@ -416,7 +429,7 @@ void titles() {
   auto tight = crowded.asOutput(240);
   Chrome overlong = chrome;
   overlong.title = "A window whose name is very much longer than the caption it has to fit inside";
-  frame.paint(tight, whole, overlong, whole);
+  paint(frame, tight, whole, overlong, whole);
 
   auto minimize = frame.buttonOf(whole, Part::kMinimize);
   bool overran = false;
@@ -438,7 +451,7 @@ void titles() {
   auto quiet = silent.asOutput(240);
   Chrome unnamed = chrome;
   unnamed.title = "";
-  frame.paint(quiet, whole, unnamed, whole);
+  paint(frame, quiet, whole, unnamed, whole);
 
   for (uint32_t y = 0; y < 300; ++y) {
     for (uint32_t x = 0; x < 400; ++x) {

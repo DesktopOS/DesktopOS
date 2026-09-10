@@ -1,11 +1,9 @@
-#include "comparison.h"
 #include "drawing.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkSurface.h"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -29,7 +27,7 @@ struct Image {
   std::vector<uint32_t> pixels;
   Image(uint32_t wide, uint32_t high)
       : width(wide), height(high), stride(wide + 7), pixels(size_t(stride) * high + 32, kGuard) {}
-  desktop::font::Target target() { return {pixels.data() + 16, width, height, stride * 4}; }
+  desktop::drawing::Raster target() { return {pixels.data() + 16, width, height, stride * 4}; }
   uint32_t *row(uint32_t y) { return pixels.data() + 16 + size_t(y) * stride; }
   bool guardsIntact() {
     if (!std::all_of(pixels.begin(), pixels.begin() + 16, [](auto p) { return p == kGuard; }) ||
@@ -96,19 +94,8 @@ int main(int argc, char **argv) {
     std::printf("Could not read test font.\n");
     return 1;
   }
-  if (argc == 2 && std::strcmp(argv[1], "--compare") == 0) {
-    auto clock = [] {
-      return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                          std::chrono::steady_clock::now().time_since_epoch())
-                          .count());
-    };
-    return desktop::demo::compareCPU({bytes.data(), bytes.size()}, clock,
-                                     [](const char *line) { std::puts(line); })
-               ? 0
-               : 1;
-  }
   recordedScene({bytes.data(), bytes.size()});
-  for (int renderer = 0; renderer < 3; ++renderer) {
+  for (bool paths : {false, true}) {
     for (auto scale : {120u, 150u, 180u, 240u}) {
       auto title = desktop::font::Face::open({bytes.data(), bytes.size()},
                                              desktop::window::pixelsFor(22, scale));
@@ -143,27 +130,8 @@ int main(int argc, char **argv) {
           }
           const desktop::demo::Drawing drawing{size.first, size.second, scale, index * 37u, true};
           desktop::window::Rectangle motion;
-          if (renderer) {
-            check(paintRaster(scene, image.target(), drawing, motion, renderer == 2),
-                  "Skia rejected a valid target");
-            if (renderer == 1) {
-              Image reference(image.width, image.height);
-              (void)desktop::demo::paint(reference.target(), drawing, *title, *body);
-              unsigned maximum = 0;
-              for (uint32_t y = 0; y < image.height; ++y) {
-                for (uint32_t x = 0; x < image.width; ++x) {
-                  for (unsigned shift : {0u, 8u, 16u}) {
-                    int a = (image.row(y)[x] >> shift) & 255;
-                    int b = (reference.row(y)[x] >> shift) & 255;
-                    maximum = std::max(maximum, unsigned(std::abs(a - b)));
-                  }
-                }
-              }
-              check(maximum <= 2, "Skia/native RGB difference exceeds blend rounding tolerance");
-            }
-          } else {
-            motion = desktop::demo::paint(image.target(), drawing, *title, *body);
-          }
+          check(paintRaster(scene, image.target(), drawing, motion, paths),
+                "Skia rejected a valid target");
           auto damage = index ? previous.join(motion)
                               : desktop::window::Rectangle{0, 0, image.width, image.height};
           for (uint32_t y = damage.y; y < damage.bottom(); ++y) {
@@ -174,7 +142,7 @@ int main(int argc, char **argv) {
           check(image.guardsIntact(), "painting wrote outside bounds or into row padding");
           previous = motion;
         }
-        if (renderer == 2) {
+        if (paths) {
           Image baseline(image.width, image.height);
           desktop::window::Rectangle ignored;
           check(paintRaster(scene, baseline.target(), {size.first, size.second, scale, 1295, true},
@@ -200,14 +168,9 @@ int main(int argc, char **argv) {
         }
         auto beforePause = image.pixels;
         desktop::window::Rectangle ignored;
-        if (renderer) {
-          check(paintRaster(scene, image.target(), {size.first, size.second, scale, 1295, false},
-                            ignored, renderer == 2),
-                "paused Skia failed");
-        } else {
-          (void)desktop::demo::paint(image.target(), {size.first, size.second, scale, 1295, false},
-                                     *title, *body);
-        }
+        check(paintRaster(scene, image.target(), {size.first, size.second, scale, 1295, false},
+                          ignored, paths),
+              "paused Skia failed");
         check(image.guardsIntact(), "paused painting wrote outside bounds");
         if (size.first == 640) {
           check(beforePause != image.pixels, "playback state must be visible");
@@ -221,11 +184,8 @@ int main(int argc, char **argv) {
     auto body = desktop::font::Face::open({bytes.data(), bytes.size()}, 21);
     desktop::demo::SkiaScene scene(*title, *body);
     desktop::window::Rectangle ignored;
-    if (argc == 3) {
-      (void)paintRaster(scene, image.target(), {640, 420, 180, 180, true}, ignored, true);
-    } else {
-      (void)desktop::demo::paint(image.target(), {640, 420, 180, 180, true}, *title, *body);
-    }
+    check(paintRaster(scene, image.target(), {640, 420, 180, 180, true}, ignored, argc == 3),
+          "preview painting failed");
     auto *output = std::fopen(argv[1], "wb");
     if (!output) {
       return 1;
@@ -242,6 +202,6 @@ int main(int argc, char **argv) {
     }
     std::fclose(output);
   }
-  std::printf("CPU drawing: %d failures\n", failures);
+  std::printf("Skia drawing: %d failures\n", failures);
   return failures != 0;
 }

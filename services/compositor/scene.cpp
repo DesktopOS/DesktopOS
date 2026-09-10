@@ -6,7 +6,9 @@
  *   Desktop Core Program
  **********************************************************/
 #include "scene.h"
-#include <cstring>
+#include "include/core/SkImage.h"
+#include "include/core/SkPixmap.h"
+#include <drawing/raster.h>
 
 namespace desktop::compositor {
 namespace {
@@ -184,20 +186,17 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   damage(Rectangle{where.x + left, where.y + top, right - left, foot - top});
 }
 
-void Scene::fill(const Rectangle &what, uint32_t color) {
-  for (uint32_t line = 0; line < what.height; ++line) {
-    auto *pixels = rowAt(what.y + line) + what.x;
-    for (uint32_t offset = 0; offset < what.width; ++offset) {
-      pixels[offset] = color;
-    }
-  }
+void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
+  SkPaint paint;
+  paint.setColor(drawing::opaque(color));
+  canvas.drawRect(drawing::rectangle(what), paint);
 }
 
-void Scene::draw(const Window &window, const Rectangle &what) {
+void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) {
   // The chrome first, because it is what fills the part of a window the client's buffer does not
   // reach. Nothing of it is drawn twice: the content is painted from the buffer below.
   if (window.decorated()) {
-    frame_.paint(output_, window.frame, window.chrome, what);
+    frame_.paint(canvas, window.frame, window.chrome, what);
   }
 
   const auto &buffer = window.buffer;
@@ -210,38 +209,21 @@ void Scene::draw(const Window &window, const Rectangle &what) {
     return;
   }
 
-  // The ordinary case, and the only one a client that drew at the scale it was told takes: the
-  // buffer is the size of the place it goes, so a row of it is a row of the screen.
-  if (buffer.width == where.width && buffer.height == where.height) {
-    for (uint32_t line = 0; line < part.height; ++line) {
-      const auto *from = rowOf(buffer, part.y + line - where.y) + (part.x - where.x);
-      auto *to = rowAt(part.y + line) + part.x;
-      std::memcpy(to, from, static_cast<size_t>(part.width) * sizeof(uint32_t));
-    }
-
+  const SkPixmap pixels(
+      SkImageInfo::Make(buffer.width, buffer.height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
+      buffer.pixels, buffer.stride);
+  // The raster canvas consumes this borrowed image synchronously. The compositor
+  // retains the submitted buffer until composition/display completion.
+  auto image = SkImages::RasterFromPixmap(pixels, nullptr, nullptr);
+  if (!image) {
     return;
   }
-
-  // And the case where it is not: a client that could not draw at the scale it was asked for, or
-  // one whose frame answers a configuration the window has already left. Nearest neighbour, which
-  // is what a compositor with no filter of its own can honestly do; it is the wrong picture only
-  // for as long as it takes the client to send the right one.
-  if (buffer.width == 0 || buffer.height == 0 || where.width == 0 || where.height == 0) {
-    return;
-  }
-
-  for (uint32_t line = 0; line < part.height; ++line) {
-    auto source = static_cast<uint32_t>(static_cast<uint64_t>(part.y + line - where.y) *
-                                        buffer.height / where.height);
-    const auto *from = rowOf(buffer, source);
-    auto *to = rowAt(part.y + line) + part.x;
-
-    for (uint32_t offset = 0; offset < part.width; ++offset) {
-      auto column = static_cast<uint32_t>(static_cast<uint64_t>(part.x + offset - where.x) *
-                                          buffer.width / where.width);
-      to[offset] = from[column];
-    }
-  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(part));
+  SkPaint paint;
+  paint.setBlendMode(SkBlendMode::kSrc);
+  canvas.drawImageRect(image, drawing::rectangle(where), SkSamplingOptions(SkFilterMode::kNearest),
+                       &paint);
 }
 
 uint32_t Scene::cursorFactor() const {
@@ -284,45 +266,37 @@ void Scene::hideCursor() {
   cursorShown_ = false;
 }
 
-void Scene::drawCursor(const Rectangle &what) {
+void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
   auto factor = cursorFactor();
-
-  for (auto y = what.y; y < what.bottom(); ++y) {
-    auto row = (y - static_cast<uint32_t>(cursorY_)) / factor;
-    if (row >= kCursorHeight) {
-      continue;
-    }
-
-    auto *pixels = rowAt(y);
-    const auto *art = kCursorArt[row];
-
-    for (auto x = what.x; x < what.right(); ++x) {
-      auto column = (x - static_cast<uint32_t>(cursorX_)) / factor;
-      if (column >= kCursorWidth) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+  SkPaint paint;
+  for (uint32_t row = 0; row < kCursorHeight; ++row) {
+    for (uint32_t column = 0; column < kCursorWidth; ++column) {
+      auto mark = kCursorArt[row][column];
+      if (mark != 'o' && mark != 'X') {
         continue;
       }
-
-      if (art[column] == 'o') {
-        pixels[x] = kCursorOutline;
-      } else if (art[column] == 'X') {
-        pixels[x] = kCursorFill;
-      }
+      paint.setColor(drawing::opaque(mark == 'o' ? kCursorOutline : kCursorFill));
+      canvas.drawRect(SkRect::MakeXYWH(cursorX_ + static_cast<float>(column * factor),
+                                       cursorY_ + static_cast<float>(row * factor), factor, factor),
+                      paint);
     }
   }
 }
 
 std::vector<Rectangle> Scene::composite() {
   std::vector<Rectangle> shown;
-  if (output_.pixels == nullptr) {
-    damage_.clear();
+  auto surface =
+      drawing::wrapRaster({output_.pixels, output_.width, output_.height, output_.stride});
+  if (!surface) {
     return shown;
   }
+  auto &canvas = *surface->getCanvas();
 
   for (const auto &what : damage_) {
     // The lowest window that covers the whole of this rectangle hides everything under it, so
-    // drawing starts there and the background is not painted at all. A screen with one window
-    // filling it is the common case and this is what makes it one copy per row rather than a clear
-    // and a copy.
+    // drawing starts there and the background is not painted.
     size_t from = 0;
     bool background = true;
 
@@ -336,7 +310,7 @@ std::vector<Rectangle> Scene::composite() {
     }
 
     if (background) {
-      fill(what, background_);
+      fill(canvas, what, background_);
     }
 
     for (auto index = from; index < windows_.size(); ++index) {
@@ -347,7 +321,7 @@ std::vector<Rectangle> Scene::composite() {
 
       auto part = window.frame.meet(what);
       if (!part.empty()) {
-        draw(window, part);
+        draw(canvas, window, part);
       }
     }
 
@@ -357,7 +331,7 @@ std::vector<Rectangle> Scene::composite() {
     if (cursorShown_) {
       auto part = cursor().meet(what);
       if (!part.empty()) {
-        drawCursor(part);
+        drawCursor(canvas, part);
       }
     }
 

@@ -12,17 +12,12 @@
 #include <string>
 #include <vector>
 
-// A face's metrics, a glyph's coverage and what drawing does to a buffer are all arithmetic over
-// memory, so none of it needs a screen. The real installed fonts are read from the source tree --
-// FONT_DIRECTORY, set by the build -- because a rasterizer checked against a font nobody ships is
-// a rasterizer checked against nothing.
+// Metrics and glyph coverage use installed fonts from FONT_DIRECTORY.
 namespace {
 
 using desktop::font::Bytes;
 using desktop::font::Face;
 using desktop::font::Glyph;
-using desktop::font::Rectangle;
-using desktop::font::Target;
 
 int failures = 0;
 
@@ -54,55 +49,6 @@ std::vector<uint8_t> read(const char *name) {
 
   fclose(file);
   return bytes;
-}
-
-// A buffer to draw into, spaced wider than it is drawn so that a write past the end of a row shows
-// up as a wrong pixel in the padding rather than as nothing.
-struct Sheet {
-  static constexpr uint32_t kPadding = 8;
-
-  Sheet(uint32_t width, uint32_t height)
-      : width(width), height(height), pixels(static_cast<size_t>(width + kPadding) * height, 0) {}
-
-  Target target() { return {pixels.data(), width, height, (width + kPadding) * 4}; }
-
-  uint32_t at(uint32_t x, uint32_t y) const {
-    return pixels[static_cast<size_t>(y) * (width + kPadding) + x];
-  }
-
-  uint32_t width;
-  uint32_t height;
-  std::vector<uint32_t> pixels;
-};
-
-//////////////////////////////////////////////////////////////
-// What a coverage does to two colours, which is the whole of what drawing writes.
-//////////////////////////////////////////////////////////////
-void mixing() {
-  using desktop::font::mix;
-
-  check("no coverage keeps what was there", mix(0x102030, 0xffffff, 0) == 0x102030);
-  check("full coverage takes the ink", mix(0x102030, 0xffffff, 255) == 0xffffff);
-  check("half of black on white is grey", mix(0xffffff, 0x000000, 128) == 0x7f7f7f);
-  check("half of white on black is grey", mix(0x000000, 0xffffff, 128) == 0x808080);
-
-  // Each channel apart, which is the property the arithmetic exists to have: blue mixed towards red
-  // must leave the green alone, whatever it does to the other two.
-  auto crossed = mix(0x0000ff, 0xff0000, 128);
-  check("channels do not carry", (crossed & 0x00ff00u) == 0);
-  check("and both of the other two moved", (crossed >> 16) > 0x70 && (crossed & 0xffu) < 0x90);
-
-  // Symmetric: mixing towards a colour and away from it round the same way, which is what stops a
-  // gradient of the ink over the paper from being a different gradient than the paper over the ink.
-  for (uint32_t coverage = 0; coverage <= 255; ++coverage) {
-    auto up = mix(0x000000, 0xffffff, static_cast<uint8_t>(coverage)) & 0xffu;
-    auto down = mix(0xffffff, 0x000000, static_cast<uint8_t>(255 - coverage)) & 0xffu;
-    if (up != down) {
-      printf("mixing is not symmetric at %u: %u against %u\n", coverage, up, down);
-      ++failures;
-      return;
-    }
-  }
 }
 
 //////////////////////////////////////////////////////////////
@@ -252,9 +198,9 @@ void glyphs(const std::vector<uint8_t> &sans) {
 }
 
 //////////////////////////////////////////////////////////////
-// Measuring and drawing, which is what a caller actually does.
+// Measuring codepoint advances.
 //////////////////////////////////////////////////////////////
-void drawing(const std::vector<uint8_t> &sans) {
+void measuring(const std::vector<uint8_t> &sans) {
   auto face = Face::open({sans.data(), sans.size()}, 24);
   if (face == nullptr) {
     check("Noto Sans opens at twenty-four pixels", false);
@@ -272,74 +218,11 @@ void drawing(const std::vector<uint8_t> &sans) {
   check("a multi-byte character measures as one glyph",
         desktop::font::measure(*face, std::string_view("\xc3\xa9")) ==
             desktop::font::measure(*face, static_cast<char32_t>(0xe9)));
-
-  Sheet sheet(200, 60);
-  Rectangle whole{0, 0, sheet.width, sheet.height};
-
-  auto pen = desktop::font::draw(sheet.target(), *face, std::string_view("Hello"), 10, 40, 0xffffff,
-                                 whole);
-  check("the pen ends where the measurement said it would",
-        pen == 10 + static_cast<int32_t>(desktop::font::measure(*face, std::string_view("Hello"))));
-
-  bool drew = false;
-  for (uint32_t y = 0; y < sheet.height; ++y) {
-    for (uint32_t x = 0; x < sheet.width; ++x) {
-      if (sheet.at(x, y) != 0) {
-        drew = true;
-      }
-    }
-  }
-  check("something was drawn", drew);
-
-  // Nothing outside the row the buffer says it has: the padding beyond each row stays as it was.
-  bool spilled = false;
-  for (uint32_t y = 0; y < sheet.height; ++y) {
-    for (uint32_t x = sheet.width; x < sheet.width + Sheet::kPadding; ++x) {
-      if (sheet.at(x, y) != 0) {
-        spilled = true;
-      }
-    }
-  }
-  check("and nothing beyond the end of a row", !spilled);
-
-  // A clip is obeyed, which is what every caller here draws through.
-  Sheet clipped(200, 60);
-  Rectangle half{0, 0, 200, 20};
-  desktop::font::draw(clipped.target(), *face, std::string_view("Hello"), 10, 40, 0xffffff, half);
-
-  bool below = false;
-  for (uint32_t y = 20; y < clipped.height; ++y) {
-    for (uint32_t x = 0; x < clipped.width; ++x) {
-      if (clipped.at(x, y) != 0) {
-        below = true;
-      }
-    }
-  }
-  check("a clip is not drawn past", !below);
-
-  // Drawn in two pieces from the pen the first returned, the result is what one call would have
-  // written. This is the property a caller laying text out in runs depends on.
-  Sheet all(200, 60);
-  Sheet pieces(200, 60);
-  desktop::font::draw(all.target(), *face, std::string_view("Hello"), 10, 40, 0xffffff, whole);
-  auto part =
-      desktop::font::draw(pieces.target(), *face, std::string_view("He"), 10, 40, 0xffffff, whole);
-  desktop::font::draw(pieces.target(), *face, std::string_view("llo"), part, 40, 0xffffff, whole);
-
-  for (uint32_t y = 0; y < all.height; ++y) {
-    for (uint32_t x = 0; x < all.width; ++x) {
-      if (all.at(x, y) != pieces.at(x, y)) {
-        printf("drawing in pieces differs at %u,%u\n", x, y);
-        ++failures;
-        return;
-      }
-    }
-  }
 }
+
 } // namespace
 
 int main() {
-  mixing();
   reading();
 
   auto sans = read("NotoSans-Regular.ttf");
@@ -347,7 +230,7 @@ int main() {
   if (!sans.empty() && !mono.empty()) {
     faces(sans, mono);
     glyphs(sans);
-    drawing(sans);
+    measuring(sans);
   }
 
   if (failures) {

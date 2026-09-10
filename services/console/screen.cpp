@@ -1,18 +1,13 @@
 #include "screen.h"
+#include "include/core/SkImage.h"
 #include <base/log.h>
 #include <cstring>
 
 namespace desktop::console {
 void Screen::fill(uint32_t top, uint32_t height, uint32_t color) {
-  auto bottom = top + height;
-  bottom = (bottom > height_) ? height_ : bottom;
-
-  for (auto y = top; y < bottom; ++y) {
-    auto *row = rowAt(y);
-    for (uint32_t x = 0; x < width_; ++x) {
-      row[x] = color;
-    }
-  }
+  SkPaint paint;
+  paint.setColor(drawing::opaque(color));
+  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(0, top, width_, height), paint);
 }
 
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
@@ -32,12 +27,9 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   // it. Anything else leaves a stripe of whatever the background used to be.
   auto right = (to == columns_) ? width_ : to * cellWidth();
 
-  for (uint32_t line = 0; line < cellHeight(); ++line) {
-    auto *pixels = rowAt(top + line);
-    for (auto offset = left; offset < right; ++offset) {
-      pixels[offset] = background_;
-    }
-  }
+  SkPaint paint;
+  paint.setColor(drawing::opaque(background_));
+  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(left, top, right - left, cellHeight()), paint);
 
   dirty(top, cellHeight());
 }
@@ -66,53 +58,16 @@ void Screen::paint(uint32_t column, uint32_t row) {
   auto left = column * cellWidth();
   auto top = row * cellHeight();
 
-  // The background first and the whole cell of it, because the ink that follows is coverage mixed
-  // into what is there rather than a pixel that replaces it. It is also what erases the glyph that
-  // was in this cell before: a screen keeps its cells and repaints one, never a region.
-  for (uint32_t line = 0; line < cellHeight(); ++line) {
-    auto *pixels = rowAt(top + line) + left;
-    for (uint32_t offset = 0; offset < cellWidth(); ++offset) {
-      pixels[offset] = cell.background;
-    }
-  }
-
-  // Latin-1, which is what a byte is until the parser above learns to accumulate UTF-8. Cascadia
-  // covers it, so this is already more than the ninety-five characters the bitmap tables held. A
-  // codepoint the face has no outline for comes back as the marked box at index zero, which keeps
-  // the older rule: a byte nobody expected takes a column and shows as a mark instead of vanishing.
-  const auto *glyph =
-      face_->glyph(static_cast<char32_t>(static_cast<unsigned char>(cell.character)));
-  if (glyph == nullptr || glyph->coverage == nullptr) {
-    return;
-  }
-
-  // Clipped to the cell, and that is not belt and braces. A monospaced outline's ink can be wider
-  // than its advance -- an italic f, a box-drawing character meant to join its neighbours -- and a
-  // glyph allowed to overhang would be cut in half the next time the cell beside it was repainted.
-  auto baseline = static_cast<int32_t>(top + cell_.baseline);
-  auto originX = static_cast<int32_t>(left) + glyph->left;
-  auto originY = baseline - glyph->top;
-
-  for (uint32_t line = 0; line < glyph->height; ++line) {
-    auto y = originY + static_cast<int32_t>(line);
-    if (y < static_cast<int32_t>(top) || y >= static_cast<int32_t>(top + cellHeight()) ||
-        y >= static_cast<int32_t>(height_)) {
-      continue;
-    }
-
-    auto *pixels = rowAt(static_cast<uint32_t>(y));
-    const auto *coverage = glyph->coverage + static_cast<size_t>(line) * glyph->width;
-
-    for (uint32_t offset = 0; offset < glyph->width; ++offset) {
-      auto x = originX + static_cast<int32_t>(offset);
-      if (x < static_cast<int32_t>(left) || x >= static_cast<int32_t>(left + cellWidth()) ||
-          x >= static_cast<int32_t>(width_)) {
-        continue;
-      }
-
-      pixels[x] = desktop::font::mix(pixels[x], cell.foreground, coverage[offset]);
-    }
-  }
+  auto &canvas = *surface_->getCanvas();
+  SkAutoCanvasRestore restore(&canvas, true);
+  auto bounds = SkRect::MakeXYWH(left, top, cellWidth(), cellHeight());
+  canvas.clipRect(bounds);
+  SkPaint paint;
+  paint.setColor(drawing::opaque(cell.background));
+  canvas.drawRect(bounds, paint);
+  // The terminal parser supplies Latin-1 bytes. Glyph overhang stays inside its cell.
+  text_->draw(canvas, static_cast<char32_t>(static_cast<unsigned char>(cell.character)), left,
+              top + cell_.baseline, drawing::opaque(cell.foreground));
 }
 
 void Screen::dirty(uint32_t top, uint32_t height) {
@@ -143,9 +98,19 @@ void Screen::draw(char character) {
 }
 
 void Screen::scroll() {
-  // Scroll only the cell grid; the unused bottom strip stays below the last row.
-  auto moved = static_cast<size_t>(stride_) * (rows_ - 1) * cellHeight();
-  __builtin_memmove(pixels_, pixels_ + static_cast<size_t>(stride_) * cellHeight(), moved);
+  auto snapshot = surface_->makeImageSnapshot();
+  if (!snapshot) {
+    failed_ = true;
+    return;
+  }
+  {
+    auto &canvas = *surface_->getCanvas();
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(SkRect::MakeWH(width_, (rows_ - 1) * cellHeight()));
+    SkPaint paint;
+    paint.setBlendMode(SkBlendMode::kSrc);
+    canvas.drawImage(snapshot, 0, -static_cast<float>(cellHeight()), SkSamplingOptions(), &paint);
+  }
 
   __builtin_memmove(cells_.data(), cells_.data() + columns_,
                     static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
@@ -296,12 +261,10 @@ void Screen::invert(uint32_t column, uint32_t row) {
   auto left = column * cellWidth();
   auto top = row * cellHeight();
 
-  for (uint32_t line = 0; line < cellHeight(); ++line) {
-    auto *pixels = rowAt(top + line) + left;
-    for (uint32_t offset = 0; offset < cellWidth(); ++offset) {
-      pixels[offset] ^= 0x00ffffff;
-    }
-  }
+  SkPaint paint;
+  paint.setColor(SK_ColorWHITE);
+  paint.setBlendMode(SkBlendMode::kDifference);
+  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()), paint);
 
   mark(top, cellHeight());
 }
@@ -328,6 +291,9 @@ void Screen::place() {
 }
 
 desktop::base::Async<bool> Screen::flush() {
+  if (!valid()) {
+    co_return false;
+  }
   // One at a time. The compositor answers a commit when the frame has reached the screen and more
   // than one thing in this program draws: a caller's write and a key from the keyboard are separate
   // coroutines, and a key arrives while a write is still waiting. The commit already running
@@ -459,6 +425,7 @@ bool Screen::resize() {
   //
   // Remade rather than kept, because a face is one size. The file behind it is mapped once, so what
   // this costs is a face and an empty cache.
+  text_.reset();
   face_ = font_ ? font_->at(desktop::window::pixelsFor(kCellSize, window_->configuration().scale))
                 : nullptr;
   if (face_ == nullptr) {
@@ -466,6 +433,7 @@ bool Screen::resize() {
     return false;
   }
 
+  text_ = std::make_unique<drawing::Text>(*face_);
   const auto &metrics = face_->metrics();
   cell_.width = metrics.advance;
   cell_.height = metrics.lineHeight;
@@ -521,7 +489,13 @@ bool Screen::resize() {
     }
   }
 
-  image_.assign(static_cast<size_t>(width) * height, background_);
+  surface_.reset();
+  image_.resize(static_cast<size_t>(width) * height);
+  surface_ = drawing::wrapRaster({image_.data(), width, height, width * 4});
+  if (!surface_) {
+    return false;
+  }
+  failed_ = false;
   pixels_ = reinterpret_cast<uint8_t *>(image_.data());
   imageGeneration_ = configuration.generation;
   width_ = width;

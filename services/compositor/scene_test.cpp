@@ -43,18 +43,20 @@ void checkRectangle(const char *what, const desktop::compositor::Rectangle &got,
 // write and somewhere to read, and neither has to come from a display.
 struct Picture {
   Picture(uint32_t width, uint32_t height, uint32_t color)
-      : pixels(static_cast<size_t>(width) * height, color), width(width), height(height) {}
+      : pixels(static_cast<size_t>(width + 7) * height, color), width(width), height(height) {}
 
   std::vector<uint32_t> pixels;
   uint32_t width;
   uint32_t height;
 
-  uint32_t at(uint32_t x, uint32_t y) const { return pixels[static_cast<size_t>(y) * width + x]; }
+  uint32_t at(uint32_t x, uint32_t y) const {
+    return pixels[static_cast<size_t>(y) * (width + 7) + x] & 0xffffff;
+  }
   void put(uint32_t x, uint32_t y, uint32_t color) {
-    pixels[static_cast<size_t>(y) * width + x] = color;
+    pixels[static_cast<size_t>(y) * (width + 7) + x] = color;
   }
 
-  uint32_t stride() const { return width * static_cast<uint32_t>(sizeof(uint32_t)); }
+  uint32_t stride() const { return (width + 7) * static_cast<uint32_t>(sizeof(uint32_t)); }
 
   desktop::compositor::Output asOutput(uint32_t scale) {
     return {pixels.data(), width, height, stride(), scale};
@@ -69,9 +71,11 @@ struct Picture {
 // exactly what it should have".
 size_t count(const Picture &screen, uint32_t color) {
   size_t found = 0;
-  for (auto pixel : screen.pixels) {
-    if (pixel == color) {
-      ++found;
+  for (uint32_t y = 0; y < screen.height; ++y) {
+    for (uint32_t x = 0; x < screen.width; ++x) {
+      if (screen.at(x, y) == color) {
+        ++found;
+      }
     }
   }
 
@@ -84,9 +88,48 @@ constexpr uint32_t kRed = 0x00ff0000;
 constexpr uint32_t kGreen = 0x0000ff00;
 constexpr uint32_t kBlue = 0x000000ff;
 constexpr uint32_t kNothing = 0x00777777;
+void scaledDamage() {
+  for (uint32_t scale : {120u, 150u, 180u, 240u}) {
+    Picture incremental(97, 83, 0x00123456);
+    Picture reference(97, 83, 0x00123456);
+    Picture content(13, 9, 0x00765432);
+    desktop::compositor::Scene partial, complete;
+    partial.attach(incremental.asOutput(scale));
+    complete.attach(reference.asOutput(scale));
+    desktop::compositor::Rectangle destination{3, 5, desktop::window::pixelsFor(21, scale),
+                                               desktop::window::pixelsFor(19, scale)};
+    for (auto *scene : {&partial, &complete}) {
+      scene->place(1, destination, destination);
+      scene->show(1, content.asBuffer(scale));
+      (void)scene->composite();
+    }
+    for (uint32_t y = 0; y < content.height; ++y) {
+      for (uint32_t x = 0; x < content.width; ++x) {
+        content.put(x, y, 0x00402080 + x * 131 + y * 73);
+        partial.damageWindow(1, {x, y, 1, 1});
+        complete.damage({0, 0, reference.width, reference.height});
+        (void)partial.composite();
+        (void)complete.composite();
+        check("scaled partial damage matches full composition",
+              incremental.pixels == reference.pixels);
+      }
+    }
+    for (uint32_t y = 0; y < incremental.height; ++y) {
+      for (uint32_t x = incremental.width; x < incremental.width + 7; ++x) {
+        check("composition preserves row padding", incremental.at(x, y) == 0x00123456);
+      }
+    }
+    for (uint32_t y = 0; y < content.height; ++y) {
+      for (uint32_t x = content.width; x < content.width + 7; ++x) {
+        check("composition leaves source padding untouched", content.at(x, y) == 0x00765432);
+      }
+    }
+  }
+}
 } // namespace
 
 int main() {
+  scaledDamage();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

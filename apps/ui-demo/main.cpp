@@ -1,5 +1,4 @@
 #include "application.h"
-#include "comparison.h"
 #include <base/log.h>
 #include <base/process.h>
 #include <cstdlib>
@@ -15,7 +14,7 @@ base::Task stopExecutor(base::Executor &executor) {
 
 int run(int argc, char **argv) {
   uint32_t frames = 0;
-  bool skia = true, paths = false, compare = false;
+  bool paths = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strncmp(argv[i], "--frames=", 9) == 0) {
       char *end = nullptr;
@@ -25,40 +24,15 @@ int run(int argc, char **argv) {
         return 1;
       }
       frames = static_cast<uint32_t>(value);
-    } else if (std::strcmp(argv[i], "--renderer=skia") == 0) {
-      skia = true;
-    } else if (std::strcmp(argv[i], "--renderer=native") == 0) {
-      skia = false;
     } else if (std::strcmp(argv[i], "--scene=paths") == 0) {
       paths = true;
-    } else if (std::strcmp(argv[i], "--compare") == 0) {
-      compare = true;
     } else {
-      base::logError(
-          "Usage: ui-demo [--renderer=skia|native] [--scene=paths] [--frames=N] [--compare]");
+      base::logError("Usage: ui-demo [--scene=paths] [--frames=N]");
       return 1;
     }
-  }
-  if (paths && !skia) {
-    base::logError("The paths scene requires --renderer=skia.");
-    return 1;
-  }
-  if (compare) {
-    auto font = font::Font::open("NotoSans-Regular");
-    if (!font) {
-      return 1;
-    }
-    auto clock = [] {
-      uint64_t seconds = 0, nanos = 0;
-      base::check(base::clockGet(kSystemCallClockMonotonic, &seconds, &nanos));
-      return seconds * 1000000 + nanos / 1000;
-    };
-    return compareCPU(font->bytes(), clock, [](const char *line) { base::logInfo("%s", line); })
-               ? 0
-               : 1;
   }
   base::Executor executor;
-  Application application(executor, frames, skia, paths);
+  Application application(executor, frames, paths);
   if (!application.executor.valid()) {
     return 1;
   }

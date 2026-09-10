@@ -15,8 +15,8 @@ The build includes CPU raster surfaces, paths, image filters, gradients, SkSL
 runtime effects, path operations, BMP/WBMP decoding and the bundled skcms color
 management implementation. Ganesh, Graphite, native font discovery, Skia's
 FreeType adapter, shaping, PDF/SVG, other codecs, Perfetto and GPU dependencies
-are not enabled. Effect deserialization is disabled. The demo uses the existing
-DesktopOS FreeType faces for identical glyph coverage in both renderers.
+are not enabled. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) integrates existing
+DesktopOS FreeType glyph coverage with Skia.
 
 Skia is compiled with Clang at `-O3`, `SK_RELEASE`, little-endian BGRA channel
 order and baseline SIMD. The x86 target also builds Skia's AVX2 dispatch object;
@@ -30,10 +30,10 @@ On macOS only the allocator source uses the upstream macOS capacity query.
 libbase. It is installed on the system volume and is not needed in the boot
 archive. It exports Skia's annotated API; service protocols carry no Skia types.
 Skia is the selected general drawing dependency for the DesktopOS-owned native
-UI framework, and `ui-demo` uses it by default. Applications built in this tree
+UI framework. The demo, Console and compositor use it. Applications built in this tree
 use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
 
-See the [CPU comparison](../../apps/ui-demo/README.md) for tests, measurements,
+See the [drawing demo](../../apps/ui-demo/README.md) for tests, measurements,
 and limits. The [native UI document](../../library/ui.md#rendering-and-text)
 describes the GPU direction and remaining framework work.

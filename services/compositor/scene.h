@@ -67,7 +67,7 @@ public:
   bool dirty() const { return !damage_.empty(); }
 
   // Draws the damage and answers the rectangles that changed, which is what has to reach the
-  // display. The damage is taken, so a second call with nothing between them draws nothing.
+  // display. Successful composition consumes the damage; invalid output leaves it pending.
   std::vector<Rectangle> composite();
 
   // What shows through where no window covers.
@@ -108,24 +108,13 @@ private:
 
   Window *find(uint32_t window);
 
-  void fill(const Rectangle &what, uint32_t color);
-  void draw(const Window &window, const Rectangle &what);
-  void drawCursor(const Rectangle &what);
+  void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
+  void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
+  void drawCursor(SkCanvas &canvas, const Rectangle &what);
 
   // How many pixels one pixel of the arrow becomes. A cursor is a physical size like a glyph is,
   // so it follows the output's scale rather than being a fixed number of pixels.
   uint32_t cursorFactor() const;
-
-  uint32_t *rowAt(uint32_t y) {
-    return reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(output_.pixels) +
-                                        static_cast<size_t>(y) * output_.stride);
-  }
-
-  static const uint32_t *rowOf(const Buffer &buffer, uint32_t y) {
-    return reinterpret_cast<const uint32_t *>(
-        reinterpret_cast<const unsigned char *>(buffer.pixels) +
-        static_cast<size_t>(y) * buffer.stride);
-  }
 
   Output output_;
 

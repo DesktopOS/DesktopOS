@@ -81,11 +81,8 @@ program_sources += {
 # Compositor is the other side of that interface and does not: it answers the
 # schema rather than calling it.
 program_libraries += {
-  # A cell is a glyph now, drawn from Cascadia Code off /Desktop/Fonts.
-  'Console': ['window', 'font'],
-  # The caption is drawn with a real face now, read off /Desktop/Fonts. libfont.so
-  # speaks no interface, so this is a link and nothing more.
-  'Compositor': ['font'],
+  'Console': ['window', 'font', 'skia', 'drawing'],
+  'Compositor': ['font', 'skia', 'drawing'],
   # A format program is the format and nothing else: the reading, the caching and
   # the paging are the library's. ArchiveFs is not here because an archive is
   # already in memory and none of that applies to it.
@@ -168,7 +165,8 @@ program_extra_flags += {
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
     '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
-  ],
+  ] + skia_public_flags,
+  'Console': skia_public_flags,
   'DeviceManager': boost_include,
   'Logger': boost_include,
   'Vfs': boost_include,
@@ -267,14 +265,14 @@ test('mount point naming', naming_test)
 scene_test = executable(
   'scene-test',
   files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
-  link_with: [font_native_library, freetype_native_library],
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + first_party_warning_flags,
+  ] + skia_public_flags + first_party_warning_flags,
 )
 test('compositing', scene_test)
 
@@ -282,14 +280,14 @@ test('compositing', scene_test)
 layout_test = executable(
   'layout-test',
   files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
-  link_with: [font_native_library, freetype_native_library],
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + first_party_warning_flags,
+  ] + skia_public_flags + first_party_warning_flags,
 )
 test('window placement', layout_test)
 
@@ -298,7 +296,7 @@ test('window placement', layout_test)
 frame_test = executable(
   'frame-test',
   files('compositor/frame_test.cpp') + compositor_frame_source,
-  link_with: [font_native_library, freetype_native_library],
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -306,7 +304,7 @@ frame_test = executable(
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
     '-DFONT_DIRECTORY="' + meson.project_source_root() / 'fonts' + '/"',
-  ] + first_party_warning_flags,
+  ] + skia_public_flags + first_party_warning_flags,
 )
 test('window frames', frame_test)
 
@@ -315,13 +313,13 @@ test('window frames', frame_test)
 seat_test = executable(
   'seat-test',
   files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
-  link_with: [font_native_library, freetype_native_library],
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + first_party_warning_flags,
+  ] + skia_public_flags + first_party_warning_flags,
 )
 test('input routing', seat_test)

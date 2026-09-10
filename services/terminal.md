@@ -6,8 +6,8 @@ libc descriptors. Input arrives from the compositor's window events; window
 configuration determines the grid dimensions.
 
 `Input` and `Escape` are separate from display and RPC code so their behavior can be
-tested without a window. The Console uses the [font library](../library/font/README.md)
-to rasterize its cells.
+tested without a window. The Console draws its cells, scrolling and cursor with
+[Skia drawing support](../library/drawing/README.md).
 
 ## Modes and reads
 

@@ -1,6 +1,7 @@
 #pragma once
 #include "escape.h"
-#include <font/font.h>
+#include <drawing/raster.h>
+#include <drawing/skia.h>
 #include <vector>
 #include <window/window.h>
 
@@ -59,7 +60,7 @@ public:
   // waited to be typed at, which is the one case where a move is the whole of what there is to see.
   desktop::base::Async<bool> showCursor();
 
-  bool valid() const { return pixels_ != nullptr; }
+  bool valid() const { return surface_ && text_ && text_->valid() && !failed_; }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
   uint32_t width() const { return width_; }
@@ -119,6 +120,8 @@ private:
 
   desktop::window::Window *window_ = nullptr;
   std::vector<uint32_t> image_;
+  sk_sp<SkSurface> surface_;
+  bool failed_ = false;
   uint8_t *pixels_ = nullptr;
   uint32_t imageGeneration_ = 0;
 
@@ -127,6 +130,7 @@ private:
   // does not own them. See <font/font.h>.
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> face_;
+  std::unique_ptr<desktop::drawing::Text> text_;
 
   // How big a cell is, taken from the face when it is opened rather than asked for per glyph.
   struct {

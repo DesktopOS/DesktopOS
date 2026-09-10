@@ -1,6 +1,9 @@
-# CPU renderer measurements — 2026-09-09
+# Historical CPU renderer measurements — 2026-09-09
 
 These measurements describe the comparison delivered in commit `72c7f5a0`.
+Reproduce them from that revision using its `apps/ui-demo/README.md` commands.
+The current tree uses Skia throughout the desktop and has no renderer switch or
+paired comparison executable. The measurements below predate that migration.
 The specialized native renderer takes less CPU time on this opaque-rectangle and
 FreeType workload. Skia is the selected general drawing engine because the native
 UI needs broader drawing capabilities; see the
@@ -19,8 +22,8 @@ matrix uses TCG with Cortex-A72 or Core 2 Duo. `--hardware` selects the alternat
 emulated input devices, not GPU acceleration. Builds and QEMU runs initiated by
 this task were serial during measurement; the host was not otherwise isolated.
 
-See the [measurement method](README.md#measurement-method) for commands, warmup,
-paired ordering, timing boundaries, pixel format, mask caching and exclusions.
+The revision's README records commands, warmup, paired ordering, timing boundaries,
+pixel format, mask caching and exclusions.
 The benchmark covers the shared rectangle/text scene. Skia's own text renderer,
 shaping, a full toolkit and GPU work are outside the measurements.
 
@@ -110,7 +113,7 @@ Host raster previews were inspected, and host tests verify clipping, padding,
 partial damage and RGB tolerance. Interactive QEMU resizing, pause/resume, close
 and Console feel remain manual checks.
 
-The native renderer remains a comparison baseline. Skia performance work should
+Skia performance work should
 profile the image-mask adapter and compare Skia's own text caching with the
 required shaping and font policy. Keep the
 [GPU resource and synchronization direction](../../library/ui.md#rendering-and-text)

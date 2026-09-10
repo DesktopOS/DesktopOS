@@ -35,17 +35,16 @@ class Application {
   };
 
 public:
-  Application(base::Executor &owner, uint32_t frameLimit, bool skia = true, bool paths = false)
-      : executor(owner), frameLimit_(frameLimit), skia_(skia), paths_(paths) {}
+  Application(base::Executor &owner, uint32_t frameLimit, bool paths = false)
+      : executor(owner), frameLimit_(frameLimit), paths_(paths) {}
   base::Executor &executor;
   int result = 0;
 
   uint32_t frames() const { return frames_; }
 
   base::Task start(base::Channel channel = {}) {
-    auto opened = channel.valid()
-                      ? co_await window_.attach(std::move(channel))
-                      : co_await window_.open(skia_ ? "Skia CPU drawing" : "Native drawing");
+    auto opened = channel.valid() ? co_await window_.attach(std::move(channel))
+                                  : co_await window_.open("Skia drawing");
     if (!opened) {
       fail("Could not open the drawing window.");
       co_return;
@@ -151,24 +150,20 @@ private:
         fail("Could not create drawing fonts.");
         break;
       }
-      if (skia_ && !scene_) {
+      if (!scene_) {
         scene_ = std::make_unique<SkiaScene>(*title_, *body_);
       }
       auto full = std::exchange(full_, false) || generation != configuration.generation;
       dirty_ = false;
       const auto surface = frame.surface();
       const auto start = micros();
-      const font::Target target{surface.pixels, surface.width, surface.height, surface.stride};
+      const drawing::Raster target{surface.pixels, surface.width, surface.height, surface.stride};
       const Drawing drawing{configuration.width, configuration.height, configuration.scale, tick_,
                             playing_};
       window::Rectangle moving;
-      if (skia_) {
-        if (!paintRaster(*scene_, target, drawing, moving, paths_)) {
-          fail("Could not paint the drawing frame with Skia.");
-          break;
-        }
-      } else {
-        moving = paint(target, drawing, *title_, *body_);
+      if (!paintRaster(*scene_, target, drawing, moving, paths_)) {
+        fail("Could not paint the drawing frame with Skia.");
+        break;
       }
       const auto painted = micros();
       auto damage =
@@ -193,9 +188,9 @@ private:
       ++frames_;
       if (frameLimit_ && frames_ == frameLimit_) {
         base::logInfo(
-            "ui-demo: %s, %u frames, %ux%u pixels, scale %u/120, paint mean %llu us, "
+            "ui-demo: %u frames, %ux%u pixels, scale %u/120, paint mean %llu us, "
             "commit mean %llu us, two-buffer pixel storage %llu bytes.",
-            skia_ ? "skia" : "native", frames_, surface.width, surface.height, configuration.scale,
+            frames_, surface.width, surface.height, configuration.scale,
             static_cast<unsigned long long>(paintTime_ / frames_),
             static_cast<unsigned long long>(commitTime_ / frames_),
             static_cast<unsigned long long>(uint64_t(surface.stride) * surface.height * 2));
@@ -203,9 +198,8 @@ private:
         if (stats::readProcesses(processes)) {
           for (const auto &process : processes) {
             if (process.id == static_cast<uint64_t>(getpid())) {
-              base::logInfo("ui-demo: %s memory snapshot: resident %llu, private %llu, page tables "
+              base::logInfo("ui-demo: memory snapshot: resident %llu, private %llu, page tables "
                             "%llu pages.",
-                            skia_ ? "skia" : "native",
                             static_cast<unsigned long long>(process.residentPages),
                             static_cast<unsigned long long>(process.privatePages),
                             static_cast<unsigned long long>(process.tablePages));
@@ -243,7 +237,6 @@ private:
   uint64_t tick_ = 0;
   uint64_t paintTime_ = 0;
   uint64_t commitTime_ = 0;
-  bool skia_ = true;
   bool paths_ = false;
   bool running_ = true;
   bool playing_ = true;

@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
+#include <drawing/skia.h>
 #include <string>
 #include <window/geometry.h>
 
@@ -24,8 +25,7 @@ using desktop::window::logicalFor;
 using desktop::window::pixelsFor;
 using desktop::window::Rectangle;
 
-// Somewhere to put pixels: the display's framebuffer, or a plain allocation in a test. Here rather
-// than beside the Scene because both the Scene and the Frame write into one.
+// Borrowed CPU compositor output. Canvas drawing is independent of this storage.
 struct Output {
   uint32_t *pixels = nullptr;
   uint32_t width = 0;
@@ -138,24 +138,24 @@ public:
 
   Part hit(const Rectangle &frame, int32_t x, int32_t y) const;
 
-  // Draws the chrome into `into`, clipped to `what`. The content is not touched: what goes there is
-  // the client's buffer, which the Scene copies afterwards.
-  void paint(const Output &into, const Rectangle &frame, const Chrome &chrome,
+  // Draws chrome in pixel coordinates, clipped to what and the canvas. Content is untouched.
+  void paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
              const Rectangle &what) const;
 
 private:
-  void fill(const Output &into, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
-  void bevel(const Output &into, const Rectangle &what, const Rectangle &clip, uint32_t light,
+  void fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
+  void bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
              uint32_t dark) const;
-  void paintCaption(const Output &into, const Rectangle &frame, const Chrome &chrome,
+  void paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
                     const Rectangle &clip) const;
-  void paintButton(const Output &into, const Rectangle &where, Part part, const Chrome &chrome,
+  void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, const Chrome &chrome,
                    const Rectangle &clip) const;
-  void paintIcon(const Output &into, const Rectangle &where, const Rectangle &clip) const;
-  void paintTitle(const Output &into, const Rectangle &where, const Chrome &chrome,
+  void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const;
+  void paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
                   const Rectangle &clip) const;
 
   desktop::font::Face *title_;
+  std::unique_ptr<drawing::Text> text_;
   uint32_t scale_;
   uint32_t ring_;
   uint32_t border_;

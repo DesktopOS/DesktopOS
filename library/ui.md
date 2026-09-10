@@ -6,8 +6,8 @@ Skia supplies drawing. This is the selected direction, including eventual GPU
 rendering. The framework runtime and controls remain to be implemented.
 
 Presentation leases, the Console migration and the resizable drawing demo are
-implemented. The pinned CPU Skia port is the demo's default renderer. The native
-raster backend remains available for comparison and regression tests.
+implemented. The demo, Console and compositor use the pinned CPU Skia port.
+[Drawing support](drawing/README.md) connects Skia to font resources and CPU surfaces.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
@@ -98,17 +98,17 @@ renderer-independent. The project owns UI policy and platform integration while
 maintaining a pinned Skia port.
 
 The [CPU port](../ports/skia/README.md) and
-[drawing demo](../apps/ui-demo/README.md) implement the current path. The existing
-Console and compositor keep their specialized fills and FreeType drawing; they
-are not the foundation for another general graphics engine. Skia provides drawing
-primitives, not buttons, layout, bindings or a complete text editor.
+[drawing demo](../apps/ui-demo/README.md) implement the current path. The Console
+uses a private Skia raster surface; the compositor draws chrome and
+composes client images with Skia. Skia provides drawing primitives, not buttons,
+layout, bindings or a complete text editor.
 
 The [CPU comparison](../apps/ui-demo/measurements.md) favors the specialized native
 renderer on its simple scene. The selection accepts Skia's dependency size and
 port maintenance in exchange for its broader capabilities and existing GPU
-backends. It is not a claim that Skia makes the current scene faster. Retain the
-native demo mode as a reference for correctness and performance comparisons;
-profile Skia's text integration and realistic UI scenes as they develop.
+backends. It is not a claim that Skia makes the current scene faster. The comparison
+is historical; profile Skia's text integration and realistic UI
+scenes as they develop.
 
 HarfBuzz and ICU are candidates for shaping and Unicode behavior alongside the
 existing FreeType port. Provide a font catalog and fallback policy; the toolkit
@@ -122,11 +122,10 @@ protocols. Sharing pixel/buffer contracts and font resources remains useful even
 when clients ship different rendering libraries.
 
 GPU rendering is an eventual goal, including compositor acceleration. Keep scene
-commands independent of CPU pixel mappings and window transport. The demo's
-`ScenePainter` is only a comparison interface, not a public canvas API. Skia scene
-drawing takes a caller-owned `SkCanvas`; the CPU adapter separately wraps a frame's
-pixels and completes drawing synchronously before committing the lease. A picture
-recorder can also consume the scene without providing pixel storage. Host tests
+commands independent of CPU pixel mappings and window transport. Scene
+and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
+wrap pixels and complete drawing synchronously before presentation. See
+[drawing ownership](drawing/README.md). A picture recorder can also consume the scene without providing pixel storage. Host tests
 verify playback after destroying the scene's glyph cache and FreeType faces.
 This validates retained image ownership, not GPU synchronization.
 
@@ -177,9 +176,9 @@ be a separate application framework, not support for existing Electron apps.
 ## Remaining work and evidence
 
 The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
-resizing, clipping, paced updates and both CPU renderers. The CPU comparison and
-its limits are recorded there. Skia is selected and integrated into the demo;
-the framework and accelerated presentation remain future work.
+resizing, clipping and paced updates through Skia. The Console and compositor
+use the same drawing engine. The framework and accelerated presentation remain
+future work.
 
 The next increments are proposals:
 

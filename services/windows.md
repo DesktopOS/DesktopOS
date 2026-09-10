@@ -132,14 +132,16 @@ need a terminal/session API; creating another window alone does not create one.
 
 ## Validation
 
-On 2026-09-09, the presentation, Console and demo tests passed with
+On 2026-09-10, the Skia compositor, presentation, Console and demo tests passed with
 `tools/run.py test aarch64 --headless` and the corresponding `x86_64` command,
 both with and without `--hardware`, at scales 240 and 180. Host buffer ownership,
 composition, frame, input-routing, font and drawing tests also passed. Target tests
 run the window service against controlled presentation completion to check pending
 commits, protected releases, repeated configuration changes and shutdown. The
-Console test compares edits made during presentation against a full redraw.
-The demo checks pause, resize and close while presentation is pending with both
-the native and Skia CPU adapters. Renderer commands and caches live in the client;
+Console test compares edits made during presentation, scrolling and cursor
+restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
+compare scaled partial composition against full redraws with padded strides.
+The demo checks pause, resize and close while presentation is pending in both
+Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.
 See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
