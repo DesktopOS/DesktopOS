@@ -985,7 +985,8 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   // be faulted straight back in, and one taken before it was revoked is one nothing can reach
   // through an entry that still names it, because it is not this pageset's until the install below.
   std::vector<physaddr_t> arrived(count, 0);
-  std::vector<PagerRequestRef> wake;
+  // Completion storage must exist before settle transfers page ownership.
+  std::vector<PagerRequestRef> wake(count);
 
   try {
     for (size_t i = 0; i < count; ++i) {
@@ -1019,7 +1020,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
     }
 
     for (size_t i = 0; i < count; ++i) {
-      wake.push_back(settle(first + i, arrived[i], PagerCommand::kRead));
+      wake[i] = settle(first + i, arrived[i], PagerCommand::kRead);
       arrived[i] = 0;
     }
   } catch (...) {
@@ -1047,7 +1048,7 @@ void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake;
+  std::vector<PagerRequestRef> wake(count);
 
   {
     Spinlock::Region lock(pagesLock_);
@@ -1063,7 +1064,7 @@ void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
     }
 
     for (size_t i = 0; i < count; ++i) {
-      wake.push_back(settle(first + i, failedSlot(error), PagerCommand::kRead));
+      wake[i] = settle(first + i, failedSlot(error), PagerCommand::kRead);
     }
   }
 
@@ -1080,7 +1081,7 @@ void Pageset::allowWrites(size_t offset, size_t size) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake;
+  std::vector<PagerRequestRef> wake(count);
 
   {
     Spinlock::Region lock(pagesLock_);
@@ -1098,7 +1099,7 @@ void Pageset::allowWrites(size_t offset, size_t size) {
         continue;
       }
 
-      wake.push_back(settle(first + i, (slot & ~kWriting) | kBacked, PagerCommand::kWrite));
+      wake[i] = settle(first + i, (slot & ~kWriting) | kBacked, PagerCommand::kWrite);
     }
   }
 
@@ -1117,7 +1118,7 @@ void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake;
+  std::vector<PagerRequestRef> wake(count);
 
   {
     Spinlock::Region lock(pagesLock_);
@@ -1131,7 +1132,7 @@ void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
       // Back to exactly what it was. Nothing is left behind saying this page was refused, because
       // the refusal is the request's and a volume that had nowhere to put these bytes may have
       // somewhere later.
-      wake.push_back(settle(first + i, slot & ~kWriting, PagerCommand::kWrite));
+      wake[i] = settle(first + i, slot & ~kWriting, PagerCommand::kWrite);
     }
   }
 

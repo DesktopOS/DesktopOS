@@ -38,7 +38,9 @@ carries its error back to the waiter without making the page permanently failed.
 
 The mapping can install translations for already-present pages ahead of the fault.
 Pager supply moves frames from the staging pageset after revoking its old mappings;
-the emptied source offsets can produce fresh zero pages on later access.
+the emptied source offsets can produce fresh zero pages on later access. Pager
+reply operations allocate completion storage before changing page slots, so
+recording a completion cannot fail after page ownership has transferred.
 
 Syscalls validate user pointers through `AddressSpace::touch`. Ordinary callers may
 wait for paged data. A thread serving pager requests must not wait on its own pager;
