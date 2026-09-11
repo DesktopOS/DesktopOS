@@ -19,8 +19,9 @@ its role clears focus. Reusing a removed ID starts with new interaction state.
 return a default value, ignore writes and disable their controls. State does not
 subscribe to rendering. The application calls `Tree::update` after changes to
 state or declarations and schedules painting. Settings does this after accepted
-input and async completion. Updates conservatively invalidate layout, paint and
-local semantics; there is no incremental dependency graph yet.
+input and async completion. Updates recompute layout synchronously. The application
+owns repaint scheduling; the tree does not track invalidation or deliver semantic
+changes.
 
 Actions carry a weak `Lifetime` token. Canceling or destroying the owner disables
 the action. Dispatch copies an action before invoking it, so a callback can replace

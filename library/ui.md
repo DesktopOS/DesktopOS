@@ -160,19 +160,17 @@ The initial runtime uses typed C++ declarative builders and explicit state
 bindings over a control tree with retained interaction state. See its
 [implemented contracts and limits](ui/README.md). Applications can declare a column
 containing a bound text field and an enabled button. The runtime preserves focus
-and caret state for matching control IDs, recomputes layout and invalidates
-painting on declaration updates. Actions are guarded by their owner's lifetime.
-A markup language or scripting frontend can be considered after these contracts
-are established; neither V8 nor a JavaScript runtime is required.
+and caret state for matching control IDs and recomputes layout on declaration
+updates. The application schedules painting. Actions are guarded by their owner's
+lifetime. A markup language or scripting frontend can be considered after these
+contracts are established; neither V8 nor a JavaScript runtime is required.
 
-Establish these framework contracts early:
+The remaining framework contracts are proposals:
 
-- Stable component identity and explicit ownership for state, bindings and events.
-- Retained layout/render nodes with separate layout, paint and semantic invalidation.
-- Intrinsic measurement, constrained layout, scrolling and eventual list virtualization.
-- Focus traversal, keyboard activation and accessibility roles on the first controls.
-- Theme values shared by controls and shell decorations through a common definition.
-- Async work whose completions return to the UI thread and respect view lifetime.
+- Separate layout, paint and semantic invalidation when consumers need incremental updates.
+- Width-dependent intrinsic measurement, richer layout and list virtualization.
+- Accessibility service integration for the existing local roles and focus state.
+- Cross-thread completion delivery to the owning UI thread.
 
 Avoid implementing CSS or a DOM just for potential Electron compatibility. Chromium
 would still use Blink. Building React-style syntax over native controls would also

@@ -200,7 +200,6 @@ private:
           break;
         }
       }
-      tree.painted();
       window::Rectangle damage{0, 0, surface.width, surface.height};
       auto outcome = co_await window_.commit(std::move(frame), &damage, 1);
       if (!running_) {

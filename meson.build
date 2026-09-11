@@ -63,12 +63,6 @@ endif
 build_mode = get_option('build_mode')
 testing = build_mode == 'test'
 
-# Ring three is built for both architectures. What differs between them is in
-# library/base/arch/<cpu_family>/: the system call stubs, the process entry point
-# and the thread trampoline, plus the thread pointer layout, since aarch64 is TLS
-# variant I where x86-64 is variant II.
-user_space_supported = true
-
 message('Building for ' + arch + ', machine ' + machine)
 
 #############################################################
@@ -539,240 +533,448 @@ user_include = [
 
 subdir('kernel')
 
-if user_space_supported
+#############################################################
+# Programs
+#
+# A program is an image the Loader builds a process from, and every one but the
+# Loader itself names libbase.so and libbase-cpp.so and is bound before it runs.
+#
+# services/ and apps/ hold the sources and declare what is built from them; the
+# building is here, once, because a service and an application differ in what
+# starts them and not in how they are compiled or linked.
+#############################################################
 
-  #############################################################
-  # Programs
-  #
-  # A program is an image the Loader builds a process from, and every one but the
-  # Loader itself names libbase.so and libbase-cpp.so and is bound before it runs.
-  #
-  # services/ and apps/ hold the sources and declare what is built from them; the
-  # building is here, once, because a service and an application differ in what
-  # starts them and not in how they are compiled or linked.
-  #############################################################
+# Filled in by the three subdirectories below. Sources are files() so that each
+# declares paths relative to itself; the rest are keyed by program name.
+program_sources = {}
+# The upstream half of a program that is a port. Compiled into an archive of
+# its own, for the reason kernel/meson.build gives ACPICA and libunwind one:
+# zsh's and toybox's sources are warning clean against their own build flags
+# rather than against this tree's, so a submodule bump must not be able to fail
+# the build over a warning nobody here can fix.
+program_upstream_sources = {}
+program_schemas = {}
+# The first-party libraries a program links, by the name library/ registers
+# them under. Names rather than targets, because these are declared before
+# library/ is read -- which is what lets a library name a generated schema.
+# libbase, libc++ and libbase-cpp are not among them: every program links those
+# three and saying so would be saying it eighteen times.
+program_libraries = {}
+program_extra_flags = {}
+program_extra_c_flags = {}
+program_generated_headers = {}
+static_programs = []
 
-  # Filled in by the three subdirectories below. Sources are files() so that each
-  # declares paths relative to itself; the rest are keyed by program name.
-  program_sources = {}
-  # The upstream half of a program that is a port. Compiled into an archive of
-  # its own, for the reason kernel/meson.build gives ACPICA and libunwind one:
-  # zsh's and toybox's sources are warning clean against their own build flags
-  # rather than against this tree's, so a submodule bump must not be able to fail
-  # the build over a warning nobody here can fix.
-  program_upstream_sources = {}
-  program_schemas = {}
-  # The first-party libraries a program links, by the name library/ registers
-  # them under. Names rather than targets, because these are declared before
-  # library/ is read -- which is what lets a library name a generated schema.
-  # libbase, libc++ and libbase-cpp are not among them: every program links those
-  # three and saying so would be saying it eighteen times.
-  program_libraries = {}
-  program_extra_flags = {}
-  program_extra_c_flags = {}
-  program_generated_headers = {}
-  static_programs = []
+# Programs whose own names go into their dynamic symbol table, for an object opened later to bind
+# against. Ordinarily nothing of a program is exported: it is the end of the graph and nothing is
+# loaded after it. An interpreter with extension modules beside it is the exception -- the module
+# calls back into the image that opened it, so that image has to export what it offers.
+#
+# The export set is what carries default visibility past -fvisibility=hidden, so it is the
+# program's to decide by annotation rather than this list's. CPython annotates its public API
+# PyAPI_FUNC and PyAPI_DATA, which is exactly that.
+exporting_programs = []
 
-  # Programs whose own names go into their dynamic symbol table, for an object opened later to bind
-  # against. Ordinarily nothing of a program is exported: it is the end of the graph and nothing is
-  # loaded after it. An interpreter with extension modules beside it is the exception -- the module
-  # calls back into the image that opened it, so that image has to export what it offers.
-  #
-  # The export set is what carries default visibility past -fvisibility=hidden, so it is the
-  # program's to decide by annotation rather than this list's. CPython annotates its public API
-  # PyAPI_FUNC and PyAPI_DATA, which is exactly that.
-  exporting_programs = []
+app_programs = []
+service_programs = []
+capnp_schemas = {}
+service_manifests = []
 
-  app_programs = []
-  service_programs = []
-  capnp_schemas = {}
-  service_manifests = []
+# Build FreeType for native font and compositor tests as well as the target.
+# The host build uses its own C library and allocator.
 
-  # Build FreeType for native font and compositor tests as well as the target.
-  # The host build uses its own C library and allocator.
+freetype_native_library = static_library(
+  'freetype-native',
+  freetype_sources,
+  sources: [freetype_ftmodule_h],
+  c_args: ['-O3'] + freetype_include + freetype_defines + freetype_warning_flags,
+  native: true,
+)
 
-  freetype_native_library = static_library(
-    'freetype-native',
-    freetype_sources,
-    sources: [freetype_ftmodule_h],
-    c_args: ['-O3'] + freetype_include + freetype_defines + freetype_warning_flags,
-    native: true,
-  )
-
-  # Host glyph rasterization uses the target optimization level.
-  font_native_library = static_library(
-    'font-native',
-    files('library/font/face.cpp'),
-    cpp_args: [
-      '-O3',
-      '-std=gnu++23',
-      '-I' + src_root / 'common-include',
-      '-I' + src_root / 'user-include',
-    ] + freetype_include + freetype_defines + first_party_warning_flags,
-    native: true,
-  )
-
-  # Where the installed fonts are on the build machine, for a test that wants a real face. The same
-  # four files the system volume carries; see fonts/README.md.
-  font_native_flags = [
+# Host glyph rasterization uses the target optimization level.
+font_native_library = static_library(
+  'font-native',
+  files('library/font/face.cpp'),
+  cpp_args: [
+    '-O3',
     '-std=gnu++23',
     '-I' + src_root / 'common-include',
     '-I' + src_root / 'user-include',
-    '-DFONT_DIRECTORY="' + src_root / 'fonts' + '/"',
-  ]
+  ] + freetype_include + freetype_defines + first_party_warning_flags,
+  native: true,
+)
 
-  subdir('ports/skia')
-  drawing_host_library = static_library(
-    'drawing-host',
-    files('library/drawing/text.cpp'),
-    cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
-    native: true,
+# Where the installed fonts are on the build machine, for a test that wants a real face. The same
+# four files the system volume carries; see fonts/README.md.
+font_native_flags = [
+  '-std=gnu++23',
+  '-I' + src_root / 'common-include',
+  '-I' + src_root / 'user-include',
+  '-DFONT_DIRECTORY="' + src_root / 'fonts' + '/"',
+]
+
+subdir('ports/skia')
+drawing_host_library = static_library(
+  'drawing-host',
+  files('library/drawing/text.cpp'),
+  cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
+  native: true,
+)
+
+subdir('services')
+subdir('drivers')
+subdir('apps')
+
+program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
+  '-fmacro-prefix-map=../services/=',
+  '-fmacro-prefix-map=../apps/=',
+]
+
+# Generate each schema once, shared by its clients and server. --src-prefix keeps
+# outputs at the target directory root. Consumers need the same CAPNP_LITE define
+# as the runtime so declarations match the built API.
+capnp_generated = {}
+capnp_rpc_generated = {}
+
+# Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle
+# annotation, and where one reaches another's types. A device class defines what a key and a
+# button are; the window system delivers both, and importing them is what keeps one definition of
+# each rather than two that can drift.
+capnp_import_paths = [src_root / 'user-include', src_root / 'drivers']
+capnp_import_flags = []
+capnp_rpc_import_flags = []
+foreach path : capnp_import_paths
+  capnp_import_flags += '--import-path=' + path
+  capnp_rpc_import_flags += ['--import-path', path]
+endforeach
+
+foreach name, schema : capnp_schemas
+  capnp_generated += {
+    name: custom_target(
+      name + '-schema',
+      input: files(schema),
+      output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
+      command: [
+        capnp_tool,
+        'compile',
+        '-oc++:' + meson.current_build_dir(),
+        '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
+      ] + capnp_import_flags + ['@INPUT@'],
+    ),
+  }
+
+  # The part capnp does not emit: ordinals, the interface identifier, and the handle fields. It
+  # includes the header above, which is why that target is named as an input rather than merely
+  # happening first.
+  capnp_rpc_generated += {
+    name: custom_target(
+      name + '-rpc',
+      input: files(schema),
+      output: fs.stem(fs.name(schema)) + '.rpc.h',
+      depends: capnp_generated[name],
+      command: [
+        rpc_python,
+        rpc_describe_tool,
+        '--output',
+        '@OUTPUT@',
+        '--capnp',
+        capnp_tool,
+        '--schema-header',
+        fs.name(schema) + '.h',
+      ] + capnp_rpc_import_flags + ['@INPUT@'],
+    ),
+  }
+endforeach
+
+# One PIC archive per schema, shared by all consumers. Keep declarations exported
+# because generated headers are also included across shared-library boundaries.
+schema_flags = user_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
+
+schema_libraries = {}
+foreach name, schema : capnp_schemas
+  schema_libraries += {
+    name: static_library(
+      'schema-' + name,
+      capnp_generated[name][1],
+      sources: capnp_generated[name][0],
+      cpp_args: schema_flags + first_party_warning_flags,
+      pic: true,
+    ),
+  }
+endforeach
+
+# The interfaces libbase-cpp.so carries, because the descriptor table, the
+# Logger client and the entropy client are in it and speak them. A dynamic
+# program resolves these against that object rather than linking a second copy;
+# the Loader, which is static, links the archives like any other.
+base_cpp_schemas = [
+  'service_registry',
+  'logger',
+  'entropy',
+  'device',
+  'vfs',
+  'filesystem',
+  'console',
+  'stats',
+  # spawn.cpp starts a program, which is the Loader's, and serves the started
+  # program its streams, which is console's Stream.
+  'loader',
+]
+
+# Filled in by library/, keyed by the name a program uses in program_libraries:
+# the shared object to link, and what interfaces it already carries so that a
+# program naming one does not link a second copy.
+user_libraries = {}
+user_library_schemas = {}
+
+# The libraries, which link against the base library and against the interfaces
+# they speak. After the three subdirectories above rather than before them, and
+# after the schemas: what interfaces exist is declared in services/, drivers/
+# and apps/, and a library that could not name a generated header is a library
+# that had to be a list of source files instead.
+subdir('library')
+
+#############################################################
+# The runtime loading fixture
+#
+# A shared object nothing links against, placed beside the libraries on the
+# system volume so that the test suite can open it while it is running. Here
+# rather than in apps/meson.build because that is read before library/, and
+# this links against three shared objects that do not exist until it has been.
+#
+# See apps/testsuite/plugin.cpp for what the suite asks of it.
+#############################################################
+
+test_plugin_flags = user_flags + user_type_visibility_flags + user_include + [
+  '-fmacro-prefix-map=../apps/=',
+]
+
+test_plugin_object = static_library(
+  'testplugin',
+  files('apps/testsuite/plugin.cpp'),
+  sources: system_call_generated_headers,
+  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  pic: true,
+)
+
+test_plugin_library = custom_target(
+  'libtestplugin.so',
+  output: ['libtestplugin.so', 'libtestplugin.so.dbg'],
+  input: [
+    test_plugin_object,
+    cxx_shared_library[0],
+    base_shared_library[0],
+  ],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libtestplugin.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+# The link address. It has to be page aligned, comfortably above zero so that a
+# null dereference still faults, and inside the lower half.
+#
+# Given as the image base rather than as the address of .text, so that it is the
+# whole image the address describes. Naming .text alone leaves the ELF headers
+# and the read-only segment in front of it at the linker's own default base,
+# which is a lower address than this one and not one anything here chose.
+program_load_address = '0x400000'
+
+program_bin_map = {}
+
+foreach name, sources : program_sources
+  # What the shared objects this program links already carry. A program that
+  # named one of those interfaces resolves it there; a static program links
+  # nothing shared and so carries every interface it names.
+  program_library_objects = []
+  carried_schemas = static_programs.contains(name) ? [] : base_cpp_schemas
+  foreach library : program_libraries.get(name, [])
+    program_library_objects += user_libraries[library]
+    carried_schemas += user_library_schemas[library]
+  endforeach
+
+  schema_archives = []
+  schema_headers = []
+  foreach schema : program_schemas.get(name, [])
+    schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
+    if not carried_schemas.contains(schema)
+      schema_archives += schema_libraries[schema]
+    endif
+  endforeach
+
+  # The interface headers end with the generated calls.h, so it has to be
+  # written before a program that makes a call compiles. The schema's header is
+  # here for the same reason. Both archives of a port wait on the same set.
+  program_edges = system_call_generated_headers + schema_headers + program_generated_headers.get(name, [])
+
+  # Upstream's sources, compiled exactly as the program's own are but without
+  # first_party_warning_flags.
+  upstream_sources = program_upstream_sources.get(name, [])
+  upstream_libs = []
+  if upstream_sources.length() > 0
+    upstream_libs = [
+      static_library(
+        'program_' + name + '_upstream',
+        upstream_sources,
+        sources: program_edges,
+        c_args: program_flags + program_extra_c_flags.get(name, []),
+        cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
+        pic: false,
+      ),
+    ]
+  endif
+
+  lib = static_library(
+    'program_' + name,
+    sources,
+    sources: program_edges,
+    # Taken whole rather than linked, so that a port is one archive by the time
+    # the link below reaches it and that link stays one name per program.
+    link_whole: upstream_libs,
+    c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags,
+    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags,
+    pic: false,
   )
 
-  subdir('services')
-  subdir('drivers')
-  subdir('apps')
+  # Force extraction of _start and include all program objects. Resolve dependencies
+  # in order, placing schema archives before their encoding libraries and compiler-rt
+  # last. Dynamic programs use shared libraries; the Loader uses static archives.
+  if static_programs.contains(name)
+    # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
+    # kj are still built as archives at all.
+    link_libraries = [
+      base_startup_library,
+      mlibc_rtld_library,
+      base_rpc_library,
+      base_cpp_library,
+    ] + schema_archives + [
+      capnp_library,
+      kj_library,
+      cxx_library,
+      base_library,
+      compiler_rt_library,
+    ]
+  else
+    # The archives first and the shared objects after, which is the same
+    # dependency order the static link uses: an archive only answers the
+    # undefined symbols outstanding when the linker reaches it.
+    #
+    # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
+    # a program that reaches the encoding reaches it there.
+    link_libraries = schema_archives + [base_dynamic_library] + program_library_objects + [
+      base_cpp_shared_library[0],
+      cxx_shared_library[0],
+      base_shared_library[0],
+      compiler_rt_library,
+    ]
+  endif
 
-  program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
-    '-fmacro-prefix-map=../services/=',
-    '-fmacro-prefix-map=../apps/=',
-  ]
-
-  # Generate each schema once, shared by its clients and server. --src-prefix keeps
-  # outputs at the target directory root. Consumers need the same CAPNP_LITE define
-  # as the runtime so declarations match the built API.
-  capnp_generated = {}
-  capnp_rpc_generated = {}
-
-  # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle
-  # annotation, and where one reaches another's types. A device class defines what a key and a
-  # button are; the window system delivers both, and importing them is what keeps one definition of
-  # each rather than two that can drift.
-  capnp_import_paths = [src_root / 'user-include', src_root / 'drivers']
-  capnp_import_flags = []
-  capnp_rpc_import_flags = []
-  foreach path : capnp_import_paths
-    capnp_import_flags += '--import-path=' + path
-    capnp_rpc_import_flags += ['--import-path', path]
+  # Named positionally, because how many schemas a program speaks is the
+  # program's to say and not something this list can be written out for.
+  link_inputs = [lib] + link_libraries
+  link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
+  position = 1
+  foreach input : link_libraries
+    link_arguments += '@INPUT' + position.to_string() + '@'
+    position += 1
   endforeach
 
-  foreach name, schema : capnp_schemas
-    capnp_generated += {
-      name: custom_target(
-        name + '-schema',
-        input: files(schema),
-        output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
-        command: [
-          capnp_tool,
-          'compile',
-          '-oc++:' + meson.current_build_dir(),
-          '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
-        ] + capnp_import_flags + ['@INPUT@'],
-      ),
-    }
+  # A static program is one image and its class hierarchy ends at this link, so
+  # the optimiser may devirtualise across the whole of it. A dynamic one shares
+  # its classes with the objects it is linked against and no such claim is true.
+  # The Loader is the only program the first sentence is about.
+  visibility_arguments = []
+  if static_programs.contains(name)
+    visibility_arguments = ['--lto-whole-program-visibility']
+  endif
 
-    # The part capnp does not emit: ordinals, the interface identifier, and the handle fields. It
-    # includes the header above, which is why that target is named as an input rather than merely
-    # happening first.
-    capnp_rpc_generated += {
-      name: custom_target(
-        name + '-rpc',
-        input: files(schema),
-        output: fs.stem(fs.name(schema)) + '.rpc.h',
-        depends: capnp_generated[name],
-        command: [
-          rpc_python,
-          rpc_describe_tool,
-          '--output',
-          '@OUTPUT@',
-          '--capnp',
-          capnp_tool,
-          '--schema-header',
-          fs.name(schema) + '.h',
-        ] + capnp_rpc_import_flags + ['@INPUT@'],
-      ),
-    }
-  endforeach
+  # And what is kept and named for something opened later to find. --gc-sections would otherwise
+  # drop most of it, an exported symbol nothing in the image calls being unreachable from _start.
+  if exporting_programs.contains(name)
+    visibility_arguments += '--export-dynamic'
+  endif
 
-  # One PIC archive per schema, shared by all consumers. Keep declarations exported
-  # because generated headers are also included across shared-library boundaries.
-  schema_flags = user_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
+  target = custom_target(
+    name,
+    output: [name, name + '.dbg'],
+    input: link_inputs,
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'program',
+      '--',
+      '-z',
+      'max-page-size=0x1000',
+      '--image-base=' + program_load_address,
+      '--gc-sections',
+      # PT_GNU_EH_FRAME. It is how an unwinder finds the frame descriptions at
+      # run time: the tables themselves are in .eh_frame, but nothing can look
+      # anything up in them without the index this builds.
+      '--eh-frame-hdr',
+      '--undefined',
+      '_start',
+    ] + visibility_arguments + link_arguments,
+  )
 
-  schema_libraries = {}
-  foreach name, schema : capnp_schemas
-    schema_libraries += {
-      name: static_library(
-        'schema-' + name,
-        capnp_generated[name][1],
-        sources: capnp_generated[name][0],
-        cpp_args: schema_flags + first_party_warning_flags,
-        pic: true,
-      ),
-    }
-  endforeach
+  program_bin_map += {name: target[0]}
+endforeach
 
-  # The interfaces libbase-cpp.so carries, because the descriptor table, the
-  # Logger client and the entropy client are in it and speak them. A dynamic
-  # program resolves these against that object rather than linking a second copy;
-  # the Loader, which is static, links the archives like any other.
-  base_cpp_schemas = [
-    'service_registry',
-    'logger',
-    'entropy',
-    'device',
-    'vfs',
-    'filesystem',
-    'console',
-    'stats',
-    # spawn.cpp starts a program, which is the Loader's, and serves the started
-    # program its streams, which is console's Stream.
-    'loader',
-  ]
+# Python's extension modules that are not in the interpreter. One object each, named for the ABI
+# tag its importer looks for and placed on the volume beside the standard library.
+#
+# Position independent, unlike a program, because these are placed wherever there is room. Linked
+# without --no-undefined, which every other shared object here uses: the Py* API these call is in
+# the interpreter, and an opened object binds against the process that opened it rather than
+# against anything this link can name. Binding is eager, so a name nothing answers fails the open
+# -- the check moves from the link to the first import and does not disappear.
+python_module_bins = {}
+foreach name, sources : python_shared_modules
+  module_name = name + python_module_suffix
 
-  # Filled in by library/, keyed by the name a program uses in program_libraries:
-  # the shared object to link, and what interfaces it already carries so that a
-  # program naming one does not link a second copy.
-  user_libraries = {}
-  user_library_schemas = {}
-
-  # The libraries, which link against the base library and against the interfaces
-  # they speak. After the three subdirectories above rather than before them, and
-  # after the schemas: what interfaces exist is declared in services/, drivers/
-  # and apps/, and a library that could not name a generated header is a library
-  # that had to be a list of source files instead.
-  subdir('library')
-
-  #############################################################
-  # The runtime loading fixture
-  #
-  # A shared object nothing links against, placed beside the libraries on the
-  # system volume so that the test suite can open it while it is running. Here
-  # rather than in apps/meson.build because that is read before library/, and
-  # this links against three shared objects that do not exist until it has been.
-  #
-  # See apps/testsuite/plugin.cpp for what the suite asks of it.
-  #############################################################
-
-  test_plugin_flags = user_flags + user_type_visibility_flags + user_include + [
-    '-fmacro-prefix-map=../apps/=',
-  ]
-
-  test_plugin_object = static_library(
-    'testplugin',
-    files('apps/testsuite/plugin.cpp'),
-    sources: system_call_generated_headers,
-    cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  module = static_library(
+    'python_module_' + name,
+    sources,
+    sources: system_call_generated_headers + [python_generated[1]],
+    c_args: user_flags + user_visibility_flags + user_include + python_module_flags,
     pic: true,
   )
 
-  test_plugin_library = custom_target(
-    'libtestplugin.so',
-    output: ['libtestplugin.so', 'libtestplugin.so.dbg'],
-    input: [
-      test_plugin_object,
-      cxx_shared_library[0],
-      base_shared_library[0],
-    ],
+  module_target = custom_target(
+    module_name,
+    output: [module_name, module_name + '.dbg'],
+    input: [module, base_shared_library[0], compiler_rt_library],
     build_by_default: true,
     command: [
       link_tool,
@@ -789,8 +991,7 @@ if user_space_supported
       '--',
       '-shared',
       '-soname',
-      'libtestplugin.so',
-      '--no-undefined',
+      module_name,
       '--whole-archive',
       '@INPUT0@',
       '--no-whole-archive',
@@ -802,646 +1003,433 @@ if user_space_supported
     ],
   )
 
-  # The link address. It has to be page aligned, comfortably above zero so that a
-  # null dereference still faults, and inside the lower half.
-  #
-  # Given as the image base rather than as the address of .text, so that it is the
-  # whole image the address describes. Naming .text alone leaves the ELF headers
-  # and the read-only segment in front of it at the linker's own default base,
-  # which is a lower address than this one and not one anything here chose.
-  program_load_address = '0x400000'
+  python_module_bins += {module_name: module_target[0]}
+endforeach
 
-  program_bin_map = {}
-  program_bins = []
+# Boot archive: Loader, libraries and services needed to mount the system volume,
+# plus Logger for bootstrap diagnostics. Later programs load from the volume.
+# All driver manifests are included so Device Manager can defer non-bootstrap
+# images until the volume is mounted. ArchiveFs is excluded from this catalog.
+# Shared libraries are stored under their sonames in /Desktop/Libraries.
 
-  foreach name, sources : program_sources
-    # What the shared objects this program links already carry. A program that
-    # named one of those interfaces resolves it there; a static program links
-    # nothing shared and so carries every interface it names.
-    program_library_objects = []
-    carried_schemas = static_programs.contains(name) ? [] : base_cpp_schemas
-    foreach library : program_libraries.get(name, [])
-      program_library_objects += user_libraries[library]
-      carried_schemas += user_library_schemas[library]
-    endforeach
+boot_service_programs = [
+  'Loader',
+  'Logger',
+  'DeviceManager',
+  'Volumes',
+  'FatFs',
+  'DesktopFs',
+  'Vfs',
+  'PciBus',
+  'Ahci',
+  'AtaDisk',
+  'Xhci',
+  'UsbStorage',
+  'VirtioBlock',
+]
+boot_service_manifests = files(
+  'services/logger/logger.json',
+  'services/console/console.json',
+  'services/compositor/compositor.json',
+  'services/devicemanager/devicemanager.json',
+  'services/volumes/volumes.json',
+  'services/fatfs/fatfs.json',
+  'services/desktopfs/desktopfs.json',
+  'services/vfs/vfs.json',
+  'drivers/nulldriver/nulldriver.json',
+  'drivers/pcibus/pcibus.json',
+  'drivers/ahci/ahci.json',
+  'drivers/ahci/atadisk.json',
+  'drivers/xhci/xhci.json',
+  'drivers/usbstorage/usbstorage.json',
+  'drivers/usbhid/usbkeyboard.json',
+  'drivers/usbhid/usbpointer.json',
+  'drivers/virtioentropy/virtioentropy.json',
+  'drivers/virtioblock/virtioblock.json',
+  'drivers/firmwarefb/firmwarefb.json',
+  'drivers/virtiogpu/virtiogpu.json',
+  'drivers/virtiokeyboard/virtiokeyboard.json',
+  'drivers/virtiopointer/virtiopointer.json',
+)
 
-    schema_archives = []
-    schema_headers = []
-    foreach schema : program_schemas.get(name, [])
-      schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
-      if not carried_schemas.contains(schema)
-        schema_archives += schema_libraries[schema]
-      endif
-    endforeach
+boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
+boot_program_bins = []
 
-    # The interface headers end with the generated calls.h, so it has to be
-    # written before a program that makes a call compiles. The schema's header is
-    # here for the same reason. Both archives of a port wait on the same set.
-    program_edges = system_call_generated_headers + schema_headers + program_generated_headers.get(name, [])
+# Every shared object, which is what the volume carries: a program is bound
+# against the ones its DT_NEEDED entries name, and they are looked up by soname
+# within /Desktop/Libraries.
+system_libraries = {
+  'libbase.so': base_shared_library[0],
+  'libc++.so': cxx_shared_library[0],
+  'libbase-cpp.so': base_cpp_shared_library[0],
+  'libfilesystem.so': filesystem_shared_library[0],
+  'libpci.so': pci_shared_library[0],
+  'libvirtio.so': virtio_shared_library[0],
+  'libwindow.so': window_shared_library[0],
+  'libfont.so': font_shared_library[0],
+  'libtestplugin.so': test_plugin_library[0],
+  'libskia.so': skia_shared_library[0],
+  'libdrawing.so': drawing_shared_library[0],
+  'libui.so': ui_shared_library[0],
+}
 
-    # Upstream's sources, compiled exactly as the program's own are but without
-    # first_party_warning_flags.
-    upstream_sources = program_upstream_sources.get(name, [])
-    upstream_libs = []
-    if upstream_sources.length() > 0
-      upstream_libs = [
-        static_library(
-          'program_' + name + '_upstream',
-          upstream_sources,
-          sources: program_edges,
-          c_args: program_flags + program_extra_c_flags.get(name, []),
-          cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
-          pic: false,
-        ),
-      ]
-    endif
+# And the ones the archive carries: the three every program links, and the three
+# that mounting the system volume takes -- the file system library FatFs and
+# DesktopFs are built on, and the two the driver that reaches the disk is.
+# Nothing that boots draws, so libwindow.so is read off the volume with the
+# Console and the Compositor that need it.
+boot_libraries = {
+  'libbase.so': base_shared_library[0],
+  'libc++.so': cxx_shared_library[0],
+  'libbase-cpp.so': base_cpp_shared_library[0],
+  'libfilesystem.so': filesystem_shared_library[0],
+  'libpci.so': pci_shared_library[0],
+  'libvirtio.so': virtio_shared_library[0],
+}
+foreach name, file : boot_libraries
+  boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
+endforeach
 
-    lib = static_library(
-      'program_' + name,
-      sources,
-      sources: program_edges,
-      # Taken whole rather than linked, so that a port is one archive by the time
-      # the link below reaches it and that link stays one name per program.
-      link_whole: upstream_libs,
-      c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags,
-      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags,
-      pic: false,
-    )
-
-    # Force extraction of _start and include all program objects. Resolve dependencies
-    # in order, placing schema archives before their encoding libraries and compiler-rt
-    # last. Dynamic programs use shared libraries; the Loader uses static archives.
-    if static_programs.contains(name)
-      # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
-      # kj are still built as archives at all.
-      link_libraries = [
-        base_startup_library,
-        mlibc_rtld_library,
-        base_rpc_library,
-        base_cpp_library,
-      ] + schema_archives + [
-        capnp_library,
-        kj_library,
-        cxx_library,
-        base_library,
-        compiler_rt_library,
-      ]
-    else
-      # The archives first and the shared objects after, which is the same
-      # dependency order the static link uses: an archive only answers the
-      # undefined symbols outstanding when the linker reaches it.
-      #
-      # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
-      # a program that reaches the encoding reaches it there.
-      link_libraries = schema_archives + [base_dynamic_library] + program_library_objects + [
-        base_cpp_shared_library[0],
-        cxx_shared_library[0],
-        base_shared_library[0],
-        compiler_rt_library,
-      ]
-    endif
-
-    # Named positionally, because how many schemas a program speaks is the
-    # program's to say and not something this list can be written out for.
-    link_inputs = [lib] + link_libraries
-    link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
-    position = 1
-    foreach input : link_libraries
-      link_arguments += '@INPUT' + position.to_string() + '@'
-      position += 1
-    endforeach
-
-    # A static program is one image and its class hierarchy ends at this link, so
-    # the optimiser may devirtualise across the whole of it. A dynamic one shares
-    # its classes with the objects it is linked against and no such claim is true.
-    # The Loader is the only program the first sentence is about.
-    visibility_arguments = []
-    if static_programs.contains(name)
-      visibility_arguments = ['--lto-whole-program-visibility']
-    endif
-
-    # And what is kept and named for something opened later to find. --gc-sections would otherwise
-    # drop most of it, an exported symbol nothing in the image calls being unreachable from _start.
-    if exporting_programs.contains(name)
-      visibility_arguments += '--export-dynamic'
-    endif
-
-    target = custom_target(
-      name,
-      output: [name, name + '.dbg'],
-      input: link_inputs,
-      build_by_default: true,
-      command: [
-        link_tool,
-        '--ld',
-        cross_tools['ld'],
-        '--objcopy',
-        cross_tools['objcopy'],
-        '--output',
-        '@OUTPUT0@',
-        '--debug-output',
-        '@OUTPUT1@',
-        '--style',
-        'program',
-        '--',
-        '-z',
-        'max-page-size=0x1000',
-        '--image-base=' + program_load_address,
-        '--gc-sections',
-        # PT_GNU_EH_FRAME. It is how an unwinder finds the frame descriptions at
-        # run time: the tables themselves are in .eh_frame, but nothing can look
-        # anything up in them without the index this builds.
-        '--eh-frame-hdr',
-        '--undefined',
-        '_start',
-      ] + visibility_arguments + link_arguments,
-    )
-
-    program_bins += target[0]
-    program_bin_map += {name: target[0]}
-  endforeach
-
-  # Python's extension modules that are not in the interpreter. One object each, named for the ABI
-  # tag its importer looks for and placed on the volume beside the standard library.
-  #
-  # Position independent, unlike a program, because these are placed wherever there is room. Linked
-  # without --no-undefined, which every other shared object here uses: the Py* API these call is in
-  # the interpreter, and an opened object binds against the process that opened it rather than
-  # against anything this link can name. Binding is eager, so a name nothing answers fails the open
-  # -- the check moves from the link to the first import and does not disappear.
-  python_module_bins = {}
-  foreach name, sources : python_shared_modules
-    module_name = name + python_module_suffix
-
-    module = static_library(
-      'python_module_' + name,
-      sources,
-      sources: system_call_generated_headers + [python_generated[1]],
-      c_args: user_flags + user_visibility_flags + user_include + python_module_flags,
-      pic: true,
-    )
-
-    module_target = custom_target(
-      module_name,
-      output: [module_name, module_name + '.dbg'],
-      input: [module, base_shared_library[0], compiler_rt_library],
-      build_by_default: true,
-      command: [
-        link_tool,
-        '--ld',
-        cross_tools['ld'],
-        '--objcopy',
-        cross_tools['objcopy'],
-        '--output',
-        '@OUTPUT0@',
-        '--debug-output',
-        '@OUTPUT1@',
-        '--style',
-        'shared',
-        '--',
-        '-shared',
-        '-soname',
-        module_name,
-        '--whole-archive',
-        '@INPUT0@',
-        '--no-whole-archive',
-        '@INPUT1@',
-        '@INPUT2@',
-        '-z',
-        'max-page-size=0x1000',
-        '--eh-frame-hdr',
-      ],
-    )
-
-    python_module_bins += {module_name: module_target[0]}
-  endforeach
-
-  # Boot archive: Loader, libraries and services needed to mount the system volume,
-  # plus Logger for bootstrap diagnostics. Later programs load from the volume.
-  # All driver manifests are included so Device Manager can defer non-bootstrap
-  # images until the volume is mounted. ArchiveFs is excluded from this catalog.
-  # Shared libraries are stored under their sonames in /Desktop/Libraries.
-
-  boot_service_programs = [
-    'Loader',
-    'Logger',
-    'DeviceManager',
-    'Volumes',
-    'FatFs',
-    'DesktopFs',
-    'Vfs',
-    'PciBus',
-    'Ahci',
-    'AtaDisk',
-    'Xhci',
-    'UsbStorage',
-    'VirtioBlock',
-  ]
-  boot_service_manifests = files(
-    'services/logger/logger.json',
-    'services/console/console.json',
-    'services/compositor/compositor.json',
-    'services/devicemanager/devicemanager.json',
-    'services/volumes/volumes.json',
-    'services/fatfs/fatfs.json',
-    'services/desktopfs/desktopfs.json',
-    'services/vfs/vfs.json',
-    'drivers/nulldriver/nulldriver.json',
-    'drivers/pcibus/pcibus.json',
-    'drivers/ahci/ahci.json',
-    'drivers/ahci/atadisk.json',
-    'drivers/xhci/xhci.json',
-    'drivers/usbstorage/usbstorage.json',
-    'drivers/usbhid/usbkeyboard.json',
-    'drivers/usbhid/usbpointer.json',
-    'drivers/virtioentropy/virtioentropy.json',
-    'drivers/virtioblock/virtioblock.json',
-    'drivers/firmwarefb/firmwarefb.json',
-    'drivers/virtiogpu/virtiogpu.json',
-    'drivers/virtiokeyboard/virtiokeyboard.json',
-    'drivers/virtiopointer/virtiopointer.json',
-  )
-
-  boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
-  boot_program_bins = []
-
-  # Every shared object, which is what the volume carries: a program is bound
-  # against the ones its DT_NEEDED entries name, and they are looked up by soname
-  # within /Desktop/Libraries.
-  system_libraries = {
-    'libbase.so': base_shared_library[0],
-    'libc++.so': cxx_shared_library[0],
-    'libbase-cpp.so': base_cpp_shared_library[0],
-    'libfilesystem.so': filesystem_shared_library[0],
-    'libpci.so': pci_shared_library[0],
-    'libvirtio.so': virtio_shared_library[0],
-    'libwindow.so': window_shared_library[0],
-    'libfont.so': font_shared_library[0],
-    'libtestplugin.so': test_plugin_library[0],
-    'libskia.so': skia_shared_library[0],
-    'libdrawing.so': drawing_shared_library[0],
-    'libui.so': ui_shared_library[0],
-  }
-
-  # And the ones the archive carries: the three every program links, and the three
-  # that mounting the system volume takes -- the file system library FatFs and
-  # DesktopFs are built on, and the two the driver that reaches the disk is.
-  # Nothing that boots draws, so libwindow.so is read off the volume with the
-  # Console and the Compositor that need it.
-  boot_libraries = {
-    'libbase.so': base_shared_library[0],
-    'libc++.so': cxx_shared_library[0],
-    'libbase-cpp.so': base_cpp_shared_library[0],
-    'libfilesystem.so': filesystem_shared_library[0],
-    'libpci.so': pci_shared_library[0],
-    'libvirtio.so': virtio_shared_library[0],
-  }
-  foreach name, file : boot_libraries
-    boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
-  endforeach
-
-  foreach name : boot_service_programs
-    boot_archive_command += [
-      '--entry',
-      '/Desktop/Services/' + name,
-      program_bin_map[name],
-    ]
-    boot_program_bins += program_bin_map[name]
-  endforeach
-
-  # Only declarations needed before the handoff belong here. The system volume still receives
-  # service_manifests in full below.
-  foreach manifest : boot_service_manifests
-    boot_archive_command += [
-      '--entry',
-      '/Desktop/Manifests/Packages/' + fs.name(manifest),
-      manifest,
-    ]
-  endforeach
-
+foreach name : boot_service_programs
   boot_archive_command += [
     '--entry',
-    '/Desktop/Configuration/Boot.json',
-    boot_configuration,
+    '/Desktop/Services/' + name,
+    program_bin_map[name],
+  ]
+  boot_program_bins += program_bin_map[name]
+endforeach
+
+# Only declarations needed before the handoff belong here. The system volume still receives
+# service_manifests in full below.
+foreach manifest : boot_service_manifests
+  boot_archive_command += [
     '--entry',
-    '/Desktop/Configuration/Log.json',
+    '/Desktop/Manifests/Packages/' + fs.name(manifest),
+    manifest,
+  ]
+endforeach
+
+boot_archive_command += [
+  '--entry',
+  '/Desktop/Configuration/Boot.json',
+  boot_configuration,
+  '--entry',
+  '/Desktop/Configuration/Log.json',
+  log_configuration[0],
+]
+
+boot_archive = custom_target(
+  'Boot.img',
+  output: 'Boot.img',
+  input: boot_program_bins + boot_service_manifests + [
+    base_shared_library[0],
+    cxx_shared_library[0],
+    base_cpp_shared_library[0],
+    boot_configuration,
     log_configuration[0],
-  ]
+  ],
+  command: boot_archive_command,
+  build_by_default: true,
+)
 
-  boot_archive = custom_target(
-    'Boot.img',
-    output: 'Boot.img',
-    input: boot_program_bins + boot_service_manifests + [
-      base_shared_library[0],
-      cxx_shared_library[0],
-      base_cpp_shared_library[0],
-      boot_configuration,
-      log_configuration[0],
+#############################################################
+# Boot medium
+#
+# One protocol per architecture, and neither is a preference: the PC requires UEFI,
+# so it boots the EFI application below off an EFI system partition, and an ARM board
+# -- QEMU virt and, when it comes, the Raspberry Pi -- takes the architecture's own
+# flat image with a devicetree. See kernel/boot.md.
+#############################################################
+
+pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
+
+if machine == 'pc'
+  # The boot loader, which is a PE32+ EFI application rather than an ELF and so is built
+  # by explicit compiler and linker commands. See tools/link-efi.py for why.
+  efi_loader = custom_target(
+    'BOOTX64.EFI',
+    output: 'BOOTX64.EFI',
+    input: files('kernel/machine/pc/efi/loader.cpp'),
+    depend_files: files(
+      'kernel/machine/pc/efi/efi.h',
+      'common-include/desktop/framebuffer.h',
+      'kernel/machine/pc/include/machine/boot_info.h',
+    ),
+    command: [
+      link_efi_tool,
+      '--clang',
+      meson.get_compiler('cpp').cmd_array()[0],
+      '--link',
+      lld_link.full_path(),
+      '--include',
+      src_root / 'kernel' / 'machine' / 'pc' / 'include',
+      '--include',
+      src_root / 'common-include',
+      '--output',
+      '@OUTPUT@',
+      '@INPUT@',
     ],
-    command: boot_archive_command,
     build_by_default: true,
   )
+endif
 
-  #############################################################
-  # Boot medium
-  #
-  # One protocol per architecture, and neither is a preference: the PC requires UEFI,
-  # so it boots the EFI application below off an EFI system partition, and an ARM board
-  # -- QEMU virt and, when it comes, the Raspberry Pi -- takes the architecture's own
-  # flat image with a devicetree. See kernel/boot.md.
-  #############################################################
+if machine != 'pc'
+  # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
+  # The addresses are the two the linker script fixes: RAM starts at 0x40000000
+  # and the kernel is linked to load a megabyte and a half above it, which
+  # leaves the megabyte in between for the header and its padding. See the
+  # script for why the kernel is wrapped rather than built this way.
+  arm64_image = custom_target(
+    'kernel8.img',
+    output: 'kernel8.img',
+    input: kernel_image,
+    build_by_default: true,
+    command: [
+      mkarm64image_tool,
+      '--kernel',
+      '@INPUT@',
+      '--output',
+      '@OUTPUT@',
+      '--ram-base',
+      '0x40000000',
+      '--load-address',
+      '0x40100000',
+    ],
+  )
+endif
 
-  pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
+# The FAT boot disk: an EFI system partition on the PC, and what the Raspberry Pi's
+# firmware reads on ARM. QEMU attaches this and the system/data volumes as separate disks.
 
-  if machine == 'pc'
-    # The boot loader, which is a PE32+ EFI application rather than an ELF and so is built
-    # by explicit compiler and linker commands. See tools/link-efi.py for why.
-    efi_loader = custom_target(
-      'BOOTX64.EFI',
-      output: 'BOOTX64.EFI',
-      input: files('kernel/machine/pc/efi/loader.cpp'),
-      depend_files: files(
-        'kernel/machine/pc/efi/efi.h',
-        'common-include/desktop/framebuffer.h',
-        'kernel/machine/pc/include/machine/boot_info.h',
-      ),
-      command: [
-        link_efi_tool,
-        '--clang',
-        meson.get_compiler('cpp').cmd_array()[0],
-        '--link',
-        lld_link.full_path(),
-        '--include',
-        src_root / 'kernel' / 'machine' / 'pc' / 'include',
-        '--include',
-        src_root / 'common-include',
-        '--output',
-        '@OUTPUT@',
-        '@INPUT@',
-      ],
-      build_by_default: true,
-    )
-  endif
+boot_disk_command = [
+  mkfatimage_tool,
+  '--output',
+  '@OUTPUT@',
+  # The whole disk: a megabyte in front for the partition table, and the partition behind it.
+  # What is left is above the FAT32 floor with room to spare, and not because the files need it
+  # -- below about 33 MB the same bytes are a FAT16 volume and a strict reader is right to refuse
+  # them. See the note in tools/mkfatimage.py.
+  '--size',
+  '50331648',
+  '--label',
+  'BOOT',
+  '--serial',
+  boot_volume_serial,
+]
 
-  if machine != 'pc'
-    # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
-    # The addresses are the two the linker script fixes: RAM starts at 0x40000000
-    # and the kernel is linked to load a megabyte and a half above it, which
-    # leaves the megabyte in between for the header and its padding. See the
-    # script for why the kernel is wrapped rather than built this way.
-    arm64_image = custom_target(
-      'kernel8.img',
-      output: 'kernel8.img',
-      input: kernel_image,
-      build_by_default: true,
-      command: [
-        mkarm64image_tool,
-        '--kernel',
-        '@INPUT@',
-        '--output',
-        '@OUTPUT@',
-        '--ram-base',
-        '0x40000000',
-        '--load-address',
-        '0x40100000',
-      ],
-    )
-  endif
-
-  # The FAT boot disk: an EFI system partition on the PC, and what the Raspberry Pi's
-  # firmware reads on ARM. QEMU attaches this and the system/data volumes as separate disks.
-
-  boot_disk_command = [
-    mkfatimage_tool,
-    '--output',
-    '@OUTPUT@',
-    # The whole disk: a megabyte in front for the partition table, and the partition behind it.
-    # What is left is above the FAT32 floor with room to spare, and not because the files need it
-    # -- below about 33 MB the same bytes are a FAT16 volume and a strict reader is right to refuse
-    # them. See the note in tools/mkfatimage.py.
-    '--size',
-    '50331648',
-    '--label',
-    'BOOT',
-    '--serial',
-    boot_volume_serial,
+if machine == 'pc'
+  # A GPT with one EFI system partition, which is what a UEFI machine expects of a disk it is
+  # asked to boot: the firmware looks for the removable-media path on a partition of that type
+  # and runs what it finds there, which is the loader that reads the other two files. The command
+  # line is not here -- tools/run.py writes /Desktop/System/CommandLine.txt into the partition on
+  # every run, and the loader treats its absence as an empty line.
+  boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
+  boot_disk_command += [
+    '--scheme',
+    'gpt',
+    '--esp',
+    '--entry',
+    '/EFI/BOOT/BOOTX64.EFI',
+    '@INPUT0@',
+    '--entry',
+    '/Desktop/System/Kernel',
+    '@INPUT1@',
+    '--entry',
+    '/Desktop/System/Boot.img',
+    '@INPUT2@',
   ]
+else
+  # What the Raspberry Pi's firmware reads, on the master boot record it is the only thing that
+  # understands: a configuration file, the kernel under the name it insists on, and the ramdisk. The virt board reads none of it -- it has no firmware that
+  # touches a disk, so QEMU is handed the same two files directly -- which means **nothing here
+  # exercises this path**. It is laid out for the machine it is for.
+  boot_disk_inputs = [arm64_image, boot_archive]
+  boot_disk_command += [
+    '--entry',
+    '/config.txt',
+    pi_configuration,
+    '--entry',
+    '/kernel8.img',
+    '@INPUT0@',
+    '--entry',
+    '/Boot.img',
+    '@INPUT1@',
+  ]
+endif
 
-  if machine == 'pc'
-    # A GPT with one EFI system partition, which is what a UEFI machine expects of a disk it is
-    # asked to boot: the firmware looks for the removable-media path on a partition of that type
-    # and runs what it finds there, which is the loader that reads the other two files. The command
-    # line is not here -- tools/run.py writes /Desktop/System/CommandLine.txt into the partition on
-    # every run, and the loader treats its absence as an empty line.
-    boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
-    boot_disk_command += [
-      '--scheme',
-      'gpt',
-      '--esp',
-      '--entry',
-      '/EFI/BOOT/BOOTX64.EFI',
-      '@INPUT0@',
-      '--entry',
-      '/Desktop/System/Kernel',
-      '@INPUT1@',
-      '--entry',
-      '/Desktop/System/Boot.img',
-      '@INPUT2@',
-    ]
-  else
-    # What the Raspberry Pi's firmware reads, on the master boot record it is the only thing that
-    # understands: a configuration file, the kernel under the name it insists on, and the ramdisk. The virt board reads none of it -- it has no firmware that
-    # touches a disk, so QEMU is handed the same two files directly -- which means **nothing here
-    # exercises this path**. It is laid out for the machine it is for.
-    boot_disk_inputs = [arm64_image, boot_archive]
-    boot_disk_command += [
-      '--entry',
-      '/config.txt',
-      pi_configuration,
-      '--entry',
-      '/kernel8.img',
-      '@INPUT0@',
-      '--entry',
-      '/Boot.img',
-      '@INPUT1@',
-    ]
-  endif
+# Boot.disk rather than Boot.img, which is the boot archive that goes inside it.
+boot_disk = custom_target(
+  'Boot.disk',
+  output: 'Boot.disk',
+  input: boot_disk_inputs,
+  command: boot_disk_command,
+  depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
+  build_by_default: true,
+)
 
-  # Boot.disk rather than Boot.img, which is the boot archive that goes inside it.
-  boot_disk = custom_target(
-    'Boot.disk',
-    output: 'Boot.disk',
-    input: boot_disk_inputs,
-    command: boot_disk_command,
-    depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
-    build_by_default: true,
-  )
+# The /Desktop install, which is what the image is named for: one MBR partition holding it
+# complete. The boot archive duplicates only bootstrap dependencies. Sectors.txt exercises
+# multi-block reads with self-identifying data. tools/mkdesktopfs.py --check
+# validates the generated image; see services/storage.md.
 
-  # The /Desktop install, which is what the image is named for: one MBR partition holding it
-  # complete. The boot archive duplicates only bootstrap dependencies. Sectors.txt exercises
-  # multi-block reads with self-identifying data. tools/mkdesktopfs.py --check
-  # validates the generated image; see services/storage.md.
+desktop_command = [
+  mkdesktopfs_tool,
+  '--output',
+  '@OUTPUT@',
+  '--label',
+  'DESKTOPOS',
+  '--uuid',
+  system_volume_uuid,
+  '--partition-offset',
+  '1048576',
+  # Sealed, which is what makes /Desktop read only in the format rather than only in the
+  # namespace's policy: a digest of a volume that then changed would be a digest of nothing, so
+  # a sealed volume refuses every write however it is mounted. See services/storage.md.
+  '--seal',
+  # And compressed, which an install can afford because it is built once and read for ever
+  # afterwards. It also makes the seal cheaper: what is verified at mount is what is stored.
+  '--compress',
+]
+desktop_inputs = []
 
-  desktop_command = [
+foreach name : app_programs
+  desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
+  desktop_inputs += program_bin_map[name]
+endforeach
+
+# Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
+# one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See
+# apps/meson.build for why it is a zip and not a tree.
+desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
+desktop_inputs += python_stdlib
+
+# And the extension modules that are not in the interpreter, in a directory of their own beside
+# it. Not in /Desktop/Libraries: the Loader maps every file of that directory once per install
+# and shares it with every process, and nothing but Python opens these.
+foreach name, file : python_module_bins
+  desktop_command += ['--entry', python_module_directory.replace('/Desktop', '') + '/' + name, file]
+  desktop_inputs += file
+endforeach
+
+foreach name, file : system_libraries
+  desktop_command += ['--entry', '/Libraries/' + name, file]
+  desktop_inputs += file
+endforeach
+
+# The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in
+# the boot archive for the reason libfont.so and libwindow.so are: nothing that boots draws.
+# fonts/README.md says where each file came from and what it is for.
+foreach name : font_files
+  desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
+  desktop_inputs += files('fonts' / name)
+endforeach
+
+desktop_command += [
+  '--entry',
+  '/Configuration/Boot.json',
+  boot_configuration,
+  '--entry',
+  '/Configuration/Log.json',
+  log_configuration[0],
+]
+desktop_inputs += boot_configuration
+desktop_inputs += log_configuration
+
+# Every toybox command, linked to the one binary that holds them all. This is how upstream
+# installs a multicall binary and it is the whole of what gives a command a name: the shell finds
+# the link on PATH, the Loader walks through it to the image, and the image reads the name it was
+# entered under out of argv[0]. Nothing in the shell has to know the list.
+foreach name : toybox_commands
+  desktop_command += ['--symlink', '/Apps/' + name, 'toybox']
+endforeach
+
+foreach name : service_programs
+  desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
+  desktop_inputs += program_bin_map[name]
+endforeach
+
+foreach manifest : service_manifests
+  desktop_command += [
+    '--entry',
+    '/Manifests/Packages/' + fs.name(manifest),
+    manifest,
+  ]
+  desktop_inputs += manifest
+endforeach
+
+desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
+
+# Two links to that fixture, one named from where it sits and one from the root, because those
+# are the two things a walk has to do differently: a relative target continues from the directory
+# the link was found in, and an absolute one starts again from the root the walk was given.
+desktop_command += [
+  '--symlink',
+  '/Test/Relative.txt',
+  'Sectors.txt',
+  '--symlink',
+  '/Test/Absolute.txt',
+  '/Desktop/Test/Sectors.txt',
+]
+
+desktop_image = custom_target(
+  'Desktop.img',
+  output: 'Desktop.img',
+  depend_files: mkdisk_source,
+  input: desktop_inputs,
+  command: desktop_command,
+  build_by_default: true,
+)
+
+# Writable Data volume, including the home directory named by Boot.json.
+# Seed the user's .zshrc when creating the image, plus a file for write tests.
+
+data_image = custom_target(
+  'Data.img',
+  output: 'Data.img',
+  depend_files: mkdisk_source,
+  input: zsh_default_zshrc,
+  command: [
     mkdesktopfs_tool,
     '--output',
     '@OUTPUT@',
     '--label',
-    'DESKTOPOS',
+    'Data',
     '--uuid',
-    system_volume_uuid,
+    data_volume_uuid,
     '--partition-offset',
     '1048576',
-    # Sealed, which is what makes /Desktop read only in the format rather than only in the
-    # namespace's policy: a digest of a volume that then changed would be a digest of nothing, so
-    # a sealed volume refuses every write however it is mounted. See services/storage.md.
-    '--seal',
-    # And compressed, which an install can afford because it is built once and read for ever
-    # afterwards. It also makes the seal cheaper: what is verified at mount is what is stored.
-    '--compress',
-  ]
-  desktop_inputs = []
-
-  foreach name : app_programs
-    desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
-    desktop_inputs += program_bin_map[name]
-  endforeach
-
-  # Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
-  # one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See
-  # apps/meson.build for why it is a zip and not a tree.
-  desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
-  desktop_inputs += python_stdlib
-
-  # And the extension modules that are not in the interpreter, in a directory of their own beside
-  # it. Not in /Desktop/Libraries: the Loader maps every file of that directory once per install
-  # and shares it with every process, and nothing but Python opens these.
-  foreach name, file : python_module_bins
-    desktop_command += ['--entry', python_module_directory.replace('/Desktop', '') + '/' + name, file]
-    desktop_inputs += file
-  endforeach
-
-  foreach name, file : system_libraries
-    desktop_command += ['--entry', '/Libraries/' + name, file]
-    desktop_inputs += file
-  endforeach
-
-  # The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in
-  # the boot archive for the reason libfont.so and libwindow.so are: nothing that boots draws.
-  # fonts/README.md says where each file came from and what it is for.
-  foreach name : font_files
-    desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
-    desktop_inputs += files('fonts' / name)
-  endforeach
-
-  desktop_command += [
     '--entry',
-    '/Configuration/Boot.json',
-    boot_configuration,
-    '--entry',
-    '/Configuration/Log.json',
-    log_configuration[0],
-  ]
-  desktop_inputs += boot_configuration
-  desktop_inputs += log_configuration
+    '/Home/.zshrc',
+    zsh_default_zshrc,
+    '--fixture',
+    '/Fixture.txt',
+    '8',
+  ],
+  build_by_default: true,
+)
 
-  # Every toybox command, linked to the one binary that holds them all. This is how upstream
-  # installs a multicall binary and it is the whole of what gives a command a name: the shell finds
-  # the link on PATH, the Loader walks through it to the image, and the image reads the name it was
-  # entered under out of argv[0]. Nothing in the shell has to know the list.
-  foreach name : toybox_commands
-    desktop_command += ['--symlink', '/Apps/' + name, 'toybox']
-  endforeach
+usb_test_image = custom_target(
+  'UsbTest.img',
+  output: 'UsbTest.img',
+  depend_files: mkdisk_source,
+  command: [
+    mkfatimage_tool,
+    '--output',
+    '@OUTPUT@',
+    '--label',
+    'USBTEST',
+    '--serial',
+    '55534231',
+    '--fixture',
+    '/UsbFixture.txt',
+    '16',
+  ],
+  build_by_default: true,
+)
 
-  foreach name : service_programs
-    desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
-    desktop_inputs += program_bin_map[name]
-  endforeach
-
-  foreach manifest : service_manifests
-    desktop_command += [
-      '--entry',
-      '/Manifests/Packages/' + fs.name(manifest),
-      manifest,
-    ]
-    desktop_inputs += manifest
-  endforeach
-
-  desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
-
-  # Two links to that fixture, one named from where it sits and one from the root, because those
-  # are the two things a walk has to do differently: a relative target continues from the directory
-  # the link was found in, and an absolute one starts again from the root the walk was given.
-  desktop_command += [
-    '--symlink',
-    '/Test/Relative.txt',
-    'Sectors.txt',
-    '--symlink',
-    '/Test/Absolute.txt',
-    '/Desktop/Test/Sectors.txt',
-  ]
-
-  desktop_image = custom_target(
-    'Desktop.img',
-    output: 'Desktop.img',
-    depend_files: mkdisk_source,
-    input: desktop_inputs,
-    command: desktop_command,
-    build_by_default: true,
-  )
-
-  # Writable Data volume, including the home directory named by Boot.json.
-  # Seed the user's .zshrc when creating the image, plus a file for write tests.
-
-  data_image = custom_target(
-    'Data.img',
-    output: 'Data.img',
-    depend_files: mkdisk_source,
-    input: zsh_default_zshrc,
-    command: [
-      mkdesktopfs_tool,
-      '--output',
-      '@OUTPUT@',
-      '--label',
-      'Data',
-      '--uuid',
-      data_volume_uuid,
-      '--partition-offset',
-      '1048576',
-      '--entry',
-      '/Home/.zshrc',
-      zsh_default_zshrc,
-      '--fixture',
-      '/Fixture.txt',
-      '8',
-    ],
-    build_by_default: true,
-  )
-
-  usb_test_image = custom_target(
-    'UsbTest.img',
-    output: 'UsbTest.img',
-    depend_files: mkdisk_source,
-    command: [
-      mkfatimage_tool,
-      '--output',
-      '@OUTPUT@',
-      '--label',
-      'USBTEST',
-      '--serial',
-      '55534231',
-      '--fixture',
-      '/UsbFixture.txt',
-      '16',
-    ],
-    build_by_default: true,
-  )
-
-  # The four media, which a plain `ninja` already builds. The name is kept because that is what
-  # .vscode/tasks.json and habit ask for.
-  alias_target('disk', boot_disk, desktop_image, data_image, usb_test_image)
-
-endif  # user_space_supported
+# The four media, which a plain `ninja` already builds. The name is kept because that is what
+# .vscode/tasks.json and habit ask for.
+alias_target('disk', boot_disk, desktop_image, data_image, usb_test_image)
 
 # The boot medium is what differs most between the two machines, and it is not a
 # preference. The PC requires UEFI, so QEMU runs the same edk2 firmware a real

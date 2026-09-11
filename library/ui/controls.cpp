@@ -209,7 +209,6 @@ bool Tree::update(Element root) {
       previous->second.role != focused->element.role) {
     focus_.clear();
   }
-  changed(true);
   layout(width_, height_);
   return true;
 }
@@ -218,15 +217,9 @@ void Tree::layout(float width, float height) {
   height_ = std::max(0.0f, height);
   Rect bounds{16, 16, std::max(0.0f, width_ - 32), std::max(0.0f, height_ - 32)};
   arrange(root_, bounds, bounds);
-  changed(true);
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
 const Node *Tree::find(const Id &id) const { return lookup(root_, id); }
-void Tree::changed(bool layout) {
-  invalidation_.layout |= layout;
-  invalidation_.paint = true;
-  invalidation_.semantics = true;
-}
 void Tree::revealFocus() {
   std::vector<Node *> parents;
   if (focus_.empty() || !path(root_, focus_, parents)) {
@@ -247,10 +240,7 @@ void Tree::revealFocus() {
     layout(width_, height_);
   }
 }
-void Tree::focusWindow(bool focused) {
-  active_ = focused;
-  changed();
-}
+void Tree::focusWindow(bool focused) { active_ = focused; }
 bool Tree::key(Key key, bool reverse, bool repeat) {
   if (!active_) {
     return false;
@@ -272,7 +262,6 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
             : (size_t(found - order.begin()) + (reverse ? order.size() - 1 : 1)) % order.size();
     focus_ = order[index];
     revealFocus();
-    changed();
     return true;
   }
   auto node = findMutable(focus_);
@@ -288,7 +277,6 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     if (role == Role::Checkbox) {
       node->element.checked.set(!node->element.checked.get());
     }
-    changed();
     action.invoke();
     return true;
   }
@@ -340,7 +328,6 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     return false;
   }
   node->element.text.set(std::move(value));
-  changed();
   return true;
 }
 bool Tree::text(std::string value) {
@@ -359,7 +346,6 @@ bool Tree::text(std::string value) {
   current.insert(node->caret, value);
   node->caret += value.size();
   node->element.text.set(std::move(current));
-  changed();
   return true;
 }
 bool Tree::pointer(float x, float y) {
@@ -375,7 +361,6 @@ bool Tree::pointer(float x, float y) {
   if (node->element.role == Role::Checkbox) {
     node->element.checked.set(!node->element.checked.get());
   }
-  changed();
   action.invoke();
   return true;
 }

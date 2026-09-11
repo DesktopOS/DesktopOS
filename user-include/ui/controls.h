@@ -98,9 +98,6 @@ struct Node {
   float offset = 0, contentHeight = 0;
   std::vector<Node> children;
 };
-struct Invalidation {
-  bool layout = true, paint = true, semantics = true;
-};
 enum class Key {
   Tab,
   Enter,
@@ -131,19 +128,15 @@ public:
   const Id &focus() const { return focus_; }
   const Node &root() const { return root_; }
   const Node *find(const Id &id) const;
-  Invalidation invalidation() const { return invalidation_; }
-  void painted() { invalidation_ = {false, false, false}; }
   bool active() const { return active_; }
 
 private:
   Node *findMutable(const Id &id);
   void revealFocus();
-  void changed(bool layout = false);
   Node root_;
   Id focus_;
   float width_ = 0, height_ = 0;
   bool active_ = true;
-  Invalidation invalidation_;
 };
 Export bool enabled(const Element &element);
 } // namespace desktop::ui
