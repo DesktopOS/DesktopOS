@@ -125,7 +125,7 @@ public:
 
   // A window and its channel, or an invalid handle when one could not be made. The title is what
   // the frame around it says; nothing else reads it.
-  desktop::ChannelHandle createWindow(std::string title);
+  desktop::ChannelHandle createWindow(std::string title, bool panel);
 
   // Drops the windows whose channels have closed. Swept rather than notified, exactly as the
   // console sweeps its callers -- but a window's server says when its loop has ended, because a
@@ -203,6 +203,7 @@ private:
   Layout layout_;
   Seat seat_;
   std::vector<Entry> windows_;
+  uint32_t panel_ = 0;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
@@ -216,7 +217,10 @@ Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow(std::string title) {
+desktop::ChannelHandle Screen::createWindow(std::string title, bool panel) {
+  if (panel && panel_) {
+    return {};
+  }
   desktop::base::ChannelPair pair;
 
   try {
@@ -243,7 +247,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title) {
   (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
-  layout_.add(identifier);
+  if (panel) {
+    panel_ = identifier;
+  } else {
+    layout_.add(identifier);
+  }
   arrange();
 
   // After the layout, because the seat cannot be told to focus a window it has not been placed yet.
@@ -265,6 +273,9 @@ void Screen::reap() {
     }
 
     auto identifier = entry->service->identifier();
+    if (panel_ == identifier) {
+      panel_ = 0;
+    }
     layout_.remove(identifier);
     scene_.forget(identifier);
     entry = windows_.erase(entry);
@@ -325,7 +336,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // logical units and is the one that knows whether that edge is a divider it may move.
   if (gesture.dragged) {
     layout_.divide(gesture.window, gesture.grip, logicalPoint(gesture.x, scale_),
-                   logicalPoint(gesture.y, scale_));
+                   logicalPoint(gesture.y, scale_) - (panel_ ? 36 : 0));
     arrange();
   }
 
@@ -347,10 +358,18 @@ void Screen::key(uint16_t code, uint8_t action) {
 
 void Screen::arrange() {
   std::vector<Placement> placements;
+  auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
+  auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
+  auto reserved = panel_ ? std::min(36u, height) : 0u;
+  layout_.resize(width, height - reserved);
 
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
     auto area = layout_.areaOf(identifier);
+    area.y += reserved;
+    if (identifier == panel_) {
+      area = {0, 0, width, reserved};
+    }
 
     // Logical on the way in and the output's pixels from here on. The frame is inset in pixels
     // rather than in logical units because pixelsFor(x) + pixelsFor(width) is not
@@ -360,7 +379,7 @@ void Screen::arrange() {
                     desktop::compositor::pixelsFor(area.y, scale_),
                     desktop::compositor::pixelsFor(area.width, scale_),
                     desktop::compositor::pixelsFor(area.height, scale_)};
-    auto content = scene_.frame().content(frame);
+    auto content = identifier == panel_ ? frame : scene_.frame().content(frame);
 
     scene_.place(identifier, frame, content);
 
@@ -557,7 +576,8 @@ public:
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
 
-    auto window = screen_.createWindow(context.params().getTitle().cStr());
+    auto window =
+        screen_.createWindow(context.params().getTitle().cStr(), context.params().getPanel());
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

@@ -12,6 +12,11 @@ Element column(Id id, std::vector<Element> children) {
   result.children = std::move(children);
   return result;
 }
+Element row(Id id, std::vector<Element> children) {
+  auto result = column(std::move(id), std::move(children));
+  result.role = Role::Row;
+  return result;
+}
 Element scroll(Id id, std::vector<Element> children, float height) {
   auto result = column(std::move(id), std::move(children));
   result.role = Role::Scroll;
@@ -24,10 +29,11 @@ Element label(Id id, std::string text) {
   result.label = std::move(text);
   return result;
 }
-Element field(Id id, std::string name, Binding<std::string> value) {
+Element field(Id id, std::string name, Binding<std::string> value, bool compact) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::TextField;
   result.text = std::move(value);
+  result.compact = compact;
   return result;
 }
 Element button(Id id, std::string name, Action action, bool available) {
@@ -79,12 +85,19 @@ float measure(const Node &node) {
   case Role::Label:
     return 24;
   case Role::TextField:
-    return 60;
+    return node.element.compact ? 32 : 60;
   case Role::Button:
   case Role::Checkbox:
     return 32;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
+  case Role::Row: {
+    float height = 0;
+    for (const auto &child : node.children) {
+      height = std::max(height, measure(child));
+    }
+    return height;
+  }
   case Role::Column: {
     float height = 0;
     for (const auto &child : node.children) {
@@ -104,6 +117,26 @@ void arrange(Node &node, Rect bounds, Rect clip) {
     return;
   }
   node.contentHeight = 0;
+  if (node.element.role == Role::Row) {
+    float available = std::max(0.0f, bounds.width - kGap * (node.children.size() - 1));
+    float fixed = 0;
+    size_t flexible = 0;
+    for (const auto &child : node.children) {
+      fixed += child.element.width;
+      flexible += child.element.width == 0;
+    }
+    float share = flexible ? std::max(0.0f, available - fixed) / flexible : 0;
+    float x = bounds.x;
+    for (auto &child : node.children) {
+      float width = child.element.width
+                        ? child.element.width * (fixed > available ? available / fixed : 1)
+                        : share;
+      arrange(child, {x, bounds.y, width, bounds.height}, node.clip);
+      x += width + kGap;
+    }
+    node.offset = 0;
+    return;
+  }
   for (const auto &child : node.children) {
     node.contentHeight += measure(child) + kGap;
   }
@@ -160,10 +193,12 @@ bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
 bool Tree::update(Element root) {
   std::unordered_set<Id> ids;
   auto validate = [&](auto &&self, const Element &e) -> bool {
-    if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0) {
+    if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0 ||
+        !std::isfinite(e.width) || e.width < 0) {
       return false;
     }
-    if (!e.children.empty() && e.role != Role::Column && e.role != Role::Scroll) {
+    if (!e.children.empty() && e.role != Role::Row && e.role != Role::Column &&
+        e.role != Role::Scroll) {
       return false;
     }
     for (const auto &child : e.children) {
@@ -209,13 +244,15 @@ bool Tree::update(Element root) {
       previous->second.role != focused->element.role) {
     focus_.clear();
   }
-  layout(width_, height_);
+  layout(width_, height_, padding_);
   return true;
 }
-void Tree::layout(float width, float height) {
+void Tree::layout(float width, float height, float padding) {
+  padding_ = std::max(0.0f, padding);
   width_ = std::max(0.0f, width);
   height_ = std::max(0.0f, height);
-  Rect bounds{16, 16, std::max(0.0f, width_ - 32), std::max(0.0f, height_ - 32)};
+  Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
+              std::max(0.0f, height_ - 2 * padding_)};
   arrange(root_, bounds, bounds);
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
@@ -237,7 +274,7 @@ void Tree::revealFocus() {
             ? visible.y - parent.bounds.y
             : std::max(0.0f, visible.y + visible.height - parent.bounds.y - parent.bounds.height);
     parent.offset += delta;
-    layout(width_, height_);
+    layout(width_, height_, padding_);
   }
 }
 void Tree::focusWindow(bool focused) { active_ = focused; }
@@ -289,7 +326,7 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
       }
       float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : 40;
       (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
-      layout(width_, height_);
+      layout(width_, height_, padding_);
       return true;
     }
   }
@@ -370,7 +407,7 @@ bool Tree::wheel(float x, float y, float distance) {
     return false;
   }
   node->offset += distance;
-  layout(width_, height_);
+  layout(width_, height_, padding_);
   return true;
 }
 } // namespace desktop::ui

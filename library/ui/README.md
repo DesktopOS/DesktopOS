@@ -7,7 +7,7 @@
 
 ## State and identity
 
-Applications declare columns, scroll regions, labels, text fields, buttons and
+Applications declare rows, columns, scroll regions, labels, text fields, buttons and
 checkboxes using typed C++ builders. Every element has a nonempty ID unique within
 the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
@@ -31,12 +31,15 @@ completion callbacks; it does not cancel I/O or make captured pointers thread sa
 ## Layout and interaction
 
 Coordinates are logical units. Columns stack children with an eight-unit gap.
-Controls currently have fixed single-line heights and take the available width;
-labels clip rather than wrap. The root fills the window with a sixteen-unit inset.
+Rows use the same gap horizontally: positive element widths reserve that space,
+and zero-width children share the remainder. Fixed widths shrink proportionally
+when space is insufficient. Row children use the row height. Other controls use
+fixed single-line heights and take the available width; labels clip rather than wrap.
+`Tree::layout` accepts outer padding, defaulting to 16 logical units. Declaration
+updates preserve it. The desktop bar uses 4.
 A nested scroll region takes its declared height (240 units by default), clamps its
 offset after changes, clips drawing and hit testing, and shows a position indicator.
-Width-dependent intrinsic measurement, horizontal layout and virtualization remain
-future work.
+Width-dependent intrinsic measurement and virtualization remain future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Enter and Space activate buttons and
@@ -45,6 +48,7 @@ nearest enclosing region. Wheel input targets the innermost region under the
 pointer. Pointer presses activate controls immediately and place a field's caret
 at the end. There is no held button or release-triggered action to become stuck.
 
+Compact fields use their label as an empty-field hint and omit the separate caption.
 The initial field accepts printable ASCII input up to 64 bytes, with insertion,
 Backspace/Delete and Left/Right/Home/End. Applications must bind printable ASCII
 values. The US physical-key adapter handles Shift and Caps Lock; Control/Alt

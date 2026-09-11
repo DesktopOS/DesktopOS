@@ -501,17 +501,40 @@ int testWindowPresentation() {
     application.close();
     failures += test.failures;
   }
-  {
-    const char *arguments[] = {"Settings", "--smoke"};
+  for (const char *program : {"Settings", "Shell"}) {
+    const char *arguments[] = {program, "--smoke"};
     base::SpawnRequest request;
-    request.name = "Settings";
+    request.name = program;
     request.arguments = arguments;
     request.argumentCount = 2;
     uint64_t id = 0, ended = 0;
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status != 0) {
-      base::logError("Settings failed its smoke test.");
+      base::logError("%s failed its smoke test.", program);
+      ++failures;
+    }
+  }
+  {
+    const char *arguments[] = {
+        "Console", "/Desktop/Apps/zsh", "-f", "-c",
+        "[[ $HOME == /Home && $PWD == /Home && $PATH == /Desktop/Apps && "
+        "$TERM == xterm-256color && $COLORTERM == truecolor && $DESKTOP_LAUNCH_TEST == inherited "
+        "&& -t 0 && -t 1 && -t 2 ]] || exit 17"};
+    const char *environment[] = {"HOME=/Home",          "PWD=/Home",
+                                 "PATH=/Desktop/Apps",  "TERM=xterm-256color",
+                                 "COLORTERM=truecolor", "DESKTOP_LAUNCH_TEST=inherited"};
+    base::SpawnRequest request;
+    request.name = "Console";
+    request.arguments = arguments;
+    request.argumentCount = 5;
+    request.environment = environment;
+    request.environmentCount = 6;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status) {
+      base::logError("Console did not preserve the child environment and terminal streams.");
       ++failures;
     }
   }

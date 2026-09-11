@@ -131,7 +131,8 @@ public:
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;
 
-  base::Async<bool> open(const char *title);
+  // panel claims the singleton undecorated top bar, outside the tiled app area.
+  base::Async<bool> open(const char *title, bool panel = false);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   bool valid() const;

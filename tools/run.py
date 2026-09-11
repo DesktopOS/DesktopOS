@@ -27,11 +27,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODES = ("test", "production")
 ARCHITECTURES = ("x86_64", "aarch64")
 
-# What a headless run watches the debug console for. The test build says so itself; the product has
-# nothing to say beyond the loader's line that what it boots is running.
+# Wait for the complete test suite or the desktop shell's first presented frame.
 SUCCESS = {
     "test": re.compile(r"All system tests passed\."),
-    "production": re.compile(r"\bis running\."),
+    "production": re.compile(r"Desktop shell is ready\."),
 }
 
 # And what says it did not, in either build: a suite that failed, a program the loader could not

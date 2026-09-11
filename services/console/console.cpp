@@ -29,6 +29,7 @@
 #include <font/font.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
+#include <loader.rpc.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -349,6 +350,15 @@ public:
     co_return;
   }
 
+  desktop::ChannelHandle handout() {
+    auto pair = desktop::base::Channel::create();
+    auto server =
+        std::make_unique<desktop::rpc::Stream::Server>(executor_, pair.first.release(), service_);
+    server->start();
+    callers_.push_back(std::move(server));
+    return pair.second.release();
+  }
+
   // Drops the callers whose channels have closed, which is what a process exiting does to the one
   // it was created holding. Nothing here is a subscription, so it is swept rather than notified:
   // when somebody connects, and before the next key is handled -- which is where a mode left behind
@@ -378,10 +388,12 @@ private:
 // still hears about. A screen somebody resized and a layout that moved the window are the same
 // event here, which is the point of there being one call for both.
 desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::window::Window &window,
-                                Screen &screen, StreamService &streams) {
+                                Screen &screen, StreamService &streams, const bool &stopping) {
   for (;;) {
     if (!co_await window.reconfigured()) {
-      desktop::base::logError("The compositor stopped saying what this window should be.");
+      if (!stopping) {
+        desktop::base::logError("The compositor stopped saying what this window should be.");
+      }
       executor.stop();
       co_return;
     }
@@ -430,9 +442,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       co_return;
     }
 
-    // Somebody pressed close on the frame. There is one terminal, so the console going is the shell
-    // going with it: what closes zsh is the streams it is reading closing, which is what this
-    // process ending does.
+    // Closing this window ends this Console instance and its stream connections.
     for (const auto &event : events) {
       if (event.kind == desktop::window::Input::kClose) {
         desktop::base::logInfo("The window was closed, so the console is going.");
@@ -445,14 +455,78 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
     (void)co_await streams.keys(events);
   }
 }
+desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplementation &streams,
+                             int argc, char **argv, char **envp, desktop::base::Process &child,
+                             int &result, const bool &stopping) {
+  using namespace desktop;
+  base::rpc::Client registryTransport(executor, base::bootstrapChannel(),
+                                      rpc::ServiceRegistry::kInterfaceId);
+  rpc::ServiceRegistry::Client registry(registryTransport);
+  registryTransport.start();
+  auto open = registry.openRequest();
+  open.setName("loader");
+  auto opened = co_await open.send();
+  registryTransport.stop();
+  if (stopping) {
+    if (opened.ok()) {
+      desktop::base::handleClose(opened.handles.service);
+    }
+    co_return;
+  }
+  if (!opened.ok()) {
+    result = 1;
+    executor.stop();
+    co_return;
+  }
+  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(executor, channel.handle(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  transport.start();
+  auto request = loader.launchRequest();
+  request.setName(argc > 1 ? argv[1] : "/Desktop/Apps/zsh");
+  auto args = request.initArguments(argc > 1 ? argc - 1 : 1);
+  if (argc > 1) {
+    for (int i = 1; i < argc; ++i) {
+      args.set(i - 1, argv[i]);
+    }
+  } else {
+    args.set(0, "zsh");
+  }
+  unsigned count = 0;
+  while (envp && envp[count]) {
+    ++count;
+  }
+  auto environment = request.initEnvironment(count);
+  for (unsigned i = 0; i < count; ++i) {
+    environment.set(i, envp[i]);
+  }
+  request.handles.standardIn = base::ChannelRef(streams.handout());
+  request.handles.standardOut = base::ChannelRef(streams.handout());
+  request.handles.standardError = base::ChannelRef(streams.handout());
+  auto launched = co_await request.send();
+  transport.stop();
+  if (!launched.ok()) {
+    result = 1;
+    base::logError("Console could not launch its child (%ld).",
+                   static_cast<long>(launched.status()));
+    executor.stop();
+    co_return;
+  }
+  child = base::Process{base::ProcessRef(launched.handles.process)};
+  if (stopping) {
+    (void)base::processTerminate(child.handle(), 0);
+    co_return;
+  }
+  co_await base::Awaitable(executor, child.handle());
+  long code = 1;
+  child.tryExitCode(&code);
+  result = static_cast<int>(code);
+  executor.stop();
+}
 } // namespace
 
-int main(int, char *argv[], char *[]) {
+int main(int argc, char *argv[], char *envp[]) {
   auto provider = desktop::base::providerChannel();
-  if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
-    return 1;
-  }
 
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
@@ -490,10 +564,18 @@ int main(int, char *argv[], char *[]) {
   desktop::console::Input input;
   StreamService streams(executor, screen, input);
   ProviderImplementation answering(executor, streams);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
-  server.start();
+  std::unique_ptr<desktop::rpc::Provider::Server> server;
+  desktop::base::Process child;
+  int result = 0;
+  bool stopping = false;
+  if (provider.isValid()) {
+    server = std::make_unique<desktop::rpc::Provider::Server>(executor, provider, answering);
+    server->start();
+  } else {
+    executor.spawn(runChild(executor, answering, argc, argv, envp, child, result, stopping));
+  }
 
-  executor.spawn(watchWindow(executor, window, screen, streams));
+  executor.spawn(watchWindow(executor, window, screen, streams, stopping));
   executor.spawn(readInput(executor, window, streams, answering));
   executor.run();
 
@@ -504,10 +586,14 @@ int main(int, char *argv[], char *[]) {
   // Let go of the compositor before anything is destroyed. Whichever of the two loops above is
   // still suspended in a call is resumed by the run below, with everything it names still here; a
   // window destroyed first would be one they were resumed into after it had gone.
+  stopping = true;
+  if (child.valid()) {
+    (void)desktop::base::processTerminate(child.handle(), 0);
+  }
   window.stop();
   executor.spawn(stopExecutor(executor));
   executor.run();
   window.close();
 
-  return 0;
+  return result;
 }

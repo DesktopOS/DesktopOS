@@ -83,7 +83,7 @@ void Window::close() {
   configuration_ = {};
 }
 
-base::Async<bool> Window::open(const char *title) {
+base::Async<bool> Window::open(const char *title, bool panel) {
   if (state_ || acquiring_) {
     co_return false;
   }
@@ -127,6 +127,7 @@ base::Async<bool> Window::open(const char *title) {
 
     auto request = client.createWindowRequest();
     request.setTitle(title);
+    request.setPanel(panel);
 
     auto made = co_await request.send();
     if (made.ok()) {

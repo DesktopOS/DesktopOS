@@ -9,13 +9,16 @@ configuration determines the grid dimensions.
 tested without a window. The Console draws its cells, scrolling and cursor with
 [Skia drawing support](../library/drawing/README.md).
 
+For independent terminal windows and child environment handling, see
+[Console launches](../apps/shell/README.md#console-launches).
+
 ## Modes and reads
 
 `Stream.mode`, `setMode`, `windowSize` and `readiness` support terminal detection,
 `tcgetattr`/`tcsetattr`, `TIOCGWINSZ` and polling. Nonterminal streams report
 `terminal = false` and refuse terminal-mode changes.
 
-The mode is shared by all connections to the Console. It contains canonical mode,
+The mode is shared by all connections to one Console instance. It contains canonical mode,
 echo, signal-key handling and a minimum read size. Changing canonical mode preserves
 queued input, converting buffered lines to raw bytes or raw bytes to lines.
 Closing the connection that last set the mode restores canonical defaults.

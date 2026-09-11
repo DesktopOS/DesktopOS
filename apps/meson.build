@@ -657,7 +657,7 @@ program_sources += {'Settings': files('settings/main.cpp') + ui_input_source}
 program_libraries += {'Settings': ['ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
-app_programs += ['Settings']
+app_programs += ['Settings', 'Console']
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['ui']}
 
@@ -669,3 +669,9 @@ ui_test = executable(
   cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
 )
 test('declarative controls', ui_test)
+
+program_sources += {'Shell': files('shell/main.cpp') + ui_input_source}
+program_libraries += {'Shell': ['ui', 'window', 'font', 'skia', 'drawing']}
+program_schemas += {'Shell': ['loader', 'service_registry', 'keyboard', 'pointer']}
+program_extra_flags += {'Shell': skia_public_flags}
+app_programs += ['Shell']

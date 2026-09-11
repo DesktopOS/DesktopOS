@@ -251,7 +251,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       refocus(under_, into);
 
       const auto *frame = placementOf(under_);
-      auto part = frame ? chrome_.hit(frame->frame, x_, y_) : Part::kNone;
+      auto part = !frame                           ? Part::kNone
+                  : frame->frame == frame->content ? Part::kContent
+                                                   : chrome_.hit(frame->frame, x_, y_);
 
       if (part != Part::kContent && part != Part::kNone) {
         grabbed_ = under_;

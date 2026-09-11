@@ -454,7 +454,7 @@ int main() {
 
     gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     check("a release on it closes the window", gesture.closed);
-    check("and it stops looking pressed", gesture.pressed == Part::kNone);
+    check("and it stops looking pressed", gesture.pressed == desktop::compositor::Part::kNone);
 
     // A press taken back somewhere else does nothing, which is what a button is for.
     gesture = seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
@@ -463,7 +463,8 @@ int main() {
     // And it is seen to be taken back on the way, so the button comes up under a pointer dragged
     // off it and goes down again when the pointer comes back.
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, 0, 0, 0, 0, out);
-    check("dragging off a held button lets it up", gesture.pressed == Part::kNone);
+    check("dragging off a held button lets it up",
+          gesture.pressed == desktop::compositor::Part::kNone);
     checkValue("without letting go of the window", gesture.window, 1);
 
     gesture = seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
@@ -501,6 +502,24 @@ int main() {
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     seat.pointer(kAbsolute, 900, 900, 0, 0, 0, 0, out);
     checkValue("and lets go once it comes up", seat.over(), 0);
+  }
+
+  {
+    Seat seat;
+    seat.attach(1000, 800, 120);
+    seat.axes(true, 1000, 800);
+    std::vector<Delivery> out;
+    Rectangle panel{0, 0, 1000, 36};
+    seat.place({Placement{1, panel, panel, 120}}, out);
+    out.clear();
+    auto gesture = seat.pointer(kAbsolute, 15, 12, kLeft, kPress, 0, 0, out);
+    check("panel caption coordinates are client input",
+          gesture.pressed == desktop::compositor::Part::kNone);
+    bool button = false;
+    for (const auto &event : out) {
+      button |= event.window == 1 && event.event.kind == Input::kButton;
+    }
+    check("panel receives its launcher press", button);
   }
 
   if (failures) {

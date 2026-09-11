@@ -190,11 +190,9 @@ display_height = 1920
 # Logical scale is configured separately from the pixel mode; see services/windows.md.
 display_scale = get_option('display_scale')
 
-# And what boots. The test build starts the test suite, which runs everything and then starts a
-# shell of its own with an environment it chooses; the product starts the shell directly, so the
-# environment a shell needs has to come from here instead. Both are properties of an install, which
-# is why they are configuration rather than constants in the Loader.
-initial_program = testing ? 'TestSuite' : 'zsh'
+# Production starts the desktop shell; tests start TestSuite. The desktop shell
+# passes this session environment to applications and Console launches.
+initial_program = testing ? 'TestSuite' : 'Shell'
 initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',

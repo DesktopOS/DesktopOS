@@ -1,3 +1,4 @@
+#include "../shell/model.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
 #include "model.h"
@@ -177,6 +178,42 @@ void raster(const std::vector<unsigned char> &bytes, const char *output) {
 }
 } // namespace
 int tests(const char *output) {
+  {
+    ui::State<std::string> value("");
+    ui::Tree tree;
+    check(tree.update(ui::field("app", "App name", value.bind(), true)),
+          "compact field declaration");
+    tree.layout(320, 36, 4);
+    check(tree.root().bounds.x == 4 && tree.root().bounds.height == 28,
+          "compact field fits the bar");
+    check(tree.pointer(12, 12) && tree.text("Console"), "compact field receives launcher input");
+    tree.key(ui::Key::Left);
+    tree.key(ui::Key::Backspace);
+    check(value.get() == "Consoe", "compact field retains native editing");
+    tree.update(ui::field("app", "App name", value.bind(), true));
+    check(tree.root().bounds.x == 4 && tree.focus() == "app", "updates preserve padding and focus");
+  }
+  {
+    shell::Model model;
+    std::vector<std::string> launched;
+    model.launch = [&](std::string name) {
+      check(model.name.get().empty(), "submission clears the field before launching");
+      launched.push_back(std::move(name));
+    };
+    model.name.set("Console");
+    model.submit();
+    model.name.set("Settings");
+    ui::Tree tree;
+    tree.update(model.view());
+    tree.layout(400, 36, 4);
+    auto button = tree.find("launch");
+    check(button && button->bounds.width == 80 && button->bounds.height == 28,
+          "launch button fits beside the field");
+    check(tree.pointer(350, 15), "launch button receives clicks");
+    model.submit();
+    check(launched == std::vector<std::string>{"Console", "Settings"},
+          "button and Enter share submission; empty submits do nothing");
+  }
   controls();
   std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
   std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};

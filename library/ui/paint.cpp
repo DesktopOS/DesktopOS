@@ -50,22 +50,29 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     break;
   }
   case Role::TextField: {
-    drawText(e.label, b.x, b.y + 17, color);
-    Rect field{b.x, b.y + 25, b.width, 32};
+    if (!e.compact) {
+      drawText(e.label, b.x, b.y + 17, color);
+    }
+    Rect field{b.x, e.compact ? b.y : b.y + 25, b.width, e.compact ? b.height : 32};
     box(canvas, field, theme::background);
-    box(canvas, {field.x + 0.5f, field.y + 0.5f, std::max(0.0f, field.width - 1), 31},
+    box(canvas,
+        {field.x + 0.5f, field.y + 0.5f, std::max(0.0f, field.width - 1),
+         std::max(0.0f, field.height - 1)},
         theme::shadow, true);
     SkAutoCanvasRestore fieldRestore(&canvas, true);
-    canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10), 28}));
+    canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10),
+                          std::max(0.0f, field.height - 4)}));
     auto value = e.text.get();
     float caret = text.measure(std::string_view(value).substr(0, node.caret)) / scale;
     float offset = std::max(0.0f, caret - std::max(0.0f, field.width - 14));
-    drawText(value, field.x + 6 - offset, field.y + 22, color);
+    drawText(e.compact && value.empty() ? e.label : value, field.x + 6 - offset,
+             field.y + (e.compact ? 21 : 22), color);
     if (focused) {
       box(canvas, {field.x + 6 + caret - offset, field.y + 6, 1, 20}, theme::text);
     }
     break;
   }
+  case Role::Row:
   case Role::Column:
   case Role::Scroll:
     for (const auto &child : node.children) {

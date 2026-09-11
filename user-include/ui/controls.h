@@ -67,23 +67,26 @@ struct Action {
   }
 };
 
-enum class Role { Column, Scroll, Label, TextField, Button, Checkbox };
+enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox };
 using Id = std::string;
 struct Element {
   Id id;
   Role role = Role::Label;
   std::string label;
   bool enabled = true;
+  bool compact = false; // Text fields use the label as a hint instead of a caption.
   float height = 0;
+  float width = 0; // Rows share remaining width among children whose width is zero.
   Binding<std::string> text;
   Binding<bool> checked;
   Action action;
   std::vector<Element> children;
 };
+Export Element row(Id id, std::vector<Element> children);
 Export Element column(Id id, std::vector<Element> children);
 Export Element scroll(Id id, std::vector<Element> children, float height = 0);
 Export Element label(Id id, std::string text);
-Export Element field(Id id, std::string name, Binding<std::string> value);
+Export Element field(Id id, std::string name, Binding<std::string> value, bool compact = false);
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
 
@@ -119,7 +122,7 @@ enum class Key {
 class Export Tree {
 public:
   bool update(Element root);
-  void layout(float width, float height);
+  void layout(float width, float height, float padding = 16);
   bool key(Key key, bool reverse = false, bool repeat = false);
   bool text(std::string value);
   bool pointer(float x, float y);
@@ -135,7 +138,7 @@ private:
   void revealFocus();
   Node root_;
   Id focus_;
-  float width_ = 0, height_ = 0;
+  float width_ = 0, height_ = 0, padding_ = 16;
   bool active_ = true;
 };
 Export bool enabled(const Element &element);

@@ -169,3 +169,8 @@ The demo checks pause, resize and close while presentation is pending in both
 Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.
 See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
+
+## Desktop panel
+
+The [desktop shell](../apps/shell/README.md#compositor-integration) owns the single
+undecorated panel above the tiled application area. Panel input is client input even along its top edge.

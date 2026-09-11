@@ -119,6 +119,7 @@ program_schemas += {
   # vfs and filesystem are what opening a file takes, which the Console does once
   # at startup for the font its cells are drawn in.
   'Console': [
+    'loader',
     'console',
     'window',
     'keyboard',

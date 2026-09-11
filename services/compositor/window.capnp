@@ -99,7 +99,9 @@ interface Compositor {
   # A channel of its own, so that closing it destroys the window and so that a program may hold
   # more than one. The title is what the compositor writes in the caption of the frame it draws
   # around the window; the client never sees that frame and is never told there is one.
-  createWindow @0 (title :Text) -> (window :UInt32 $Rpc.handle(channel));
+  # panel claims the singleton undecorated desktop surface above tiled apps.
+  # Its height starts at 36 logical units. See apps/shell/README.md.
+  createWindow @0 (title :Text, panel :Bool = false) -> (window :UInt32 $Rpc.handle(channel));
 }
 
 interface Window {
