@@ -424,6 +424,12 @@ test(
 )
 
 test(
+  'partition tables',
+  libc_python,
+  args: files('tools/gpt_test.py'),
+)
+
+test(
   'volume image writer',
   libc_python,
   args: files('tools/mkfatimage_test.py'),
