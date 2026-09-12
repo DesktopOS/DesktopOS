@@ -42,6 +42,13 @@ typedef boost::intrusive_ptr<Thread> ThreadRef;
 struct ProcessLiveTag;
 using ProcessHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ProcessLiveTag>>;
 
+// A thread's place in the list of the threads its process has. Declared here rather than beside the
+// other two thread hooks below, because Process holds the list and is declared first.
+struct ThreadProcessTag;
+using ThreadProcessHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadProcessTag>>;
+using ProcessThreads =
+    boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadProcessHook>>;
+
 class Process : public Object, public ProcessHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
@@ -205,13 +212,19 @@ private:
   std::string imageName_;
   Priority priority_;
   State state_;
-  std::list<Thread *> threads_;
+
+  // Intrusive for the reason the live list is: joining it and leaving it must not need memory. A
+  // thread leaves this one from the reaper, which is where the memory of everything an
+  // out-of-memory kill ended comes back, and it is the last place that should be unable to proceed
+  // for want of some.
+  ProcessThreads threads_;
   std::atomic<uint32_t> threadCount_ = 0;
   std::atomic_uint_fast64_t processorMicroseconds_ = 0;
 };
 
 // A thread's place on a run queue, and its place in the list of threads the reaper has still to
-// finish with. Intrusive for the reason the live list above is, and more sharply: the scheduler
+// finish with. The third, for the list its process keeps, is declared above Process, which holds
+// that one. Intrusive for the reason the live list is, and more sharply: the scheduler
 // queues a thread from the switch stub, where there is no caller to unwind an exception to, and
 // hands a dead one over from the incoming thread's stack. Neither may fail for want of memory, and
 // both run at the moment there is least of it -- everything an out-of-memory kill ends passes
@@ -225,7 +238,10 @@ struct ThreadReapTag;
 using ThreadQueueHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadQueueTag>>;
 using ThreadReapHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadReapTag>>;
 
-class Thread : public Object, public ThreadQueueHook, public ThreadReapHook {
+class Thread : public Object,
+               public ThreadProcessHook,
+               public ThreadQueueHook,
+               public ThreadReapHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a thread can only check a thread's rights.

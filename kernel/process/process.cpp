@@ -314,13 +314,21 @@ void Process::addThread(Thread *thread) {
     throw InvalidOperationException();
   }
 
-  threads_.push_back(thread);
+  threads_.push_back(*thread);
   threadCount_.store(threads_.size(), std::memory_order_relaxed);
 }
 
 void Process::removeThread(Thread *thread) {
   Spinlock::Region lock(lock_);
-  threads_.remove(thread);
+
+  // Asked rather than assumed, which is what std::list::remove did here before: erasing what is not
+  // on the list would walk a hook naming nothing. Every road to the reaper goes through create, and
+  // so through addThread, so there is no thread this is expected to refuse -- but the check costs a
+  // load and the alternative to being wrong about that is a panic.
+  if (thread->ThreadProcessHook::is_linked()) {
+    threads_.erase(threads_.iterator_to(*thread));
+  }
+
   threadCount_.store(threads_.size(), std::memory_order_relaxed);
 }
 
@@ -330,10 +338,10 @@ std::vector<ThreadRef> Process::threads() {
   Spinlock::Region lock(lock_);
   snapshot.reserve(threads_.size());
 
-  for (auto thread : threads_) {
+  for (auto &thread : threads_) {
     // Safe to reference under the lock: a thread is taken out of the list while it still holds the
     // references it was started with, so nothing in here is at a reference count of zero.
-    snapshot.push_back(thread->makeShared<Thread>());
+    snapshot.push_back(thread.makeShared<Thread>());
   }
 
   return snapshot;
