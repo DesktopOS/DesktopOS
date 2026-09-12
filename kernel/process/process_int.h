@@ -8,7 +8,6 @@
 #pragma once
 #include <algorithm>
 #include <cstring>
-#include <deque>
 #include <kernel/address_space.h>
 #include <kernel/boot.h>
 #include <kernel/debug.h>
@@ -23,7 +22,9 @@
 namespace desktop::kernel {
 constexpr ptrdiff_t kMaxPriority = 8;
 extern std::atomic<unsigned> NextId;
-extern std::deque<Thread *> *RunQueue[kMaxPriority + 1];
+// The threads waiting for a processor, one queue per priority, oldest first.
+using ThreadQueue = boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadQueueHook>>;
+extern ThreadQueue *RunQueue[kMaxPriority + 1];
 
 // The last stage of a thread's death, which cannot run on the thread itself.
 //

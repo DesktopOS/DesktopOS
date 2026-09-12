@@ -13,7 +13,7 @@ namespace desktop::kernel {
 
 constexpr uint_fast64_t kMinQuantum = 10000;
 constexpr uint_fast64_t kMaxQuantum = 50000;
-std::deque<Thread *> *RunQueue[kMaxPriority + 1];
+ThreadQueue *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock;
 
 // How long the thread running on a processor has had it.
@@ -200,7 +200,7 @@ void Thread::addToRunQueue() {
 
   {
     Spinlock::Region lock(SchedulerLock);
-    RunQueue[priority]->push_back(this);
+    RunQueue[priority]->push_back(*this);
   }
 
   schedule();
@@ -370,7 +370,7 @@ void Thread::selectThread() {
       continue;
     }
 
-    selected = RunQueue[i]->front();
+    selected = &RunQueue[i]->front();
     RunQueue[i]->pop_front();
     break;
   }
@@ -494,7 +494,7 @@ void Thread::completeSwitch() {
       // block rather than through a queue. On a shared queue another processor could take it and
       // run it on the kernel stack this one idles on, and both would be standing on it.
       if (previous != currentPcb()->idleThread.get()) {
-        RunQueue[previous->getAbsolutePriority()]->push_back(previous);
+        RunQueue[previous->getAbsolutePriority()]->push_back(*previous);
       }
       break;
 
@@ -502,7 +502,7 @@ void Thread::completeSwitch() {
     case State::kWaitProcessing:
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but their
       // state belongs to the wait and must not change.
-      RunQueue[previous->getAbsolutePriority()]->push_back(previous);
+      RunQueue[previous->getAbsolutePriority()]->push_back(*previous);
       break;
 
     case State::kWaitCommitted:

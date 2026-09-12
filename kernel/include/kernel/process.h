@@ -210,7 +210,22 @@ private:
   std::atomic_uint_fast64_t processorMicroseconds_ = 0;
 };
 
-class Thread : public Object {
+// A thread's place on a run queue, and its place in the list of threads the reaper has still to
+// finish with. Intrusive for the reason the live list above is, and more sharply: the scheduler
+// queues a thread from the switch stub, where there is no caller to unwind an exception to, and
+// hands a dead one over from the incoming thread's stack. Neither may fail for want of memory, and
+// both run at the moment there is least of it -- everything an out-of-memory kill ends passes
+// through the two of them.
+//
+// Two hooks rather than one. A thread is on at most one of the lists at a time, because what the
+// reaper is handed has already left every queue, but that is a property of the state machine rather
+// than of the lists; a hook apiece is what makes each list check it rather than assume it.
+struct ThreadQueueTag;
+struct ThreadReapTag;
+using ThreadQueueHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadQueueTag>>;
+using ThreadReapHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadReapTag>>;
+
+class Thread : public Object, public ThreadQueueHook, public ThreadReapHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a thread can only check a thread's rights.

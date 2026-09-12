@@ -12,7 +12,7 @@ namespace desktop::kernel::boot {
 
 void initializeProcessManager() {
   for (int i = 0; i < countof(RunQueue); ++i) {
-    RunQueue[i] = new std::deque<Thread *>();
+    RunQueue[i] = new ThreadQueue();
   }
 
   // Create the system process.

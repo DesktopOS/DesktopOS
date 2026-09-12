@@ -11,24 +11,21 @@
 
 namespace desktop::kernel {
 
-static std::list<ThreadRef> DeadThreads;
+// Intrusive, so that handing a thread over allocates nothing. completeSwitch reaches here from the
+// incoming thread's stack, immediately after the switch stub, and there is nothing there to unwind
+// an exception to -- nor anything that has opened a memory reserve region, the incoming thread
+// being whichever one the scheduler happened to pick.
+//
+// The list holds the reference the caller transfers. There is no ThreadRef in it to say so, which
+// is what the take below is careful about.
+static boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadReapHook>> DeadThreads;
 static Spinlock DeadThreadsLock;
 static SemaphoreRef ReaperSemaphore;
 
 void reapThread(Thread *thread) {
-  // The list node below is an allocation on the path a switch takes: completeSwitch hands the
-  // outgoing thread over from the incoming thread's stack, and the incoming thread is whatever the
-  // scheduler picked rather than anything that opened a region of its own. An exception there would
-  // unwind through the switch stub, so the reserve is opened here instead.
-  MemoryReserve::Region reserve;
-
   {
     Spinlock::Region lock(DeadThreadsLock);
-
-    // The reference the caller transferred, taken over by the list. Constructed from the pointer
-    // rather than from a ThreadRef so that the count is not raised and lowered around a value that
-    // may already be the last one.
-    DeadThreads.push_back(ThreadRef(thread, false));
+    DeadThreads.push_back(*thread);
   }
 
   ReaperSemaphore->release();
@@ -47,8 +44,14 @@ int reaperThread(void *context) {
     {
       Spinlock::Region lock(DeadThreadsLock);
       assert(!DeadThreads.empty());
-      thread = std::move(DeadThreads.front());
+
+      auto &dead = DeadThreads.front();
       DeadThreads.pop_front();
+
+      // The reference the list was holding, taken over rather than added to. Raising the count and
+      // lowering it again around a value that may already be the last one would destroy the thread
+      // here, under this lock.
+      thread = ThreadRef(&dead, false);
     }
 
     // Nothing here waits for the thread to finish with itself, because nothing reaches this list
