@@ -308,9 +308,36 @@ void Object::wake(int count, Notifications &pending) {
       // Attempt to transition the thread from the Waiting state to Ready. If this is
       // successful, place the thread on the ready queue.
       thread->addToRunQueue();
-    } else {
-      // Someone else got to it first.
-      assert(expected == Thread::State::kReady);
+      continue;
+    }
+
+    // The thread is not waiting any more, so somebody else is what resumes it and this must not
+    // queue it a second time. Every state it can be in by now is one it is running or runnable in,
+    // and the block taken off the list above is answered either way: a thread that was given a
+    // count and does not come back for it hands the count back through processWaitBlocks.
+    switch (expected) {
+    // Another waker moved it, and the scheduler may have run it since.
+    case Thread::State::kReady:
+    case Thread::State::kRunning:
+
+    // It ran far enough to return from that wait and begin another one.
+    case Thread::State::kWaitProcessing:
+    case Thread::State::kWaitAborted:
+    case Thread::State::kWaitCommitted:
+
+    // It is being torn down. requestTerminate takes a waiter out of its wait exactly as this does,
+    // and the thread then runs to a trap return and dies rather than coming back for a signal.
+    case Thread::State::kTerminating:
+    case Thread::State::kTerminated:
+      break;
+
+    // Nothing else can hold a wait block: a thread reaches a waiter list from its own wait and from
+    // nowhere else, and never passes through the remaining states while it is on one. Fatal rather
+    // than asserted, because the quiet form of this is a waiter that is never queued and a thread
+    // that never wakes -- which a build with assertions compiled out would carry for as long as it
+    // ran.
+    default:
+      panic("A waiter was signalled in a state it cannot wait in");
     }
   }
 
