@@ -1849,15 +1849,19 @@ if qemu.found()
     build_by_default: true,
   )
 
-  # The hardware device set with one USB stick in place of its three drives.
-  custom_target(
-    'qemu-command-usb.txt',
-    output: 'qemu-command-usb.txt',
-    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-      qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
-    ),
-    build_by_default: true,
-  )
+  # The hardware device set with one USB stick in place of its three drives. The PC's alone: the
+  # stick is a medium firmware boots, and the virt board has no firmware that boots anything -- it
+  # is handed the kernel and the archive directly, so there is no usb_image to point at either.
+  if machine == 'pc'
+    custom_target(
+      'qemu-command-usb.txt',
+      output: 'qemu-command-usb.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+      ),
+      build_by_default: true,
+    )
+  endif
 else
   warning(
     qemu_binary + ' not found: the "run", "run-hardware" and "debug" targets are unavailable.',

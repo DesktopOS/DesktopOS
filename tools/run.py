@@ -345,7 +345,11 @@ def qemu_command(directory: str, hardware: bool, usb_image: bool = False) -> lis
     name = "qemu-command-usb.txt" if usb_image else "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
     path = os.path.join(directory, name)
     if not os.path.exists(path):
-        raise SystemExit(path + " was not written, which means QEMU was not found when this directory was configured.")
+        raise SystemExit(
+            path + " was not written: either QEMU was not found when this directory was configured, or this"
+            " machine has no such device set. The single USB stick is the PC's, the virt board having no"
+            " firmware that boots one."
+        )
 
     with open(path, encoding="utf-8") as source:
         return source.read().splitlines()
