@@ -46,7 +46,9 @@ static void releaseIdentityMap() {
 
 // The memory map, out of the devicetree, in place of the PC's multiboot tags.
 void parseMemoryMap() {
-  MemoryRange banks[kMaxMemoryRanges];
+  // Static, as in memory/init.cpp and memory/physical_test.cpp: kMaxMemoryRanges entries is more
+  // than the boot stack should carry. Boot is single threaded and runs this once.
+  static MemoryRange banks[kMaxMemoryRanges];
   auto count = devicetreeMemory(Devicetree, banks, countof(banks));
   if (!count) {
     panic("The devicetree describes no memory");
@@ -67,7 +69,7 @@ void parseMemoryMap() {
 
   // Everything the firmware asked to keep. Done after the database exists rather than before,
   // because a page can only be reserved once it is known to be there.
-  MemoryRange reserved[kMaxMemoryRanges];
+  static MemoryRange reserved[kMaxMemoryRanges];
   auto reservations = devicetreeReservations(Devicetree, reserved, countof(reserved));
   if (reservations > countof(reserved)) {
     panic("The devicetree reserves more ranges than this kernel expects");

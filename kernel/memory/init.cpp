@@ -156,12 +156,15 @@ static size_t splitRanges(MemoryRange *ranges, size_t count) {
 // Carving does not change a region's page count. The array covers the whole region including
 // itself, which is what keeps this from being a fixed point to iterate towards.
 static void placeRegionMetadata() {
-  physaddr_t cursor[kMaxRegions];
+  // Static rather than automatic, as in initializePageDatabase and for the same reason: three
+  // arrays of kMaxRegions entries are more than InitialStack holds. Boot is single threaded and
+  // runs this once.
+  static physaddr_t cursor[kMaxRegions];
   for (size_t i = 0; i < RegionCount; ++i) {
     cursor[i] = Regions[i].base + uint64_t{Regions[i].pages} * kPageSize;
   }
 
-  size_t fallbacks[kMaxRegions];
+  static size_t fallbacks[kMaxRegions];
   size_t fallbackCount = 0;
 
   // Self-hosted first, so that a region falling back cannot take the room another region was
@@ -207,7 +210,9 @@ static void placeRegionMetadata() {
 }
 
 void initializePageDatabase(const MemoryRange *ranges, size_t count) {
-  MemoryRange normalized[kMaxRegions];
+  // Static rather than automatic: kMaxRegions entries of this is several kilobytes, and
+  // InitialStack is twelve. Boot is single threaded and runs this once.
+  static MemoryRange normalized[kMaxRegions];
   auto regions = normalizeRanges(ranges, count, normalized);
   regions = splitRanges(normalized, regions);
   if (!regions) {

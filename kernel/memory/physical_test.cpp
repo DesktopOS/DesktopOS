@@ -65,8 +65,12 @@ void fillAndCheck(const physaddr_t *blocks, unsigned order) {
 // started is necessary but says nothing, because a heap that has shattered into a thousand
 // single pages has exactly the total it began with.
 void physicalSelfTest() {
-  Snapshot before;
-  Snapshot after;
+  // Static rather than automatic. A Snapshot is kMaxRegions by kOrderCount counters, and two of
+  // them are several times what InitialStack holds -- the overflow lands in whatever .bss follows
+  // the stack, and surfaces much later as a fault on an unrelated processor. This runs once, from
+  // the boot processor, before there is anything else to race with.
+  static Snapshot before;
+  static Snapshot after;
 
   takeSnapshot(before);
 
