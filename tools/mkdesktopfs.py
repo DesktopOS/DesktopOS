@@ -60,8 +60,8 @@ from desktopfs import (
     record_length,
     seal,
 )
+from gpt import PARTITION_TYPE_DESKTOPFS, master_boot_record
 from mkdisk import SECTOR, sector
-from mkfatimage import PARTITION_TYPE_DESKTOPFS, master_boot_record
 
 DEFAULT_SIZE = 64 * 1024 * 1024
 
