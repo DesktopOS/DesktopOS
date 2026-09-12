@@ -35,6 +35,11 @@
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
+// The ceiling every device DMA pool is allocated under. See the allocation itself for why it is
+// not the whole of memory; kernel/memory/init.cpp cuts its regions here for the same reason, so
+// this bound is a choice of region rather than a search.
+constexpr uintptr_t kDmaAddressLimit = 0x100000000;
+
 // Where the Loader packs what every service declares, which is also where a driver declares the
 // devices it drives. One directory and one schema, read here for the keys the Loader reads past.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
@@ -402,8 +407,22 @@ public:
               }
 
               if (driver.dmaSize) {
-                dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize, 0,
-                                                                  dmaAddress);
+                // Below four gigabytes, because a device that addresses only thirty-two bits
+                // cannot be told where its pool is otherwise, and nothing here knows which
+                // devices those are: a controller's addressing width is read out of its own
+                // registers long after this, by a driver that has already been handed the
+                // memory. A pool is at most four megabytes and there are a handful of them, so
+                // bounding every one costs less than the first truncated transfer would.
+                //
+                // Unbounded if that fails, for a board whose RAM is all above four gigabytes.
+                // A driver that then cannot address its pool refuses to bind and says so.
+                try {
+                  dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize,
+                                                                    kDmaAddressLimit, dmaAddress);
+                } catch (const std::exception &) {
+                  dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize, 0,
+                                                                    dmaAddress);
+                }
               }
 
               if (device.childTransport) {
@@ -512,8 +531,12 @@ public:
                 std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
             bound->transport->start();
 
-            desktop::base::logDebug("%s took %s as %s.", driver.service.c_str(),
-                                    device.name.c_str(), bound->name.c_str());
+            // The pool's address with it, because the bound it is allocated under is only
+            // observable here: a machine whose memory all sits below four gigabytes satisfies it
+            // by accident, so the one boot that checks the bound is one with memory above that.
+            desktop::base::logDebug("%s took %s as %s, DMA at %llx.", driver.service.c_str(),
+                                    device.name.c_str(), bound->name.c_str(),
+                                    static_cast<unsigned long long>(dmaAddress));
 
             if (queue_[at].removed) {
               bound->active = false;

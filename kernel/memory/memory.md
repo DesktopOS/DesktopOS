@@ -126,7 +126,8 @@ map can name; `splitRanges` then cuts them at `kRegionBoundaries`.
 There is one boundary, at 4 GiB. A device that addresses 32 bits needs memory below it,
 and cutting there makes such a request a choice of region rather than a search inside
 one -- `pagesetCreateContiguous` and `pagesetCreateScatter` both take an `addressLimit`
-served this way. `takeBlock` otherwise allocates from the highest region first, so that
+served this way, and Device Manager bounds every device DMA pool with it. `takeBlock`
+otherwise allocates from the highest region first, so that
 low memory stays available for the requests that can only come from there.
 
 The direct map at `kDirectMapBase` covers physical memory with 1 GiB entries in level-4

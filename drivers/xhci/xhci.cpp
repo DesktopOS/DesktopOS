@@ -41,6 +41,12 @@ constexpr size_t kDmaPoolSize = 4 * 1024 * 1024;
 constexpr size_t kBounceSize = kBoundary;
 constexpr unsigned kMaximumSlots = 32;
 
+// HCCPARAMS1, and the two bits of it this driver reads: whether the controller addresses
+// sixty-four bits, and whether a context is 64 bytes rather than 32.
+constexpr size_t kCapabilityParameters1 = 0x10;
+constexpr uint32_t kCapability64Bit = 1u << 0;
+constexpr uint32_t kCapabilityLargeContext = 1u << 2;
+
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
@@ -304,8 +310,9 @@ public:
     providerServer_->start();
     context.handles.provider = pair.second.release();
 
-    base::logInfo("Took %s: xHCI %x, %u ports, %u slots%s.", name_.c_str(), version_, ports_,
-                  slots_, contextSize_ == 64 ? ", 64-byte contexts" : "");
+    base::logInfo("Took %s: xHCI %x, %u ports, %u slots, %s addressing%s.", name_.c_str(), version_,
+                  ports_, slots_, wide_ ? "64-bit" : "32-bit",
+                  contextSize_ == 64 ? ", 64-byte contexts" : "");
     context.reply();
     executor_.spawn(pump());
     executor_.spawn(initialScan());
@@ -458,7 +465,8 @@ private:
     dmaMapping_ = base::Vmar::reserve(kCurrentAddressSpace, kDmaPoolSize);
     auto mapped = dmaMapping_.map(dma_, kDmaPoolSize, MemoryPermissions::kReadWrite,
                                   MemoryCache::kWriteBack, 0, dmaMapping_.start());
-    pool_.attach(reinterpret_cast<uint8_t *>(mapped), description.getDmaAddress(), kDmaPoolSize);
+    poolAddress_ = description.getDmaAddress();
+    pool_.attach(reinterpret_cast<uint8_t *>(mapped), poolAddress_, kDmaPoolSize);
   }
 
   base::Async<bool> attachPci(const char *&reason) {
@@ -526,7 +534,7 @@ private:
   }
 
   bool takeOwnership(const char *&reason) {
-    auto offset = static_cast<size_t>(read32(controller_, 0x10) >> 16) * 4;
+    auto offset = static_cast<size_t>(read32(controller_, kCapabilityParameters1) >> 16) * 4;
     for (unsigned capabilities = 0; offset && capabilities < 256; ++capabilities) {
       auto header = read32(controller_, offset);
       if ((header & 0xff) == 1) {
@@ -563,7 +571,19 @@ private:
     ports_ = parameters1 >> 24;
     slots_ = std::min<unsigned>(parameters1 & 0xff, kMaximumSlots);
     scratchpads_ = (((parameters2 >> 27) & 0x1f) << 5) | ((parameters2 >> 21) & 0x1f);
-    contextSize_ = (read32(controller_, 0x10) & (1 << 2)) ? 64 : 32;
+    auto parameters = read32(controller_, kCapabilityParameters1);
+    wide_ = (parameters & kCapability64Bit) != 0;
+    contextSize_ = (parameters & kCapabilityLargeContext) ? 64 : 32;
+
+    // Every pointer this driver programs -- the device context array, both rings, the scratchpad
+    // array, each device context and every transfer buffer -- is written as sixty-four bits. A
+    // controller without this capability latches the low thirty-two and the upper half must be
+    // zero, so a pool above four gigabytes is memory it would silently DMA somewhere else.
+    // Refusing is the only honest answer; see the same check in drivers/ahci.
+    if (!wide_ && ((poolAddress_ + kDmaPoolSize) > 0x100000000ull)) {
+      reason = "the controller addresses 32 bits and its memory is above four gigabytes";
+      return false;
+    }
     doorbells_ = controller_ + (read32(controller_, 0x14) & ~uint32_t{3});
     runtime_ = controller_ + (read32(controller_, 0x18) & ~uint32_t{0x1f});
     interrupter_ = runtime_ + 0x20;
@@ -1475,6 +1495,8 @@ private:
   unsigned slots_ = 0;
   unsigned scratchpads_ = 0;
   unsigned contextSize_ = 32;
+  bool wide_ = false;
+  uint64_t poolAddress_ = 0;
 
   DmaPool pool_;
   DmaPool::Allocation dcbaa_;
