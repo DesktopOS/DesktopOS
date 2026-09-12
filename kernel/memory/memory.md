@@ -116,3 +116,13 @@ that bound is reached, so the assertion turns on timing rather than on behaviour
 `reclaimUnderPressure` asserted it that way and failed intermittently; the assertion is
 gone and the count is reported instead. Reaching the fault path needs control of the
 sweep, or another way in.
+
+## Physical addresses
+
+Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize` -- a mask built from a
+32-bit page size is `0xfffff000`, which zero-extends against a 64-bit address and silently renames
+any frame above 4 GiB as a different, real page. See `alignDown` in
+[runtime.h](../include/kernel/runtime.h), which documents the same trap in the same words, and
+`frameOf` in [pageset.h](../include/kernel/pageset.h), which had it. `checkScatter` in
+[pageset_test.cpp](pageset_test.cpp) is what catches it, and only on a machine whose memory reaches
+past 4 GiB.

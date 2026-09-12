@@ -61,7 +61,12 @@ MemoryPressure memoryPressure();
 
 void unmapIoSpace(void *address);
 
-constexpr unsigned kPageSize = 0x1000;
+// size_t rather than unsigned, because it is masked against physical addresses. `~(kPageSize - 1)`
+// built from a 32-bit type is 0xfffff000, which zero-extends when it meets a 64-bit address and
+// takes everything above bit 31 away with it -- so a frame above four gigabytes decoded through
+// such a mask comes back as a different, real, page. Every other kPageSize in the tree is already
+// a 64-bit type.
+constexpr size_t kPageSize = 0x1000;
 
 // A level 3 entry with the page size bit set maps this much memory directly
 // instead of pointing at a level 2 table. Boot uses these to cover physical

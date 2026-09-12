@@ -86,6 +86,11 @@ void checkScatter(size_t size, physaddr_t limit) {
 
     auto fault = pageset->fault(i * kPageSize, false);
     if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != address)) {
+      // Both addresses, because which bits differ is the whole diagnosis: a frame that comes back
+      // with its top half missing is a mask that was built from a 32-bit type, which is what this
+      // test found in frameOf. The message alone does not distinguish that from a lost page.
+      DbgPrintf("Page %zu of %zu is listed at %012lx and faults to %012lx", i, addresses.size(),
+                address, fault.physical);
       panic("A scattered pageset's physical list does not match its logical pages");
     }
 
