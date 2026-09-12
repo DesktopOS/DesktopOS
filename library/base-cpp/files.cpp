@@ -348,9 +348,19 @@ private:
   // console when it was given none.
   rpc::Stream::Client *streamFor(int descriptor);
 
+  // The stream this process was given for one of the three, and nothing opened on its behalf. What
+  // isTerminal() asks, so that deciding how to buffer a stream never opens a console.
+  rpc::Stream::Client *givenStreamFor(int descriptor);
+
+  // The channel this process was built holding for one of the three, which is invalid for a
+  // descriptor nobody chose one for.
+  static ChannelHandle givenChannelFor(int descriptor);
+
   // Whether one of the three is a terminal. A stream that will not say is not one, which is the
   // same reading as ENOTTY: a pipe answers false, and a capture in a test implements no mode at
-  // all and so answers nothing.
+  // all and so answers nothing. A descriptor nobody gave this process a stream for answers yes
+  // without opening anything, because what it would write through is the console or the debug
+  // port and both are terminals.
   bool isTerminal(int stream);
 
   // Which of the three streams this process's terminal is, or -1 when none of them is one.
@@ -400,6 +410,10 @@ private:
 
   // The stream behind a descriptor that is one of the three, or a duplicate of one. Null for a
   // file, which is what makes ENOTTY the answer to asking a file about its terminal.
+  //
+  // A program asking for terminal modes or a window size is asking about the thing it writes
+  // through, so this resolves the console the way writing does. isTerminal() is the one that must
+  // not: nothing asks it on purpose.
   rpc::Stream::Client *terminalFor(int descriptor) {
     auto stream = streamOf(descriptor);
     return (stream >= 0) ? streamFor(stream) : nullptr;
@@ -436,6 +450,10 @@ private:
     // Whether it is a terminal, asked of it once. Separate from `reached` because writing to a
     // stream should not cost the question: a program that only prints never needs the answer, and
     // one that calls isatty() or fstat() asks for it there.
+    //
+    // Answered once and kept, including the answer a descriptor nothing was given for is given
+    // without asking anything. stdio decides how to buffer a stream from the first answer it gets,
+    // so a later one that disagreed would change nothing except what this says.
     bool asked = false;
     bool terminal = false;
   };
@@ -1649,13 +1667,24 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   return 0;
 }
 
-// The Stream one of the three descriptors writes to, or null when there is none to be had.
+ChannelHandle Files::givenChannelFor(int descriptor) {
+  switch (descriptor) {
+  case 0:
+    return base::standardInChannel();
+  case 1:
+    return base::standardOutChannel();
+  default:
+    return base::standardErrorChannel();
+  }
+}
+
+// The Stream this process was given for one of the three descriptors, or null when it was given
+// none. That a stream given wins over the console is the whole of what redirecting is: whoever
+// built the process chose a channel, and the descriptor is that channel.
 //
-// A stream this process was *given* wins over the console, and that is the whole of what
-// redirecting is: whoever built the process chose a channel, and the descriptor is that channel.
-// Given none, the console is opened by name and both output descriptors share it -- which is what
-// makes the ordinary case cost the Loader nothing.
-rpc::Stream::Client *Files::streamFor(int descriptor) {
+// A descriptor nobody chose a channel for is left unresolved rather than answered with the
+// console, so that asking whether it is a terminal costs nothing. See streamFor().
+rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
     return nullptr;
   }
@@ -1665,41 +1694,52 @@ rpc::Stream::Client *Files::streamFor(int descriptor) {
     return stream.client;
   }
 
-  stream.reached = true;
-
   if (!executor_.valid()) {
     return nullptr;
   }
 
-  ChannelHandle given;
-  switch (descriptor) {
-  case 0:
-    given = base::standardInChannel();
-    break;
-  case 1:
-    given = base::standardOutChannel();
-    break;
-  default:
-    given = base::standardErrorChannel();
-    break;
-  }
-
+  auto given = givenChannelFor(descriptor);
   if (!given.isValid()) {
-    // Nobody chose one, so this is the console. Opened once however many descriptors want it: two
-    // descriptors on one channel are two descriptors on one screen, which is what they were.
-    if (!reachConsole()) {
-      return nullptr;
-    }
-
-    stream.client = console_.get();
-    return stream.client;
+    return nullptr;
   }
 
+  stream.reached = true;
   stream.transport =
       std::make_unique<base::rpc::Client>(executor_, given, rpc::Stream::kInterfaceId);
   stream.owned = std::make_unique<rpc::Stream::Client>(*stream.transport);
   stream.transport->start();
   stream.client = stream.owned.get();
+  return stream.client;
+}
+
+// Where bytes go: the stream this process was given, or the console when it was given none. Opened
+// once however many descriptors want it -- two descriptors on one channel are two descriptors on
+// one screen, which is what they were.
+//
+// Reached by moving bytes, and by a program asking for the modes or the width of what it writes
+// through. Not by isTerminal(), which is answered from what this process holds: opening the console
+// starts the Console service and puts a window on the screen, and stdio asks whether a stream is a
+// terminal before flushing it -- of every stream, as every program exits, written to or not.
+rpc::Stream::Client *Files::streamFor(int descriptor) {
+  if (auto *given = givenStreamFor(descriptor)) {
+    return given;
+  }
+
+  if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
+    return nullptr;
+  }
+
+  auto &stream = streams_[descriptor];
+  if (stream.reached || !executor_.valid()) {
+    return stream.client;
+  }
+
+  stream.reached = true;
+  if (!reachConsole()) {
+    return nullptr;
+  }
+
+  stream.client = console_.get();
   return stream.client;
 }
 
@@ -2475,15 +2515,25 @@ bool Files::isTerminal(int stream) {
   }
 
   cached.asked = true;
-  if (auto *client = streamFor(stream)) {
+  if (auto *client = givenStreamFor(stream)) {
     base::TerminalSettings settings;
     auto terminal = false;
     int error = EIO;
     executor_.spawn(modeOfStream(executor_, *client, settings, terminal, error));
     executor_.run();
     cached.terminal = !error && terminal;
+    return cached.terminal;
   }
 
+  // Nobody gave this process a stream for it, so what it would write through is the console -- or
+  // the debug port, when there is no console to be had. Both are terminals, and both say so, which
+  // is why this is answered here rather than by opening one.
+  //
+  // Opening one costs a program that has nothing to say a Console service and a window on the
+  // screen, and stdio asks this of every stream as a program exits: it decides how to buffer a
+  // stream before flushing it, whether or not anything was ever written. That question is nobody's
+  // reason to have a console.
+  cached.terminal = !givenChannelFor(stream).isValid();
   return cached.terminal;
 }
 

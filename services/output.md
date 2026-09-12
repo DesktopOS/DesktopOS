@@ -43,12 +43,22 @@ locks because the panic may occur while a lock is held.
 [Stream](console/console.capnp) provides byte input/output, terminal modes,
 readiness and foreground control. Descriptors 0, 1 and 2 are ordinary entries in
 `library/base-cpp/files.cpp`; `dup2` can replace them with files or other streams.
-Streams reject seeking with `ESPIPE`, and terminal detection uses `Stream.mode`.
+Streams reject seeking with `ESPIPE`, and a stream the process was given is asked
+whether it is a terminal with `Stream.mode`.
 
 The Loader passes initial stream channels through the auxiliary vector. A program
-without supplied streams connects to the default Console. Launchers can forward
-existing channels or serve redirected descriptors as streams to their children.
-See the [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
+without supplied streams connects to the default Console, on the first read, write
+or terminal request. Launchers can forward existing channels or serve redirected
+descriptors as streams to their children. See the
+[zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
+
+Whether a descriptor is a terminal is answered from what the process holds and
+never opens anything: a descriptor the process was given a stream for is asked,
+and one nobody chose a channel for reports a terminal, because what it would write
+through is the Console or the `debugWrite` fallback and both are. stdio asks this
+of every stream as a program exits -- it decides how to buffer a stream before
+flushing it, whether or not anything was ever written -- so a program with nothing
+to say would otherwise start the Console service, window and all, on its way out.
 
 The Loader refuses to open a service for the program that provides it, which is
 what keeps the Console from becoming its own terminal; its own output takes the
