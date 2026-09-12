@@ -35,6 +35,12 @@ teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
 policy or per-process memory cap.
 
+A fault taken by a process that is already ending does not kill. Such a process is
+running to its trap return and will not spend what a kill would recover, and
+`Process::largest()` skips the process itself, so without this a victim's own dying
+fault ends a second, unrelated process -- in practice a service, those being what is
+left once the runaway is exiting.
+
 ## The reserve
 
 [reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MiB, in

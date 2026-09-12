@@ -215,6 +215,17 @@ bool killLargestProcess() {
   // refused the memory it wanted, so none of it would succeed without the reserve.
   MemoryReserve::Region reserve;
 
+  // A process that is already ending has no use for memory another process would give up: it is
+  // running to its trap return, and will not be here to spend it. Its threads do fault on the way
+  // out -- the victim of the last kill faults on its own code page as often as not -- and each of
+  // those faults reaches here, where largest() skips the victim itself because it is no longer
+  // running and picks whatever is next. That is how a kill ends a service: not because the policy
+  // chose one over the runaway, but because the runaway's own dying fault asked for a second kill
+  // nobody needed.
+  if (currentProcess()->getState() != Process::State::kRunning) {
+    return false;
+  }
+
   auto victim = Process::largest();
   if (!victim) {
     return false;
