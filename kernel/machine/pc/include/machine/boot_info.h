@@ -22,12 +22,20 @@ constexpr uint32_t kBootInfoMagic = 0x504f5444;
 
 // Incremented when a field's meaning changes. Appending is not a version change: `size` says how
 // much of the structure the loader filled in, so a kernel built against a longer definition can
-// tell what it was given.
-constexpr uint32_t kBootInfoVersion = 2;
+// tell what it was given. Resizing either array is a change, because everything after it moves.
+//
+// A mismatch is a panic in the kernel, which is the point: a boot disk carries the loader and the
+// kernel as two files, and refreshing one without the other is an ordinary mistake to make.
+constexpr uint32_t kBootInfoVersion = 3;
 
 // As many ranges as kernel/include/kernel/boot.h will accept, which is what bounds both arrays
 // below. Spelled out rather than included for the reason above.
-constexpr uint32_t kBootInfoMaxRanges = 64;
+//
+// 192 rather than 64 because a real UEFI memory map is nothing like QEMU's. OVMF produces eight
+// or nine usable runs on an empty machine; firmware that has driven real devices interleaves
+// conventional memory with reserved, ACPI and runtime regions and produces many times that. The
+// cost is the size of this structure, which the loader allocates and the kernel copies once.
+constexpr uint32_t kBootInfoMaxRanges = 192;
 
 // The command line, bounded by what kernel/kernel/commandline.cpp will store.
 constexpr uint32_t kBootInfoCommandLine = 512;

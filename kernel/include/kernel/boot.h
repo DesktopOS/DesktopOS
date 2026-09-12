@@ -27,7 +27,11 @@ struct MemoryRange {
 // bank and stays in single figures; a UEFI memory map is dozens of descriptors, which the loader
 // coalesces into runs before it gets here but cannot promise a bound on. This is room to spare for
 // both rather than a number either is near.
-constexpr size_t kMaxMemoryRanges = 64;
+//
+// kMaxRegions is twice this, and memory/init.cpp holds three arrays of that many entries while it
+// builds the database. They are static rather than automatic because at this size they no longer
+// fit on InitialStack.
+constexpr size_t kMaxMemoryRanges = 192;
 
 int initializationThread(void *context);
 
