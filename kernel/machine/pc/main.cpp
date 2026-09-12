@@ -29,8 +29,10 @@ static_assert(kBootInfoMaxRanges == kMaxMemoryRanges,
 // The loader's own allocations. They are in its memory map as usable, because the kernel image and
 // the boot archive are among them and the page database has to know about a page before anything
 // can reserve it -- so what must not be handed out is named here instead. The image and the archive
-// are absent: those two are marked from the program headers and from BootInfo::archiveBase, and
-// marking a page twice is a panic.
+// are absent: each is marked from what describes it, the program headers and BootInfo::archiveBase,
+// which is where their extents are known exactly. The application processor trampoline is absent
+// for the same reason -- archReserveBootPages marks it -- though the loader does have to allocate
+// it, so that these pages reach the database at all.
 static void markLoaderPages() {
   for (uint32_t i = 0; i < Boot.reservedCount; ++i) {
     DbgPrintf("Marking loader allocation at %llx, size %llx",

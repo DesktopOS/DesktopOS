@@ -32,6 +32,18 @@ constexpr uint32_t kBootInfoMaxRanges = 64;
 // The command line, bounded by what kernel/kernel/commandline.cpp will store.
 constexpr uint32_t kBootInfoCommandLine = 512;
 
+// Where an application processor starts. It comes out of INIT-SIPI in real mode and can only be
+// sent somewhere it can address, so the trampoline is below one megabyte at an address
+// kernel/arch/x86_64/startup.S is assembled to run at and kernel/arch/x86_64/boot_tables.cpp
+// reserves.
+//
+// Here because the loader has to claim these pages before it leaves boot services. Firmware is
+// free to describe low memory as reserved, and a page the memory map does not call usable is a
+// page the database does not hold -- which is a panic when boot then tries to reserve it, long
+// before there is any way to say so on a machine with no debug port.
+constexpr uint64_t kApTrampolineBase = 0x8000;
+constexpr uint64_t kApTrampolinePages = 2;
+
 // Laid out to match boot::MemoryRange, which main.cpp static_asserts.
 struct BootRange {
   uint64_t start;

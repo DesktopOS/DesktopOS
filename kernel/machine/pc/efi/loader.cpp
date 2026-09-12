@@ -20,6 +20,8 @@ namespace {
 
 using kernel::boot::BootInfo;
 using kernel::boot::BootRange;
+using kernel::boot::kApTrampolineBase;
+using kernel::boot::kApTrampolinePages;
 using kernel::boot::kBootInfoMagic;
 using kernel::boot::kBootInfoMaxRanges;
 using kernel::boot::kBootInfoVersion;
@@ -469,6 +471,23 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   // a slow disk is a reboot in the middle of a boot.
   Boot->setWatchdogTimer(0, 0, 0, nullptr);
   debug("boot: Desktop EFI loader");
+
+  // Before anything else is allocated, because this address is not ours to choose: the kernel
+  // starts its application processors on a trampoline that must live where startup.S was
+  // assembled to run. Claiming it as loader data is what puts it in the memory map as usable, and
+  // so in the page database that boot reserves it out of. QEMU describes low memory as
+  // conventional and this always held; real firmware is under no such obligation.
+  PhysicalAddress trampoline = kApTrampolineBase;
+  if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, kApTrampolinePages,
+                          &trampoline) != kSuccess) {
+    debugHex("boot: wanted the trampoline at", kApTrampolineBase);
+    fail(u"the firmware is using the low memory this kernel starts its processors from",
+         "boot: AllocatePages(AllocateAddress) failed for the AP trampoline");
+  }
+
+  // Not named in BootInfo::reserved. The pages have to be in the database for anything to reserve
+  // them, and archReserveBootPages is what does that -- before publishFreePages, so nothing can
+  // take them in between.
 
   PhysicalAddress infoAddress = kBootInfoAddressLimit - 1;
   if (Boot->allocatePages(AllocateType::kMaxAddress, MemoryType::kLoaderData,

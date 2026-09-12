@@ -63,8 +63,12 @@ break:
 - **The memory map includes the loader's own allocations**, because a page has to
   be in the page database before anything can reserve it. `BootInfo::reserved`
   names what must not be handed out. The kernel image and the boot archive are
-  deliberately not in that list: they are marked from the kernel's program headers
-  and from `archiveBase`, and marking a page twice is a panic.
+  deliberately not in that list: each is marked from what describes it, the program
+  headers and `archiveBase`. Neither is the application processor trampoline, which
+  `archReserveBootPages` marks -- but the loader allocates those two pages at
+  `kApTrampolineBase` before leaving boot services, because firmware that describes
+  low memory as reserved would otherwise keep them out of the page database, and
+  reserving a page that is not in it is a panic.
 - **The kernel is not relocatable.** It is linked non-PIC at
   `physical_load_addr`, so the loader allocates that exact address and fails if
   the firmware owns it.
