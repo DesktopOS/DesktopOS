@@ -146,7 +146,11 @@ mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdeskt
 # The self-describing sector both image writers import for their --fixture files. It runs as part
 # of them rather than on its own, so the targets that write an image depend on it as a file.
 mkdisk_source = files('tools/mkdisk.py')
+mkdiskimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkdiskimage.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
+# The partition tables both image writers build on, and the volume layout mkdiskimage reads a
+# superblock through. Imported rather than run, so targets depend on them as files.
+mkimage_sources = files('tools/gpt.py', 'tools/desktopfs.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 write_qemu_command_tool = find_program(
   meson.project_source_root() / 'tools' / 'write-qemu-command.py',
@@ -427,6 +431,12 @@ test(
   'partition tables',
   libc_python,
   args: files('tools/gpt_test.py'),
+)
+
+test(
+  'deployment rules',
+  libc_python,
+  args: files('tools/deploy_test.py'),
 )
 
 test(
@@ -1435,6 +1445,45 @@ usb_test_image = custom_target(
 # .vscode/tasks.json and habit ask for.
 alias_target('disk', boot_disk, desktop_image, data_image, usb_test_image)
 
+if machine == 'pc'
+  # One disk holding everything the machine needs: the EFI system partition it boots, and the two
+  # volumes it mounts afterwards. A physical PC has one port to plug a stick into, and the drivers
+  # that reach the stick after boot -- Xhci and UsbStorage -- are already in the boot archive, so
+  # what QEMU exercises through --usb-image is the path a real machine takes.
+  #
+  # Not built by default: it is the same bytes again, and a plain ninja should not pay for them.
+  # `ninja usb` or tools/deploy.py asks for it.
+  usb_image = custom_target(
+    'Desktop.usb',
+    output: ['Desktop.usb', 'Desktop.usb.map.json'],
+    input: [efi_loader, kernel_image, boot_archive, desktop_image, data_image],
+    depend_files: mkimage_sources + mkdisk_source,
+    command: [
+      mkdiskimage_tool,
+      '--output',
+      '@OUTPUT0@',
+      '--map',
+      '@OUTPUT1@',
+      '--entry',
+      '/EFI/BOOT/BOOTX64.EFI',
+      '@INPUT0@',
+      '--entry',
+      '/Desktop/System/Kernel',
+      '@INPUT1@',
+      '--entry',
+      '/Desktop/System/Boot.img',
+      '@INPUT2@',
+      '--volume',
+      '@INPUT3@',
+      '--volume',
+      '@INPUT4@',
+    ],
+    build_by_default: false,
+  )
+
+  alias_target('usb', usb_image)
+endif
+
 # The boot medium is what differs most between the two machines, and it is not a
 # preference. The PC requires UEFI, so QEMU runs the same edk2 firmware a real
 # machine has and boots the EFI system partition on Boot.disk. The virt board
@@ -1507,8 +1556,12 @@ if machine == 'pc'
     # on.
     '-device',
     'virtio-rng-pci',
+    # Eight root ports rather than the four qemu-xhci offers by default. The hotplug test takes
+    # ports 1 and 2, the keyboard and tablet 3 and 4, and a boot stick needs one of its own; a
+    # controller in a real machine has more than four in any case. The driver scans as many as the
+    # controller reports.
     '-device',
-    'qemu-xhci,id=xhci,msi=off,msix=on',
+    'qemu-xhci,id=xhci,msi=off,msix=on,p2=8,p3=8',
   ]
   qemu_virtio_display_args = [
     '-vga',
@@ -1563,6 +1616,20 @@ if machine == 'pc'
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
     'ide-hd,drive=data0,bus=ide.2',
+  ]
+
+  # Everything on one USB stick, which is the whole of what a physical machine is given: firmware
+  # boots the EFI system partition off it, and Xhci and UsbStorage then reach the same device for
+  # the volumes. Port 5 because 1 and 2 are where the hotplug test plugs its own drive and 3 and 4
+  # carry the keyboard and tablet. A block node rather than a -drive, for the reason
+  # tools/run.py's own --usb path gives: a node stays whether or not anything holds it.
+  qemu_usb_storage_args = [
+    '-blockdev',
+    'driver=file,node-name=stickfile,filename=' + usb_image[0].full_path(),
+    '-blockdev',
+    'driver=raw,node-name=stick,file=stickfile',
+    '-device',
+    'usb-storage,id=stick,bus=xhci.0,port=5,drive=stick,bootindex=0',
   ]
 
   # A tablet rather than a mouse, so that the pointer reports where it is instead of how far it
@@ -1779,6 +1846,16 @@ if qemu.found()
     'qemu-command-hardware.txt',
     output: 'qemu-command-hardware.txt',
     command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
+    build_by_default: true,
+  )
+
+  # The hardware device set with one USB stick in place of its three drives.
+  custom_target(
+    'qemu-command-usb.txt',
+    output: 'qemu-command-usb.txt',
+    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+      qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+    ),
     build_by_default: true,
   )
 else

@@ -6,7 +6,8 @@ Read QEMU arguments from the build's qemu-command.txt.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --hardware uses SATA disks, USB input, and a UEFI framebuffer display on x86_64.
 --usb adds an unattached drive and monitor support for manual hotplug.
---memory gives this run a different amount of RAM than the build configured."""
+--memory gives this run a different amount of RAM than the build configured.
+--usb-image boots everything off one USB stick, the way a physical machine does."""
 
 from __future__ import annotations
 
@@ -270,7 +271,7 @@ def configured_trace(directory: str) -> str:
     return ""
 
 
-def prepare(directory: str, mode: str, architecture: str) -> None:
+def prepare(directory: str, mode: str, architecture: str, extra: str | None = None) -> None:
     if os.path.exists(os.path.join(directory, "meson-info")):
         verify(directory, mode)
     else:
@@ -284,10 +285,15 @@ def prepare(directory: str, mode: str, architecture: str) -> None:
     if mode == "test":
         subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
     subprocess.run(["ninja", "-C", directory], check=True)
+    if extra:
+        # Not built by default, because it is the same bytes as the media beside it.
+        subprocess.run(["ninja", "-C", directory, extra], check=True)
     verify(directory, mode)
 
 
-def set_command_line(directory: str, architecture: str, command: list[str], line: str) -> None:
+def set_command_line(
+    directory: str, architecture: str, command: list[str], line: str, medium: str = "Boot.disk"
+) -> None:
     """Boot this run with `line` on the kernel command line.
 
     Neither machine needs a rebuild for it and neither carries it the same way. The virt board takes
@@ -303,7 +309,7 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
         command += ["-append", line]
         return
 
-    disk = os.path.join(directory, "Boot.disk")
+    disk = os.path.join(directory, medium)
     environment = dict(os.environ)
     # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
     # whole number of tracks, which is true of every image whose size is a round number of bytes.
@@ -335,8 +341,8 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
-def qemu_command(directory: str, hardware: bool) -> list[str]:
-    name = "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
+def qemu_command(directory: str, hardware: bool, usb_image: bool = False) -> list[str]:
+    name = "qemu-command-usb.txt" if usb_image else "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
     path = os.path.join(directory, name)
     if not os.path.exists(path):
         raise SystemExit(path + " was not written, which means QEMU was not found when this directory was configured.")
@@ -493,6 +499,13 @@ def main() -> int:
         " qemu_memory. Above four gigabytes the machine has a second memory region and a real"
         " MMIO hole, which is what a physical PC has and the default does not",
     )
+    parser.add_argument(
+        "--usb-image",
+        action="store_true",
+        help="boot Desktop.usb as a single USB stick, which is what a physical machine is given:"
+        " firmware starts the EFI system partition on it and the system then reaches the same"
+        " device for its volumes. Implies the emulated real devices, so --hardware adds nothing",
+    )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
@@ -511,12 +524,15 @@ def main() -> int:
             " comes up. The headless test build plugs its own in, over QMP."
         )
 
+    if arguments.usb_image and arguments.architecture != "x86_64":
+        raise SystemExit("--usb-image is a PC boot medium; the virt board takes its kernel directly.")
+
     directory = build_directory(arguments.mode, arguments.architecture)
-    prepare(directory, arguments.mode, arguments.architecture)
+    prepare(directory, arguments.mode, arguments.architecture, "Desktop.usb" if arguments.usb_image else None)
     if arguments.build_only:
         return 0
 
-    command = qemu_command(directory, arguments.hardware)
+    command = qemu_command(directory, arguments.hardware, arguments.usb_image)
 
     # After whatever --command-line said, so that the two together are not a contradiction: the
     # Loader takes the last word of a kind, and --trace is the more specific request.
@@ -524,7 +540,13 @@ def main() -> int:
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
 
-    set_command_line(directory, arguments.architecture, command, line)
+    set_command_line(
+        directory,
+        arguments.architecture,
+        command,
+        line,
+        "Desktop.usb" if arguments.usb_image else "Boot.disk",
+    )
     if arguments.memory:
         set_memory(command, arguments.memory)
     if arguments.headless:
