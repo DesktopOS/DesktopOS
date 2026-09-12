@@ -17,6 +17,16 @@ MemoryRegion Regions[kMaxRegions];
 size_t RegionCount;
 bool PageMagazinesEnabled;
 
+// What the regions keep back for MemoryReserve. Four megabytes, which is a few slabs of the kernel
+// heap and the odd page table -- enough for an out-of-memory kill to run every destructor a process
+// holds -- and small enough to be noise on the smallest machine this boots on.
+//
+// Approximate by up to a magazine per processor. A page already cached in a magazine is handed out
+// without consulting this, so ordinary allocation can dip below the line by what the magazines were
+// holding when it was crossed. Refilling a magazine never draws on the reserve, so the dip is
+// bounded by that and does not repeat.
+constexpr uint64_t kReservedPages = 1024;
+
 // One lock over every region rather than one each. Nothing holds two at once, so per-region locks
 // would cost nothing and buy nothing either: these machines have one to three regions, and what
 // keeps four processors off this lock is the per-processor magazine below, not the granularity.
@@ -143,8 +153,15 @@ void publishFreePages() {
 
 // The whole of the locked work. Returns zero rather than throwing, so that a caller can try
 // harder -- emptying the magazines -- before it gives up.
-static physaddr_t takeBlock(unsigned order, physaddr_t limit) {
+static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
   Spinlock::Region lock(regionLock);
+
+  // The last pages belong to whoever is giving memory back rather than to whoever asks for them
+  // first. Refusing here is what turns a shortage into an out-of-memory kill while there is still
+  // the memory to carry one out.
+  if (!reserve && (freePageCount() < kReservedPages + pagesInOrder(order))) {
+    return 0;
+  }
 
   // Highest region first, so that low memory stays available for the requests that can only come
   // from there -- a device bounded at four gigabytes, and on a PC the 640 KB below the first hole,
@@ -289,7 +306,7 @@ static void drainMagazines() {
 // Single unbounded pages only. A block with an address bound on it has to come from a region
 // chosen for its address, and a page that has been through a magazine no longer says where it
 // came from.
-static physaddr_t takeCachedPage() {
+static physaddr_t takeCachedPage(bool reserve) {
   auto processor = currentPcb();
 
   {
@@ -301,7 +318,10 @@ static physaddr_t takeCachedPage() {
     // what this processor gets, and running out entirely is what the drain below is for.
     if (!processor->pageMagazineCount) {
       for (unsigned i = 0; i < ProcessorControlBlock::kPageMagazineBatch; ++i) {
-        auto page = takeBlock(0, kNoAddressLimit);
+        // Never out of the reserve, whatever this caller is entitled to. A magazine is handed out
+        // to whoever asks next, so a batch taken from the reserve would be the reserve spent on
+        // ordinary allocation.
+        auto page = takeBlock(0, kNoAddressLimit, false);
         if (!page) {
           break;
         }
@@ -321,7 +341,7 @@ static physaddr_t takeCachedPage() {
   // The regions have nothing left, but the other processors are holding memory this one cannot
   // see. Empty them and ask once more before reporting a shortage.
   drainMagazines();
-  return takeBlock(0, kNoAddressLimit);
+  return takeBlock(0, kNoAddressLimit, reserve);
 }
 
 // The other half. Returns whether the page was taken, so that a caller it refuses falls through to
@@ -347,9 +367,10 @@ physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
     panic("A physical allocation larger than the allocator's largest block was requested");
   }
 
+  auto reserve = MemoryReserve::available();
   auto address = (order || (limit != kNoAddressLimit) || !PageMagazinesEnabled)
-                     ? takeBlock(order, limit)
-                     : takeCachedPage();
+                     ? takeBlock(order, limit, reserve)
+                     : takeCachedPage(reserve);
 
   if (!address) {
     throw OutOfMemoryException();

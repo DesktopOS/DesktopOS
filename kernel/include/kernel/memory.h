@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
 #include <desktop/types.h>
@@ -265,6 +266,38 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
+
+// Physical pages the allocator keeps back from ordinary requests, for the code that gives memory
+// back. See kernel/memory/memory.md.
+//
+// Releasing memory is not free of charge: ending a process runs destructors, and a destructor can
+// need a list node -- or a slab to cut one from -- before it can hand a gigabyte back. Those
+// allocations happen at the emptiest moment there is, because an out-of-memory kill exists only
+// where an ordinary allocation has already failed, and one that fails there is an exception thrown
+// out of a destructor. That is a panic and not a shortage: the caller is an intrusive_ptr going out
+// of scope, and there is nothing in between it and std::terminate.
+//
+// So the last pages are not handed to whoever asks for them first. A thread inside one of these
+// regions may take them and nothing else may, which is what leaves an out-of-memory kill with the
+// memory to carry itself out. What belongs in a region is code that gives back more than it takes.
+//
+// Regions nest, and belong to the thread rather than to the processor: they run at passive level
+// and are preempted like anything else. An allocation made by an interrupt or a DPC is charged to
+// whichever thread it interrupted, so one landing inside somebody else's teardown is granted a
+// reserve it would not have had on its own. That window is a few instructions wide and costs at
+// most the pages the interrupt asked for.
+class MemoryReserve {
+public:
+  class Region : private boost::noncopyable {
+  public:
+    Region();
+    ~Region();
+  };
+
+  // Whether the running code may draw on the reserve. The physical allocator asks; nothing else
+  // needs to.
+  static bool available();
+};
 
 // What the allocator has left, and what the page database describes. Neither takes the allocator's
 // lock; see the note where they are defined.

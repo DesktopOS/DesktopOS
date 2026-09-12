@@ -75,7 +75,15 @@ public:
   };
 
   virtual ~Object() = default;
-  void close();
+
+  // Gives up one reference, and destroys the object with the last of them.
+  //
+  // Cannot throw, and does not merely happen not to: every intrusive_ptr going out of scope ends
+  // here, including the ones inside destructors, so an exception leaving this is std::terminate by
+  // another name. Destroying an object is also the kernel giving memory back, which can need a
+  // little of its own first -- so it runs inside a MemoryReserve::Region, which is what makes those
+  // allocations succeed on a machine that has just run out.
+  void close() noexcept;
 
   // What this is, for a receiver that was handed a handle to it by another process and has no other
   // way to ask. Pure rather than answering kNone by default, so that a kind added later is one the

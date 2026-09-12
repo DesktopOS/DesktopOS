@@ -156,6 +156,10 @@ void evaluatePressure() {
 }
 
 int reclaimThread(void *) {
+#ifdef DBG
+  memoryReserveSelfTest();
+#endif
+
   for (;;) {
     sleep(kSweepInterval);
 
@@ -206,6 +210,11 @@ uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relax
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
 
 bool killLargestProcess() {
+  // Ending a process needs memory: the snapshot Process::exit takes, the blocks of the wait below,
+  // and every destructor the teardown runs. This is reached only from a fault that has already been
+  // refused the memory it wanted, so none of it would succeed without the reserve.
+  MemoryReserve::Region reserve;
+
   auto victim = Process::largest();
   if (!victim) {
     return false;
@@ -292,6 +301,10 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
 }
 
 size_t reclaimPages(size_t wanted) {
+  // The rung below the kill, and short of memory for the same reason: the vector this needs is one
+  // allocation between the machine and a sweep that would have freed thousands of pages.
+  MemoryReserve::Region reserve;
+
   // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must
   // not be held while it does. Sized outside the lock and filled inside it, there being no
   // allocating under a spinlock.

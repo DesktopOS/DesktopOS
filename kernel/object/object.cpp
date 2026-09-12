@@ -18,12 +18,28 @@ Object::Object(Kind kind, int signal) : kind_(kind), refCount_(0), signal_(signa
   }
 }
 
-void Object::close() {
+void Object::close() noexcept {
   int newRefCount = --refCount_;
-  if (!newRefCount) {
-    delete this;
-  } else if (newRefCount < 0) {
+  if (newRefCount > 0) {
+    return;
+  }
+
+  if (newRefCount < 0) {
     panic("Object closed when there are no outstanding references");
+  }
+
+  MemoryReserve::Region reserve;
+
+  try {
+    delete this;
+  } catch (const std::exception &e) {
+    // Nobody to report a failure to and nothing to report it as: the object is half destroyed, and
+    // the caller is a pointer going out of scope. Named rather than left to the terminate handler,
+    // which says what was thrown and not where from.
+    DbgPrintf("An object's destructor threw: %s", e.what());
+    panic("An object could not be destroyed");
+  } catch (...) {
+    panic("An object could not be destroyed");
   }
 }
 

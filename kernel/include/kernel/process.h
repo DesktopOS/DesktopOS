@@ -241,6 +241,13 @@ public:
   bool servicingPager() const { return servicingPager_; }
   void setServicingPager(bool servicing) { servicingPager_ = servicing; }
 
+  // Whether this thread is inside a MemoryReserve::Region, and so may take the pages the physical
+  // allocator holds back. Counted rather than a flag because the regions nest: tearing a process
+  // down opens one, and every handle it closes destroys an object that opens another.
+  bool holdingMemoryReserve() const { return memoryReserve_ != 0; }
+  void enterMemoryReserve() { ++memoryReserve_; }
+  void leaveMemoryReserve() { --memoryReserve_; }
+
   // Charges this thread, and the process it belongs to, for a quantum that has ended.
   //
   // One method rather than two adds at the call site, so that the pairing is in one place: the two
@@ -351,6 +358,10 @@ private:
   // Whether this thread is answering a pager request. Read and written only by the thread itself,
   // so it needs neither a lock nor an atomic.
   bool servicingPager_ = false;
+
+  // How many memory reserve regions this thread has open. Written only by the thread itself; read
+  // by it and, for an allocation made from an interrupt or a DPC, by whatever ran on top of it.
+  unsigned memoryReserve_ = 0;
 
   // Set by requestTerminate, from any processor, and tested by the trap return in assembly on the
   // way back to ring three. A byte rather than a flag inside state_ because the two answer

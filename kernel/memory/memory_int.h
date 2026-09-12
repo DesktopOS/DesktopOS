@@ -164,6 +164,11 @@ void poolSelfTest();
 void pagesetSelfTest();
 void pagerSelfTest();
 void compressSelfTest();
+
+// Unlike the others, this one runs on a thread rather than on the boot stack: a reserve region
+// belongs to the thread that opened it, and there is none to charge one to until the scheduler has
+// started. reclaimThread runs it before its first sweep.
+void memoryReserveSelfTest();
 #endif
 
 // The pool's largest block is the whole of it, so its orders run further than the physical

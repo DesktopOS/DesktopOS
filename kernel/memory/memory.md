@@ -35,6 +35,30 @@ teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
 policy or per-process memory cap.
 
+## The reserve
+
+[reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MiB, in
+[physical.cpp](physical.cpp)) back from ordinary allocation. Only a thread inside a
+`MemoryReserve::Region` may take those pages; every other request fails while the
+reserve stands.
+
+Releasing memory takes memory. Destroying an object runs a destructor, which may need
+a list node or a slab to cut one from before it can give a gigabyte back; a wait needs
+a wait block; `Process::exit` takes a snapshot of the thread list. All of that runs at
+the emptiest moment there is, because an out-of-memory kill is reached only where an
+ordinary allocation has already failed. An allocation that fails there throws out of a
+destructor, and `Object::close` -- an `intrusive_ptr` going out of scope -- has nothing
+between it and `std::terminate`.
+
+Regions are opened by the paths that give more back than they take: `Object::close`
+around the delete, `Process::teardown`, `Thread::terminateSelf`, the reaper's loop,
+`killLargestProcess` and `reclaimPages`. They nest, and belong to the thread rather
+than the processor.
+
+The line is approximate by up to one magazine per processor: a page already cached in a
+magazine is handed out without consulting it. Refilling a magazine never draws on the
+reserve, so the dip is bounded by what the magazines held when the line was crossed.
+
 ## Accounting
 
 | Count | Meaning |

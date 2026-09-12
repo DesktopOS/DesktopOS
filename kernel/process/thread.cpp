@@ -639,11 +639,18 @@ void terminateCurrentThread() { currentThread()->terminateSelf(); }
 void Thread::terminateSelf() {
   assert(currentThread() == this);
 
-  // Remove all wait blocks as if a wait is being abandoned.
-  processWaitBlocks(true);
+  {
+    // Everything below gives memory back rather than taking it, and a thread that is ending because
+    // the machine ran out is the one case where it has to be able to. Closed before the thread is
+    // descheduled, which it does not return from.
+    MemoryReserve::Region reserve;
 
-  // Terminated threads are in the signalled state.
-  signal();
+    // Remove all wait blocks as if a wait is being abandoned.
+    processWaitBlocks(true);
+
+    // Terminated threads are in the signalled state.
+    signal();
+  }
 
   // Now that all termination tasks are complete, ask to be descheduled. A Terminating thread is
   // never added back to a ready queue, and the scheduler hands it to the reaper once it has

@@ -358,7 +358,11 @@ void Process::exit(long code) {
   }
 
   // Over a snapshot rather than the list itself: requestTerminate takes the lock again for a thread
-  // that never ran, and a thread that is running takes it on its own way out.
+  // that never ran, and a thread that is running takes it on its own way out. The snapshot is a
+  // vector, so this is an allocation on the path that an out-of-memory kill takes -- which is what
+  // the reserve is for.
+  MemoryReserve::Region reserve;
+
   for (const auto &thread : threads()) {
     thread->requestTerminate();
   }
@@ -369,6 +373,11 @@ long Process::getExitCode() const { return exitCode_; }
 Process::State Process::getState() const { return state_; }
 
 void Process::teardown() {
+  // Everything this does is a release, and the reason a process is being torn down may well be that
+  // the machine ran out of memory -- which is exactly when the destructors below have to be able to
+  // allocate. See MemoryReserve.
+  MemoryReserve::Region reserve;
+
   AddressSpaceRef released;
 
   {
@@ -402,8 +411,8 @@ void Process::teardown() {
   // processor off the tables and then frees every page in the lower half.
   released = nullptr;
 
-  // What a holder of a handle to this process has been waiting for. The object is kWaitableNotify,
-  // so every waiter wakes and a later wait is satisfied without blocking.
+  // What a holder of a handle to this process has been waiting for. A process is a broadcast
+  // object, so every waiter wakes and a later wait is satisfied without blocking.
   signal();
 }
 

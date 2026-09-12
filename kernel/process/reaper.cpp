@@ -16,6 +16,12 @@ static Spinlock DeadThreadsLock;
 static SemaphoreRef ReaperSemaphore;
 
 void reapThread(Thread *thread) {
+  // The list node below is an allocation on the path a switch takes: completeSwitch hands the
+  // outgoing thread over from the incoming thread's stack, and the incoming thread is whatever the
+  // scheduler picked rather than anything that opened a region of its own. An exception there would
+  // unwind through the switch stub, so the reserve is opened here instead.
+  MemoryReserve::Region reserve;
+
   {
     Spinlock::Region lock(DeadThreadsLock);
 
@@ -30,6 +36,11 @@ void reapThread(Thread *thread) {
 
 int reaperThread(void *context) {
   for (;;) {
+    // The whole loop, and not only the release below it. This thread exists to give memory back, so
+    // it is the last thing that should be stopped by there being none -- and even the wait at the
+    // top of the loop allocates, having a wait block to build.
+    MemoryReserve::Region reserve;
+
     ReaperSemaphore->wait();
 
     ThreadRef thread;
