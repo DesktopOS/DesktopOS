@@ -117,12 +117,33 @@ that bound is reached, so the assertion turns on timing rather than on behaviour
 gone and the count is reported instead. Reaching the fault path needs control of the
 sweep, or another way in.
 
+## Physical memory layout
+
+[init.cpp](init.cpp) builds the page database from the ranges the boot protocol hands
+over. `normalizeRanges` page-aligns, sorts, merges and clamps them to what the direct
+map can name; `splitRanges` then cuts them at `kRegionBoundaries`.
+
+There is one boundary, at 4 GiB. A device that addresses 32 bits needs memory below it,
+and cutting there makes such a request a choice of region rather than a search inside
+one -- `pagesetCreateContiguous` and `pagesetCreateScatter` both take an `addressLimit`
+served this way. `takeBlock` otherwise allocates from the highest region first, so that
+low memory stays available for the requests that can only come from there.
+
+The direct map at `kDirectMapBase` covers physical memory with 1 GiB entries in level-4
+slot 510, and reaches 512 GiB. Only gigabytes some region touches are mapped: mapping
+straight through to the top of RAM covered the whole 32-bit MMIO hole write-back on any
+machine with memory above 4 GiB, aliasing the local APIC and the firmware framebuffer,
+which their owners map uncached and write-combining. A gigabyte a region only partly
+covers is still mapped whole, so an aperture sharing a gigabyte with RAM is still
+aliased; ending that needs 2 MiB entries and a level 2 table to hold them, at a point in
+boot with no allocator to take one from.
+
 ## Physical addresses
 
-Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize` -- a mask built from a
-32-bit page size is `0xfffff000`, which zero-extends against a 64-bit address and silently renames
-any frame above 4 GiB as a different, real page. See `alignDown` in
-[runtime.h](../include/kernel/runtime.h), which documents the same trap in the same words, and
-`frameOf` in [pageset.h](../include/kernel/pageset.h), which had it. `checkScatter` in
-[pageset_test.cpp](pageset_test.cpp) is what catches it, and only on a machine whose memory reaches
-past 4 GiB.
+Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize` -- a mask
+built from a 32-bit page size is `0xfffff000`, which zero-extends against a 64-bit
+address and silently renames any frame above 4 GiB as a different, real page. See
+`alignDown` in [runtime.h](../include/kernel/runtime.h), which documents the same trap
+in the same words, and `frameOf` in [pageset.h](../include/kernel/pageset.h), which had
+it. `checkScatter` in [pageset_test.cpp](pageset_test.cpp) is what catches it, and only
+on a machine whose memory reaches past 4 GiB.

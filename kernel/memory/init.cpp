@@ -24,16 +24,34 @@ static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSi
 // would be free for the same reason, and is one entry away when something needs it.
 static constexpr physaddr_t kRegionBoundaries[] = {0x100000000};
 
-// Builds global, non-executable 1 GiB direct-map entries through topOfRange.
-// Rounding may cover holes or addresses beyond RAM; callers must use physical
-// addresses validated by the page database.
-static void initializeDirectMap(physaddr_t topOfRange) {
-  auto entries = (topOfRange + kLargePageSize - 1) / kLargePageSize;
-  assert(entries <= countof(DirectMap3));
+// Builds global, non-executable 1 GiB direct-map entries over the regions, which have to be built
+// already: a gigabyte no region touches is left unmapped.
+//
+// Skipping those matters once a machine has enough memory to be split around the 32-bit MMIO hole.
+// Mapping straight through to the top of RAM put a writable, write-back gigabyte over the whole of
+// it -- the local APIC, the I/O APIC and the firmware framebuffer included, each of which is also
+// mapped with an uncached or write-combining attribute by the code that owns it. Two views of one
+// page with two cache types is architecturally undefined; see the same rule enforced for user
+// mappings in syscall/vmar.cpp. With 512 MiB there was one entry and the question never arose.
+//
+// A gigabyte a region only partly covers is still mapped whole, so this narrows the overlap rather
+// than ending it: an aperture in the same gigabyte as the RAM below it is still aliased. Ending it
+// needs 2 MiB entries over the partial gigabytes, and a level 2 table to put them in at a point in
+// boot where there is no allocator to take one from.
+static void initializeDirectMap() {
+  for (size_t i = 0; i < countof(DirectMap3); ++i) {
+    auto start = i * kLargePageSize;
+    auto end = start + kLargePageSize;
 
-  for (size_t i = 0; i < entries; ++i) {
-    DirectMap3[i].update(
-        Pte::largePage(i * kLargePageSize, MemoryPermissions::kReadWrite).global(true));
+    bool covered = false;
+    for (size_t which = 0; !covered && (which < RegionCount); ++which) {
+      auto &region = Regions[which];
+      covered = (region.base < end) && (region.base + uint64_t{region.pages} * kPageSize > start);
+    }
+
+    if (covered) {
+      DirectMap3[i].update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
+    }
   }
 
   invalidateTlb();
@@ -196,18 +214,17 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
     panic("The memory map provided by the boot loader describes no memory");
   }
 
-  physaddr_t highest = 0;
   for (size_t i = 0; i < regions; ++i) {
     Regions[i].base = normalized[i].start;
     Regions[i].basePfn = normalized[i].start / kPageSize;
     Regions[i].pages = static_cast<uint32_t>(normalized[i].size / kPageSize);
-    highest = std::max(highest, normalized[i].start + normalized[i].size);
   }
 
   RegionCount = regions;
 
-  // Everything below writes through the direct map, so it has to exist first.
-  initializeDirectMap(highest);
+  // Everything below writes through the direct map, so it has to exist first. It is built out of
+  // the regions, which is why RegionCount is set above rather than after.
+  initializeDirectMap();
   placeRegionMetadata();
 
   // Every page available, then the metadata arrays taken back out. Two passes, because an array

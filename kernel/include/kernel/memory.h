@@ -75,8 +75,9 @@ constexpr size_t kPageSize = 0x1000;
 constexpr uint64_t kLargePageSize = 0x40000000;
 
 // Global, non-executable direct map at kDirectMapBase + physical address, using
-// 1 GiB mappings in level-4 slot 510. Only ranges covering RAM are mapped;
-// holes within them are not distinguished. Use addresses from the page database.
+// 1 GiB mappings in level-4 slot 510. A gigabyte no memory region touches is left
+// unmapped; holes inside one a region does touch are not distinguished. Use
+// addresses from the page database, which is what says a page is really there.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
 inline void *physicalAddressToVirtual(physaddr_t address) {
