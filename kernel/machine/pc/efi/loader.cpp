@@ -194,6 +194,44 @@ FileProtocol *openBootVolume(Handle image) {
 // Places every PT_LOAD at its own p_paddr, as one allocation spanning all of them: the kernel is
 // linked to run at fixed addresses and is not relocatable, so this either lands where it was linked
 // or does not boot. Only p_filesz is copied -- the kernel's entry clears .bss itself.
+// What the firmware says owns a range it would not give us. The kernel is linked non-PIC at
+// physical_load_addr, so a refusal here is only recoverable by relinking it somewhere else -- and
+// which address to choose, or whether the conflict is something stranger than a reserved region,
+// is a question only the map answers. Boot services are still live, so this can still allocate and
+// still reach the screen through fail().
+void describeConflict(uint64_t start, uint64_t size) {
+  uint64_t mapSize = 0;
+  uint64_t mapKey = 0;
+  uint64_t descriptorSize = 0;
+  uint32_t descriptorVersion = 0;
+  if (Boot->getMemoryMap(&mapSize, nullptr, &mapKey, &descriptorSize, &descriptorVersion) !=
+      kBufferTooSmall) {
+    return;
+  }
+
+  mapSize += 16 * descriptorSize + kPageSize;
+  uint8_t *map = nullptr;
+  if (Boot->allocatePool(MemoryType::kLoaderData, mapSize, reinterpret_cast<void **>(&map)) !=
+      kSuccess) {
+    return;
+  }
+
+  if (Boot->getMemoryMap(&mapSize, reinterpret_cast<MemoryDescriptor *>(map), &mapKey,
+                         &descriptorSize, &descriptorVersion) == kSuccess) {
+    for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
+      const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
+      auto end = descriptor->physicalStart + descriptor->pageCount * kPageSize;
+      if ((descriptor->physicalStart < start + size) && (end > start)) {
+        debugHex("boot: conflicting range at", descriptor->physicalStart);
+        debugHex("boot: conflicting pages", descriptor->pageCount);
+        debugHex("boot: conflicting type", static_cast<uint64_t>(descriptor->type));
+      }
+    }
+  }
+
+  Boot->freePool(map);
+}
+
 uint64_t loadKernel(const uint8_t *image) {
   const auto *header = reinterpret_cast<const Elf64Header *>(image);
   if (header->identity[0] != 0x7f || header->identity[1] != 'E' || header->identity[2] != 'L' ||
@@ -232,6 +270,7 @@ uint64_t loadKernel(const uint8_t *image) {
   if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, pages, &base) !=
       kSuccess) {
     debugHex("boot: wanted kernel at", lowest);
+    describeConflict(base, pages * kPageSize);
     fail(u"the firmware is using the memory this kernel is linked to run in",
          "boot: AllocatePages(AllocateAddress) failed for the kernel");
   }
@@ -373,10 +412,16 @@ bool usable(MemoryType type) {
   }
 }
 
+// This runs after ExitBootServices, so ConOut is gone and fail() reaches nothing but the debug
+// port -- which a real PC decodes as nothing. Whatever happens here has to be survivable.
 void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64_t descriptorSize) {
+  uint64_t droppedRanges = 0;
+  uint64_t droppedBytes = 0;
+
   auto append = [&](uint64_t start, uint64_t end) {
     if (start >= end)
       return;
+
     if (info->rangeCount) {
       auto &last = info->ranges[info->rangeCount - 1];
       if (last.start + last.size == start) {
@@ -384,27 +429,83 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
         return;
       }
     }
+
+    // Full. Refusing to boot over a fragmented memory map is worse than booting with less of it,
+    // so the smallest range loses: keeping the largest is what keeps the most memory. Compacting
+    // preserves the ascending order the coalescing above depends on.
     if (info->rangeCount == kBootInfoMaxRanges) {
-      fail(u"this machine's memory map has more ranges than the kernel accepts",
-           "boot: too many memory ranges");
+      uint32_t smallest = 0;
+      for (uint32_t i = 1; i < info->rangeCount; ++i) {
+        if (info->ranges[i].size < info->ranges[smallest].size) {
+          smallest = i;
+        }
+      }
+
+      ++droppedRanges;
+      if (info->ranges[smallest].size >= end - start) {
+        droppedBytes += end - start;
+        return;
+      }
+
+      droppedBytes += info->ranges[smallest].size;
+      for (uint32_t i = smallest; i + 1 < info->rangeCount; ++i) {
+        info->ranges[i] = info->ranges[i + 1];
+      }
+
+      --info->rangeCount;
     }
+
     info->ranges[info->rangeCount++] = BootRange{start, end - start};
   };
+
   auto scanoutStart = info->framebufferBase & ~(kPageSize - 1);
   auto scanoutEnd =
       (info->framebufferBase + info->framebufferSize + kPageSize - 1) & ~(kPageSize - 1);
-  for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
-    const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
-    if (!usable(descriptor->type) || !descriptor->pageCount)
-      continue;
-    auto start = descriptor->physicalStart;
-    auto end = start + descriptor->pageCount * kPageSize;
+
+  // In ascending order, which UEFI does not promise. append() only coalesces with the range it
+  // added last, so one descriptor out of order splits what is really one run into two entries and
+  // every later one counts against the cap. Selecting the next smallest start costs a second pass
+  // over the map per range and needs no memory, which after ExitBootServices there is no way to
+  // obtain.
+  uint64_t previous = 0;
+  bool first = true;
+  for (;;) {
+    const MemoryDescriptor *next = nullptr;
+    for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
+      const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
+      if (!usable(descriptor->type) || !descriptor->pageCount) {
+        continue;
+      }
+
+      if (!first && (descriptor->physicalStart <= previous)) {
+        continue;
+      }
+
+      if (!next || (descriptor->physicalStart < next->physicalStart)) {
+        next = descriptor;
+      }
+    }
+
+    if (!next) {
+      break;
+    }
+
+    previous = next->physicalStart;
+    first = false;
+
+    auto start = next->physicalStart;
+    auto end = start + next->pageCount * kPageSize;
     if (info->framebufferBase && start < scanoutEnd && end > scanoutStart) {
       append(start, scanoutStart > start ? scanoutStart : start);
       append(scanoutEnd < end ? scanoutEnd : end, end);
     } else {
       append(start, end);
     }
+  }
+
+  if (droppedRanges) {
+    debugHex("boot: memory ranges dropped", droppedRanges);
+    debugHex("boot: bytes dropped", droppedBytes);
   }
 
   if (!info->rangeCount) {
@@ -428,7 +529,10 @@ void exitBootServices(Handle image, BootInfo *info) {
   }
 
   // Room for the descriptors this call is about to add, since taking the buffer changes the map.
-  mapSize += 8 * descriptorSize;
+  // Generous, because the retry below runs with whatever this took and has nothing left to
+  // allocate: AllocatePool can split a descriptor of its own, and firmware is free to add more
+  // between the two calls.
+  mapSize += 16 * descriptorSize + kPageSize;
   uint8_t *map = nullptr;
   if (Boot->allocatePool(MemoryType::kLoaderData, mapSize, reinterpret_cast<void **>(&map)) !=
       kSuccess) {
