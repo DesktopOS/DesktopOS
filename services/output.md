@@ -50,6 +50,14 @@ without supplied streams connects to the default Console. Launchers can forward
 existing channels or serve redirected descriptors as streams to their children.
 See the [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
+The Loader refuses to open a service for the program that provides it, which is
+what keeps the Console from becoming its own terminal; its own output takes the
+`debugWrite` fallback, as a service's should. The refusal matters because the
+question is asked while a program exits: the C library asks whether standard
+output is a terminal before flushing it, and a service answering on the executor
+it would be asking from cannot reply until that call returns. The Logger avoids
+logging to itself for the same reason.
+
 ## Display path
 
 The Console renders text into a window. The Compositor owns the display framebuffer

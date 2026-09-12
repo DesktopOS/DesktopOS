@@ -1049,7 +1049,7 @@ public:
     }
 
     auto status = SystemCallError::kSuccess;
-    auto service = co_await connectTo(name, status);
+    auto service = co_await connectTo(name, status, session);
     if (!service.isValid()) {
       context.fail(status);
       co_return;
@@ -1065,9 +1065,10 @@ public:
   //
   // What ServiceRegistry::open answers with, and what the loader uses when it wants a service
   // itself -- which it does to reach the namespace. It asks itself rather than sending a message,
-  // there being nobody else to ask: it is the registry.
-  desktop::base::Async<desktop::ChannelHandle> connectTo(const std::string &name,
-                                                         SystemCallError &status) {
+  // there being nobody else to ask: it is the registry. `requester` is the session that asked, or
+  // zero for the loader's own opens.
+  desktop::base::Async<desktop::ChannelHandle>
+  connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
@@ -1084,6 +1085,19 @@ public:
     // Started because somebody asked for it, which is the whole point of declaring rather than
     // registering: nothing had to have run before this to make the name mean something.
     auto instance = running(program);
+
+    // A service is not a caller of itself. What this would hand back is a channel to the server the
+    // caller is running, and a reply to anything sent over it has to come from a loop that program
+    // cannot run while it is waiting here. The Console reached this asking for the console: the C
+    // library asks whether standard output is a terminal before flushing it, so the Console asked
+    // itself as it exited and waited for an answer that could no longer come. Refused instead: a
+    // program with no console writes to the log, which is where a service's output belongs.
+    if (instance && requester && (instance->id == requester)) {
+      desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
+                              name.c_str());
+      co_return desktop::ChannelHandle();
+    }
+
     if (!instance) {
       desktop::base::logInfo("%s is not running, so opening %s starts it.", program.c_str(),
                              name.c_str());
@@ -1835,13 +1849,17 @@ private:
     return nullptr;
   }
 
-  // The running instance of a program, or null. A scan of a handful, which is cheaper than the map
-  // that would avoid it -- and it answers from the sessions themselves rather than from a pointer
-  // kept beside the declaration, so there is no second place for a collected session to be
+  // The running service instance of a program, or null. A scan of a handful, which is cheaper than
+  // the map that would avoid it -- and it answers from the sessions themselves rather than from a
+  // pointer kept beside the declaration, so there is no second place for a collected session to be
   // remembered in.
+  //
+  // Only a session started as a service has a provider to open connections on. `Console` is both a
+  // declared service and an application, and an instance somebody launched is not the one a
+  // manifest declared: matching it would be matching a session there is nothing to ask.
   Session *running(const std::string &program) {
     for (const auto &session : sessions_) {
-      if (!session->ended && (session->name == program)) {
+      if (!session->ended && session->provided && (session->name == program)) {
         return session.get();
       }
     }
