@@ -5,7 +5,8 @@ Read QEMU arguments from the build's qemu-command.txt.
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --hardware uses SATA disks, USB input, and a UEFI framebuffer display on x86_64.
---usb adds an unattached drive and monitor support for manual hotplug."""
+--usb adds an unattached drive and monitor support for manual hotplug.
+--memory gives this run a different amount of RAM than the build configured."""
 
 from __future__ import annotations
 
@@ -319,6 +320,21 @@ def set_command_line(directory: str, architecture: str, command: list[str], line
         raise SystemExit("The command line could not be written into " + disk + ".")
 
 
+def set_memory(command: list[str], size: str) -> None:
+    """Replaces the RAM the build configured with `size`, for this run only.
+
+    Rewritten in place rather than appended, because a second -m is not reliably the one QEMU
+    keeps. The build always writes one; its absence means qemu-command.txt was produced by
+    something other than this tree's meson.build.
+    """
+    try:
+        at = command.index("-m")
+    except ValueError:
+        raise SystemExit("The build's QEMU arguments name no -m, so there is nothing to replace.") from None
+
+    command[at + 1] = size
+
+
 def qemu_command(directory: str, hardware: bool) -> list[str]:
     name = "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
     path = os.path.join(directory, name)
@@ -470,6 +486,13 @@ def main() -> int:
         help="what the boot loader hands the kernel, which every process can read and which the"
         " Loader gives meaning to. See library/commandline.md.",
     )
+    parser.add_argument(
+        "--memory",
+        metavar="SIZE",
+        help="RAM for this run in QEMU's own notation (16G, 2048M), in place of the build's"
+        " qemu_memory. Above four gigabytes the machine has a second memory region and a real"
+        " MMIO hole, which is what a physical PC has and the default does not",
+    )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
@@ -502,6 +525,8 @@ def main() -> int:
         line = (line + " trace=" + arguments.trace).strip()
 
     set_command_line(directory, arguments.architecture, command, line)
+    if arguments.memory:
+        set_memory(command, arguments.memory)
     if arguments.headless:
         command += ["-display", "none"]
     if arguments.debug:
