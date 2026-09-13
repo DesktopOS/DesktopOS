@@ -9,7 +9,19 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     leftShift_ = rightShift_ = caps_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
     tree.focusWindow(event.kind == window::Input::kFocused);
+    if (event.kind == window::Input::kReset) {
+      tree.unhover();
+    }
     return true;
+  }
+  // A crossing repaints and a report inside the same control does not, which is what the answer
+  // from hover() says. Window focus is left alone: the pointer is over what it is over whether or
+  // not this window is the one being typed at.
+  if (event.kind == window::Input::kMotion || event.kind == window::Input::kEnter) {
+    return tree.hover(event.x, event.y);
+  }
+  if (event.kind == window::Input::kLeave) {
+    return tree.unhover();
   }
   if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT) &&

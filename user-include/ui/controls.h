@@ -127,6 +127,15 @@ public:
   bool text(std::string value);
   bool pointer(float x, float y);
   bool wheel(float x, float y, float distance);
+
+  // Which enabled control the pointer is over, and whether that changed. Callers repaint on the
+  // answer, so a report that crosses no boundary costs nothing. Hover is the pointer's and not the
+  // keyboard's: it survives the window losing focus and is dropped only when the pointer leaves or
+  // queued input was lost.
+  bool hover(float x, float y);
+  bool unhover();
+  const Id &hovered() const { return hovered_; }
+
   void focusWindow(bool focused);
   const Id &focus() const { return focus_; }
   const Node &root() const { return root_; }
@@ -136,8 +145,10 @@ public:
 private:
   Node *findMutable(const Id &id);
   void revealFocus();
+  bool exchangeHover(Id id);
   Node root_;
   Id focus_;
+  Id hovered_;
   float width_ = 0, height_ = 0, padding_ = 16;
   bool active_ = true;
 };

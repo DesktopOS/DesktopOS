@@ -214,6 +214,30 @@ int tests(const char *output) {
     check(launched == std::vector<std::string>{"Console", "Settings"},
           "button and Enter share submission; empty submits do nothing");
   }
+  {
+    ui::Lifetime owner;
+    ui::State<bool> ticked(false);
+    ui::Tree tree;
+    auto view = [&](bool available) {
+      return ui::row("bar", {ui::button("go", "Go", {owner.token(), [] {}}, available),
+                             ui::checkbox("tick", "Tick", ticked.bind())});
+    };
+    tree.update(view(true));
+    tree.layout(400, 40, 4);
+    auto go = tree.find("go")->bounds;
+    auto tick = tree.find("tick")->bounds;
+    check(tree.hover(go.x + 2, go.y + 2) && tree.hovered() == "go", "the pointer raises a button");
+    check(!tree.hover(go.x + 3, go.y + 3), "a report inside the same control repaints nothing");
+    check(tree.hover(tick.x + 2, tick.y + 2) && tree.hovered() == "tick",
+          "crossing to the next control moves the hover");
+    check(tree.unhover() && tree.hovered().empty(), "leaving the window drops the hover");
+    check(!tree.unhover(), "and there is nothing left to drop");
+    tree.hover(go.x + 2, go.y + 2);
+    tree.focusWindow(false);
+    check(tree.hovered() == "go", "hover outlives the window's keyboard focus");
+    tree.update(view(false));
+    check(tree.hovered().empty(), "a disabled control cannot stay raised");
+  }
   controls();
   std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
   std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};

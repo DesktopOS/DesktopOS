@@ -12,6 +12,26 @@ void box(SkCanvas &canvas, Rect r, uint32_t color, bool stroke = false) {
   p.setStrokeWidth(1);
   canvas.drawRect(rect(r), p);
 }
+// A one-unit ring that reads as raised: light along the top and left, dark along the bottom and
+// right. It sits exactly where the flat outline does, so a control under the pointer pops out
+// without moving or changing size.
+void bevel(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
+  if (r.width <= 1 || r.height <= 1) {
+    return;
+  }
+  box(canvas, {r.x, r.y, r.width, 1}, light);
+  box(canvas, {r.x, r.y, 1, r.height}, light);
+  box(canvas, {r.x, r.y + r.height - 1, r.width, 1}, dark);
+  box(canvas, {r.x + r.width - 1, r.y, 1, r.height}, dark);
+}
+// What a pushable control wears: a flat rule at rest and a raised bevel while the pointer is on it.
+void edge(SkCanvas &canvas, Rect r, bool raised) {
+  if (raised) {
+    bevel(canvas, r, theme::background, theme::shadow);
+  } else {
+    bevel(canvas, r, theme::outline, theme::outline);
+  }
+}
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Text &text,
               float scale) {
   SkAutoCanvasRestore restore(&canvas, true);
@@ -26,19 +46,19 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   };
   auto color = enabled(e) || e.role == Role::Label ? theme::text : theme::shadow;
   bool focused = tree.active() && tree.focus() == e.id;
+  bool raised = enabled(e) && tree.hovered() == e.id;
   switch (e.role) {
   case Role::Label:
     drawText(e.label, b.x, b.y + 18, color);
     break;
   case Role::Button:
     box(canvas, b, theme::face);
-    box(canvas, {b.x + 0.5f, b.y + 0.5f, std::max(0.0f, b.width - 1), b.height - 1}, theme::shadow,
-        true);
+    edge(canvas, b, raised);
     drawText(e.label, b.x + 10, b.y + 21, color);
     break;
   case Role::Checkbox: {
     box(canvas, {b.x + 2, b.y + 8, 16, 16}, theme::background);
-    box(canvas, {b.x + 2, b.y + 8, 16, 16}, theme::shadow, true);
+    edge(canvas, {b.x + 2, b.y + 8, 16, 16}, raised);
     if (e.checked.get()) {
       SkPaint p;
       p.setColor(drawing::opaque(color));
@@ -55,10 +75,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     }
     Rect field{b.x, e.compact ? b.y : b.y + 25, b.width, e.compact ? b.height : 32};
     box(canvas, field, theme::background);
-    box(canvas,
-        {field.x + 0.5f, field.y + 0.5f, std::max(0.0f, field.width - 1),
-         std::max(0.0f, field.height - 1)},
-        theme::shadow, true);
+    bevel(canvas, field, theme::outline, theme::outline);
     SkAutoCanvasRestore fieldRestore(&canvas, true);
     canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10),
                           std::max(0.0f, field.height - 4)}));

@@ -244,6 +244,10 @@ bool Tree::update(Element root) {
       previous->second.role != focused->element.role) {
     focus_.clear();
   }
+  auto pointed = findMutable(hovered_);
+  if (!pointed || !enabled(pointed->element)) {
+    hovered_.clear();
+  }
   layout(width_, height_, padding_);
   return true;
 }
@@ -399,6 +403,18 @@ bool Tree::pointer(float x, float y) {
     node->element.checked.set(!node->element.checked.get());
   }
   action.invoke();
+  return true;
+}
+bool Tree::hover(float x, float y) {
+  auto node = hit(root_, x, y, false);
+  return exchangeHover(node ? node->element.id : Id{});
+}
+bool Tree::unhover() { return exchangeHover({}); }
+bool Tree::exchangeHover(Id id) {
+  if (hovered_ == id) {
+    return false;
+  }
+  hovered_ = std::move(id);
   return true;
 }
 bool Tree::wheel(float x, float y, float distance) {

@@ -48,6 +48,13 @@ nearest enclosing region. Wheel input targets the innermost region under the
 pointer. Pointer presses activate controls immediately and place a field's caret
 at the end. There is no held button or release-triggered action to become stuck.
 
+`Tree::hover` records the enabled control under the pointer and answers whether that
+changed, so callers repaint on a crossing rather than on every motion report.
+`Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
+Hover is independent of window focus and clears when its control is removed or
+disabled. Buttons and checkboxes draw a flat outline at rest and a raised bevel while
+hovered; there is no pressed appearance, because a press activates immediately.
+
 Compact fields use their label as an empty-field hint and omit the separate caption.
 The initial field accepts printable ASCII input up to 64 bytes, with insertion,
 Backspace/Delete and Left/Right/Home/End. Applications must bind printable ASCII
@@ -83,8 +90,8 @@ provide cross-thread posting or a worker pool.
 ## Validation
 
 `meson test -C build-aarch64 'declarative controls' --print-errorlogs` runs host
-checks for bindings, owner cancellation, identity, focus, editing, scrolling and
-raster clipping at narrow widths and multiple scales. Recorded pictures are
+checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling
+and raster clipping at narrow widths and multiple scales. Recorded pictures are
 replayed after destroying the font face and glyph cache and compared with direct
 painting. The host executable also accepts a PPM output path for visual inspection.
 
