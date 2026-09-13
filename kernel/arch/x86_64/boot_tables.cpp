@@ -63,10 +63,10 @@ void *archMapBootAperture(physaddr_t physical, size_t size) {
 }
 
 void archPrepareKernelAddressSpace() {
-  // Allocate a new level 4 page table.
+  // Allocate a new level 4 page table. Not global: the bit means something only in an entry that
+  // maps a page, and every use of this one names a table.
   Pte level4 = Pte(Pte::Type::kPhysical, virtualAddressToPhysical(KernelPageDirectory),
-                   MemoryPermissions::kReadWriteExecute)
-                   .global(true);
+                   MemoryPermissions::kReadWriteExecute);
 
   // Add the self-map and the direct map to the new page table. Reaching it is
   // a plain addition now that the direct map covers all of physical memory.

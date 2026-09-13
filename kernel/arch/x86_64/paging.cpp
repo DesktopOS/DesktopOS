@@ -201,7 +201,7 @@ physaddr_t createUserAddressSpace() {
   // Except the recursive self map, which by definition names the table it lives in. Inheriting the
   // kernel's copy would leave getPte editing the kernel's tables while this address space is
   // loaded, which is the opposite of what it is for.
-  level4[256] = Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute).global(true);
+  level4[256] = Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute);
   return root;
 }
 
@@ -783,8 +783,8 @@ void reservePte(void *address) {
       continue;
     }
 
-    pte->update(Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
-                    .global(true));
+    pte->update(
+        Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute));
   }
 
   auto pte = getPte(address, 1);

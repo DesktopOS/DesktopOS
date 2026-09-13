@@ -115,19 +115,31 @@ start:
     # built in memory/init.cpp, so only its address is needed here.
     mov edx, offset _ZN7desktop6kernel4boot9Identity3E - OFFSET # load physical address of PDPT
 
-    # Initialize initial PML4
+    # Initialize initial PML4. No global bit on any of these. It is meaningful only in an entry that
+    # maps a page, and an entry naming another table is not one: Intel ignores it there, AMD requires
+    # it to be zero and faults every translation through an entry that sets it -- on the instruction
+    # after cr3 is loaded, with no interrupt table to say so.
     mov eax, offset _ZN7desktop6kernel4boot8Initial4E - OFFSET  # load physical address of PML4
-    or edx, G | RW | P                                          # set attributes for identity PDPT
+    or edx, RW | P                                              # set attributes for identity PDPT
     mov dword ptr [rax], edx                                    # set PML4E to point to identity PDPT
     mov dword ptr [rax+0x800], eax                              # set PML4E to point to PML
-    or dword ptr [rax+0x800], G | RW | P                        # set attributes for PML4
-    or esi, G | RW | P                                          # set attributes for direct map PDPT
+    or dword ptr [rax+0x800], RW | P                            # set attributes for PML4
+    or esi, RW | P                                              # set attributes for direct map PDPT
     mov dword ptr [rax+0xff0], esi                              # set PML4E to point to direct map PDPT
     mov dword ptr [rax+0xff8], edx                              # set PML4E to point to identity PDPT
 
     # Load page directory. The kernel is executing inside the gigabyte the identity entry covers,
     # so the instruction after this one is still mapped.
     mov cr3, rax
+
+    # Discard what the firmware's tables left behind. Loading cr3 keeps global entries, PGE was
+    # raised a few instructions ago, and anything touched since -- the GDT, these tables -- may have
+    # been cached from a firmware entry that set the global bit. Clearing PGE is what drops them.
+    mov rcx, cr4
+    mov rdx, rcx
+    and edx, ~PGE
+    mov cr4, rdx
+    mov cr4, rcx
 
     # A stack of the kernel's own, at the alias of low memory rather than at its physical address:
     # the identity entry those tables carry is read only, and the far return at the end of this
