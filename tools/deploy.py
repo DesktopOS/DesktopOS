@@ -13,7 +13,7 @@ stick is the difference between a machine that says what it is doing and one tha
 defaulting that quietly is how the wrong one gets written.
 
 `write` is for a stick that does not hold this system yet. Everything after it exists so that
-trying a kernel again does not mean writing 180 MB and waiting: `update` copies four files onto
+trying a kernel again does not mean writing 180 MB and waiting: `update` copies three files onto
 the EFI system partition, which is what a kernel or boot-archive change amounts to.
 
 The data volume is never written by anything but `write`, so /Home survives a refresh."""
@@ -26,6 +26,8 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,6 +55,13 @@ LAYOUT = "Desktop.usb.map.json"
 # A volume mounted at one of these is the running system, whatever else its disk claims about
 # itself.
 SYSTEM_MOUNTS = ("/", "/System/Volumes/Data", "/System/Volumes/Preboot", "/System/Volumes/VM")
+
+# macOS mounts a FAT volume back moments after anything writes to the disk it sits on, so an
+# unmount holds for one device open and the open after it finds the volume returned. How many
+# times a command against the raw device is put back behind a fresh unmount before giving up, and
+# how long to leave the mounter to finish what it started between tries.
+BUSY_ATTEMPTS = 8
+BUSY_PAUSE = 0.5
 
 
 def diskutil(*arguments: str) -> dict:
@@ -172,31 +181,79 @@ def raw(identifier: str) -> str:
     return "/dev/r" + identifier
 
 
-def unmount(identifier: str) -> None:
-    subprocess.run(["diskutil", "unmountDisk", "/dev/" + identifier], check=True)
+def unmount(identifier: str, force: bool = False) -> bool:
+    """Take every volume on the disk offline, reporting whether they all went.
+
+    A forced unmount that fails is fatal: nothing after it can open the device."""
+    command = ["diskutil", "unmountDisk", *(["force"] if force else []), "/dev/" + identifier]
+    result = subprocess.run(command, capture_output=True, check=False)
+    if result.returncode != 0 and force:
+        raise SystemExit("deploy: " + " ".join(command) + " failed:\n" + result.stderr.decode(errors="replace"))
+
+    return result.returncode == 0
 
 
-def mtools(image: str, offset: int, *arguments: str, stdin: bytes | None = None) -> None:
+def quiesce(identifier: str) -> None:
+    """Wait for the disk to go offline, forcing it on the last try.
+
+    An unmount fails while something still holds a volume, which after a write is usually the
+    mounter itself opening what it has just mounted."""
+    for attempt in range(BUSY_ATTEMPTS):
+        if unmount(identifier, force=attempt == BUSY_ATTEMPTS - 1):
+            return
+
+        time.sleep(BUSY_PAUSE)
+
+
+def busy(message: bytes) -> bool:
+    lowered = message.decode(errors="replace").lower()
+    return "resource busy" in lowered or "device busy" in lowered
+
+
+def on_disk(identifier: str, run: Callable[[], subprocess.CompletedProcess]) -> subprocess.CompletedProcess:
+    """Run one command against the raw device, unmounting the disk before each try.
+
+    The unmount is per command rather than per run: macOS mounts the volumes back as soon as the
+    command before this one closed the device, and even a fresh unmount can lose the race with the
+    mounter, so a command that says the device is busy is put back behind another one. Whatever the
+    command makes of its own failures is left to the caller; only busy is retried here."""
+    for _ in range(BUSY_ATTEMPTS):
+        quiesce(identifier)
+        result = run()
+        if result.returncode == 0 or not busy(result.stderr):
+            return result
+
+        time.sleep(BUSY_PAUSE)
+
+    raise SystemExit(
+        f"deploy: /dev/{identifier} stayed busy through {BUSY_ATTEMPTS} unmounts. Close whatever is "
+        "reading it -- a Finder window on one of its volumes is enough -- and try again."
+    )
+
+
+def mtools(identifier: str, offset: int, *arguments: str, stdin: bytes | None = None) -> None:
     environment = dict(os.environ)
     # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
     # whole number of tracks, which is true of every image whose size is a round number of bytes.
     environment["MTOOLS_SKIP_CHECK"] = "1"
-    command = ["sudo", arguments[0], "-i", f"{image}@@{offset:d}", *arguments[1:]]
-    result = subprocess.run(command, env=environment, input=stdin, capture_output=True, check=False)
+    command = ["sudo", arguments[0], "-i", f"{raw(identifier)}@@{offset:d}", *arguments[1:]]
+    result = on_disk(
+        identifier,
+        lambda: subprocess.run(command, env=environment, input=stdin, capture_output=True, check=False),
+    )
     if result.returncode != 0:
         sys.stderr.write(result.stderr.decode(errors="replace"))
         raise SystemExit("deploy: " + " ".join(command) + " failed.")
 
 
-def mtools_read(image: str, offset: int, path: str) -> bytes | None:
+def mtools_read(identifier: str, offset: int, path: str) -> bytes | None:
     """One file off a FAT volume, or None if it is not there."""
     environment = dict(os.environ)
     environment["MTOOLS_SKIP_CHECK"] = "1"
-    result = subprocess.run(
-        ["sudo", "mtype", "-i", f"{image}@@{offset:d}", path],
-        env=environment,
-        capture_output=True,
-        check=False,
+    command = ["sudo", "mtype", "-i", f"{raw(identifier)}@@{offset:d}", path]
+    result = on_disk(
+        identifier,
+        lambda: subprocess.run(command, env=environment, capture_output=True, check=False),
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -267,7 +324,7 @@ def main() -> int:
 
     if options.action == "write":
         confirm(info, f"overwrite the whole disk with {IMAGE}", options.yes)
-        unmount(identifier)
+        quiesce(identifier)
         size = os.path.getsize(image)
         copy_region(image, 0, raw(identifier), 0, size - size % (1024 * 1024))
         subprocess.run(["sync"], check=False)
@@ -276,16 +333,15 @@ def main() -> int:
         return 0
 
     if options.action == "update":
-        # No confirmation: this writes four files onto the partition holding the same four, and the
-        # volumes are not touched.
-        unmount(identifier)
+        # No confirmation: this writes three files onto the partition holding the same three, and
+        # the volumes are not touched.
         for image_path, source in ESP_FILES:
             local = os.path.join(directory, source)
             if not os.path.exists(local):
                 raise SystemExit(f"deploy: {local} is missing.")
 
             with open(local, "rb") as handle:
-                mtools(raw(identifier), esp["offset"], "mcopy", "-o", "-", image_path, stdin=handle.read())
+                mtools(identifier, esp["offset"], "mcopy", "-o", "-", image_path, stdin=handle.read())
             print(f"deploy: {image_path}")
 
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
@@ -295,7 +351,7 @@ def main() -> int:
     if options.action == "system":
         entry = partition(directory, "desktopfs", "DESKTOPOS")
         confirm(info, f"rewrite the {entry['label']} partition", options.yes)
-        unmount(identifier)
+        quiesce(identifier)
         copy_region(image, entry["offset"], raw(identifier), entry["offset"], entry["size"])
         subprocess.run(["sync"], check=False)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
@@ -305,8 +361,7 @@ def main() -> int:
     if options.action == "log":
         # Read from the stick rather than from the build: the point of it is what the machine
         # wrote, which is not what this host would have predicted.
-        unmount(identifier)
-        text = mtools_read(raw(identifier), esp["offset"], BOOT_LOG_PATH)
+        text = mtools_read(identifier, esp["offset"], BOOT_LOG_PATH)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if text is None:
             raise SystemExit("deploy: the stick holds no boot log; it is written by the loader as it starts.")
@@ -315,8 +370,7 @@ def main() -> int:
         return 0
 
     line = options.command_line
-    unmount(identifier)
-    mtools(raw(identifier), esp["offset"], "mcopy", "-o", "-", COMMAND_LINE_PATH, stdin=(line + "\n").encode())
+    mtools(identifier, esp["offset"], "mcopy", "-o", "-", COMMAND_LINE_PATH, stdin=(line + "\n").encode())
     subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
     print(f"deploy: the kernel command line is now {line!r}. See library/commandline.md.")
     return 0
