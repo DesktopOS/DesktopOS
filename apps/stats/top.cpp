@@ -102,19 +102,23 @@ unsigned rowsOfTerminal() {
   return size.ws_row;
 }
 
-// Whether a key was pressed, and whether it was q.
-bool quitRequested() {
+// Whether a key was pressed and it was q, or -- when the input is a terminal -- whether that
+// terminal has ended. A terminal that has gone reads as the end of its input, and leaving on that
+// is what stops the next screen being drawn at a console window somebody has closed. A redirected
+// input that is merely empty is not a reason to leave, so this asks only of a terminal.
+bool quitRequested(bool terminalInput) {
   pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
   if (poll(&waiting, 1, 0) <= 0) {
     return false;
   }
 
   char key = 0;
-  if (read(STDIN_FILENO, &key, 1) != 1) {
-    return false;
+  auto got = read(STDIN_FILENO, &key, 1);
+  if (!got) {
+    return terminalInput;
   }
 
-  return (key == 'q') || (key == 'Q');
+  return (got == 1) && ((key == 'q') || (key == 'Q'));
 }
 
 struct Sample {
@@ -251,6 +255,9 @@ int main(int argc, char *argv[], char *[]) {
     limit = 1;
   }
 
+  // Whether the end of the input means anything, which it does only when the input is a terminal.
+  auto terminalInput = isatty(STDIN_FILENO);
+
   RawTerminal raw(interactive);
   Sample before;
   long drawn = 0;
@@ -299,7 +306,7 @@ int main(int argc, char *argv[], char *[]) {
         // once: waiting on it again is what would turn the delay into a busy loop.
         return 1;
       }
-      if (quitRequested()) {
+      if (quitRequested(terminalInput)) {
         break;
       }
     } else {

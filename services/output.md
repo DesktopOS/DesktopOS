@@ -52,12 +52,21 @@ or terminal request. Launchers can forward existing channels or serve redirected
 descriptors as streams to their children. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
-A stream that stops answering fails the write with `EIO`. The debug port is the
-fallback for a console that could never be reached, not for one that has gone:
-closing a Console window ends that Console, and a program still writing to it is
-told so rather than having its output diverted to the log. A program that keeps
-drawing is expected to stop when its terminal does; `top` leaves on the first
-failed write or readiness query.
+A stream that has gone -- closing a Console window ends that Console -- is a
+hangup, and the three operations answer it the way a program can act on. A write
+fails with `EIO`: the debug port is the fallback for a console that could never be
+reached, not for one that has gone, so output is not diverted to the log for as
+long as the program runs. A read reports the end of its input rather than an
+error, because a reader told `EIO` asks again and a reader told the input ended
+stops. Readiness reports both directions ready, since the read that reports the
+end and the write that fails both answer at once; failing `poll` instead leaves a
+caller that polls around a delay with no delay left. A program that keeps drawing
+is expected to stop when its terminal does: `top` leaves when its terminal input
+ends, and on a failed write if the hangup arrives while it is drawing.
+
+A hangup is told from a call that went wrong by the status: writing to a closed
+channel answers `kNotFound`, and a call still pending when the far end closes is
+failed with `kCanceled`.
 
 Whether a descriptor is a terminal is answered from what the process holds and
 never opens anything: a descriptor the process was given a stream for is asked,

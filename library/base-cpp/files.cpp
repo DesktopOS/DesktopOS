@@ -356,6 +356,11 @@ private:
   // descriptor nobody chose one for.
   static ChannelHandle givenChannelFor(int descriptor);
 
+  // The transport under what streamFor() resolved: the descriptor's own when it was given a
+  // stream, and the console's when it fell back to that. What says whether a call that failed
+  // failed because the far end has gone.
+  base::rpc::Client *transportFor(int stream);
+
   // Whether one of the three is a terminal. A stream that will not say is not one, which is the
   // same reading as ENOTTY: a pipe answers false, and a capture in a test implements no mode at
   // all and so answers nothing. A descriptor nobody gave this process a stream for answers yes
@@ -594,6 +599,17 @@ base::Task reachConsoleService(base::Executor &executor, ChannelHandle bootstrap
   executor.stop();
 }
 
+// Whether a failed call means the far end has gone rather than one call going wrong.
+//
+// kNotFound is what writing to a closed channel answers, kCanceled is what a pending call is
+// failed with when the reader ends under it, and a transport that has finished has seen the close
+// itself. The first two are what the very first call after a hangup gets: the reader may not have
+// had its turn yet, so finished() alone would answer that one wrongly.
+bool streamGone(SystemCallError status, const base::rpc::Client &transport) {
+  return (status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled) ||
+         transport.finished();
+}
+
 // One write, which is a message and not a memcpy: a console is not a file and its bytes are not
 // pages. See services/files.md on why the two are different in the type.
 base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console,
@@ -614,14 +630,18 @@ base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console
 
 // One stream read. Unlike a file read this sends a message, because a stream has no pages to map;
 // the service keeps the request pending for as long as it takes input to become available.
-base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream, void *buffer,
-                          size_t count, long &read, int &error, int &signal) {
+base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
+                          const base::rpc::Client &transport, void *buffer, size_t count,
+                          long &read, int &error, int &signal) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > UINT32_MAX ? UINT32_MAX : count));
 
   auto received = co_await request.send();
   if (!received.ok()) {
-    error = EIO;
+    // A terminal that has gone is the end of its input, and no bytes read is how that is said. A
+    // reader told EIO instead goes round its loop and asks again; one told the input ended stops,
+    // which is what closing the window meant.
+    error = streamGone(received.status(), transport) ? 0 : EIO;
   } else {
     switch (received.results().getEvent()) {
     case ::ReadEvent::WINDOW_CHANGED:
@@ -705,11 +725,16 @@ base::Task windowOfStream(base::Executor &executor, rpc::Stream::Client &stream,
   executor.stop();
 }
 
-base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stream, bool &readable,
-                             bool &writable, int &error) {
+base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                             const base::rpc::Client &transport, bool &readable, bool &writable,
+                             int &error) {
   auto answered = co_await stream.readinessRequest().send();
   if (!answered.ok()) {
-    error = EIO;
+    // A stream that has gone is ready both ways: the read that reports the end of it and the write
+    // that fails both answer at once rather than waiting. An error here fails poll() instead, and
+    // a caller that polls around a delay then has no delay left.
+    readable = writable = streamGone(answered.status(), transport);
+    error = readable ? 0 : EIO;
   } else {
     readable = answered.results().getReadable();
     writable = answered.results().getWritable();
@@ -1509,21 +1534,23 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     // Any of the three, in either direction. A terminal is one object read and written through the
     // same channel -- zsh takes its tty from a duplicate of descriptor 0 and then draws on it --
     // and which way a stream is used is the caller's business rather than the number's. A stream
-    // that does not answer says so, which is what an error from it is.
+    // that fails a read says so; one that has gone reads as the end of its input.
     if (!count) {
       *transferred = 0;
       return 0;
     }
 
     auto *client = streamFor(stream);
-    if (!client) {
+    auto *transport = transportFor(stream);
+    if (!client || !transport) {
       return EIO;
     }
 
     long read = 0;
     int error = EIO;
     int signal = 0;
-    executor_.spawn(readFromStream(executor_, *client, buffer, count, read, error, signal));
+    executor_.spawn(
+        readFromStream(executor_, *client, *transport, buffer, count, read, error, signal));
     executor_.run();
 
     // These two terminal events are reported rather than delivered inside the coroutine: a handler
@@ -1747,6 +1774,15 @@ rpc::Stream::Client *Files::streamFor(int descriptor) {
 
   stream.client = console_.get();
   return stream.client;
+}
+
+base::rpc::Client *Files::transportFor(int stream) {
+  if ((stream < 0) || (stream >= kStandardStreams)) {
+    return nullptr;
+  }
+
+  auto &entry = streams_[stream];
+  return entry.transport ? entry.transport.get() : consoleTransport_.get();
 }
 
 bool Files::reachConsole() {
@@ -2636,12 +2672,13 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
     auto *client = streamFor(stream);
-    if (!client) {
+    auto *transport = transportFor(stream);
+    if (!client || !transport) {
       return EIO;
     }
 
     int error = EIO;
-    executor_.spawn(readinessOfStream(executor_, *client, *readable, *writable, error));
+    executor_.spawn(readinessOfStream(executor_, *client, *transport, *readable, *writable, error));
     executor_.run();
     return error;
   }

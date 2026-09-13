@@ -4492,6 +4492,193 @@ static int useRedirection() {
   return failures;
 }
 
+// Both ends of the child's streams, closed from a task of their own rather than from inside the
+// handler that asks for it: the read that asks is still being unwound there.
+struct StreamHangup {
+  desktop::rpc::Stream::Server *input = nullptr;
+  desktop::rpc::Stream::Server *output = nullptr;
+  desktop::base::Channel *inputChannel = nullptr;
+  desktop::base::Channel *outputChannel = nullptr;
+};
+
+static desktop::base::Task hangUpStreams(StreamHangup &ends) {
+  ends.input->stop();
+  ends.output->stop();
+  ends.inputChannel->close();
+  ends.outputChannel->close();
+  co_return;
+}
+
+// What a program sees when the far end of its streams goes: a console window somebody closed.
+//
+// Reads are kept rather than answered, so the child is waiting on one when the hangup happens.
+// That first read is what triggers it: the parent has no other way of knowing the child has got
+// that far, and a pause in place of that signal would make this a race.
+class HangingStream : public desktop::rpc::Stream::Service {
+public:
+  HangingStream(desktop::base::Executor &executor, StreamHangup &ends)
+      : executor_(executor), ends_(ends) {}
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    // The context owns the call's reply target, so keeping it is keeping the read pending.
+    held_.push_back(std::move(context));
+    if (held_.size() == 1) {
+      executor_.spawn(hangUpStreams(ends_));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    context.results().setWritten(context.params().getData().size());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(false);
+    context.results().setWritable(true);
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  StreamHangup &ends_;
+  std::vector<ReadContext> held_;
+};
+
+// The child of the hangup test. Everything it checks happens after its streams have gone, so it
+// cannot say anything through them: failures go to the log, which is a channel of its own and
+// still there, and the count comes back as the exit status.
+static int hungUpStreamsChild() {
+  int failures = 0;
+
+  // Waiting here when the far end closes, which is the case that matters most: a read already
+  // pending when a console window is closed. No bytes and no error is the end of the input.
+  char byte = 0;
+  auto pending = read(STDIN_FILENO, &byte, 1);
+  if (pending != 0) {
+    desktop::base::logError("A read pending when the stream went answered %ld, errno %d.",
+                            static_cast<long>(pending), errno);
+    ++failures;
+  }
+
+  // The other half: a read begun after the far end has gone rather than one that was already
+  // waiting. The two fail differently underneath and have to answer the same.
+  auto again = read(STDIN_FILENO, &byte, 1);
+  if (again != 0) {
+    desktop::base::logError("A read of a stream that had gone answered %ld, errno %d.",
+                            static_cast<long>(again), errno);
+    ++failures;
+  }
+
+  // Ready rather than an error, so that a program polling around a delay is not left with no
+  // delay to wait out.
+  pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
+  auto ready = poll(&waiting, 1, 0);
+  if ((ready != 1) || !(waiting.revents & POLLIN)) {
+    desktop::base::logError("Polling a stream that had gone answered %d with revents %d, errno %d.",
+                            ready, waiting.revents, errno);
+    ++failures;
+  }
+
+  // And the writer is told, rather than having its bytes diverted to the debug port for as long as
+  // it runs.
+  auto written = write(STDOUT_FILENO, "gone", 4);
+  if ((written != -1) || (errno != EIO)) {
+    desktop::base::logError("Writing to a stream that had gone answered %ld, errno %d.",
+                            static_cast<long>(written), errno);
+    ++failures;
+  }
+
+  return failures;
+}
+
+static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &executor,
+                                                 desktop::rpc::Loader::Client &loader,
+                                                 desktop::ChannelHandle input,
+                                                 desktop::ChannelHandle output, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("TestSuite");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "TestSuite");
+  arguments.set(1, "--hung-up-streams");
+  request.handles.standardIn = desktop::base::ChannelRef(input);
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    desktop::base::logError("Launching the hangup child failed with %ld.",
+                            static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
+      status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Waiting for the hangup child failed with %ld.",
+                            static_cast<long>(status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  long code = -1;
+  child.tryExitCode(&code);
+  if (code) {
+    desktop::base::logError("The hangup child failed %ld of its check(s).", code);
+    failures += (code > 0) ? static_cast<int>(code) : 1;
+  }
+
+  executor.stop();
+}
+
+// A program whose terminal goes while it is using it, which is what closing a console window does
+// to everything still connected to that Console. See services/output.md.
+static int useStreamHangup() {
+  debugf("Taking a child's streams away while it is using them:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+
+  StreamHangup ends;
+  HangingStream serving(executor, ends);
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), serving);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), serving);
+  ends.input = &inputServer;
+  ends.output = &outputServer;
+  ends.inputChannel = &input.first;
+  ends.outputChannel = &output.first;
+  inputServer.start();
+  outputServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  executor.spawn(hungUpStreamsLauncher(executor, loader, input.second.release(),
+                                       output.second.release(), failures));
+  executor.run();
+
+  transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // Runs the minimal zsh port as a real child, including one command that becomes a second child.
 // This is intentionally a language-level check rather than a version check: it proves that the
 // shell can parse and execute useful input with the process and file surfaces DesktopOS provides.
@@ -13526,6 +13713,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--exhaust-memory")) {
     return exhaustMemoryChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
+    return hungUpStreamsChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -13727,6 +13917,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useRedirection", useRedirection)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStreamHangup", useStreamHangup)) {
     return result;
   }
 
