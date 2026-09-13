@@ -207,10 +207,9 @@ private:
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
-  // Which caption button is being held down, and on which window. Held here rather than in the
-  // Seat's answer alone, because what the screen is drawing has to survive the report that said so.
-  uint32_t pressedWindow_ = 0;
-  Part pressed_ = Part::kNone;
+  // What the frames on the screen are currently drawn as. Compared against what the Seat says so
+  // that a pointer report which crosses no button redraws no caption.
+  desktop::compositor::Pointing drawn_;
 };
 
 Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
@@ -324,11 +323,10 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
 
-  // What the frame looks like first, because a press that also closes a window should be seen to
+  // What the frames look like first, because a press that also closes a window should be seen to
   // have gone down on it.
-  if (gesture.window != pressedWindow_ || gesture.pressed != pressed_) {
-    pressedWindow_ = gesture.window;
-    pressed_ = gesture.pressed;
+  if (seat_.pointing() != drawn_) {
+    drawn_ = seat_.pointing();
     redecorate();
   }
 
@@ -396,7 +394,9 @@ void Screen::arrange() {
   seat_.place(std::move(placements), deliveries);
   deliver(deliveries);
 
-  // And the frames after that, because which one is active is what the seat has just decided.
+  // And the frames after that, because which one is active and which button the pointer has ended
+  // up on are both what the seat has just decided.
+  drawn_ = seat_.pointing();
   redecorate();
 }
 
@@ -407,7 +407,8 @@ void Screen::redecorate() {
     Chrome chrome;
     chrome.title = entry.service->title();
     chrome.active = identifier == seat_.focus();
-    chrome.pressed = identifier == pressedWindow_ ? pressed_ : Part::kNone;
+    chrome.hovered = identifier == drawn_.window ? drawn_.hovered : Part::kNone;
+    chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
 
     scene_.decorate(identifier, chrome);
   }

@@ -65,13 +65,13 @@ bool movesBottomEdge(Part part);
 
 // What a frame is told about the window inside it.
 //
-// There is no hovered part. A Windows 2000 caption button does not light up under the pointer, it
-// only goes down under a press, so a frame that carried the hover would be a frame redrawn every
-// time the pointer crossed it for a picture nobody could tell apart. `pressed` does follow the
-// pointer while a button is held, because a press dragged off its button is one being taken back.
+// `hovered` and `pressed` are never both set: a button being held down is not also merely pointed
+// at. Both follow the pointer while a button is held, because a press dragged off its button is one
+// being taken back. See Pointing in seat.h, which is where a caller gets them.
 struct Chrome {
   std::string title;
   bool active = false;
+  Part hovered = Part::kNone;
   Part pressed = Part::kNone;
 
   bool operator==(const Chrome &) const = default;

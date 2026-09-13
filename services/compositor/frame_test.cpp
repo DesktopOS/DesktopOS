@@ -135,6 +135,10 @@ constexpr uint32_t kFace = 0x00d4d0c8;
 constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kDarkShadow = 0x00000000;
 constexpr uint32_t kActiveLeft = 0x000a246a;
+// The flat rule a resting button wears and the dark half of a bevel are the same grey; a button on
+// a frame and a control inside a window rest in the same colour. Named twice for what each says.
+constexpr uint32_t kFlat = 0x00808080;
+constexpr uint32_t kShadow = 0x00808080;
 constexpr uint32_t kNothing = 0x00123456;
 
 // What is left over is the client's, and the frame must not have touched a pixel of it.
@@ -295,6 +299,28 @@ void painting() {
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
   check("an inactive border is the same border", inactive.at(0, 0) == kHighlight);
 
+  // A caption button fills nothing: what the gradient puts behind it is what shows inside its ring,
+  // which is what these two pictures differing inside the same button says.
+  auto close = frame.buttonOf(whole, Part::kClose);
+  auto inside = Rectangle{close.x + frame.border() / 2, close.y + close.height / 2, 1, 1};
+  check("a resting button wears a flat rule",
+        picture.at(close.x, close.y + close.height / 2) == kFlat);
+  check("and shows the caption through it",
+        picture.at(inside.x, inside.y) != inactive.at(inside.x, inside.y));
+  check("rather than a face of its own", picture.at(inside.x, inside.y) != kFace);
+
+  // The pointer reaching a button raises it, and lets it back down again on the way out.
+  Picture over(400, 300, kNothing);
+  auto raised = over.asOutput(240);
+  Chrome pointed = chrome;
+  pointed.hovered = Part::kClose;
+  paint(frame, raised, whole, pointed, whole);
+
+  check("a raised button is lit along its top", over.at(close.x, close.y) == kHighlight);
+  check("and shadowed along its bottom", over.at(close.right() - 1, close.bottom() - 1) == kShadow);
+  check("and still shows the caption through it",
+        over.at(inside.x, inside.y) == picture.at(inside.x, inside.y));
+
   // A pressed button is drawn differently from one that is not, which is the whole of what makes a
   // click visible.
   Picture pressed(400, 300, kNothing);
@@ -303,7 +329,6 @@ void painting() {
   down.pressed = Part::kClose;
   paint(frame, held, whole, down, whole);
 
-  auto close = frame.buttonOf(whole, Part::kClose);
   auto changed = false;
   for (uint32_t y = close.y; y < close.bottom() && !changed; ++y) {
     for (uint32_t x = close.x; x < close.right() && !changed; ++x) {
@@ -312,16 +337,19 @@ void painting() {
   }
 
   check("a pressed close button looks pressed", changed);
+  check("and differs from a merely raised one",
+        pressed.at(close.x, close.y) != over.at(close.x, close.y));
 
-  // And nothing outside the close button moved with it.
+  // And nothing outside the close button moved with it, for either state: a button changes what it
+  // is drawn as and never what it covers.
   for (uint32_t y = 0; y < 300; ++y) {
     for (uint32_t x = 0; x < 400; ++x) {
       if (!close.meet({x, y, 1, 1}).empty()) {
         continue;
       }
 
-      if (picture.at(x, y) != pressed.at(x, y)) {
-        printf("pressing close changed %u,%u outside the button\n", x, y);
+      if (picture.at(x, y) != pressed.at(x, y) || picture.at(x, y) != over.at(x, y)) {
+        printf("close changed %u,%u outside the button\n", x, y);
         ++failures;
         return;
       }

@@ -32,13 +32,17 @@ constexpr uint32_t kInactiveLeft = 0x00808080;
 constexpr uint32_t kInactiveRight = 0x00c0c0c0;
 constexpr uint32_t kInactiveText = 0x00d4d0c8;
 
+// What a caption button wears while the pointer is elsewhere. The same grey the framework's
+// controls rest in, so a button on a frame and a button inside a window are the same object.
+constexpr uint32_t kFlat = ui::theme::outline;
+
 // The caption of the little window in the icon. Light, because the icon sits at the dark end of a
 // caption of its own colour, and a title bar drawn in that is a title bar nobody can see.
 constexpr uint32_t kIconCaption = 0x00a6caf0;
 
 // The button glyphs, kept as the pictures they are rather than as bitmaps somebody has to decode to
 // read -- the same way the cursor is kept in scene.cpp. Eight columns each; a space is what the
-// button's own face shows through.
+// caption shows through, because a button fills nothing of its own.
 constexpr uint32_t kArtWidth = 8;
 
 constexpr const char *kCloseArt[] = {
@@ -365,18 +369,16 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   // as honest.
   auto pressed = chrome.pressed == part;
 
-  fill(canvas, where, clip, kFace);
-
+  // Nothing is filled. The caption's gradient runs behind the buttons the way it runs behind the
+  // title, so all a button is made of is its edge and its glyph: a flat rule while the pointer is
+  // elsewhere, and a bevel in the same ring once it arrives. Both occupy one ring, so a button
+  // neither moves nor changes size between the three states.
   if (pressed) {
-    bevel(canvas, where, clip, kShadow, kFace);
-    bevel(canvas,
-          {where.x + ring_, where.y + ring_, where.width - 2 * ring_, where.height - 2 * ring_},
-          clip, kDarkShadow, kFace);
+    bevel(canvas, where, clip, kShadow, kHighlight);
+  } else if (chrome.hovered == part) {
+    bevel(canvas, where, clip, kHighlight, kShadow);
   } else {
-    bevel(canvas, where, clip, kHighlight, kDarkShadow);
-    bevel(canvas,
-          {where.x + ring_, where.y + ring_, where.width - 2 * ring_, where.height - 2 * ring_},
-          clip, kFace, kShadow);
+    bevel(canvas, where, clip, kFlat, kFlat);
   }
 
   const char *const *art = kCloseArt;

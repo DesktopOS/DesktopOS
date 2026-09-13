@@ -58,19 +58,14 @@ struct Delivery {
   Event event;
 };
 
-// What the pointer is doing to a window's frame rather than to what is inside one.
+// What one pointer report asked a window's frame for.
 //
 // A frame is the compositor's, so a press on one is not something any client hears about. It comes
-// back here instead, as the two things a caller can act on: what the frame should look like now,
-// and what a completed click on it asked for.
+// back here instead, as the two things a caller can act on: an edge that has been pulled somewhere,
+// and a completed click on a caption button. What the frame should look like is not here; that
+// outlives any one report, and is Pointing below.
 struct Gesture {
   uint32_t window = 0;
-
-  // The part of that window's frame a button is being held down on, which is what makes a caption
-  // button look pressed. It is reported only while the pointer is over that same part, so dragging
-  // off a held button lets it back up and coming back presses it again. Nothing is reported for a
-  // hover with no button down: a Windows 2000 button has no such state.
-  Part pressed = Part::kNone;
 
   // A drag on an edge or a corner of the frame. `grip` says which edges are being pulled and so
   // which of `x` and `y` means anything; both are in the output's pixels, and each is where that
@@ -86,6 +81,22 @@ struct Gesture {
 
   // A press and a release on the same caption button, which is what a click on one is.
   bool closed = false;
+};
+
+// What the pointer is doing to a frame, which is what a frame has to be drawn as.
+//
+// Standing state rather than one report's answer, which is why it is not in the Gesture: a button
+// stays raised for as long as the pointer is on it, and the report that moved the pointer there is
+// long over. `window` is whose frame the pointer is in, `hovered` the caption button under it and
+// `pressed` the one being held down. Never both at once: a button being pressed is not also merely
+// pointed at. `pressed` holds only while the pointer is over that same button, so dragging off a
+// held button lets it back up and coming back presses it again.
+struct Pointing {
+  uint32_t window = 0;
+  Part hovered = Part::kNone;
+  Part pressed = Part::kNone;
+
+  bool operator==(const Pointing &) const = default;
 };
 
 // A window and where it is, in the output's pixels, with the scale it was given.
@@ -156,7 +167,11 @@ public:
 
   // And whose frame is, which is the other question: the caption of a window is that window even
   // though nothing of the client is there.
-  uint32_t under() const { return under_; }
+  uint32_t under() const { return pointing_.window; }
+
+  // And what that frame has to look like. A caller redraws when this changes and not on every
+  // report, which is what keeps a pointer crossing a caption from repainting it.
+  const Pointing &pointing() const { return pointing_; }
 
 private:
   // The window whose frame a point is in, or zero. Topmost first, because that is what is seen.
@@ -167,6 +182,14 @@ private:
   uint32_t insideOf(int32_t x, int32_t y) const;
 
   const Placement *placementOf(uint32_t window) const;
+
+  // The part of a window's frame a point is in. An undecorated window is all content: there is no
+  // chrome on it to be in.
+  Part partAt(uint32_t window, int32_t x, int32_t y) const;
+
+  // Where the pointer is on the chrome now. Not called while a button is held: a grab holds both
+  // the window and the hover where they were, because a drag belongs to what it started on.
+  void repoint();
 
   // The point, in a window's own logical units. A window is measured in those, so what it is
   // pointed at is in those too -- damage is in pixels because it describes memory, and this
@@ -191,7 +214,7 @@ private:
   std::vector<Placement> windows_;
   uint32_t focus_ = 0;
   uint32_t over_ = 0;
-  uint32_t under_ = 0;
+  Pointing pointing_;
 
   // How wide a border is and where the buttons are, which follows the output's scale.
   Frame chrome_{kUnitScale};

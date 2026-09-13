@@ -120,10 +120,19 @@ maximize button: a tiled window already has the room the screen can give it.
 The icon is shared by all windows. Metrics live in the frame code rather than in
 the protocol.
 
+Caption buttons fill nothing, so the caption gradient shows through them. Each wears
+a flat grey rule at rest, a raised bevel while the pointer is on it and a sunken one
+while it is held down; all three occupy the same ring, so a button neither moves nor
+changes size between them. `Seat::pointing` reports which window's chrome the pointer
+is on and which of its buttons is raised or pressed, and the compositor redraws a
+caption only when that changes.
+
 Pressing a frame edge or caption starts a grab that persists until release, including
 outside the window. A caption drag moves nothing; the grab exists so the drag does
 not reach the client below. Caption buttons activate on release over the originally
-pressed button. Content drags likewise retain their target during the grab.
+pressed button. Content drags likewise retain their target during the grab. A grab
+holds the pointed-at window and button where they were, so nothing else lights up
+under a pointer dragged off a held button.
 
 Close produces an input event. The client can finish work or decline; the compositor
 does not force termination. Closing the channel removes the window and schedules

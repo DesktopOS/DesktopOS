@@ -75,6 +75,25 @@ uint32_t Seat::windowAt(int32_t x, int32_t y) const {
   return 0;
 }
 
+Part Seat::partAt(uint32_t window, int32_t x, int32_t y) const {
+  const auto *placement = placementOf(window);
+  if (placement == nullptr) {
+    return Part::kNone;
+  }
+
+  return placement->frame == placement->content ? Part::kContent
+                                                : chrome_.hit(placement->frame, x, y);
+}
+
+void Seat::repoint() {
+  pointing_.window = windowAt(x_, y_);
+
+  // Only buttons. Pointing at a border or at a caption changes no picture, so there is nothing for
+  // a frame to be told about one.
+  auto part = partAt(pointing_.window, x_, y_);
+  pointing_.hovered = isButton(part) ? part : Part::kNone;
+}
+
 uint32_t Seat::insideOf(int32_t x, int32_t y) const {
   auto window = windowAt(x, y);
   const auto *placement = placementOf(window);
@@ -170,7 +189,7 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into) {
   // though nothing moved. A grab holds it where it is: a window being dragged is being dragged out
   // from under the pointer every frame, and leaving it each time is not what happened.
   if (placed_ && !grabbed_) {
-    under_ = windowAt(x_, y_);
+    repoint();
     enter(insideOf(x_, y_), into);
   }
 }
@@ -213,7 +232,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // A held caption button follows the pointer: it comes back up when the pointer is dragged off
     // it and goes down again when the pointer returns, so that a press can be seen to be taken
     // back before the release that would have fired it.
-    gesture.pressed =
+    pointing_.pressed =
         isButton(grab_) && chrome_.hit(grabFrame_, x_, y_) == grab_ ? grab_ : Part::kNone;
 
     if (resizes(grab_)) {
@@ -231,44 +250,48 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       // A button fires only when the release is over the one the press went down on, which is what
       // a Windows 2000 button does and what lets a press be taken back.
       gesture.closed = grab_ == Part::kClose && chrome_.hit(grabFrame_, x_, y_) == grab_;
-      gesture.pressed = Part::kNone;
+      pointing_.pressed = Part::kNone;
       grabbed_ = 0;
       grab_ = Part::kNone;
+
+      // The drag is over, so the pointer is merely over whatever it is over again -- which is the
+      // button it was just released on, if it was released on one.
+      repoint();
     }
 
     return gesture;
   }
 
   if (!grabbed_) {
-    under_ = windowAt(x_, y_);
+    repoint();
     enter(insideOf(x_, y_), into);
 
     // A press on anything but the content is the frame's. It takes the pointer and nothing of it
     // reaches the client, which is the whole of what makes the chrome the compositor's.
-    if (button == kLeftButton && action == kPress && under_) {
+    if (button == kLeftButton && action == kPress && pointing_.window) {
       // Wherever on the window it landed, and before anything else it does. Pressing a window is
       // how one is chosen, and that holds for its border and its caption as much as its content.
-      refocus(under_, into);
+      refocus(pointing_.window, into);
 
-      const auto *frame = placementOf(under_);
-      auto part = !frame                           ? Part::kNone
-                  : frame->frame == frame->content ? Part::kContent
-                                                   : chrome_.hit(frame->frame, x_, y_);
+      auto part = partAt(pointing_.window, x_, y_);
 
       if (part != Part::kContent && part != Part::kNone) {
-        grabbed_ = under_;
+        grabbed_ = pointing_.window;
         grab_ = part;
         grabX_ = x_;
         grabY_ = y_;
-        grabFrame_ = frame->frame;
+        grabFrame_ = placementOf(pointing_.window)->frame;
 
         gesture.window = grabbed_;
-        gesture.pressed = isButton(part) ? part : Part::kNone;
+
+        // Held down rather than merely pointed at, which is a different picture.
+        pointing_.hovered = Part::kNone;
+        pointing_.pressed = isButton(part) ? part : Part::kNone;
         return gesture;
       }
 
       if (part == Part::kContent) {
-        grabbed_ = under_;
+        grabbed_ = pointing_.window;
         grab_ = Part::kContent;
       }
     }

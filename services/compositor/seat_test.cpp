@@ -448,31 +448,59 @@ int main() {
     auto closeX = static_cast<int32_t>(close.x + 2);
     auto closeY = static_cast<int32_t>(close.y + 2);
 
+    // Merely reaching it raises it, which is what a frame draws before anything is held down.
+    seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
+    check("the pointer raises the button it reaches", seat.pointing().hovered == Part::kClose);
+    check("and nothing is held down", seat.pointing().pressed == desktop::compositor::Part::kNone);
+    checkValue("on that window", seat.pointing().window, 1);
+
+    seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, 0, 0, 0, 0, out);
+    check("and leaving it lets it back down",
+          seat.pointing().hovered == desktop::compositor::Part::kNone);
+
     gesture = seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
-    check("a press on close is shown as pressed", gesture.pressed == Part::kClose);
+    check("a press on close is shown as pressed", seat.pointing().pressed == Part::kClose);
+    check("and no longer merely pointed at",
+          seat.pointing().hovered == desktop::compositor::Part::kNone);
     check("and closes nothing yet", !gesture.closed);
 
     gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     check("a release on it closes the window", gesture.closed);
-    check("and it stops looking pressed", gesture.pressed == desktop::compositor::Part::kNone);
+    check("and it stops looking pressed",
+          seat.pointing().pressed == desktop::compositor::Part::kNone);
+    check("and is raised again, because the pointer is still on it",
+          seat.pointing().hovered == Part::kClose);
 
     // A press taken back somewhere else does nothing, which is what a button is for.
-    gesture = seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
-    check("pressed again", gesture.pressed == Part::kClose);
+    seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
+    check("pressed again", seat.pointing().pressed == Part::kClose);
 
     // And it is seen to be taken back on the way, so the button comes up under a pointer dragged
     // off it and goes down again when the pointer comes back.
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, 0, 0, 0, 0, out);
     check("dragging off a held button lets it up",
-          gesture.pressed == desktop::compositor::Part::kNone);
+          seat.pointing().pressed == desktop::compositor::Part::kNone);
+    check("and does not raise it in its place",
+          seat.pointing().hovered == desktop::compositor::Part::kNone);
     checkValue("without letting go of the window", gesture.window, 1);
 
-    gesture = seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
-    check("and coming back presses it again", gesture.pressed == Part::kClose);
+    seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
+    check("and coming back presses it again", seat.pointing().pressed == Part::kClose);
 
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, kLeft, kRelease,
                            0, 0, out);
     check("a release away from it closes nothing", !gesture.closed);
+
+    // Laying the windows out again moves the buttons, so what the pointer is on has to be worked
+    // out afresh rather than waiting for the next report to move it.
+    auto minimize = chrome.buttonOf(frame, Part::kMinimize);
+    seat.pointer(kAbsolute, static_cast<int32_t>(minimize.x + 2),
+                 static_cast<int32_t>(minimize.y + 2), 0, 0, 0, 0, out);
+    check("the other button raises too", seat.pointing().hovered == Part::kMinimize);
+    Rectangle wider{frame.x, frame.y, frame.width + 40, frame.height};
+    seat.place({Placement{1, wider, chrome.content(wider), 120}}, out);
+    check("a window that grew out from under the pointer lowers its button",
+          seat.pointing().hovered == desktop::compositor::Part::kNone);
   }
 
   // A press inside a window keeps the pointer there until it comes up, so a drag that leaves the
@@ -512,9 +540,9 @@ int main() {
     Rectangle panel{0, 0, 1000, 36};
     seat.place({Placement{1, panel, panel, 120}}, out);
     out.clear();
-    auto gesture = seat.pointer(kAbsolute, 15, 12, kLeft, kPress, 0, 0, out);
+    seat.pointer(kAbsolute, 15, 12, kLeft, kPress, 0, 0, out);
     check("panel caption coordinates are client input",
-          gesture.pressed == desktop::compositor::Part::kNone);
+          seat.pointing().pressed == desktop::compositor::Part::kNone);
     bool button = false;
     for (const auto &event : out) {
       button |= event.window == 1 && event.event.kind == Input::kButton;
