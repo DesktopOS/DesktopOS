@@ -1,6 +1,0 @@
-{
-  "program": "NullDriver",
-  "services": ["driver.null"],
-  "devices": ["dt:arm,pl031", "acpi:PNP0103", "acpi:PNP0501"],
-  "class": "null"
-}

@@ -1050,7 +1050,6 @@ boot_service_manifests = files(
   'services/fatfs/fatfs.json',
   'services/desktopfs/desktopfs.json',
   'services/vfs/vfs.json',
-  'drivers/nulldriver/nulldriver.json',
   'drivers/pcibus/pcibus.json',
   'drivers/ahci/ahci.json',
   'drivers/ahci/atadisk.json',
@@ -1542,10 +1541,9 @@ if machine == 'pc'
     'if=pflash,unit=1,format=raw,file=' + uefi_variables.full_path(),
     # Everything the kernel emits goes out QEMU's debug console at port 0xe9 --
     # see kernel/machine/pc/debugcon.cpp. The 16550 at 0x3f8 is left alone
-    # rather than removed with -serial none: nothing drives it any more, but it
-    # is still a device ACPI describes, and taking it away is one device fewer
-    # in the table and the end of the only acpi:PNP0501 drivers/nulldriver has
-    # to decline.
+    # rather than removed with -serial none: nothing drives it, but it is still
+    # a device ACPI describes, and a device in the table that no driver claims
+    # is worth having one of.
     '-debugcon',
     'stdio',
     '-cpu',

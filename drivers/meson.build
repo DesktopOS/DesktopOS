@@ -2,7 +2,6 @@
 # the top-level Programs and archive rules build and package these services.
 
 program_sources += {
-  'NullDriver': files('nulldriver/nulldriver.cpp'),
   # Two programs over one bus, for the reason the USB pair below are two: the controller is what
   # publishes a port and the ATA command set is what makes what is on one a disk, and those are
   # different device classes to the Device Manager.
@@ -65,7 +64,6 @@ capnp_schemas += {
 }
 
 program_schemas += {
-  'NullDriver': ['device', 'service_registry', 'logger'],
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
   'PciBus': ['device', 'service_registry', 'logger'],
@@ -82,7 +80,6 @@ program_schemas += {
 }
 
 service_programs += [
-  'NullDriver',
   'Ahci',
   'AtaDisk',
   'PciBus',
@@ -99,7 +96,6 @@ service_programs += [
 ]
 
 service_manifests += files(
-  'nulldriver/nulldriver.json',
   'ahci/ahci.json',
   'ahci/atadisk.json',
   'pcibus/pcibus.json',

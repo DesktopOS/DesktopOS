@@ -2792,7 +2792,6 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/fatfs.json",
       "/Desktop/Manifests/Packages/desktopfs.json",
       "/Desktop/Manifests/Packages/vfs.json",
-      "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/ahci.json",
       "/Desktop/Manifests/Packages/atadisk.json",
