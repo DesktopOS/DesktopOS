@@ -24,13 +24,19 @@ void bevel(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   box(canvas, {r.x, r.y + r.height - 1, r.width, 1}, dark);
   box(canvas, {r.x + r.width - 1, r.y, 1, r.height}, dark);
 }
-// What a pushable control wears: a flat rule at rest and a raised bevel while the pointer is on it.
+// What a button wears: a flat rule at rest and a raised bevel while the pointer is on it.
 void edge(SkCanvas &canvas, Rect r, bool raised) {
   if (raised) {
     bevel(canvas, r, theme::background, theme::shadow);
   } else {
     bevel(canvas, r, theme::outline, theme::outline);
   }
+}
+// And what a well wears -- the box of a checkbox, and a field. A well cannot be raised: its own
+// fill is the highlight colour, so the light half of a bevel on one is a light edge against a light
+// interior and nobody can see it. Its rule darkens instead, which is a change in the same unit.
+void well(SkCanvas &canvas, Rect r, bool pointed) {
+  bevel(canvas, r, pointed ? theme::text : theme::outline, pointed ? theme::text : theme::outline);
 }
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Text &text,
               float scale) {
@@ -58,7 +64,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     break;
   case Role::Checkbox: {
     box(canvas, {b.x + 2, b.y + 8, 16, 16}, theme::background);
-    edge(canvas, {b.x + 2, b.y + 8, 16, 16}, raised);
+    well(canvas, {b.x + 2, b.y + 8, 16, 16}, raised);
     if (e.checked.get()) {
       SkPaint p;
       p.setColor(drawing::opaque(color));
@@ -75,7 +81,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     }
     Rect field{b.x, e.compact ? b.y : b.y + 25, b.width, e.compact ? b.height : 32};
     box(canvas, field, theme::background);
-    bevel(canvas, field, theme::outline, theme::outline);
+    well(canvas, field, raised);
     SkAutoCanvasRestore fieldRestore(&canvas, true);
     canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10),
                           std::max(0.0f, field.height - 4)}));

@@ -425,7 +425,14 @@ int main() {
     auto shown = scene.composite();
     checkValue("one rectangle for it", shown.size(), 1);
     checkRectangle("where it is", shown[0], scene.cursor());
-    checkValue("the tip of the arrow is its outline", screen.at(10, 4), 0x00000000);
+    // The arrow is a path, so its tip is a blended pixel rather than the outline exactly. What can
+    // be checked is where the ink starts: the point given is covered and neither pixel outside it
+    // is, which is what having the tip at that point means. Its left edge, which falls on whole
+    // pixels, is the outline itself.
+    check("the arrow starts at the point given", screen.at(10, 4) != kRed);
+    checkValue("with nothing of it above that point", screen.at(10, 3), kRed);
+    checkValue("or left of it", screen.at(9, 4), kRed);
+    checkValue("and its outline down the left edge", screen.at(10, 9), 0x00000000);
     check("and there is white in it", count(screen, 0x00ffffff) > 0);
     check("and the window is still around it", screen.at(0, 0) == kRed);
 
@@ -433,13 +440,13 @@ int main() {
     shown = scene.composite();
     checkValue("moving it damages two places", shown.size(), 2);
     checkValue("what it left is the window again", screen.at(10, 4), kRed);
-    checkValue("and it is drawn where it went", screen.at(30, 10), 0x00000000);
+    checkValue("and it is drawn where it went", screen.at(30, 15), 0x00000000);
 
     // A window redrawn under the arrow draws over it, so the arrow goes back inside that rectangle
     // rather than only when it moved.
     scene.damageWindow(1, Rectangle{28, 8, 8, 8});
     (void)scene.composite();
-    checkValue("the arrow survives a redraw beneath it", screen.at(30, 10), 0x00000000);
+    checkValue("the arrow survives a redraw beneath it", screen.at(30, 15), 0x00000000);
 
     scene.hideCursor();
     shown = scene.composite();

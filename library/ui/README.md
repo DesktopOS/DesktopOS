@@ -52,8 +52,11 @@ at the end. There is no held button or release-triggered action to become stuck.
 changed, so callers repaint on a crossing rather than on every motion report.
 `Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
 Hover is independent of window focus and clears when its control is removed or
-disabled. Buttons and checkboxes draw a flat outline at rest and a raised bevel while
-hovered; there is no pressed appearance, because a press activates immediately.
+disabled. Buttons draw a flat outline at rest and a raised bevel while hovered, in the
+same unit, so a button does not move or change size under the pointer. Checkboxes and
+text fields cannot be raised -- their own fill is the highlight colour, so the light
+half of a bevel would be invisible against it -- and darken their rule instead. There
+is no pressed appearance, because a press activates immediately.
 
 Compact fields use their label as an empty-field hint and omit the separate caption.
 The initial field accepts printable ASCII input up to 64 bytes, with insertion,

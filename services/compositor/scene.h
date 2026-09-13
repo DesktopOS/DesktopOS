@@ -112,9 +112,10 @@ private:
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
 
-  // How many pixels one pixel of the arrow becomes. A cursor is a physical size like a glyph is,
-  // so it follows the output's scale rather than being a fixed number of pixels.
-  uint32_t cursorFactor() const;
+  // How many pixels one logical unit of the arrow becomes. A cursor is a physical size like a glyph
+  // is, so it follows the output's scale rather than being a fixed number of pixels -- and it is
+  // not rounded to a whole number, because the arrow is a path and a path does not need one.
+  float cursorFactor() const;
 
   Output output_;
 

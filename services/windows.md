@@ -118,7 +118,9 @@ Frames use a classic raised border, gradient caption and minimize/close buttons.
 Minimize is drawn but has no action because there is no taskbar. There is no
 maximize button: a tiled window already has the room the screen can give it.
 The icon is shared by all windows. Metrics live in the frame code rather than in
-the protocol.
+the protocol. The button glyphs, the icon and the pointer are paths drawn through
+Skia rather than bitmaps scaled by a whole number, so a scale of 1.5 draws them at
+that size instead of rounding up to 2.
 
 Caption buttons fill nothing, so the caption gradient shows through them. Each wears
 a flat grey rule at rest, a raised bevel while the pointer is on it and a sunken one

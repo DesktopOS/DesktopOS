@@ -177,7 +177,6 @@ private:
   uint32_t padding_;
   uint32_t icon_;
   uint32_t corner_;
-  uint32_t art_;
   uint32_t minimumWidth_;
   uint32_t minimumHeight_;
 };

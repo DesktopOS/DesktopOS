@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/effects/SkGradient.h"
 #include <font/font.h>
 #include <font/utf8.h>
@@ -40,55 +41,43 @@ constexpr uint32_t kFlat = ui::theme::outline;
 // caption of its own colour, and a title bar drawn in that is a title bar nobody can see.
 constexpr uint32_t kIconCaption = 0x00a6caf0;
 
-// The button glyphs, kept as the pictures they are rather than as bitmaps somebody has to decode to
-// read -- the same way the cursor is kept in scene.cpp. Eight columns each; a space is what the
-// caption shows through, because a button fills nothing of its own.
-constexpr uint32_t kArtWidth = 8;
+// The glyph cell a button's picture is drawn in, in logical units. The eight by seven the bitmaps
+// that came before used, so a button at a scale of one is the size it always was -- but the
+// pictures are paths now, which is what makes a denser screen draw a larger X rather than a
+// blockier one.
+constexpr float kGlyphWidth = 8;
+constexpr float kGlyphHeight = 7;
 
-constexpr const char *kCloseArt[] = {
-    "XX    XX", //
-    " XX  XX ", //
-    "  XXXX  ", //
-    "   XX   ", //
-    "  XXXX  ", //
-    " XX  XX ", //
-    "XX    XX", //
-};
+// How thick a glyph's line is, in those same units. One number for both, so that close and
+// minimize read as one set rather than as two pictures that happen to sit side by side.
+constexpr float kGlyphStroke = 1.5f;
 
-constexpr const char *kMinimizeArt[] = {
-    "        ", //
-    "        ", //
-    "        ", //
-    "        ", //
-    "        ", //
-    "XXXXXX  ", //
-    "XXXXXX  ", //
-};
+// The X, corner to corner of the cell and pulled in by half a stroke so that the ink stays inside
+// it.
+SkPath closeGlyph() {
+  constexpr auto inset = kGlyphStroke / 2;
+  return SkPathBuilder()
+      .moveTo(inset, inset)
+      .lineTo(kGlyphWidth - inset, kGlyphHeight - inset)
+      .moveTo(kGlyphWidth - inset, inset)
+      .lineTo(inset, kGlyphHeight - inset)
+      .detach();
+}
 
-// What sits at the left of a caption. One picture for every window, the way there is one arrow for
-// every pointer: which program a window belongs to is not something this protocol carries, and an
-// icon that stood for a particular one would be a promise nothing here can keep. `o` is the
-// outline, `c` the caption of the little window and `w` its client.
-constexpr const char *kIconArt[] = {
-    "                ", //
-    "                ", //
-    "  oooooooooooo  ", //
-    "  occcccccccco  ", //
-    "  occcccccccco  ", //
-    "  oooooooooooo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  owwwwwwwwwwo  ", //
-    "  oooooooooooo  ", //
-    "                ", //
-    "                ", //
-};
+// A bar along the bottom of the cell, short of its right edge the way the old bitmap's was.
+SkPath minimizeGlyph() {
+  constexpr auto y = kGlyphHeight - kGlyphStroke / 2;
+  return SkPathBuilder().moveTo(0, y).lineTo(kGlyphWidth - 2, y).detach();
+}
 
-constexpr uint32_t kIconWidth = 16;
+// What sits at the left of a caption, in a cell of sixteen logical units. One picture for every
+// window, the way there is one arrow for every pointer: which program a window belongs to is not
+// something this protocol carries, and an icon that stood for a particular one would be a promise
+// nothing here can keep.
+//
+// A little window drawn as three rectangles. The dark one is the whole of it and the two over it
+// leave its outline and the rule under its caption as the margin they do not cover.
+constexpr float kIconCell = 16;
 
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
 
@@ -127,7 +116,6 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title)
   padding_ = atLeastOne(pixelsFor(kCaptionPadding, scale_));
   icon_ = atLeastOne(pixelsFor(kIconSize, scale_));
   corner_ = atLeastOne(pixelsFor(kCorner, scale_));
-  art_ = atLeastOne((scale_ + kUnitScale / 2) / kUnitScale);
   minimumWidth_ = pixelsFor(kMinimumWidth, scale_);
   minimumHeight_ = pixelsFor(kMinimumHeight, scale_);
 }
@@ -381,68 +369,55 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
     bevel(canvas, where, clip, kFlat, kFlat);
   }
 
-  const char *const *art = kCloseArt;
-  uint32_t rows = sizeof(kCloseArt) / sizeof(kCloseArt[0]);
-
-  if (part == Part::kMinimize) {
-    art = kMinimizeArt;
-    rows = sizeof(kMinimizeArt) / sizeof(kMinimizeArt[0]);
-  }
-
-  auto height = rows * art_;
-  auto width = kArtWidth * art_;
-  if (where.width < width || where.height < height) {
+  auto unit = static_cast<float>(scale_) / kUnitScale;
+  auto width = kGlyphWidth * unit;
+  auto height = kGlyphHeight * unit;
+  if (static_cast<float>(where.width) < width || static_cast<float>(where.height) < height) {
     return;
   }
 
   // A pressed button carries its glyph down and to the right with it, which is the whole of what
   // makes one look pressed rather than merely differently outlined.
-  auto shift = pressed ? ring_ : 0;
-  auto left = where.x + (where.width - width) / 2 + shift;
-  auto top = where.y + (where.height - height) / 2 + shift;
+  auto shift = pressed ? static_cast<float>(ring_) : 0.0f;
+  auto left = where.x + (static_cast<float>(where.width) - width) / 2 + shift;
+  auto top = where.y + (static_cast<float>(where.height) - height) / 2 + shift;
 
-  for (uint32_t row = 0; row < rows; ++row) {
-    for (uint32_t column = 0; column < kArtWidth; ++column) {
-      if (art[row][column] == 'X') {
-        fill(canvas, {left + column * art_, top + row * art_, art_, art_}, clip, kDarkShadow);
-      }
-    }
-  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(where.meet(clip)));
+  canvas.translate(left, top);
+  canvas.scale(unit, unit);
+
+  // Everything below is in the cell's own units, which is what the scale above is for: the stroke
+  // included, so one number describes how thick a glyph's line is at every density.
+  SkPaint paint;
+  paint.setAntiAlias(true);
+  paint.setColor(drawing::opaque(kDarkShadow));
+  paint.setStyle(SkPaint::kStroke_Style);
+  paint.setStrokeWidth(kGlyphStroke);
+  canvas.drawPath(part == Part::kMinimize ? minimizeGlyph() : closeGlyph(), paint);
 }
 
 void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
-  if (where.empty()) {
+  auto within = where.meet(clip);
+  if (within.empty()) {
     return;
   }
 
-  auto rows = static_cast<uint32_t>(sizeof(kIconArt) / sizeof(kIconArt[0]));
-  auto factor = where.height / rows;
-  if (factor == 0) {
-    return;
-  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(within));
+  canvas.translate(where.x, where.y);
+  canvas.scale(where.width / kIconCell, where.height / kIconCell);
 
-  auto left = where.x + (where.width - kIconWidth * factor) / 2;
-  auto top = where.y + (where.height - rows * factor) / 2;
+  SkPaint paint;
+  paint.setAntiAlias(true);
+  auto plate = [&](float left, float top, float right, float bottom, uint32_t color) {
+    paint.setColor(drawing::opaque(color));
+    canvas.drawRect(SkRect::MakeLTRB(left, top, right, bottom), paint);
+  };
 
-  for (uint32_t row = 0; row < rows; ++row) {
-    for (uint32_t column = 0; column < kIconWidth; ++column) {
-      uint32_t color;
-      switch (kIconArt[row][column]) {
-      case 'o':
-        color = kDarkShadow;
-        break;
-      case 'c':
-        color = kIconCaption;
-        break;
-      case 'w':
-        color = kHighlight;
-        break;
-      default:
-        continue;
-      }
-      fill(canvas, {left + column * factor, top + row * factor, factor, factor}, clip, color);
-    }
-  }
+  plate(2, 2, 14, 14, kDarkShadow);
+  plate(3, 3, 13, 5, kIconCaption);
+  plate(3, 6, 13, 13, kHighlight);
 }
 
 void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,

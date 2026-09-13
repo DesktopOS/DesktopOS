@@ -357,6 +357,44 @@ void painting() {
   }
 }
 
+// How much ink a close button's glyph has at a scale, which is what says how large the X is drawn.
+uint32_t glyphInk(uint32_t scale) {
+  Frame frame(scale);
+  Rectangle whole{0, 0, 400, 300};
+  Picture picture(400, 300, kNothing);
+  auto output = picture.asOutput(scale);
+
+  Chrome chrome;
+  chrome.active = true;
+  paint(frame, output, whole, chrome, whole);
+
+  auto close = frame.buttonOf(whole, Part::kClose);
+  uint32_t ink = 0;
+
+  // Inside the ring, so that the button's own rule is not counted as part of its picture.
+  for (uint32_t y = close.y + 2; y + 2 < close.bottom(); ++y) {
+    for (uint32_t x = close.x + 2; x + 2 < close.right(); ++x) {
+      auto colour = picture.at(x, y);
+      auto dark = [&](int shift) { return ((colour >> shift) & 0xff) < 0x60; };
+      ink += dark(16) && dark(8) && dark(0);
+    }
+  }
+
+  return ink;
+}
+
+void scaling() {
+  // The glyphs are paths, so a scale of one and a half draws a glyph that size. A bitmap scaled by
+  // a whole number could not: it rounded to two, and 1.5 and 2.0 came out identical.
+  auto single = glyphInk(120);
+  auto half = glyphInk(180);
+  auto twice = glyphInk(240);
+
+  check("there is a glyph at every scale", single > 0);
+  check("one and a half draws more ink than one", half > single);
+  check("and less than two does", half < twice);
+}
+
 void clipping() {
   // Painting a rectangle of a frame writes that rectangle and nothing else, which is what lets a
   // composite redraw a strip of the screen rather than a whole window.
@@ -496,6 +534,7 @@ int main() {
   insets();
   hits();
   painting();
+  scaling();
   clipping();
   titles();
 

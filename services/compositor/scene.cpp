@@ -7,41 +7,41 @@
  **********************************************************/
 #include "scene.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPixmap.h"
+#include <cmath>
 #include <drawing/raster.h>
 
 namespace desktop::compositor {
 namespace {
 
-// The arrow, kept as the picture it is rather than as two bitmaps somebody has to decode to read.
-// A space is what shows through, `o` is the outline and `X` is the fill -- an arrow drawn in one
-// colour on a screen that might be that colour is an arrow nobody can find.
-constexpr const char *kCursorArt[] = {
-    "o           ", //
-    "oo          ", //
-    "oXo         ", //
-    "oXXo        ", //
-    "oXXXo       ", //
-    "oXXXXo      ", //
-    "oXXXXXo     ", //
-    "oXXXXXXo    ", //
-    "oXXXXXXXo   ", //
-    "oXXXXXXXXo  ", //
-    "oXXXXXXXXXo ", //
-    "oXXXXXXoooo ", //
-    "oXXXoXXo    ", //
-    "oXo oXXo    ", //
-    "oo   oXXo   ", //
-    "o    oXXo   ", //
-    "      oXXo  ", //
-    "      oXXo  ", //
-    "       oo   ", //
-};
+// The arrow as the outline it is rather than as a bitmap somebody has to decode to read, so that a
+// denser screen draws a larger arrow and not a blockier one. Twelve logical units by nineteen, with
+// the tip of it at the cell's own origin: that is the point the pointer is at, so it is the point
+// everything else here is measured from.
+constexpr float kCursorWidth = 12;
+constexpr float kCursorHeight = 19;
 
-constexpr uint32_t kCursorWidth = 12;
-constexpr uint32_t kCursorHeight = sizeof(kCursorArt) / sizeof(kCursorArt[0]);
+// It is drawn twice, because an arrow in one colour on a screen that might be that colour is an
+// arrow nobody can find. The fill is white and the outline black, and the outline is a stroke drawn
+// under a clip of this same path -- so the black lies inside the boundary below rather than around
+// it, and the arrow covers exactly the cell and no more.
+constexpr float kCursorOutlineWidth = 2;
 constexpr uint32_t kCursorOutline = 0x00000000;
 constexpr uint32_t kCursorFill = 0x00ffffff;
+
+SkPath cursorArrow() {
+  return SkPathBuilder()
+      .moveTo(0, 0)
+      .lineTo(0, 16.6f)
+      .lineTo(3.9f, 12.7f)
+      .lineTo(6.3f, 18.6f)
+      .lineTo(8.6f, 17.6f)
+      .lineTo(6.2f, 11.8f)
+      .lineTo(10.6f, 11.8f)
+      .close()
+      .detach();
+}
 } // namespace
 
 void Scene::attach(const Output &output, desktop::font::Face *title) {
@@ -236,9 +236,9 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
                        &paint);
 }
 
-uint32_t Scene::cursorFactor() const {
-  auto factor = (output_.scale + kUnitScale / 2) / kUnitScale;
-  return factor ? factor : 1;
+float Scene::cursorFactor() const {
+  auto factor = static_cast<float>(output_.scale) / kUnitScale;
+  return factor > 0 ? factor : 1;
 }
 
 Rectangle Scene::cursor() const {
@@ -246,12 +246,15 @@ Rectangle Scene::cursor() const {
     return {};
   }
 
+  // Rounded outward, so that the rectangle the arrow damages is never smaller than the arrow: a
+  // pixel left out here is a pixel of an old arrow left on the screen.
   auto factor = cursorFactor();
   auto left = cursorX_ < 0 ? 0 : static_cast<uint32_t>(cursorX_);
   auto top = cursorY_ < 0 ? 0 : static_cast<uint32_t>(cursorY_);
 
-  return Rectangle{left, top, kCursorWidth * factor, kCursorHeight * factor}.meet(
-      {0, 0, output_.width, output_.height});
+  return Rectangle{left, top, static_cast<uint32_t>(std::ceil(kCursorWidth * factor)),
+                   static_cast<uint32_t>(std::ceil(kCursorHeight * factor))}
+      .meet({0, 0, output_.width, output_.height});
 }
 
 void Scene::placeCursor(int32_t x, int32_t y) {
@@ -277,22 +280,27 @@ void Scene::hideCursor() {
 }
 
 void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
-  auto factor = cursorFactor();
+  auto arrow = cursorArrow();
+
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
+  canvas.translate(static_cast<float>(cursorX_), static_cast<float>(cursorY_));
+  canvas.scale(cursorFactor(), cursorFactor());
+
+  // Everything below is in the cell's own units. Clipping to the arrow first is what keeps the
+  // outline inside it: a stroke sits astride the boundary it follows, and the half of it that would
+  // have fallen outside is the half the clip takes away.
+  canvas.clipPath(arrow, SkClipOp::kIntersect, true);
+
   SkPaint paint;
-  for (uint32_t row = 0; row < kCursorHeight; ++row) {
-    for (uint32_t column = 0; column < kCursorWidth; ++column) {
-      auto mark = kCursorArt[row][column];
-      if (mark != 'o' && mark != 'X') {
-        continue;
-      }
-      paint.setColor(drawing::opaque(mark == 'o' ? kCursorOutline : kCursorFill));
-      canvas.drawRect(SkRect::MakeXYWH(cursorX_ + static_cast<float>(column * factor),
-                                       cursorY_ + static_cast<float>(row * factor), factor, factor),
-                      paint);
-    }
-  }
+  paint.setAntiAlias(true);
+  paint.setColor(drawing::opaque(kCursorFill));
+  canvas.drawRect(SkRect::MakeWH(kCursorWidth, kCursorHeight), paint);
+
+  paint.setColor(drawing::opaque(kCursorOutline));
+  paint.setStyle(SkPaint::kStroke_Style);
+  paint.setStrokeWidth(kCursorOutlineWidth);
+  canvas.drawPath(arrow, paint);
 }
 
 std::vector<Rectangle> Scene::composite() {
