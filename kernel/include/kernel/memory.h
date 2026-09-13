@@ -71,14 +71,21 @@ constexpr size_t kPageSize = 0x1000;
 
 // A level 3 entry with the page size bit set maps this much memory directly
 // instead of pointing at a level 2 table. Boot uses these to cover physical
-// memory before there is an allocator to build real tables with, and the
-// direct map below is built entirely out of them.
+// memory before there is an allocator to build real tables with.
 constexpr uint64_t kLargePageSize = 0x40000000;
 
-// Global, non-executable direct map at kDirectMapBase + physical address, using
-// 1 GiB mappings in level-4 slot 510. A gigabyte no memory region touches is left
-// unmapped; holes inside one a region does touch are not distinguished. Use
-// addresses from the page database, which is what says a page is really there.
+// The same for a level 2 entry. What a gigabyte cannot express is a boundary inside itself, and
+// every boundary that matters -- where RAM stops and device space starts -- falls inside one. So
+// boot maps whole gigabytes with the size above and the gigabytes holding a boundary with this
+// one, which is as fine as a mapping can be before there is an allocator to build level 1 tables
+// with.
+constexpr uint64_t kMediumPageSize = 0x200000;
+
+// Global, non-executable direct map at kDirectMapBase + physical address, in level-4 slot 510. A
+// gigabyte a region covers entirely is one 1 GiB mapping, a gigabyte no region touches is left
+// unmapped, and a gigabyte holding the edge of a region is mapped with 2 MiB entries that stop
+// within 2 MiB of where the memory does. Use addresses from the page database, which is what says
+// a page is really there.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
 // A gigabyte of address space for what boot has to map before the pool exists, which is the

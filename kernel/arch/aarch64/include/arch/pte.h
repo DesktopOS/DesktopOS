@@ -102,6 +102,19 @@ public:
     return pte;
   }
 
+  // A level 2 block descriptor, mapping kMediumPageSize rather than naming a level 3 table. The
+  // only difference from largePage is the level it is installed at and the alignment that implies;
+  // the descriptor encoding is the same at both, so this takes any cache type too.
+  static constexpr Pte mediumPage(physaddr_t address, MemoryPermissions permissions,
+                                  MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(address % kMediumPageSize == 0);
+
+    Pte pte(Type::kPhysical, 0, permissions, cache);
+    pte.hardware.mNotBlock = 0;
+    pte.hardware.mPfn = address / kPageSize;
+    return pte;
+  }
+
   constexpr Pte &cache(MemoryCache cache) {
     assert(present());
 

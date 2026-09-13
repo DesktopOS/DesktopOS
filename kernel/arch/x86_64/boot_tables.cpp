@@ -39,13 +39,29 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
 // .init_array, and wipe what boot.asm wrote.
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
 
+// The level 2 table the aperture is reached through. A gigabyte page at level 3 would be one entry,
+// but the gigabyte the firmware framebuffer falls in is not the framebuffer: it also holds the
+// local APIC, the I/O APIC, whatever else the firmware put at the top of the 32-bit address space,
+// and address space nothing decodes at all. One entry over that is one memory type for all of it,
+// and a guess for everything but the aperture. This table maps the aperture and leaves the rest of
+// the gigabyte absent, so that a stray access to it faults rather than reaching a device.
+//
+// boot.S fills this in as well, for the markers it paints before there is any C++, and points the
+// same two level 3 entries at it. Both agree on the layout because both derive it from the
+// framebuffer's base and extent.
+constinit Pte Aperture2[512] Aligned(kPageSize) = {};
+
 // Reaches a physical range through the boot page tables, before the kernel's own address space
 // exists. Entry 509 is spare -- 0 is the identity map the 32-bit path runs in and 510 is the
-// kernel's alias -- so one gigabyte page there names the gigabyte the range falls in.
+// kernel's alias -- so the level 2 table there names the gigabyte the range falls in.
 //
-// Uncached rather than write combining: a large page's PAT bit is the page size bit, so
-// Pte::largePage cannot express it. This mapping exists to put boot's first words on screen, and
-// is replaced by machineMapEarlyDevices with small pages once there is an allocator.
+// Strongly uncached rather than write combining: a medium page's PAT bit is the page size bit as
+// far as Pte is concerned, and strong uncached is in any case the one type no memory type range
+// register can weaken into a cacheable one. That matters more than the speed does -- a cacheable
+// view of device memory is a machine check on some processors, and a machine check is an
+// unannounced reset wherever CR4.MCE is still clear. This mapping exists to put boot's first words
+// on screen, and is replaced by machineMapEarlyDevices with small pages once there is an
+// allocator.
 void *archMapBootAperture(physaddr_t physical, size_t size) {
   constexpr unsigned kApertureEntry = 509;
   auto base = physical & ~(kLargePageSize - 1);
@@ -53,8 +69,18 @@ void *archMapBootAperture(physaddr_t physical, size_t size) {
     return nullptr;
   }
 
+  auto first = physical & ~(kMediumPageSize - 1);
+  auto last = (physical + size - 1) & ~(kMediumPageSize - 1);
+  for (auto at = first; at <= last; at += kMediumPageSize) {
+    Aperture2[(at - base) / kMediumPageSize] =
+        Pte::mediumPage(at, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable)
+            .global(true);
+  }
+
+  // Not global: the bit means something only in an entry that maps a page, and this one names a
+  // table. Intel ignores it there, AMD requires it to be zero.
   Identity3[kApertureEntry] =
-      Pte::largePage(base, MemoryPermissions::kReadWrite, MemoryCache::kUncacheable).global(true);
+      Pte(Pte::Type::kPhysical, virtualAddressToPhysical(Aperture2), MemoryPermissions::kReadWrite);
   invalidateTlb();
 
   // Entry 510 is the kernel's own gigabyte at kernel_mapping_addr, so 509 is the gigabyte below it.
@@ -63,8 +89,8 @@ void *archMapBootAperture(physaddr_t physical, size_t size) {
 }
 
 void archPrepareKernelAddressSpace() {
-  // Allocate a new level 4 page table. Not global: the bit means something only in an entry that
-  // maps a page, and every use of this one names a table.
+  // Allocate a new level 4 page table. Not global, for the reason above: every use of this entry
+  // names a table rather than a page.
   Pte level4 = Pte(Pte::Type::kPhysical, virtualAddressToPhysical(KernelPageDirectory),
                    MemoryPermissions::kReadWriteExecute);
 

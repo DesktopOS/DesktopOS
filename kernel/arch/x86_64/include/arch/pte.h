@@ -89,6 +89,23 @@ public:
     return pte;
   }
 
+  // A level 2 entry that maps kMediumPageSize bytes directly rather than pointing at a level 1
+  // table. Bit 7 is the page size bit at this level too, so the same restriction holds: a medium
+  // page cannot express kWriteCombining either. It could in principle -- PAT moves to bit 12 for a
+  // level 2 leaf, which a 2 MiB aligned frame number leaves clear -- but cache() writes bit 7
+  // whatever kind of entry it is given, and teaching it the difference is not worth doing for a
+  // mapping boot replaces as soon as it can build level 1 tables.
+  static constexpr Pte mediumPage(physaddr_t address, MemoryPermissions permissions,
+                                  MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(address % kMediumPageSize == 0);
+    assert(cache != MemoryCache::kWriteCombining);
+
+    Pte pte(Type::kPhysical, 0, permissions, cache);
+    pte.hardware.mPfn = address / kPageSize;
+    pte.hardware.mPat = 1;
+    return pte;
+  }
+
   constexpr Pte &cache(MemoryCache cache) {
     assert(present());
 

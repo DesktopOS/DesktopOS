@@ -24,37 +24,102 @@ static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSi
 // would be free for the same reason, and is one entry away when something needs it.
 static constexpr physaddr_t kRegionBoundaries[] = {0x100000000};
 
-// Builds global, non-executable 1 GiB direct-map entries over the regions, which have to be built
-// already: a gigabyte no region touches is left unmapped.
+// Level 2 tables for the gigabytes a region only partly covers. Two per run of memory at most, its
+// first gigabyte and its last, and a machine needs one run below the 32-bit hole and one above it.
+// Statically allocated because this runs before there is anything to allocate from.
+static constexpr size_t kPartialGigabytes = 8;
+// constinit for the same reason Initial4 is: these are written while the direct map is being built,
+// and a dynamic initializer would run afterwards from .init_array and wipe a live page table.
+alignas(kPageSize) constinit static Pte DirectMap2[kPartialGigabytes][512] = {};
+constinit static size_t PartialGigabytesUsed = 0;
+
+// Whether any region covers all of [start, end).
+static bool regionsCover(physaddr_t start, physaddr_t end) {
+  for (size_t which = 0; which < RegionCount; ++which) {
+    auto &region = Regions[which];
+    auto limit = region.base + uint64_t{region.pages} * kPageSize;
+    if ((region.base <= start) && (limit >= end)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Whether any region reaches into [start, end).
+static bool regionsTouch(physaddr_t start, physaddr_t end) {
+  for (size_t which = 0; which < RegionCount; ++which) {
+    auto &region = Regions[which];
+    auto limit = region.base + uint64_t{region.pages} * kPageSize;
+    if ((region.base < end) && (limit > start)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Builds the global, non-executable direct map over the regions, which have to be built already: a
+// gigabyte no region touches is left unmapped, a gigabyte one covers entirely is one entry, and a
+// gigabyte holding the boundary between RAM and whatever is beside it gets a level 2 table so that
+// the mapping stops where the memory does.
 //
-// Skipping those matters once a machine has enough memory to be split around the 32-bit MMIO hole.
-// Mapping straight through to the top of RAM put a writable, write-back gigabyte over the whole of
-// it -- the local APIC, the I/O APIC and the firmware framebuffer included, each of which is also
-// mapped with an uncached or write-combining attribute by the code that owns it. Two views of one
-// page with two cache types is architecturally undefined; see the same rule enforced for user
-// mappings in syscall/vmar.cpp. With 512 MiB there was one entry and the question never arose.
+// What that is worth is that the direct map no longer blankets the 32-bit MMIO hole. Mapping
+// straight through to the top of RAM put a writable, write-back gigabyte over the whole of it --
+// the local APIC, the I/O APIC and the firmware framebuffer included, each of which is also mapped
+// with an uncached or write-combining attribute by the code that owns it. Two views of one page
+// with two cache types is architecturally undefined; see the same rule enforced for user mappings
+// in syscall/vmar.cpp. With 512 MiB there was one entry and the question never arose.
 //
-// A gigabyte a region only partly covers is still mapped whole, so this narrows the overlap rather
-// than ending it: an aperture in the same gigabyte as the RAM below it is still aliased. Ending it
-// needs 2 MiB entries over the partial gigabytes, and a level 2 table to put them in at a point in
-// boot where there is no allocator to take one from.
+// A 2 MiB page is mapped if a region reaches into it at all, rather than only if a region covers
+// it: every page the database hands out has to be reachable through physicalAddressToVirtual, and
+// a region edge is page aligned rather than 2 MiB aligned. So an alias can still survive at the
+// two ends of a run of memory. It is bounded by 2 MiB there instead of by a gigabyte, and ending it
+// entirely needs level 1 tables and the same argument one level further down.
 static void initializeDirectMap() {
   for (size_t i = 0; i < countof(DirectMap3); ++i) {
     auto start = i * kLargePageSize;
     auto end = start + kLargePageSize;
 
-    bool covered = false;
-    for (size_t which = 0; !covered && (which < RegionCount); ++which) {
-      auto &region = Regions[which];
-      covered = (region.base < end) && (region.base + uint64_t{region.pages} * kPageSize > start);
+    if (!regionsTouch(start, end)) {
+      continue;
     }
 
-    if (covered) {
+    if (regionsCover(start, end)) {
       DirectMap3[i].update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
+      continue;
     }
+
+    if (PartialGigabytesUsed == kPartialGigabytes) {
+      DbgPrintf("More partial gigabytes than the direct map has tables for; mapping %lu whole", i);
+      DirectMap3[i].update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
+      continue;
+    }
+
+    auto *table = DirectMap2[PartialGigabytesUsed++];
+    for (size_t at = 0; at < 512; ++at) {
+      auto page = start + at * kMediumPageSize;
+      if (regionsTouch(page, page + kMediumPageSize)) {
+        table[at] = Pte::mediumPage(page, MemoryPermissions::kReadWrite).global(true);
+      }
+    }
+
+    DirectMap3[i].update(Pte(Pte::Type::kPhysical, boot::virtualAddressToPhysical(table),
+                             MemoryPermissions::kReadWrite));
   }
 
   invalidateTlb();
+
+  // Every page the database will hand out has to be reachable through the map just built. Mapping
+  // whole gigabytes could not get this wrong; stopping at the edge of a region can, and would do it
+  // silently -- the first symptom otherwise is a fault on a page the allocator believes in, a long
+  // way from here. Two reads per region, through the map, so a gap faults at the line that made it.
+  for (size_t which = 0; which < RegionCount; ++which) {
+    auto &region = Regions[which];
+    auto last = region.base + (uint64_t{region.pages} - 1) * kPageSize;
+    *static_cast<volatile const uint8_t *>(physicalAddressToVirtual(region.base));
+    *static_cast<volatile const uint8_t *>(physicalAddressToVirtual(last));
+  }
 }
 
 // The ranges as the allocator needs them: page aligned, sorted, disjoint, with anything the direct
