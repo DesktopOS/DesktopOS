@@ -9,6 +9,11 @@
 #include <cstdint>
 
 namespace desktop::kernel {
+// The page attribute table: eight bytes, each naming the caching behaviour a page table entry
+// selects through its PAT, PCD and PWT bits. It is architectural rather than extended, so its
+// number is in the low range and not beside the 0xc00000xx registers below.
+constexpr uint32_t kIA32Pat = 0x277;
+
 // The base of fs in long mode, where the segment descriptor's own base is ignored. It belongs to
 // user space: the kernel reaches its per-processor block through gs, and this is what a thread's
 // C library keeps its thread control block at. Set per thread by Thread::setThreadPointer.

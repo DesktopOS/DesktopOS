@@ -107,7 +107,7 @@ static void initializeProcessor() {
   // PAT5 = write-through
   // PAT6 = uncacheable
   // PAT7 = strong-uncacheable
-  writeMsr(0xc0000277, 0x0007040100070406);
+  writeMsr(kIA32Pat, 0x0007040100070406);
 
   if (StartApData->pcb->number != 0) {
     asm volatile("lidtq %0" ::"m"(IdtRegister));
