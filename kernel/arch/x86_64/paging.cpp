@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/pte.h>
+#include <cstdio>
 #include <kernel/boot.h>
 #include <kernel/compress.h>
 #include <kernel/debug.h>
@@ -751,8 +752,11 @@ void pageFaultHandler(TrapFrame *frame) {
     terminateCurrentThread();
   }
 
-  DbgPrintf("Page fault at %p (error %lx)", pointer, frame->errorCode);
-  panic("Page fault", frame);
+  // In the panic message rather than a line ahead of it: consolePanicBegin clears the screen, so
+  // anything reported here is gone on a machine whose only output is that screen.
+  char message[64];
+  snprintf(message, sizeof(message), "Page fault at %p (error %lx)", pointer, frame->errorCode);
+  panic(message, frame);
 }
 
 void protectPages(void *start, size_t size, MemoryPermissions permissions) {

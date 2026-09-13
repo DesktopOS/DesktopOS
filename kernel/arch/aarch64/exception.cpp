@@ -8,6 +8,7 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <cstdio>
 #include <kernel/address_space.h>
 #include <kernel/boot.h>
 #include <kernel/debug.h>
@@ -228,8 +229,12 @@ void pageFaultHandler(TrapFrame *frame) {
     terminateCurrentThread();
   }
 
-  DbgPrintf("Page fault at %p (%s at level %u, syndrome %lx)", pointer, status, level, esr);
-  panic("Page fault", frame);
+  // In the panic message rather than a line ahead of it: consolePanicBegin clears the screen, so
+  // anything reported here is gone on a machine whose only output is that screen.
+  char message[128];
+  snprintf(message, sizeof(message), "Page fault at %p (%s at level %u, syndrome %lx)", pointer,
+           status, level, esr);
+  panic(message, frame);
 }
 
 uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
