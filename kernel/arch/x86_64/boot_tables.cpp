@@ -39,6 +39,29 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
 // .init_array, and wipe what boot.asm wrote.
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
 
+// Reaches a physical range through the boot page tables, before the kernel's own address space
+// exists. Entry 509 is spare -- 0 is the identity map the 32-bit path runs in and 510 is the
+// kernel's alias -- so one gigabyte page there names the gigabyte the range falls in.
+//
+// Uncached rather than write combining: a large page's PAT bit is the page size bit, so
+// Pte::largePage cannot express it. This mapping exists to put boot's first words on screen, and
+// is replaced by machineMapEarlyDevices with small pages once there is an allocator.
+void *archMapBootAperture(physaddr_t physical, size_t size) {
+  constexpr unsigned kApertureEntry = 509;
+  auto base = physical & ~(kLargePageSize - 1);
+  if (physical + size > base + kLargePageSize) {
+    return nullptr;
+  }
+
+  Identity3[kApertureEntry] =
+      Pte::largePage(base, MemoryPermissions::kReadWrite, MemoryCache::kUncacheable).global(true);
+  invalidateTlb();
+
+  // Entry 510 is the kernel's own gigabyte at kernel_mapping_addr, so 509 is the gigabyte below it.
+  auto address = reinterpret_cast<uintptr_t>(&__kernel_mapping_start) - kLargePageSize;
+  return reinterpret_cast<void *>(address + (physical - base));
+}
+
 void archPrepareKernelAddressSpace() {
   // Allocate a new level 4 page table.
   Pte level4 = Pte(Pte::Type::kPhysical, virtualAddressToPhysical(KernelPageDirectory),

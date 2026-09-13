@@ -81,6 +81,12 @@ constexpr uint64_t kLargePageSize = 0x40000000;
 // addresses from the page database, which is what says a page is really there.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
+// A gigabyte of address space for what boot has to map before the pool exists, which is the
+// firmware framebuffer the kernel console draws into. Below the pool at 0xfffffe8000000000 and
+// clear of the direct map above; mapped with mapPageRange from machineMapEarlyDevices, which runs
+// while the kernel's tables are being built rather than after.
+constexpr uintptr_t kEarlyDeviceBase = 0xfffffe0000000000;
+
 inline void *physicalAddressToVirtual(physaddr_t address) {
   return reinterpret_cast<void *>(kDirectMapBase + address);
 }

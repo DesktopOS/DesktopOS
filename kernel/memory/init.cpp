@@ -261,14 +261,15 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
   }
 }
 
-void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions) {
+void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions,
+                  MemoryCache cache) {
   auto pages = pagesInSpan(address, size);
   address = pageAlign(address);
   physical = pageAlign(physical);
 
   for (size_t i = 0; i < pages; ++i) {
     reservePte(addPtr(address, i * kPageSize));
-    mapPage(addPtr(address, i * kPageSize), physical + i * kPageSize, permissions);
+    mapPage(addPtr(address, i * kPageSize), physical + i * kPageSize, permissions, cache);
   }
 }
 

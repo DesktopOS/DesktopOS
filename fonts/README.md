@@ -12,6 +12,12 @@ them read-only. Built font assets are committed directly; licenses and source
 revisions are recorded below. The renderer currently does not apply shaping or
 Cascadia Code's ligature substitutions.
 
+The kernel console carries its own copy of one of them: `kernel/kernel/console_font.cpp`
+is Cascadia Code Regular rasterised to 8x16 one-bit cells by
+[tools/mkconsolefont.py](../tools/mkconsolefont.py), and committed because the kernel
+should not need a font engine to build. The OFL permits the derived bitmaps. Regenerate
+it by running that tool; `--preview` draws every glyph as text first.
+
 ## Provenance
 
 Verify a file with `shasum -a 256`.

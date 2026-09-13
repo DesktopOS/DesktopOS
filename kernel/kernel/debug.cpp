@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -78,24 +79,31 @@ void debugWrite(const char *buffer, size_t length) {
     }
 
     kernel::machineDebugPut(buffer[i]);
+
+    // The same lock covers both, which is what keeps four processors from interleaving mid-glyph
+    // as well as mid-character. A machine with no console does nothing here.
+    kernel::consolePut(buffer[i]);
   }
 }
 
-// White on red into VGA text mode was the other half of this on the PC, and it went with the
-// kernel's console: a display user space is drawing into is not one a panic may paint over. What
-// survives is the part that mattered, which is that this holds no lock and reads no state.
+// Holds no lock and reads no state, because the machine may be in any condition at all by the time
+// this runs. It draws on the framebuffer console as well as the port, whether or not a display
+// driver has taken the display: at the point a panic runs there is no user space left whose display
+// it could be, and on a machine whose debug port decodes nothing the screen is the only reader.
 void panicWrite(const char *message) {
   kernel::machineDebugPut('\r');
   kernel::machineDebugPut('\n');
 
   for (; *message; ++message) {
     // Straight to the port rather than through debugWrite, which takes a lock. The machine may be
-    // in any condition at all by the time this runs, that lock included.
+    // in any condition at all by the time this runs, that lock included. consolePut holds to the
+    // same rule.
     if (*message == '\n') {
       kernel::machineDebugPut('\r');
     }
 
     kernel::machineDebugPut(*message);
+    kernel::consolePut(*message);
   }
 }
 

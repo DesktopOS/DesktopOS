@@ -70,5 +70,9 @@ static ApStartupData BootApStartupData;
 void *StartApCode = nullptr;
 ApStartupData *StartApData = &BootApStartupData;
 
+// Nothing to map: this board's debug output is a UART that machineMapEarlyDevices programs, so boot
+// can report itself before an address space exists without reaching a framebuffer to do it.
+void *archMapBootAperture(physaddr_t, size_t) { return nullptr; }
+
 } // namespace boot
 } // namespace desktop::kernel

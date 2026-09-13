@@ -51,7 +51,14 @@ void machineMapEarlyDevices();
 
 // Maps a physical range at a virtual address with small pages, reserving each entry first. Exposed
 // because the hooks above are the callers that need it, and they are not in this file.
-void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions);
+void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions,
+                  MemoryCache cache = MemoryCache::kWriteBack);
+
+// Maps a physical range through the boot page tables, for what has to be reachable before there is
+// an address space or an allocator: on the PC that is the firmware's framebuffer, so that a fault
+// between kernel entry and machineMapEarlyDevices has somewhere to report itself. Null if the range
+// crosses the gigabyte it starts in. Not available once the kernel's own tables are loaded.
+void *archMapBootAperture(physaddr_t physical, size_t size);
 
 void initializeDebugging();
 void initializeExceptionHandling();

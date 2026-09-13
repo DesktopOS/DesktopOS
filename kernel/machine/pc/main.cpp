@@ -95,6 +95,17 @@ static void markKernelPages() {
 // obliged to have left a copy in either.
 physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 
+bool bootFramebuffer(physaddr_t &base, uint64_t &size, FramebufferLayout &layout) {
+  if (!Boot.framebufferBase || !Boot.framebuffer.valid(Boot.framebufferSize)) {
+    return false;
+  }
+
+  base = Boot.framebufferBase;
+  size = Boot.framebufferSize;
+  layout = Boot.framebuffer;
+  return true;
+}
+
 static void describeMemory() {
 #ifdef DBG
   for (uint32_t i = 0; i < Boot.rangeCount; ++i) {
@@ -190,6 +201,18 @@ void startup(const BootInfo *bootInfo) {
   // hands it to the allocator, and the block itself is in the memory being handed over.
   memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
   setCommandLine(Boot.commandLine, sizeof(Boot.commandLine));
+
+  // Before anything that can fail. A real PC decodes nothing at the debug port, so until this runs
+  // the kernel has no way to say anything at all -- and what it has to say most is why it stopped
+  // between here and a display driver, which is a long way further on.
+  physaddr_t framebuffer = 0;
+  uint64_t extent = 0;
+  FramebufferLayout layout{};
+  if (bootFramebuffer(framebuffer, extent, layout)) {
+    consoleInitialize(archMapBootAperture(framebuffer, extent), layout);
+  }
+
+  printf("Desktop starting\n");
 
   describeMemory();
   markKernelPages();

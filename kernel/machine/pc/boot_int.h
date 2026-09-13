@@ -15,6 +15,7 @@
 #include <kernel/boot.h>
 #include <kernel/boot_archive.h>
 #include <kernel/commandline.h>
+#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/device_table.h>
 #include <kernel/kernel.h>
@@ -39,4 +40,8 @@ void startup(const BootInfo *bootInfo);
 
 // The ACPI root system description pointer the firmware published, for AcpiOsGetRootPointer.
 physaddr_t acpiRootPointer();
+
+// The scanout the firmware left running, as the loader described it. False when the machine
+// published none or described one this kernel cannot draw into.
+bool bootFramebuffer(physaddr_t &base, uint64_t &size, FramebufferLayout &layout);
 } // namespace desktop::kernel::boot

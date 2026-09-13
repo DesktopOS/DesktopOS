@@ -11,6 +11,7 @@
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 #define UNW_LOCAL_ONLY
+#include <kernel/console.h>
 #include <libunwind.h>
 
 namespace desktop::kernel {
@@ -19,6 +20,12 @@ volatile bool PanicInProgress;
 
 void panic(const char *message, TrapFrame *frame) {
   InterruptProtection::raise(Irql::kHigh);
+
+  // Before the trap frame and the stack trace below, so that what a screen holds afterwards begins
+  // at the panic rather than wherever the console had wrapped to. It draws whether or not a display
+  // driver has taken the display: at this point there is no user space left whose display it is.
+  consolePanicBegin();
+
   DbgPrintf("Kernel panic: '%s'", message);
 
   if (frame) {

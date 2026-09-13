@@ -52,8 +52,8 @@ void debugWrite(const char *buffer, size_t length);
 // caused it.
 //
 // The same port as everything else, because a panic is a log: it is the system talking about itself
-// at the highest level there is. It had a second destination on the PC, a white on red banner
-// painted into VGA text mode, and that went when the display became user space's to own.
+// at the highest level there is. It reaches the framebuffer console too, and unlike ordinary output
+// it does so even after a display driver has taken the display -- see kernel/console.h.
 void panicWrite(const char *message);
 } // namespace desktop
 

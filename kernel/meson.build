@@ -58,6 +58,8 @@ kernel_local_include = [
 # machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + files(
   'kernel/commandline.cpp',
+  'kernel/console.cpp',
+  'kernel/console_font.cpp',
   'kernel/debug.cpp',
   'kernel/dpc.cpp',
   'kernel/interop.cpp',
