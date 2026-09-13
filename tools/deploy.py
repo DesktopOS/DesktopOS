@@ -229,6 +229,28 @@ def esp_device(identifier: str) -> str:
     return found[0]
 
 
+def elevated(*arguments: str) -> subprocess.CompletedProcess:
+    """A diskutil command that may need the administrator, tried as this user first.
+
+    Mounting the EFI system partition of a real disk is root's to do: diskutil refuses it for
+    anyone else, ahead of Disk Arbitration, with nothing to say but that the volume failed to
+    mount. It is not root's on a disk image, which is why the first try is unprivileged. Either
+    way the volume comes up owned by the user running this, so nothing past the mount needs sudo
+    -- only the mount and the unmount that closes it."""
+    result = subprocess.run(["diskutil", *arguments], capture_output=True, check=False)
+    if result.returncode == 0:
+        return result
+
+    print(f"deploy: diskutil {arguments[0]} needs the administrator.")
+    result = subprocess.run(["sudo", "diskutil", *arguments], capture_output=True, check=False)
+    # sudo turning us away is not the sort of thing that comes right on the next try, and asking
+    # again is another password prompt.
+    if result.returncode != 0 and b"sudo:" in result.stderr:
+        raise SystemExit("deploy: " + result.stderr.decode(errors="replace").strip())
+
+    return result
+
+
 def mount(device: str) -> str:
     """Mount the volume, or return where it already is, giving the directory it is reachable at."""
     for attempt in range(BUSY_ATTEMPTS):
@@ -236,7 +258,7 @@ def mount(device: str) -> str:
         if point:
             return point
 
-        result = subprocess.run(["diskutil", "mount", device], capture_output=True, check=False)
+        result = elevated("mount", device)
         if result.returncode != 0:
             if attempt == BUSY_ATTEMPTS - 1:
                 raise SystemExit(f"deploy: cannot mount {device}:\n" + result.stderr.decode(errors="replace"))
@@ -262,7 +284,7 @@ def esp(identifier: str) -> Iterator[str]:
         for name in MACOS_LEAVINGS:
             shutil.rmtree(os.path.join(point, name), ignore_errors=True)
 
-        result = subprocess.run(["diskutil", "unmount", device], capture_output=True, check=False)
+        result = elevated("unmount", device)
         if result.returncode != 0:
             sys.stderr.write(result.stderr.decode(errors="replace"))
             sys.stderr.write(f"deploy: {device} would not unmount; what was written may still be cached.\n")

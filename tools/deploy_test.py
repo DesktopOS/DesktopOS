@@ -7,7 +7,9 @@ through, and what one file lands as once the volume is mounted."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -194,6 +196,53 @@ class EspDeviceTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.original = deploy.diskutil
+
+
+class ElevatedTest(unittest.TestCase):
+    """Mounting an EFI system partition is root's to do on a disk but not on a disk image."""
+
+    def setUp(self) -> None:
+        self.original = deploy.subprocess.run
+        self.commands: list[list[str]] = []
+        # The notice that a password is about to be asked for is not this suite's to print.
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+
+    def tearDown(self) -> None:
+        deploy.subprocess.run = self.original
+
+    def answer(self, *codes: tuple[int, bytes]):
+        replies = list(codes)
+
+        def run(command, **_kwargs):
+            self.commands.append(command)
+            code, error = replies.pop(0)
+            return subprocess.CompletedProcess(command, code, b"", error)
+
+        deploy.subprocess.run = run
+
+    def test_a_volume_this_user_may_mount_is_mounted_as_this_user(self) -> None:
+        self.answer((0, b""))
+        self.assertEqual(deploy.elevated("mount", "disk4s1").returncode, 0)
+        self.assertEqual(self.commands, [["diskutil", "mount", "disk4s1"]])
+
+    def test_one_this_user_may_not_is_asked_for_again_as_the_administrator(self) -> None:
+        self.answer((1, b"Volume on disk4s1 failed to mount\n"), (0, b""))
+        self.assertEqual(deploy.elevated("mount", "disk4s1").returncode, 0)
+        self.assertEqual(self.commands[1], ["sudo", "diskutil", "mount", "disk4s1"])
+
+    def test_sudo_turning_us_away_stops_rather_than_asking_again(self) -> None:
+        self.answer((1, b"Volume on disk4s1 failed to mount\n"), (1, b"sudo: a password is required\n"))
+        with self.assertRaises(SystemExit) as raised:
+            deploy.elevated("mount", "disk4s1")
+
+        self.assertIn("password is required", str(raised.exception))
+
+    def test_diskutil_failing_under_sudo_is_the_caller_to_judge(self) -> None:
+        """It may be worth another try, which sudo refusing us is not."""
+        self.answer((1, b"failed to mount\n"), (1, b"Volume on disk4s1 failed to mount\n"))
+        self.assertEqual(deploy.elevated("mount", "disk4s1").returncode, 1)
 
 
 class PutTest(unittest.TestCase):
