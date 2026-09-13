@@ -5,9 +5,11 @@
  *   Exception support
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/apic.h>
 #include <arch/context.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <cstdio>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -102,7 +104,35 @@ void terminateHandler() {
   panic("An unexpected exception has occurred");
 }
 
-void unexpectedTrapHandler(TrapFrame *frame) { panic("Unexpected trap", frame); }
+// One stub serves every vector the kernel installs no handler at, so the vector is not an argument
+// and has to be asked of the controller. The in-service registers name what it has delivered and is
+// still waiting to be told the end of; the highest bit set is what is being serviced now. A
+// spurious interrupt sets none of them, and neither does an exception, so nothing in service is
+// itself the answer: the trap came from the processor or from outside the local controller.
+void unexpectedTrapHandler(TrapFrame *frame) {
+  int vector = -1;
+
+  for (int word = 7; (word >= 0) && (vector < 0); --word) {
+    auto bits = readApicRegister(
+        static_cast<ApicRegister>(static_cast<unsigned>(ApicRegister::kInService) + (word * 0x10)));
+
+    for (int bit = 31; bit >= 0; --bit) {
+      if (bits & (uint32_t{1} << bit)) {
+        vector = (word * 32) + bit;
+        break;
+      }
+    }
+  }
+
+  char message[64];
+  if (vector < 0) {
+    snprintf(message, sizeof(message), "Unexpected trap, nothing in service");
+  } else {
+    snprintf(message, sizeof(message), "Unexpected trap, vector %x", vector);
+  }
+
+  panic(message, frame);
+}
 
 void virtualizationExceptionHandler(TrapFrame *frame) { panic("Virtualization exception", frame); }
 

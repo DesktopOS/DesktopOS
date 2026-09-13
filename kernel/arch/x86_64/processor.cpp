@@ -94,7 +94,9 @@ void writeThreadPointer(void *address) {
 
 void dumpTrapFrame(const TrapFrame *frame) {
   DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->rip));
-  DbgPrintf("Error code: %lx", frame->errorCode);
+  // The same qword the interrupt stubs store the protection level they interrupted in. Nothing in
+  // the frame says which of the two it is holding.
+  DbgPrintf("Error code or previous level: %lx", frame->errorCode);
   DbgPrintf("Code segment: %lx", frame->cs);
   DbgPrintf("Flags: %lx", frame->rflags);
   DbgPrintf("Stack pointer: %p", reinterpret_cast<void *>(frame->rsp));

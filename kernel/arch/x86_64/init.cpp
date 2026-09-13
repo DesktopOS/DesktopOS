@@ -138,9 +138,34 @@ static void initializeProcessor() {
   writeMsr(kIA32Lstar, reinterpret_cast<uint64_t>(systemCallEntry));
   writeMsr(kIA32Fmask, kSystemCallFlagMask);
 
-  // Enable the APIC.
-  writeApicRegister(ApicRegister::kSpuriousInterruptVector,
-                    readApicRegister(ApicRegister::kSpuriousInterruptVector) | 0x100);
+  // Enable the APIC, naming the spurious vector rather than keeping the one already in the
+  // register. Nothing the kernel has done resets that field, so on a warm start it still holds
+  // whatever the firmware or the last operating system put there, and a spurious interrupt would
+  // arrive on a vector this kernel installed no handler at.
+  writeApicRegister(ApicRegister::kSpuriousInterruptVector, kApicEnabled | kSpuriousVector);
+
+  // Enabling it also brings back every local vector table entry, and the ones this kernel does not
+  // drive hold whatever was left in them -- a thermal or performance counter interrupt, on a vector
+  // chosen by something else. Mask them. Which of them exist is what the version register's maximum
+  // entry field says, one less than the count, and writing one the processor does not implement
+  // raises a general protection exception. Timer is not here because the line below programs it.
+  struct MaskableLvt {
+    ApicRegister reg;
+    uint32_t leastEntries;
+  };
+
+  constexpr MaskableLvt kMaskableLvts[] = {
+      {ApicRegister::kLvtLint0, 5},   {ApicRegister::kLvtLint1, 5},
+      {ApicRegister::kLvtError, 5},   {ApicRegister::kLvtPerformanceCounter, 5},
+      {ApicRegister::kLvtThermal, 6}, {ApicRegister::kLvtCmci, 7},
+  };
+
+  auto entries = ((readApicRegister(ApicRegister::kLocalApicVersion) >> 16) & 0xff) + 1;
+  for (const auto &lvt : kMaskableLvts) {
+    if (entries >= lvt.leastEntries) {
+      writeApicRegister(lvt.reg, kLvtMasked);
+    }
+  }
 
   // Unmask the timer, set to one-shot mode, and specify vector d0.
   writeApicRegister(ApicRegister::kLvtTimer, 0xd0);

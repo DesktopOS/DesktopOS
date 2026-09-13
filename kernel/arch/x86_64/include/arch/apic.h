@@ -23,14 +23,33 @@ enum class ApicDeliveryMode {
 
 enum class ApicRegister {
   kLocalApicId = 0x20,
+  kLocalApicVersion = 0x30,
   kSpuriousInterruptVector = 0xf0,
+
+  // Eight consecutive 32-bit words, one bit per vector, holding what the controller has delivered
+  // and is waiting to be told the end of. Read at kInService + word * 0x10.
+  kInService = 0x100,
+
+  kLvtCmci = 0x2f0,
   kIcrLow = 0x300,
   kIcrHigh = 0x310,
   kLvtTimer = 0x320,
+  kLvtThermal = 0x330,
+  kLvtPerformanceCounter = 0x340,
+  kLvtLint0 = 0x350,
+  kLvtLint1 = 0x360,
+  kLvtError = 0x370,
   kInitialCount = 0x380,
   kCurrentCount = 0x390,
   kDivideConfiguration = 0x3e0
 };
+
+// Bit 16 of a local vector table entry, which stops it delivering anything.
+constexpr uint32_t kLvtMasked = 0x10000;
+
+// Bit 8 of the spurious interrupt vector register, which is what makes the controller deliver at
+// all -- including through every local vector table entry.
+constexpr uint32_t kApicEnabled = 0x100;
 
 enum class IrqTriggerMode { kEdge = 0, kLevel = 1 };
 
@@ -43,6 +62,10 @@ constexpr uint8_t kDpcVector = 0x20;
 constexpr uint8_t kSchedulerVector = 0x21;
 constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kIpiVector = 0xe0;
+
+// Where the controller reports an interrupt it accepted but could no longer name a source for.
+// Handled, and separate from the vectors above, so that one says nothing about a device.
+constexpr uint8_t kSpuriousVector = 0xff;
 
 // Where a message signalled interrupt is written. The local controller's own address, which is
 // fixed by the architecture and is not the same thing as the controller's register window.
