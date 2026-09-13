@@ -39,6 +39,11 @@ constexpr const char16_t *kKernelPath = u"\\Desktop\\System\\Kernel";
 constexpr const char16_t *kArchivePath = u"\\Desktop\\System\\Boot.img";
 constexpr const char16_t *kCommandLinePath = u"\\Desktop\\System\\CommandLine.txt";
 
+// Where this loader says what it found, for a machine with no other way to be asked. Written before
+// boot services go, read by pulling the stick and opening it: the EFI system partition is FAT, so
+// the host mounts it without help. tools/deploy.py reads it back.
+constexpr const char16_t *kBootLogPath = u"\\Desktop\\System\\BootLog.txt";
+
 // QEMU's debug console, which is where the kernel's own output goes -- see
 // kernel/machine/pc/debugcon.cpp. Writes to it are harmless on a machine that has no such port,
 // which is what makes it usable after boot services are gone and ConOut with them.
@@ -77,7 +82,12 @@ struct Elf64ProgramHeader {
 };
 
 constexpr uint32_t kProgramTypeLoad = 1;
+constexpr uint32_t kProgramFlagExecute = 1;
 
+// The second argument is the framebuffer, which the BootInfo carries as well. It is passed in a
+// register because the kernel paints with it before it has established that it can read anything:
+// a marker that depends on a memory read cannot distinguish a fetch that faulted from a read that
+// did. A kernel with nothing to paint ignores it.
 typedef void(__attribute__((sysv_abi)) * KernelEntry)(const BootInfo *);
 
 uint64_t pagesFor(uint64_t bytes) { return (bytes + kPageSize - 1) / kPageSize; }
@@ -111,6 +121,54 @@ void debugHex(const char *label, uint64_t value) {
   }
   debugPut('\n');
 }
+
+// What this loader has to say about the machine, kept until there is somewhere to put it. A fixed
+// buffer rather than an allocation: this has to work when the reason for writing it is that an
+// allocation failed.
+char BootLog[8192];
+uint64_t BootLogUsed;
+
+void record(const char *text) {
+  for (; *text && (BootLogUsed < sizeof(BootLog) - 1); ++text) {
+    BootLog[BootLogUsed++] = *text;
+  }
+}
+
+void recordHex(const char *label, uint64_t value) {
+  static const char kDigits[] = "0123456789abcdef";
+  record(label);
+  record("=0x");
+
+  bool leading = true;
+  for (int shift = 60; shift >= 0; shift -= 4) {
+    auto digit = static_cast<unsigned>((value >> shift) & 0xf);
+    if (digit || !leading || shift == 0) {
+      leading = false;
+      BootLog[BootLogUsed < sizeof(BootLog) - 1 ? BootLogUsed++ : BootLogUsed] = kDigits[digit];
+    }
+  }
+
+  record("\r\n");
+}
+
+// Writes what was recorded to the boot volume. Called last, because everything worth saying has to
+// have happened, and before ExitBootServices, because afterwards there is no file system.
+void writeBootLog(FileProtocol *root) {
+  FileProtocol *file = nullptr;
+  if (root->open(root, &file, kBootLogPath, kFileModeRead | kFileModeWrite | kFileModeCreate, 0) !=
+      kSuccess) {
+    debug("boot: could not open the boot log");
+    return;
+  }
+
+  auto size = BootLogUsed;
+  file->write(file, &size, BootLog);
+  file->flush(file);
+  file->close(file);
+}
+
+// Page table entry bits, for the tables built below. The kernel's own are built out of Pte, which
+// this loader does not link against.
 
 // Says what went wrong on whatever is still able to say it, and stops. Nothing here is recoverable:
 // every caller has already failed to produce a machine the kernel could run on.
@@ -191,9 +249,6 @@ FileProtocol *openBootVolume(Handle image) {
   return root;
 }
 
-// Places every PT_LOAD at its own p_paddr, as one allocation spanning all of them: the kernel is
-// linked to run at fixed addresses and is not relocatable, so this either lands where it was linked
-// or does not boot. Only p_filesz is copied -- the kernel's entry clears .bss itself.
 // What the firmware says owns a range it would not give us. The kernel is linked non-PIC at
 // physical_load_addr, so a refusal here is only recoverable by relinking it somewhere else -- and
 // which address to choose, or whether the conflict is something stranger than a reserved region,
@@ -263,35 +318,48 @@ uint64_t loadKernel(const uint8_t *image) {
     fail(u"the kernel on the boot volume has nothing to load", "boot: no PT_LOAD segments");
   }
 
-  // One allocation for the whole span rather than one per segment: two segments may share a page,
-  // and a second AllocateAddress over the same page is refused.
+  // One allocation per segment, in the memory type that says what the segment is for. Firmware
+  // implementing the UEFI memory protection policy makes data non-executable and code read only, so
+  // a kernel in one span of either type faults the moment it does the other thing -- and this one
+  // does both immediately, executing .text while it writes the page tables in .bss.
   //
-  // Loader code rather than loader data. Firmware that implements the UEFI memory protection policy
-  // makes every data type non-executable, and a kernel in one of them faults on its first
-  // instruction -- with no handler, which is a triple fault and a reset. QEMU's firmware protects
-  // nothing, so either type worked there.
+  // Segments are page aligned and do not share a page, which is what makes this possible; if a
+  // later linker script changes that, the overlap is refused below rather than silently mistyped.
   PhysicalAddress base = lowest & ~(kPageSize - 1);
   auto pages = pagesFor(highest - base);
-  if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderCode, pages, &base) !=
-      kSuccess) {
-    debugHex("boot: wanted kernel at", lowest);
-    describeConflict(base, pages * kPageSize);
-    fail(u"the firmware is using the memory this kernel is linked to run in",
-         "boot: AllocatePages(AllocateAddress) failed for the kernel");
-  }
+  PhysicalAddress allocated = base;
 
-  // And writable as well as executable, which no single memory type asks for: the kernel's first
-  // instructions build the page tables it then loads, so it writes its own .bss while running from
-  // its own .text. Firmware that publishes no attribute protocol is firmware that applies no
-  // policy, so there is nothing to undo there.
-  MemoryAttributeProtocol *attributes = nullptr;
-  if (Boot->locateProtocol(&kMemoryAttributeProtocol, nullptr,
-                           reinterpret_cast<void **>(&attributes)) == kSuccess &&
-      attributes) {
-    auto extent = pages * kPageSize;
-    auto cleared = attributes->clearMemoryAttributes(attributes, base, extent,
-                                                     kMemoryReadOnly | kMemoryExecuteProtect);
-    debugHex("boot: cleared kernel protections", cleared);
+  recordHex("kernel.base", base);
+  recordHex("kernel.pages", pages);
+
+  for (unsigned i = 0; i < header->programHeaderCount; ++i) {
+    const auto &segment = headers[i];
+    if (segment.type != kProgramTypeLoad || !segment.memorySize) {
+      continue;
+    }
+
+    auto start = segment.physicalAddress & ~(kPageSize - 1);
+    auto end = pagesFor(segment.physicalAddress + segment.memorySize) * kPageSize;
+    if (start < allocated) {
+      debugHex("boot: segment overlaps the one before it at", start);
+      fail(u"this kernel's segments share a page, which the loader cannot type separately",
+           "boot: overlapping PT_LOAD segments");
+    }
+
+    PhysicalAddress at = start;
+    auto type =
+        (segment.flags & kProgramFlagExecute) ? MemoryType::kLoaderCode : MemoryType::kLoaderData;
+    if (Boot->allocatePages(AllocateType::kAddress, type, (end - start) / kPageSize, &at) !=
+        kSuccess) {
+      debugHex("boot: wanted kernel segment at", start);
+      describeConflict(start, end - start);
+      fail(u"the firmware is using the memory this kernel is linked to run in",
+           "boot: AllocatePages(AllocateAddress) failed for a kernel segment");
+    }
+
+    recordHex((segment.flags & kProgramFlagExecute) ? "segment.code" : "segment.data", start);
+    recordHex("  pages", (end - start) / kPageSize);
+    allocated = end;
   }
 
   for (unsigned i = 0; i < header->programHeaderCount; ++i) {
@@ -367,52 +435,6 @@ bool framebufferLayout(const GraphicsOutputModeInformation &format, FramebufferL
 
 // Select the largest directly addressable mode before leaving boot services. A failed
 // mode change keeps the firmware's current mode; no GOP entry point is retained by the OS.
-// One channel's value where its mask wants it. The mask is contiguous, which framebufferLayout has
-// already established, so its lowest set bit is the shift and its width is what survives of a byte.
-uint32_t channelValue(uint32_t mask, uint8_t value) {
-  if (!mask) {
-    return 0;
-  }
-
-  uint32_t shift = 0;
-  while (!((mask >> shift) & 1)) {
-    ++shift;
-  }
-
-  uint32_t width = 0;
-  while ((mask >> (shift + width)) & 1) {
-    ++width;
-  }
-
-  return static_cast<uint32_t>(value >> (8 - width)) << shift;
-}
-
-// Fills the scanout the kernel is about to inherit, so that a machine which then shows nothing has
-// said something: the colour means the firmware started this loader, the mode it chose is one the
-// panel displays, and the aperture in BootInfo reaches it. What replaces it is the kernel's own
-// console, a moment later. A screen that stays this colour is a kernel that stopped before it could
-// draw, which is otherwise indistinguishable from firmware that never ran anything.
-void markFramebuffer(const BootInfo *info, uint8_t red, uint8_t green, uint8_t blue) {
-  if (!info->framebufferBase || !info->framebuffer.valid(info->framebufferSize)) {
-    return;
-  }
-
-  const auto &layout = info->framebuffer;
-  auto value = channelValue(layout.redMask, red) | channelValue(layout.greenMask, green) |
-               channelValue(layout.blueMask, blue);
-
-  auto *scanout = reinterpret_cast<volatile uint8_t *>(info->framebufferBase);
-  for (uint32_t y = 0; y < layout.height; ++y) {
-    auto *row = scanout + static_cast<uint64_t>(y) * layout.stride;
-    for (uint32_t x = 0; x < layout.width; ++x) {
-      auto *pixel = row + static_cast<uint64_t>(x) * layout.bytesPerPixel;
-      for (uint32_t byte = 0; byte < layout.bytesPerPixel; ++byte) {
-        pixel[byte] = static_cast<uint8_t>(value >> (byte * 8));
-      }
-    }
-  }
-}
-
 void readFramebuffer(BootInfo *info) {
   GraphicsOutputProtocol *graphics = nullptr;
   if (Boot->locateProtocol(&kGraphicsOutputProtocol, nullptr,
@@ -733,24 +755,35 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
     }
   }
 
-  root->close(root);
-
   readAcpiPointer(info);
   if (!info->acpiRsdp) {
     fail(u"this machine's firmware publishes no ACPI tables", "boot: no ACPI table in EFI config");
   }
 
   readFramebuffer(info);
-  // Blue: the firmware ran this loader, the mode it chose is one the panel shows, and the aperture
-  // in BootInfo reaches it.
-  markFramebuffer(info, 0x00, 0x00, 0x60);
+
+  recordHex("framebuffer.base", info->framebufferBase);
+  recordHex("framebuffer.size", info->framebufferSize);
+  recordHex("framebuffer.width", info->framebuffer.width);
+  recordHex("framebuffer.height", info->framebuffer.height);
+  recordHex("framebuffer.stride", info->framebuffer.stride);
+  recordHex("framebuffer.bytes", info->framebuffer.bytesPerPixel);
+  recordHex("kernel.entry", entry);
+  recordHex("archive.base", info->archiveBase);
+  recordHex("acpi.rsdp", info->acpiRsdp);
+  recordHex("bootinfo.at", infoAddress);
+
+  // The tests that painted into the aperture are gone. They answered what they were built to ask --
+  // one of them by killing the machine outright, which is how the global bit on a level 4 entry was
+  // found -- and the aperture is the only thing the kernel has to report with, so anything of this
+  // loader's left on the screen reads as one of the kernel's own markers.
+
+  // Last, because everything worth saying has to have happened first, and here rather than later
+  // because after ExitBootServices there is no file system to say it to.
+  writeBootLog(root);
+  root->close(root);
+
   exitBootServices(image, info);
-
-  // Green: the firmware released the machine and this is still running. Everything after it is the
-  // kernel's, and the kernel paints over this as soon as it has a console -- so green that stays is
-  // a kernel that did not reach one, and blue that stays is a machine that never got this far.
-  markFramebuffer(info, 0x00, 0x50, 0x00);
-
   reinterpret_cast<KernelEntry>(entry)(info);
   fail(u"the kernel returned", "boot: the kernel returned");
 }
