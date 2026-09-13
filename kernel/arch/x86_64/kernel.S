@@ -125,11 +125,20 @@
 2:
     restore_registers
 
-    # Restore the user gs base if this frame is on its way back to ring three. The general purpose
-    # registers are already reloaded, but neither test nor swapgs disturbs them, and the flags this
-    # clobbers are about to be replaced wholesale by iretq.
+    # Restore the user gs base if this frame is on its way back to ring three, and say what ring
+    # three's stack selector is rather than trusting the one the processor saved. The general
+    # purpose registers are already reloaded, but neither of these disturbs them, and the flags the
+    # test clobbers are about to be replaced wholesale by iretq.
+    #
+    # sysretq is why the selector cannot be trusted. AMD processors load ss from star without
+    # forcing its requested privilege level to three, so a thread returned to ring three by a system
+    # call runs with 0x38 where Intel processors and QEMU leave 0x3b. The value is harmless until
+    # the next exception saves it and iretq loads it back: the requested privilege level of ss then
+    # disagrees with cs, which is a general protection exception naming ss. This kernel gives ring
+    # three one stack segment, so the selector is not information the frame has to carry.
     test byte ptr [rsp+TrCs], 3
     jz 1f
+    mov qword ptr [rsp+TrSs], SelUserData
     swapgs
 1:
     add rsp, TrRip
