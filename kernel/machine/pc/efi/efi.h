@@ -60,6 +60,17 @@ constexpr Guid kFileInfo{
 constexpr Guid kGraphicsOutputProtocol{
     0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
 
+// UEFI 2.10's memory attribute protocol, and the two attributes that stop a kernel image running.
+// Firmware that implements a memory protection policy makes loader data non-executable and loader
+// code read only; this kernel needs one span that is both, because its first instructions write
+// the page tables it is about to load. Absent on firmware that protects nothing, which is every
+// version of OVMF this tree has been tested against.
+constexpr Guid kMemoryAttributeProtocol{
+    0xf4560cf6, 0x40ec, 0x4b4a, {0xa1, 0x92, 0xbf, 0x1d, 0x57, 0xd0, 0xb1, 0x89}};
+
+constexpr uint64_t kMemoryReadOnly = 0x20000;
+constexpr uint64_t kMemoryExecuteProtect = 0x4000;
+
 // The ACPI 2.0 and later table, which is the one with an XSDT in it. The 1.0 GUID is accepted only
 // as a fallback, and gives ACPICA a 32-bit RSDT to walk.
 constexpr Guid kAcpi20Table{
@@ -288,6 +299,15 @@ struct GraphicsOutputMode {
   uint64_t sizeOfInfo;
   PhysicalAddress frameBufferBase;
   uint64_t frameBufferSize;
+};
+
+struct MemoryAttributeProtocol {
+  Status (*getMemoryAttributes)(MemoryAttributeProtocol *self, PhysicalAddress address,
+                                uint64_t length, uint64_t *attributes);
+  Status (*setMemoryAttributes)(MemoryAttributeProtocol *self, PhysicalAddress address,
+                                uint64_t length, uint64_t attributes);
+  Status (*clearMemoryAttributes)(MemoryAttributeProtocol *self, PhysicalAddress address,
+                                  uint64_t length, uint64_t attributes);
 };
 
 struct GraphicsOutputProtocol {

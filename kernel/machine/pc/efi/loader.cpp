@@ -265,14 +265,33 @@ uint64_t loadKernel(const uint8_t *image) {
 
   // One allocation for the whole span rather than one per segment: two segments may share a page,
   // and a second AllocateAddress over the same page is refused.
+  //
+  // Loader code rather than loader data. Firmware that implements the UEFI memory protection policy
+  // makes every data type non-executable, and a kernel in one of them faults on its first
+  // instruction -- with no handler, which is a triple fault and a reset. QEMU's firmware protects
+  // nothing, so either type worked there.
   PhysicalAddress base = lowest & ~(kPageSize - 1);
   auto pages = pagesFor(highest - base);
-  if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, pages, &base) !=
+  if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderCode, pages, &base) !=
       kSuccess) {
     debugHex("boot: wanted kernel at", lowest);
     describeConflict(base, pages * kPageSize);
     fail(u"the firmware is using the memory this kernel is linked to run in",
          "boot: AllocatePages(AllocateAddress) failed for the kernel");
+  }
+
+  // And writable as well as executable, which no single memory type asks for: the kernel's first
+  // instructions build the page tables it then loads, so it writes its own .bss while running from
+  // its own .text. Firmware that publishes no attribute protocol is firmware that applies no
+  // policy, so there is nothing to undo there.
+  MemoryAttributeProtocol *attributes = nullptr;
+  if (Boot->locateProtocol(&kMemoryAttributeProtocol, nullptr,
+                           reinterpret_cast<void **>(&attributes)) == kSuccess &&
+      attributes) {
+    auto extent = pages * kPageSize;
+    auto cleared = attributes->clearMemoryAttributes(attributes, base, extent,
+                                                     kMemoryReadOnly | kMemoryExecuteProtect);
+    debugHex("boot: cleared kernel protections", cleared);
   }
 
   for (unsigned i = 0; i < header->programHeaderCount; ++i) {
@@ -373,14 +392,14 @@ uint32_t channelValue(uint32_t mask, uint8_t value) {
 // panel displays, and the aperture in BootInfo reaches it. What replaces it is the kernel's own
 // console, a moment later. A screen that stays this colour is a kernel that stopped before it could
 // draw, which is otherwise indistinguishable from firmware that never ran anything.
-void markFramebuffer(const BootInfo *info) {
+void markFramebuffer(const BootInfo *info, uint8_t red, uint8_t green, uint8_t blue) {
   if (!info->framebufferBase || !info->framebuffer.valid(info->framebufferSize)) {
     return;
   }
 
   const auto &layout = info->framebuffer;
-  auto value = channelValue(layout.redMask, 0x00) | channelValue(layout.greenMask, 0x00) |
-               channelValue(layout.blueMask, 0x60);
+  auto value = channelValue(layout.redMask, red) | channelValue(layout.greenMask, green) |
+               channelValue(layout.blueMask, blue);
 
   auto *scanout = reinterpret_cast<volatile uint8_t *>(info->framebufferBase);
   for (uint32_t y = 0; y < layout.height; ++y) {
@@ -722,8 +741,15 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   }
 
   readFramebuffer(info);
-  markFramebuffer(info);
+  // Blue: the firmware ran this loader, the mode it chose is one the panel shows, and the aperture
+  // in BootInfo reaches it.
+  markFramebuffer(info, 0x00, 0x00, 0x60);
   exitBootServices(image, info);
+
+  // Green: the firmware released the machine and this is still running. Everything after it is the
+  // kernel's, and the kernel paints over this as soon as it has a console -- so green that stays is
+  // a kernel that did not reach one, and blue that stays is a machine that never got this far.
+  markFramebuffer(info, 0x00, 0x50, 0x00);
 
   reinterpret_cast<KernelEntry>(entry)(info);
   fail(u"the kernel returned", "boot: the kernel returned");
