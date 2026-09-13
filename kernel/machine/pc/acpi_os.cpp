@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <arch/descriptor.h>
 #include <arch/port.h>
+#include <climits>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -68,8 +69,16 @@ AcpiOsCreateLock(ACPI_SPINLOCK *OutHandle) {
 
 ACPI_STATUS
 AcpiOsCreateSemaphore(UINT32 MaxUnits, UINT32 InitialUnits, ACPI_SEMAPHORE *OutHandle) {
+  // ACPICA counts units in a UINT32 and asks for ACPI_NO_UNIT_LIMIT -- every bit set -- for the
+  // semaphore behind an event. A Semaphore counts in an int and rejects a maximum that is not
+  // positive, so the request has to be clamped rather than converted: INT_MAX is what the kernel's
+  // own unbounded signal already means by no limit, and no ACPI object approaches either bound.
+  constexpr UINT32 kUnitLimit = INT_MAX;
+
   try {
-    *OutHandle = Semaphore::create(InitialUnits, MaxUnits).detach();
+    *OutHandle = Semaphore::create(static_cast<int>(std::min(InitialUnits, kUnitLimit)),
+                                   static_cast<int>(std::min(MaxUnits, kUnitLimit)))
+                     .detach();
   } catch (InvalidParameterException) {
     return AE_BAD_PARAMETER;
   } catch (OutOfMemoryException) {
@@ -81,8 +90,17 @@ AcpiOsCreateSemaphore(UINT32 MaxUnits, UINT32 InitialUnits, ACPI_SEMAPHORE *OutH
 
 void AcpiOsDeleteLock(ACPI_SPINLOCK Handle) { delete reinterpret_cast<Spinlock *>(Handle); }
 
+// A null handle is ACPICA asking about a semaphore it never got: the object holding one is zeroed
+// when it is created, and the cleanup path that follows a failed AcpiOsCreateSemaphore deletes it
+// regardless. Answering AE_BAD_PARAMETER is what every one of ACPICA's own OS layers does, and what
+// it expects here; dereferencing it faults instead. The same holds of signalling and waiting, and
+// of a mutex, which is a semaphore under ACPI_MUTEX_TYPE's default.
 ACPI_STATUS
 AcpiOsDeleteSemaphore(ACPI_SEMAPHORE Handle) {
+  if (!Handle) {
+    return AE_BAD_PARAMETER;
+  }
+
   reinterpret_cast<Semaphore *>(Handle)->close();
   return AE_OK;
 }
@@ -321,6 +339,10 @@ AcpiOsSignal(UINT32 Function, void *Info) {
 
 ACPI_STATUS
 AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units) {
+  if (!Handle) {
+    return AE_BAD_PARAMETER;
+  }
+
   try {
     auto semaphore = reinterpret_cast<Semaphore *>(Handle);
     semaphore->release(Units);
@@ -350,6 +372,10 @@ void AcpiOsWaitEventsComplete(void) {}
 
 ACPI_STATUS
 AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Timeout) {
+  if (!Handle) {
+    return AE_BAD_PARAMETER;
+  }
+
   try {
     auto semaphore = reinterpret_cast<Semaphore *>(Handle);
     if (Timeout == ACPI_WAIT_FOREVER) {
