@@ -76,9 +76,15 @@ break:
   linker script's `AT(ADDR(.rodata) - kernel_mapping_addr)` is written to preserve.
 
 The loader selects a directly addressable GOP mode before leaving boot services and
-carries its aperture and pixel layout in `BootInfo` version 2. Scanout pages are
-excluded from usable RAM. The kernel publishes this as a firmware display device;
-see the [firmware framebuffer contract](../drivers/firmwarefb/README.md).
+carries its aperture and pixel layout in `BootInfo`. Scanout pages are excluded from
+usable RAM. The kernel publishes this as a firmware display device; see the
+[firmware framebuffer contract](../drivers/firmwarefb/README.md).
+
+The loader then fills that scanout, and the kernel draws its own diagnostics into it
+from `startup()` onwards through a boot page table, until `machineMapEarlyDevices`
+maps it properly. This is the only thing a physical PC can say about itself before a
+display driver runs: nothing decodes the debug port. See
+[logging and program output](../services/output.md).
 
 The ACPI root pointer comes from the EFI configuration table rather than from
 ACPICA's `AcpiFindRootPointer`, which scans the BIOS data area and the read-only

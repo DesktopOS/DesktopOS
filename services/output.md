@@ -98,3 +98,22 @@ uses scatter-allocated backing for its framebuffer, separate from its command po
 See [terminal.md](terminal.md) for input and escape sequences, and
 [windows.md](windows.md) for buffer ownership and presentation. Logging currently
 has only a debug-port target; there is one Console and no pty service.
+
+## The kernel console
+
+Kernel diagnostics also go to a framebuffer console when the machine has a framebuffer and no
+driver has claimed it. It exists because the PC's debug port is a QEMU device: a physical machine
+decodes nothing at `0xe9`, so without it every fault between kernel entry and a display driver is
+a black screen.
+
+[console.h](../kernel/include/kernel/console.h) describes it. It draws 8x16 glyphs, scaled so text
+is legible on a high-density panel, into the top left of the firmware's scanout; it allocates
+nothing and takes no lock of its own, because `panicWrite` calls it. Reaching the last row wraps to
+the first rather than scrolling, which would mean either reading write-combining memory back or
+repainting every cell.
+
+The EFI loader fills the same scanout before handing over, so a screen that stays that colour is a
+kernel that stopped before it could draw -- distinct from firmware that never ran the loader.
+
+Device Manager calls `debugConsoleRelease` before it binds a display driver, because two writers to
+one scanout produce neither picture. A panic draws anyway.

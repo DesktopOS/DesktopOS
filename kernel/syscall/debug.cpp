@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
+#include <kernel/console.h>
 #include <kernel/debug.h>
 
 // The kernel side of common-include/base/system/debug.h.
@@ -51,6 +52,11 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   }
 
   space.copyIn(written, &count, sizeof(count));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError debugConsoleRelease() {
+  consoleRelease();
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

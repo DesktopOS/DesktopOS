@@ -115,6 +115,11 @@ class Qmp:
                 raise RuntimeError("QMP " + command + " failed: " + response["error"]["desc"])
             return
 
+    def screendump(self, path: str) -> None:
+        """A PPM of what the guest is displaying, which is the only way to read a console made of
+        pixels. QEMU writes the file itself, so this waits for the command rather than the file."""
+        self.execute("screendump", {"filename": path})
+
     def unplug(self, identifier: str) -> None:
         """Removes a device and waits for QEMU to finish letting go of it.
 
@@ -378,7 +383,15 @@ def claim(directory: str):
     return lock
 
 
-def watch(command: list[str], directory: str, mode: str, timeout: float, log: str, qmp_path: str = "") -> int:
+def watch(
+    command: list[str],
+    directory: str,
+    mode: str,
+    timeout: float,
+    log: str,
+    qmp_path: str = "",
+    screenshot: str = "",
+) -> int:
     """Run QEMU with nothing to look at, and say whether the system came up.
 
     Nothing ends on its own: the machine is started with -no-shutdown, and a system that boots keeps
@@ -443,6 +456,16 @@ def watch(command: list[str], directory: str, mode: str, timeout: float, log: st
                 break
     finally:
         selector.close()
+        if screenshot and qmp_path:
+            try:
+                if qmp is None:
+                    qmp = Qmp(qmp_path, time.monotonic() + 10.0)
+
+                qmp.screendump(os.path.abspath(screenshot))
+                print("The screen is in " + screenshot + ".", file=sys.stderr)
+            except (OSError, TimeoutError, ConnectionError, RuntimeError) as failure:
+                print("The screen could not be captured: " + str(failure), file=sys.stderr)
+
         if qmp is not None:
             qmp.close()
         stop(process)
@@ -509,6 +532,12 @@ def main() -> int:
         help="boot Desktop.usb as a single USB stick, which is what a physical machine is given:"
         " firmware starts the EFI system partition on it and the system then reaches the same"
         " device for its volumes. Implies the emulated real devices, so --hardware adds nothing",
+    )
+    parser.add_argument(
+        "--screenshot",
+        metavar="PATH",
+        help="write what the guest is displaying when the run ends. The kernel console draws"
+        " pixels, so this is how to read it; needs --headless, which is where QMP is",
     )
     parser.add_argument("--timeout", type=float, default=300.0, help="how long a headless run waits (seconds)")
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
@@ -601,22 +630,31 @@ def run_qemu(command: list[str], directory: str, arguments) -> int:
 
     log = os.path.join(directory, "run.log")
 
-    # The test build plugs its own USB device in, over QMP, which needs a socket only this run can
-    # reach.
-    if arguments.mode == "test":
+    # The test build plugs its own USB device in over QMP, and a screenshot is taken through it, so
+    # either wants a socket only this run can reach.
+    if arguments.mode == "test" or arguments.screenshot:
         with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
             qmp_path = os.path.join(private, "qmp.sock")
-            command += [
-                "-blockdev",
-                "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
-                "-blockdev",
-                "driver=raw,node-name=usbtest,file=usbfile",
-                "-device",
-                "usb-storage,id=usb-root,bus=xhci.0,port=1,drive=usbtest",
-                "-qmp",
-                "unix:" + qmp_path + ",server=on,wait=off",
-            ]
-            return watch(command, directory, arguments.mode, arguments.timeout, log, qmp_path)
+            if arguments.mode == "test":
+                command += [
+                    "-blockdev",
+                    "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),
+                    "-blockdev",
+                    "driver=raw,node-name=usbtest,file=usbfile",
+                    "-device",
+                    "usb-storage,id=usb-root,bus=xhci.0,port=1,drive=usbtest",
+                ]
+
+            command += ["-qmp", "unix:" + qmp_path + ",server=on,wait=off"]
+            return watch(
+                command,
+                directory,
+                arguments.mode,
+                arguments.timeout,
+                log,
+                qmp_path,
+                arguments.screenshot or "",
+            )
 
     return watch(command, directory, arguments.mode, arguments.timeout, log)
 

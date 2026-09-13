@@ -348,6 +348,52 @@ bool framebufferLayout(const GraphicsOutputModeInformation &format, FramebufferL
 
 // Select the largest directly addressable mode before leaving boot services. A failed
 // mode change keeps the firmware's current mode; no GOP entry point is retained by the OS.
+// One channel's value where its mask wants it. The mask is contiguous, which framebufferLayout has
+// already established, so its lowest set bit is the shift and its width is what survives of a byte.
+uint32_t channelValue(uint32_t mask, uint8_t value) {
+  if (!mask) {
+    return 0;
+  }
+
+  uint32_t shift = 0;
+  while (!((mask >> shift) & 1)) {
+    ++shift;
+  }
+
+  uint32_t width = 0;
+  while ((mask >> (shift + width)) & 1) {
+    ++width;
+  }
+
+  return static_cast<uint32_t>(value >> (8 - width)) << shift;
+}
+
+// Fills the scanout the kernel is about to inherit, so that a machine which then shows nothing has
+// said something: the colour means the firmware started this loader, the mode it chose is one the
+// panel displays, and the aperture in BootInfo reaches it. What replaces it is the kernel's own
+// console, a moment later. A screen that stays this colour is a kernel that stopped before it could
+// draw, which is otherwise indistinguishable from firmware that never ran anything.
+void markFramebuffer(const BootInfo *info) {
+  if (!info->framebufferBase || !info->framebuffer.valid(info->framebufferSize)) {
+    return;
+  }
+
+  const auto &layout = info->framebuffer;
+  auto value = channelValue(layout.redMask, 0x00) | channelValue(layout.greenMask, 0x00) |
+               channelValue(layout.blueMask, 0x60);
+
+  auto *scanout = reinterpret_cast<volatile uint8_t *>(info->framebufferBase);
+  for (uint32_t y = 0; y < layout.height; ++y) {
+    auto *row = scanout + static_cast<uint64_t>(y) * layout.stride;
+    for (uint32_t x = 0; x < layout.width; ++x) {
+      auto *pixel = row + static_cast<uint64_t>(x) * layout.bytesPerPixel;
+      for (uint32_t byte = 0; byte < layout.bytesPerPixel; ++byte) {
+        pixel[byte] = static_cast<uint8_t>(value >> (byte * 8));
+      }
+    }
+  }
+}
+
 void readFramebuffer(BootInfo *info) {
   GraphicsOutputProtocol *graphics = nullptr;
   if (Boot->locateProtocol(&kGraphicsOutputProtocol, nullptr,
@@ -676,6 +722,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   }
 
   readFramebuffer(info);
+  markFramebuffer(info);
   exitBootServices(image, info);
 
   reinterpret_cast<KernelEntry>(entry)(info);

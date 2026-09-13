@@ -19,6 +19,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system.h>
+#include <base/system/debug.h>
 #include <base/vmar.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
@@ -489,6 +490,14 @@ public:
             // coroutine resumes from its successful bind response.
             if (driver.bus) {
               ++enumerating_;
+            }
+
+            // And before a display driver is asked to take anything, because the kernel has been
+            // drawing its own diagnostics into the firmware's framebuffer since boot and the two
+            // must not share a scanout. This is the one place that knows a display is changing
+            // hands. A panic still draws; see common-include/base/system/debug.h.
+            if (driver.deviceClass == "display") {
+              desktop::base::debugConsoleRelease();
             }
 
             auto response = co_await request.send();
