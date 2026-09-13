@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <kernel/console.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel {
 namespace {
@@ -125,6 +126,10 @@ void drawGlyph(char c, unsigned column, unsigned row) {
 
 // Where the next line goes, clearing ahead of it so that the newest text is never mistaken for the
 // oldest. Wrapping rather than scrolling; see the header.
+// The body of consolePut. Separate so that the fence below it happens once for a character however
+// many runs drawing it took, including a tab's worth of spaces.
+void put(char c);
+
 void newline() {
   Console.column = 0;
   if (++Console.row >= Console.rows) {
@@ -133,6 +138,31 @@ void newline() {
 
   clearRow(Console.row);
   clearRow((Console.row + 1) % Console.rows);
+}
+
+void put(char c) {
+  if (c == '\n') {
+    newline();
+    return;
+  }
+
+  if (c == '\r') {
+    Console.column = 0;
+    return;
+  }
+
+  if (c == '\t') {
+    do {
+      put(' ');
+    } while (Console.column % 8);
+    return;
+  }
+
+  if (Console.column >= Console.columns) {
+    newline();
+  }
+
+  drawGlyph(c, Console.column++, Console.row);
 }
 } // namespace
 
@@ -187,28 +217,12 @@ void consolePut(char c) {
     return;
   }
 
-  if (c == '\n') {
-    newline();
-    return;
-  }
+  put(c);
 
-  if (c == '\r') {
-    Console.column = 0;
-    return;
-  }
-
-  if (c == '\t') {
-    do {
-      consolePut(' ');
-    } while (Console.column % 8);
-    return;
-  }
-
-  if (Console.column >= Console.columns) {
-    newline();
-  }
-
-  drawGlyph(c, Console.column++, Console.row);
+  // The scanout is write combining, so what was drawn is not on screen until the buffers holding it
+  // are pushed out. Nothing else here would do it, and a reader would see a line stop part way
+  // through -- however much of it happened to have been flushed.
+  completeWrites();
 }
 
 void consolePanicBegin() {
@@ -226,6 +240,7 @@ void consolePanicBegin() {
 
   Console.column = 0;
   Console.row = 0;
+  completeWrites();
 }
 
 void consoleRelease() { Console.released = true; }

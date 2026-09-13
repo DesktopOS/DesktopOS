@@ -80,6 +80,8 @@ void haltForever() {
   }
 }
 
+void completeWrites() { asm volatile("sfence" ::: "memory"); }
+
 void idleForever() {
   for (;;) {
     asm volatile("sti; hlt");

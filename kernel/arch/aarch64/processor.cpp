@@ -53,6 +53,8 @@ void haltForever() {
   }
 }
 
+void completeWrites() { asm volatile("dsb sy" ::: "memory"); }
+
 void idleForever() {
   for (;;) {
     asm volatile("msr daifclr, #2\n"

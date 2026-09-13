@@ -91,6 +91,12 @@ void stall(uint64_t microseconds);
 // The spin-loop hint. PAUSE, YIELD.
 void cpuRelax();
 
+// Pushes out stores the processor is allowed to be holding. A write-combining mapping -- which is
+// what a scanout is -- lets a store sit in a buffer until something forces it, so without this the
+// tail of what was drawn stays invisible for as long as nothing else happens to flush it. SFENCE,
+// DSB SY.
+void completeWrites();
+
 // The interrupt protection level as the processor holds it, which is what makes Irql an encoding a
 // port supplies rather than a number the kernel keeps for itself. CR8, ICC_PMR_EL1.
 Irql getIrql();
