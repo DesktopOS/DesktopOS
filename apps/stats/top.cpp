@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <base/process.h>
 #include <base/stats.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -277,6 +278,13 @@ int main(int argc, char *argv[], char *[]) {
     draw(now, before, elapsed, interactive ? rowsOfTerminal() : 0);
     fflush(stdout);
 
+    // The terminal can go while this is running -- somebody closes the console window -- and then
+    // there is nothing left to draw on. A redraw loop that ignored that would go on sampling the
+    // machine forever with nowhere to put the answer.
+    if (ferror(stdout)) {
+      return 1;
+    }
+
     before = sampleOf(now, taken);
     if (limit && (++drawn >= limit)) {
       break;
@@ -286,7 +294,11 @@ int main(int argc, char *argv[], char *[]) {
     // rather than at the end of the interval.
     if (interactive) {
       pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
-      poll(&waiting, 1, static_cast<int>(delay));
+      if ((poll(&waiting, 1, static_cast<int>(delay)) < 0) && (errno != EINTR)) {
+        // A stream that cannot say whether it has input is one that has gone, and it says so at
+        // once: waiting on it again is what would turn the delay into a busy loop.
+        return 1;
+      }
       if (quitRequested()) {
         break;
       }

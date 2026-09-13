@@ -52,6 +52,13 @@ or terminal request. Launchers can forward existing channels or serve redirected
 descriptors as streams to their children. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
+A stream that stops answering fails the write with `EIO`. The debug port is the
+fallback for a console that could never be reached, not for one that has gone:
+closing a Console window ends that Console, and a program still writing to it is
+told so rather than having its output diverted to the log. A program that keeps
+drawing is expected to stop when its terminal does; `top` leaves on the first
+failed write or readiness query.
+
 Whether a descriptor is a terminal is answered from what the process holds and
 never opens anything: a descriptor the process was given a stream for is asked,
 and one nobody chose a channel for reports a terminal, because what it would write

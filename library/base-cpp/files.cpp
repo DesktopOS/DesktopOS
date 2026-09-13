@@ -1642,20 +1642,26 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return 0;
   }
 
+  // A stream this process resolved is where its bytes go, and one that stops answering is a
+  // terminal that has gone rather than a reason to write somewhere else. The caller is told so:
+  // diverting to the log instead leaves a program whose console window was closed printing to the
+  // debug port for as long as it runs, which is what a redraw loop does forever.
   if (auto *client = streamFor(stream)) {
     long written = 0;
     int error = EIO;
     executor_.spawn(writeToConsole(executor_, *client, buffer, count, written, error));
     executor_.run();
 
-    if (!error) {
-      *transferred = written;
-      return 0;
+    if (error) {
+      return error;
     }
+
+    *transferred = written;
+    return 0;
   }
 
-  // The debug port, for a program whose console cannot be reached: before the Device Manager has
-  // bound a display, or on a machine that has none. Output landing in the log is not where it
+  // The debug port, for a program whose console cannot be reached at all: before the Device Manager
+  // has bound a display, or on a machine that has none. Output landing in the log is not where it
   // belongs, and it is better than a program that cannot say anything at all.
   size_t written = 0;
   auto error = base::debugWrite(buffer, count, &written);
