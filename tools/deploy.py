@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Write DesktopOS to a USB stick on macOS, and refresh one without rewriting it.
 
-    tools/deploy.py list                              what could be written to
-    tools/deploy.py write     --disk /dev/disk4       the whole image, once
-    tools/deploy.py update    --disk /dev/disk4       the loader and kernel, in seconds
-    tools/deploy.py system    --disk /dev/disk4       the system volume, leaving /Home alone
-    tools/deploy.py boot-args --disk /dev/disk4 "log=debug"
+    tools/deploy.py list                                       what could be written to
+    tools/deploy.py write     test --disk /dev/disk4           the whole image, once
+    tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
+    tools/deploy.py system    test --disk /dev/disk4           the system volume, leaving /Home alone
+    tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
+    tools/deploy.py log       test --disk /dev/disk4           what the loader said on its last boot
+
+The build is named the way tools/run.py names it, and is not optional: which one reaches the
+stick is the difference between a machine that says what it is doing and one that does not, and
+defaulting that quietly is how the wrong one gets written.
 
 `write` is for a stick that does not hold this system yet. Everything after it exists so that
 trying a kernel again does not mean writing 180 MB and waiting: `update` copies four files onto
@@ -24,7 +29,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from run import build_directory, prepare
+from run import ARCHITECTURES, MODES, build_directory, prepare
 
 # What the EFI loader reads, and what has to travel together. BOOTX64.EFI and Kernel share
 # BootInfo: a stick carrying one from this build and one from another boots into a version check
@@ -37,6 +42,10 @@ ESP_FILES = (
 )
 
 COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
+
+# Where the EFI loader says what it found. A machine whose debug port decodes nothing has no other
+# way to tell anyone; see kernel/machine/pc/efi/loader.cpp.
+BOOT_LOG_PATH = "::/Desktop/System/BootLog.txt"
 
 IMAGE = "Desktop.usb"
 LAYOUT = "Desktop.usb.map.json"
@@ -179,6 +188,19 @@ def mtools(image: str, offset: int, *arguments: str, stdin: bytes | None = None)
         raise SystemExit("deploy: " + " ".join(command) + " failed.")
 
 
+def mtools_read(image: str, offset: int, path: str) -> bytes | None:
+    """One file off a FAT volume, or None if it is not there."""
+    environment = dict(os.environ)
+    environment["MTOOLS_SKIP_CHECK"] = "1"
+    result = subprocess.run(
+        ["sudo", "mtype", "-i", f"{image}@@{offset:d}", path],
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    return result.stdout if result.returncode == 0 else None
+
+
 def copy_region(source: str, source_offset: int, target: str, target_offset: int, size: int) -> None:
     """dd one partition's worth, by block so that macOS dd has something efficient to do."""
     block = 1024 * 1024
@@ -205,16 +227,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "action",
-        choices=("list", "write", "update", "system", "boot-args"),
+        choices=("list", "write", "update", "system", "boot-args", "log"),
         help="what to do; see the description",
     )
-    parser.add_argument("words", nargs="*", help="the kernel command line, for boot-args")
-    parser.add_argument("--mode", default="production", choices=("test", "production"))
-    parser.add_argument("--architecture", default="x86_64", choices=("x86_64",))
+    parser.add_argument("mode", nargs="?", choices=MODES, help="which build to write; required")
+    parser.add_argument("architecture", nargs="?", default="x86_64", choices=ARCHITECTURES)
     parser.add_argument("--disk", help="the whole disk to write, as /dev/diskN")
+    parser.add_argument("--command-line", default="", help="the kernel command line, for boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
     parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
     options = parser.parse_args()
+
+    # Naming no build is refused rather than assumed. Every action but the listing writes to a
+    # disk, and writing the wrong build is a boot spent finding that out.
+    if options.action != "list" and not options.mode:
+        raise SystemExit("deploy: say which build to write: " + " or ".join(MODES) + ".")
+
+    if options.architecture != "x86_64":
+        raise SystemExit("deploy: this writes a PC boot medium; the virt board takes its kernel directly.")
 
     if sys.platform != "darwin":
         raise SystemExit("deploy: this drives diskutil, so it is macOS only.")
@@ -272,7 +302,19 @@ def main() -> int:
         print(f"deploy: {entry['label']} is this build's; /Home is untouched.")
         return 0
 
-    line = " ".join(options.words)
+    if options.action == "log":
+        # Read from the stick rather than from the build: the point of it is what the machine
+        # wrote, which is not what this host would have predicted.
+        unmount(identifier)
+        text = mtools_read(raw(identifier), esp["offset"], BOOT_LOG_PATH)
+        subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
+        if text is None:
+            raise SystemExit("deploy: the stick holds no boot log; it is written by the loader as it starts.")
+
+        sys.stdout.write(text.decode("ascii", "replace"))
+        return 0
+
+    line = options.command_line
     unmount(identifier)
     mtools(raw(identifier), esp["offset"], "mcopy", "-o", "-", COMMAND_LINE_PATH, stdin=(line + "\n").encode())
     subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)

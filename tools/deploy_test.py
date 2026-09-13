@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -106,6 +108,42 @@ class LayoutTest(unittest.TestCase):
 
             with self.assertRaises(SystemExit):
                 deploy.partition(directory, "desktopfs", "Nothing")
+
+
+class ArgumentTest(unittest.TestCase):
+    """Which build gets written, which is the one thing here that must never be inferred."""
+
+    def run_deploy(self, *arguments: str) -> tuple[int, str]:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("deploy.py")), *arguments],
+            capture_output=True,
+            check=False,
+        )
+        return result.returncode, (result.stdout + result.stderr).decode(errors="replace")
+
+    def test_writing_without_naming_a_build_is_refused(self) -> None:
+        code, output = self.run_deploy("write", "--disk", "/dev/disk99", "--no-build")
+        self.assertNotEqual(code, 0)
+        self.assertIn("say which build", output)
+
+    def test_a_word_that_is_not_a_build_is_refused(self) -> None:
+        """It used to be accepted and ignored, so `write test` wrote the production image."""
+        code, output = self.run_deploy("write", "test", "x86_64", "extra", "--disk", "/dev/disk99")
+        self.assertNotEqual(code, 0)
+        self.assertIn("unrecognized", output)
+
+    def test_listing_needs_no_build(self) -> None:
+        _code, output = self.run_deploy("list")
+        self.assertNotIn("say which build", output)
+
+    def test_each_build_resolves_to_its_own_directory(self) -> None:
+        self.assertTrue(deploy.build_directory("test", "x86_64").endswith("build-x86_64"))
+        self.assertTrue(deploy.build_directory("production", "x86_64").endswith("build-x86_64-production"))
+
+    def test_the_other_architecture_is_refused(self) -> None:
+        code, output = self.run_deploy("write", "test", "aarch64", "--disk", "/dev/disk99", "--no-build")
+        self.assertNotEqual(code, 0)
+        self.assertIn("PC boot medium", output)
 
 
 class EspFilesTest(unittest.TestCase):
