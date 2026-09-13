@@ -24,30 +24,37 @@ import argparse
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from run import ARCHITECTURES, MODES, build_directory, prepare
 
-# What the EFI loader reads, and what has to travel together. BOOTX64.EFI and Kernel share
-# BootInfo: a stick carrying one from this build and one from another boots into a version check
-# that fails, and on hardware with no debug port that failure is a black screen. So `update`
-# copies both whatever changed.
+# What the EFI loader reads, and what has to travel together, named within the EFI system
+# partition. BOOTX64.EFI and Kernel share BootInfo: a stick carrying one from this build and one
+# from another boots into a version check that fails, and on hardware with no debug port that
+# failure is a black screen. So `update` copies both whatever changed.
 ESP_FILES = (
-    ("::/EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI"),
-    ("::/Desktop/System/Kernel", os.path.join("kernel", "Kernel")),
-    ("::/Desktop/System/Boot.img", "Boot.img"),
+    ("EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI"),
+    ("Desktop/System/Kernel", os.path.join("kernel", "Kernel")),
+    ("Desktop/System/Boot.img", "Boot.img"),
 )
 
-COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
+COMMAND_LINE_PATH = "Desktop/System/CommandLine.txt"
 
 # Where the EFI loader says what it found. A machine whose debug port decodes nothing has no other
 # way to tell anyone; see kernel/machine/pc/efi/loader.cpp.
-BOOT_LOG_PATH = "::/Desktop/System/BootLog.txt"
+BOOT_LOG_PATH = "Desktop/System/BootLog.txt"
+
+# What macOS leaves on a volume it has mounted, which is removed before the stick goes back to a
+# machine that boots from it. The loader opens files by name and reads no directory, so these are
+# inert rather than harmful.
+MACOS_LEAVINGS = (".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".Trashes")
 
 IMAGE = "Desktop.usb"
 LAYOUT = "Desktop.usb.map.json"
@@ -56,10 +63,8 @@ LAYOUT = "Desktop.usb.map.json"
 # itself.
 SYSTEM_MOUNTS = ("/", "/System/Volumes/Data", "/System/Volumes/Preboot", "/System/Volumes/VM")
 
-# macOS mounts a FAT volume back moments after anything writes to the disk it sits on, so an
-# unmount holds for one device open and the open after it finds the volume returned. How many
-# times a command against the raw device is put back behind a fresh unmount before giving up, and
-# how long to leave the mounter to finish what it started between tries.
+# How many times a disk that will not go offline, or a volume that will not mount, is asked
+# again, and how long to leave whoever is holding it between tries.
 BUSY_ATTEMPTS = 8
 BUSY_PAUSE = 0.5
 
@@ -205,57 +210,78 @@ def quiesce(identifier: str) -> None:
         time.sleep(BUSY_PAUSE)
 
 
-def busy(message: bytes) -> bool:
-    lowered = message.decode(errors="replace").lower()
-    return "resource busy" in lowered or "device busy" in lowered
+def esp_device(identifier: str) -> str:
+    """The disk's EFI system partition, as diskutil names it."""
+    listing = diskutil("list", "-plist", "/dev/" + identifier)
+    found = [
+        part["DeviceIdentifier"]
+        for disk in listing.get("AllDisksAndPartitions", [])
+        if disk.get("DeviceIdentifier") == identifier
+        for part in disk.get("Partitions", [])
+        if part.get("Content") == "EFI"
+    ]
+    if len(found) != 1:
+        raise SystemExit(
+            f"deploy: /dev/{identifier} has {len(found)} EFI system partitions rather than one. "
+            "`tools/deploy.py write` lays out a stick this can refresh."
+        )
+
+    return found[0]
 
 
-def on_disk(identifier: str, run: Callable[[], subprocess.CompletedProcess]) -> subprocess.CompletedProcess:
-    """Run one command against the raw device, unmounting the disk before each try.
+def mount(device: str) -> str:
+    """Mount the volume, or return where it already is, giving the directory it is reachable at."""
+    for attempt in range(BUSY_ATTEMPTS):
+        point = diskutil("info", "-plist", device).get("MountPoint")
+        if point:
+            return point
 
-    The unmount is per command rather than per run: macOS mounts the volumes back as soon as the
-    command before this one closed the device, and even a fresh unmount can lose the race with the
-    mounter, so a command that says the device is busy is put back behind another one. Whatever the
-    command makes of its own failures is left to the caller; only busy is retried here."""
-    for _ in range(BUSY_ATTEMPTS):
-        quiesce(identifier)
-        result = run()
-        if result.returncode == 0 or not busy(result.stderr):
-            return result
+        result = subprocess.run(["diskutil", "mount", device], capture_output=True, check=False)
+        if result.returncode != 0:
+            if attempt == BUSY_ATTEMPTS - 1:
+                raise SystemExit(f"deploy: cannot mount {device}:\n" + result.stderr.decode(errors="replace"))
 
-        time.sleep(BUSY_PAUSE)
+            time.sleep(BUSY_PAUSE)
 
-    raise SystemExit(
-        f"deploy: /dev/{identifier} stayed busy through {BUSY_ATTEMPTS} unmounts. Close whatever is "
-        "reading it -- a Finder window on one of its volumes is enough -- and try again."
-    )
+    raise SystemExit(f"deploy: {device} mounted nowhere diskutil will name.")
 
 
-def mtools(identifier: str, offset: int, *arguments: str, stdin: bytes | None = None) -> None:
-    environment = dict(os.environ)
-    # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
-    # whole number of tracks, which is true of every image whose size is a round number of bytes.
-    environment["MTOOLS_SKIP_CHECK"] = "1"
-    command = ["sudo", arguments[0], "-i", f"{raw(identifier)}@@{offset:d}", *arguments[1:]]
-    result = on_disk(
-        identifier,
-        lambda: subprocess.run(command, env=environment, input=stdin, capture_output=True, check=False),
-    )
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr.decode(errors="replace"))
-        raise SystemExit("deploy: " + " ".join(command) + " failed.")
+@contextmanager
+def esp(identifier: str) -> Iterator[str]:
+    """The disk's EFI system partition as a directory, mounted for as long as the block runs.
+
+    Going through the mount rather than the raw device is what keeps a refresh from racing the
+    mounter: macOS mounts a FAT volume back moments after anything writes to the disk it sits on,
+    so a series of raw writes finds the device busy from the second one on. One mount covers them
+    all instead."""
+    device = esp_device(identifier)
+    point = mount(device)
+    try:
+        yield point
+    finally:
+        for name in MACOS_LEAVINGS:
+            shutil.rmtree(os.path.join(point, name), ignore_errors=True)
+
+        result = subprocess.run(["diskutil", "unmount", device], capture_output=True, check=False)
+        if result.returncode != 0:
+            sys.stderr.write(result.stderr.decode(errors="replace"))
+            sys.stderr.write(f"deploy: {device} would not unmount; what was written may still be cached.\n")
 
 
-def mtools_read(identifier: str, offset: int, path: str) -> bytes | None:
-    """One file off a FAT volume, or None if it is not there."""
-    environment = dict(os.environ)
-    environment["MTOOLS_SKIP_CHECK"] = "1"
-    command = ["sudo", "mtype", "-i", f"{raw(identifier)}@@{offset:d}", path]
-    result = on_disk(
-        identifier,
-        lambda: subprocess.run(command, env=environment, capture_output=True, check=False),
-    )
-    return result.stdout if result.returncode == 0 else None
+def put(point: str, path: str, content: bytes) -> None:
+    """Write one file onto the mounted volume, without the sidecar macOS leaves beside it.
+
+    Every file written to a FAT volume here gets a com.apple.provenance attribute, which the
+    filesystem keeps in an AppleDouble file named for it. Those are not ours and do not belong on
+    the stick."""
+    target = os.path.join(point, path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "wb") as into:
+        into.write(content)
+
+    sidecar = os.path.join(os.path.dirname(target), "._" + os.path.basename(target))
+    if os.path.exists(sidecar):
+        os.remove(sidecar)
 
 
 def copy_region(source: str, source_offset: int, target: str, target_offset: int, size: int) -> None:
@@ -314,13 +340,14 @@ def main() -> int:
     if not options.no_build:
         prepare(directory, options.mode, options.architecture, IMAGE)
 
+    # Only the actions that relay a partition read the image; a refresh goes through the volume
+    # the stick already has.
     image = os.path.join(directory, IMAGE)
-    if not os.path.exists(image):
+    if options.action in ("write", "system") and not os.path.exists(image):
         raise SystemExit(f"deploy: {image} is missing; build it, or drop --no-build.")
 
     info = chosen(options.disk)
     identifier = info["DeviceIdentifier"]
-    esp = partition(directory, "esp")
 
     if options.action == "write":
         confirm(info, f"overwrite the whole disk with {IMAGE}", options.yes)
@@ -334,15 +361,21 @@ def main() -> int:
 
     if options.action == "update":
         # No confirmation: this writes three files onto the partition holding the same three, and
-        # the volumes are not touched.
-        for image_path, source in ESP_FILES:
+        # the volumes are not touched. Everything is read before the volume is mounted, so a build
+        # that is missing a file leaves the stick as it was.
+        sources = []
+        for esp_path, source in ESP_FILES:
             local = os.path.join(directory, source)
             if not os.path.exists(local):
                 raise SystemExit(f"deploy: {local} is missing.")
 
             with open(local, "rb") as handle:
-                mtools(identifier, esp["offset"], "mcopy", "-o", "-", image_path, stdin=handle.read())
-            print(f"deploy: {image_path}")
+                sources.append((esp_path, handle.read()))
+
+        with esp(identifier) as point:
+            for esp_path, content in sources:
+                put(point, esp_path, content)
+                print(f"deploy: {esp_path}")
 
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print("deploy: the loader, the kernel and the boot archive are this build's.")
@@ -361,7 +394,13 @@ def main() -> int:
     if options.action == "log":
         # Read from the stick rather than from the build: the point of it is what the machine
         # wrote, which is not what this host would have predicted.
-        text = mtools_read(identifier, esp["offset"], BOOT_LOG_PATH)
+        text = None
+        with esp(identifier) as point:
+            written = os.path.join(point, BOOT_LOG_PATH)
+            if os.path.exists(written):
+                with open(written, "rb") as log:
+                    text = log.read()
+
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if text is None:
             raise SystemExit("deploy: the stick holds no boot log; it is written by the loader as it starts.")
@@ -370,7 +409,9 @@ def main() -> int:
         return 0
 
     line = options.command_line
-    mtools(identifier, esp["offset"], "mcopy", "-o", "-", COMMAND_LINE_PATH, stdin=(line + "\n").encode())
+    with esp(identifier) as point:
+        put(point, COMMAND_LINE_PATH, (line + "\n").encode())
+
     subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
     print(f"deploy: the kernel command line is now {line!r}. See library/commandline.md.")
     return 0

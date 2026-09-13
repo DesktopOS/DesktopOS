@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Test which disks tools/deploy.py will write to, and where it writes on one.
 
-The writing itself is dd and mtools against a device, which a test cannot exercise. What is
-testable is the part that decides: everything that says no, and the layout that says where."""
+The writing itself needs a disk, which a test cannot exercise. What is testable is the part that
+decides: everything that says no, the layout that says where, which partition a refresh goes
+through, and what one file lands as once the volume is mounted."""
 
 from __future__ import annotations
 
@@ -150,9 +151,73 @@ class EspFilesTest(unittest.TestCase):
     def test_the_loader_and_the_kernel_travel_together(self) -> None:
         """They share BootInfo, so a stick carrying one of each from different builds will not boot."""
         paths = [image for image, _ in deploy.ESP_FILES]
-        self.assertIn("::/EFI/BOOT/BOOTX64.EFI", paths)
-        self.assertIn("::/Desktop/System/Kernel", paths)
-        self.assertIn("::/Desktop/System/Boot.img", paths)
+        self.assertIn("EFI/BOOT/BOOTX64.EFI", paths)
+        self.assertIn("Desktop/System/Kernel", paths)
+        self.assertIn("Desktop/System/Boot.img", paths)
+
+    def test_the_paths_are_within_the_volume(self) -> None:
+        """They are joined onto a mount point, so a leading separator would escape it."""
+        for path in [image for image, _ in deploy.ESP_FILES] + [deploy.COMMAND_LINE_PATH, deploy.BOOT_LOG_PATH]:
+            self.assertFalse(path.startswith("/"), path)
+
+
+class EspDeviceTest(unittest.TestCase):
+    """Which partition a refresh is written through, which is the one macOS calls EFI."""
+
+    def diskutil(self, *partitions: dict):
+        listing = {"AllDisksAndPartitions": [{"DeviceIdentifier": "disk4", "Partitions": list(partitions)}]}
+        return lambda *arguments: listing
+
+    def test_the_efi_partition_is_found_among_the_volumes(self) -> None:
+        deploy.diskutil = self.diskutil(
+            {"DeviceIdentifier": "disk4s1", "Content": "EFI"},
+            {"DeviceIdentifier": "disk4s2", "Content": "Microsoft Basic Data"},
+            {"DeviceIdentifier": "disk4s3", "Content": "Microsoft Basic Data"},
+        )
+        self.assertEqual(deploy.esp_device("disk4"), "disk4s1")
+
+    def test_a_disk_holding_no_efi_partition_is_refused(self) -> None:
+        deploy.diskutil = self.diskutil({"DeviceIdentifier": "disk4s1", "Content": "Apple_HFS"})
+        with self.assertRaises(SystemExit):
+            deploy.esp_device("disk4")
+
+    def test_a_disk_holding_two_is_refused_rather_than_guessed_at(self) -> None:
+        deploy.diskutil = self.diskutil(
+            {"DeviceIdentifier": "disk4s1", "Content": "EFI"},
+            {"DeviceIdentifier": "disk4s2", "Content": "EFI"},
+        )
+        with self.assertRaises(SystemExit):
+            deploy.esp_device("disk4")
+
+    def tearDown(self) -> None:
+        deploy.diskutil = self.original
+
+    def setUp(self) -> None:
+        self.original = deploy.diskutil
+
+
+class PutTest(unittest.TestCase):
+    """Writing one file onto the mounted volume, directories and macOS sidecars included."""
+
+    def test_a_file_is_written_under_directories_it_needs(self) -> None:
+        with tempfile.TemporaryDirectory() as point:
+            deploy.put(point, "Desktop/System/Kernel", b"kernel")
+            self.assertEqual((Path(point) / "Desktop/System/Kernel").read_bytes(), b"kernel")
+
+    def test_an_existing_file_is_replaced_whole(self) -> None:
+        with tempfile.TemporaryDirectory() as point:
+            deploy.put(point, "Desktop/System/Kernel", b"a longer previous kernel")
+            deploy.put(point, "Desktop/System/Kernel", b"kernel")
+            self.assertEqual((Path(point) / "Desktop/System/Kernel").read_bytes(), b"kernel")
+
+    def test_the_sidecar_macos_leaves_beside_it_is_removed(self) -> None:
+        """A FAT volume keeps the attribute macOS puts on every file written to it in a ._ file."""
+        with tempfile.TemporaryDirectory() as point:
+            (Path(point) / "EFI/BOOT").mkdir(parents=True)
+            (Path(point) / "EFI/BOOT/._BOOTX64.EFI").write_bytes(b"AppleDouble")
+            deploy.put(point, "EFI/BOOT/BOOTX64.EFI", b"loader")
+            self.assertFalse((Path(point) / "EFI/BOOT/._BOOTX64.EFI").exists())
+            self.assertEqual((Path(point) / "EFI/BOOT/BOOTX64.EFI").read_bytes(), b"loader")
 
 
 if __name__ == "__main__":
