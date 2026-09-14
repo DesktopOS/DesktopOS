@@ -272,14 +272,18 @@ public:
       if (onPci) {
         pci_.probe(first);
         if (!co_await attachPci(reason)) {
-          base::logDebug("Declining %s: %s.", name_.c_str(), reason);
+          // An error, not a note. A driver offered a device it matched by class is the only one
+          // that was going to drive it, so refusing is the end of that controller rather than one
+          // candidate among several stepping aside -- and the log keeps info and above, so saying
+          // this any quieter is saying nothing at all.
+          base::logError("Declining %s: %s.", name_.c_str(), reason);
           context.fail(SystemCallError::kNotFound);
           co_return;
         }
       } else {
         controller_ = first;
         if (!interrupt_.valid()) {
-          base::logDebug("Declining %s: the platform controller has no wired interrupt.",
+          base::logError("Declining %s: the platform controller has no wired interrupt.",
                          name_.c_str());
           context.fail(SystemCallError::kNotFound);
           co_return;
