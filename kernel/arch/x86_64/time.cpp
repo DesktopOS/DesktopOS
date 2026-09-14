@@ -314,9 +314,20 @@ void timerHandler(TrapFrame *frame) {
       IdleHeartbeats = 0;
     }
 
-    DbgPrintf("Heartbeat: %llu us, rip %p, cs %lx, cpus%s, timer %s",
-              static_cast<unsigned long long>(now), reinterpret_cast<void *>(frame->rip), frame->cs,
-              processors, timer);
+    // The level the interrupted code was at, and whether the scheduler's own vector is sitting
+    // raised and undelivered. Together they answer the one question a ready thread on an idle
+    // processor asks: the vector's class is dispatch, so a processor idling at dispatch level or
+    // above can never take it, and the thread it was sent for waits for a processor that is doing
+    // nothing. Requested but not delivered is that, in one bit.
+    auto pending = readApicRegister(static_cast<ApicRegister>(
+                       static_cast<unsigned>(ApicRegister::kInterruptRequest) + 0x10)) &
+                   (1u << (kSchedulerVector % 32));
+
+    DbgPrintf(
+        "Heartbeat: %llu us, rip %p, cs %lx, irql %llu, scheduler vector %s, cpus%s, timer %s",
+        static_cast<unsigned long long>(now), reinterpret_cast<void *>(frame->rip), frame->cs,
+        static_cast<unsigned long long>(frame->previousIrql),
+        pending ? "RAISED AND UNDELIVERED" : "clear", processors, timer);
   }
 
   // Process expired timers.

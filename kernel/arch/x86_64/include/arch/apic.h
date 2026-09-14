@@ -30,6 +30,10 @@ enum class ApicRegister {
   // and is waiting to be told the end of. Read at kInService + word * 0x10.
   kInService = 0x100,
 
+  // Eight words like kInService, holding what has been raised and not yet delivered. A vector set
+  // here and not in service is one the task priority register is holding back.
+  kInterruptRequest = 0x200,
+
   kLvtCmci = 0x2f0,
   kIcrLow = 0x300,
   kIcrHigh = 0x310,

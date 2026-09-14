@@ -7,6 +7,7 @@
  **********************************************************/
 #include "process_int.h"
 #include <arch/context.h>
+#include <cstdio>
 #include <kernel/trace.h>
 
 namespace desktop::kernel {
@@ -378,8 +379,17 @@ void Thread::selectThread() {
   if (!selected && current && (current->state_ == State::kRunning)) {
     return;
   } else if (selected) {
-    assert((selected->state_ == State::kReady) || (selected->state_ == State::kWaitAborted) ||
-           (selected->state_ == State::kWaitProcessing));
+    // Named rather than asserted. A thread on a run queue in any other state is the scheduler
+    // having lost track of it, and which state it was in is the whole of what the report is worth:
+    // the states differ by who was meant to be moving it next, so the wrong one names the path.
+    auto state = selected->state_.load();
+    if ((state != State::kReady) && (state != State::kWaitAborted) &&
+        (state != State::kWaitProcessing)) {
+      char message[96];
+      snprintf(message, sizeof(message), "Thread %llu was queued to run in state %u",
+               static_cast<unsigned long long>(selected->getId()), static_cast<unsigned>(state));
+      panic(message);
+    }
   } else {
     selected = currentPcb()->idleThread.get();
   }
