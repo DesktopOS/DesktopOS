@@ -1349,17 +1349,42 @@ private:
     co_return device;
   }
 
+  // A root port does not say what is plugged into it the moment the controller starts running. USB
+  // debounces a connection for 100 ms before it counts, and a SuperSpeed port spends about that
+  // long training its link, so the first look at a machine that has a disk in it sees an empty one.
+  // That is not a missed device the hot-plug path quietly picks up later: the report at the end of
+  // this scan is what tells the manager the machine is enumerated, and mounting the system volume
+  // waits on it. A disk that arrives after it arrives after the boot has given up.
+  //
+  // So sample until the deadline rather than once. How long a port takes belongs to the device and
+  // the cable rather than to anything this driver can name in advance, and one fixed wait chosen to
+  // be long enough is the same guess with less of it visible. A machine with nothing plugged in
+  // pays the deadline once, at boot.
+  static constexpr uint64_t kPortPollInterval = 20000;
+  static constexpr uint64_t kPortSettleDeadline = 500000;
+
   base::Task initialScan() {
-    for (unsigned portNumber = 1; portNumber <= ports_; ++portNumber) {
-      if (!(port(portNumber) & kPortConnected)) {
-        continue;
+    std::vector<bool> attempted(ports_ + 1, false);
+
+    for (uint64_t waited = 0; waited < kPortSettleDeadline; waited += kPortPollInterval) {
+      (void)co_await delay(kPortPollInterval);
+
+      for (unsigned portNumber = 1; portNumber <= ports_; ++portNumber) {
+        if (attempted[portNumber] || !(port(portNumber) & kPortConnected)) {
+          continue;
+        }
+
+        // Once per port however long the rest of the scan takes: a port that would not enumerate is
+        // not worth asking again every interval, and hot plug is what a later attempt would be.
+        attempted[portNumber] = true;
+
+        auto device = co_await enumeratePort(portNumber);
+        if (!device) {
+          base::logError("%s could not enumerate root port %u.", name_.c_str(), portNumber);
+          continue;
+        }
+        (void)co_await acceptDevice(std::move(device));
       }
-      auto device = co_await enumeratePort(portNumber);
-      if (!device) {
-        base::logError("%s could not enumerate root port %u.", name_.c_str(), portNumber);
-        continue;
-      }
-      (void)co_await acceptDevice(std::move(device));
     }
 
     auto response = co_await manager_->enumeratedRequest().send();
