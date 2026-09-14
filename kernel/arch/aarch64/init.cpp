@@ -11,6 +11,7 @@
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/boot.h>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -145,10 +146,20 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
 
   auto entry = reinterpret_cast<uintptr_t>(&secondaryEntry) - kKernelMappingBase;
 
+  // See the same read on the PC: how many processors to start, for telling a fault that needs more
+  // than one from a fault that does not.
+  auto processorLimit = commandLineNumber("smp", 0);
+
   for (size_t i = 0; i < count; ++i) {
     // The one this kernel booted on, which is already running and has a control block. Compared by
     // affinity rather than by position, because the tree's order is the tree's.
     if (affinities[i] == currentPcb()->apicId) {
+      continue;
+    }
+
+    if (processorLimit && (NumProcessors >= processorLimit)) {
+      DbgPrintf("Processor with affinity %lx is not started: smp=%llu", affinities[i],
+                static_cast<unsigned long long>(processorLimit));
       continue;
     }
 

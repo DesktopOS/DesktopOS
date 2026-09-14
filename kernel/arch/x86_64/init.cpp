@@ -14,6 +14,7 @@
 #include <arch/time.h>
 #include <kernel/acpi.h>
 #include <kernel/boot.h>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -454,6 +455,11 @@ void initializeProcessors() {
   // is the cascade interrupt and is not to be connected to the IO APIC.
   int legacyIrq = 1 << 2;
 
+  // How many processors to start. Bringing a machine up is the reason it exists: a fault that goes
+  // away at one has something to do with more than one, and a fault that does not has nothing to do
+  // with them at all. Absent, and every processor the firmware describes is started.
+  auto processorLimit = commandLineNumber("smp", 0);
+
   bool bspProcessed = false;
   for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt->Length;) {
     auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(addPtr(madt, i));
@@ -468,6 +474,12 @@ void initializeProcessors() {
 
       if (!(lapic->LapicFlags & ACPI_MADT_ENABLED)) {
         DbgPrintf("Processor %hhu is disabled", lapic->ProcessorId);
+        break;
+      }
+
+      if (processorLimit && (NumProcessors >= processorLimit)) {
+        DbgPrintf("Processor %hhu is not started: smp=%llu", lapic->ProcessorId,
+                  static_cast<unsigned long long>(processorLimit));
         break;
       }
 

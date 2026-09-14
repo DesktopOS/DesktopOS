@@ -5628,9 +5628,18 @@ static int usePython() {
          0, "True");
 
   // sysconf, which without the Sysconf sysdep answered one processor and logged a warning in red
-  // for every call. meson.build starts QEMU with -smp 4 on both architectures, so this is the
-  // machine the test is running on and not a constant that happens to match.
-  expect({"python", "-c", "import os; print(os.cpu_count())"}, 0, "4");
+  // for every call. Asked of the kernel rather than written down: meson.build starts QEMU with
+  // -smp 4, but smp= on the boot command line is what decides how many of those are started, and a
+  // constant here would fail on a machine brought up with fewer.
+  desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+  uint64_t processorUptime = 0;
+  size_t processorCount = 0;
+  if (desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
+                                         &processorUptime,
+                                         &processorCount) == desktop::SystemCallError::kSuccess) {
+    auto expected = std::to_string(processorCount);
+    expect({"python", "-c", "import os; print(os.cpu_count())"}, 0, expected.c_str());
+  }
 
   // The page size still comes from mlibc's own table rather than from the sysdep, which answers
   // EINVAL for it and lets that table stand. Here to catch the sysdep swallowing a question it

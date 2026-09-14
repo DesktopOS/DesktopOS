@@ -8,6 +8,15 @@ child environments.
 |---|---|---|
 | `log=info,Vfs=debug` | `DESKTOP_LOG` | Default level and comma-separated `tag=level` overrides |
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
+| `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
+
+`smp=` is the exception to the rule below: the kernel reads it itself, through
+`commandLineNumber`, because how many processors to start is decided long before
+there is a program to ask. It is a bring-up tool -- a fault that goes away at
+`smp=1` has something to do with running on more than one processor, and one that
+does not has nothing to do with them -- and nothing propagates it to user space.
+A program that wants the number asks `systemProcessorInfo`, which answers what was
+actually started.
 
 Command-line values override boot configuration. An empty `trace=` disables
 configured tracing. Unknown keys and words without `=` are ignored. The shared

@@ -25,6 +25,45 @@ char Line[kCapacity];
 
 const char *commandLine() { return Line; }
 
+uint64_t commandLineNumber(const char *key, uint64_t fallback) {
+  auto keyLength = strlen(key);
+
+  for (const char *word = Line; *word;) {
+    while ((*word == ' ') || (*word == '\t')) {
+      ++word;
+    }
+
+    if (!*word) {
+      break;
+    }
+
+    const char *end = word;
+    while (*end && (*end != ' ') && (*end != '\t')) {
+      ++end;
+    }
+
+    if ((static_cast<size_t>(end - word) > keyLength) && (word[keyLength] == '=') &&
+        !memcmp(word, key, keyLength)) {
+      // A word that names the key and then something that is not a number is the fallback rather
+      // than a partial reading of it: half of what was typed is not what was meant.
+      uint64_t value = 0;
+      for (const char *digit = word + keyLength + 1; digit != end; ++digit) {
+        if ((*digit < '0') || (*digit > '9')) {
+          return fallback;
+        }
+
+        value = (value * 10) + static_cast<uint64_t>(*digit - '0');
+      }
+
+      return (word + keyLength + 1 == end) ? fallback : value;
+    }
+
+    word = end;
+  }
+
+  return fallback;
+}
+
 void setCommandLine(const char *text, size_t bound) {
   if (!text) {
     return;
