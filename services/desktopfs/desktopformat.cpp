@@ -1301,6 +1301,13 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
   auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
   auto used = [this](uint64_t block) { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; };
 
+  // Four megabytes, counted in the volume's own blocks. The whole point of reporting anything here
+  // is to tell a disk that is slow from one that has stopped answering, which a line at the start
+  // and a line at the end cannot do: on a machine whose only output is a screen, the gap between
+  // them is all there is to read. Sparse enough that a full volume still fits what a screen holds.
+  constexpr uint64_t kAnnounceEvery = 1024;
+  uint64_t announced = 0;
+
   for (uint64_t block = 0; block < superblock_.blockCount;) {
     if (!used(block)) {
       ++block;
@@ -1338,6 +1345,13 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
     }
 
     block += run;
+
+    if (block - announced >= kAnnounceEvery) {
+      announced = block;
+      desktop::base::logDebug(
+          "Verified %llu of %llu block(s) of %s.", static_cast<unsigned long long>(block),
+          static_cast<unsigned long long>(superblock_.blockCount), superblock_.label.c_str());
+    }
   }
 
   uint8_t found[desktopfs::kDigestSize];
