@@ -14,4 +14,8 @@
 namespace desktop::kernel {
 extern uint64_t RealtimeClockOffset;
 extern uint64_t TscCyclesInOneMicrosecond;
+
+// Microseconds between heartbeat lines from the bootstrap processor's timer, or zero for none. Set
+// from `heartbeat=` on the boot command line; see library/commandline.md.
+extern uint64_t HeartbeatInterval;
 } // namespace desktop::kernel

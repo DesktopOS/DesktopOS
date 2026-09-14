@@ -177,6 +177,9 @@ static void initializeProcessor() {
   if (currentPcb()->number == 0) {
     calibrateTimer();
     initializeRealtimeClock();
+
+    // Seconds on the line, microseconds in the variable, because that is what the timer counts in.
+    HeartbeatInterval = commandLineNumber("heartbeat", 0) * 1000 * 1000;
   }
 
   // Enable interrupts.

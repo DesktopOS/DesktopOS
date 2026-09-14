@@ -8,6 +8,7 @@
 #include <arch/apic.h>
 #include <arch/context.h>
 #include <arch/time.h>
+#include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 #include <kernel/timer.h>
@@ -22,6 +23,17 @@ MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
 MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock TimerQueueLock(Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
+
+// How often this processor says it is still running, in microseconds, and when it last did. Zero
+// unless the boot command line asked, because a working machine has nothing to learn from it.
+//
+// Bring-up only, and worth the handful of lines for one reason: timers are processed here and
+// nowhere else, so a machine that has stopped saying this has stopped running timers for every
+// program on it, and one that keeps saying it while a program waits forever has a problem somewhere
+// that is not the clock. Those are very different faults and nothing else distinguishes them on a
+// machine whose only output is its screen.
+uint64_t HeartbeatInterval;
+static uint64_t LastHeartbeat;
 
 void processTimers(void *context) {
   assert(currentPcb()->number == 0);
@@ -143,6 +155,13 @@ void timerHandler(TrapFrame *frame) {
     NextDueTime = -1;
   } else {
     setTimer(nullptr);
+  }
+
+  if (HeartbeatInterval && (now - LastHeartbeat >= HeartbeatInterval)) {
+    LastHeartbeat = now;
+    DbgPrintf("Heartbeat: %llu us, interrupted rip %p, cs %lx",
+              static_cast<unsigned long long>(now), reinterpret_cast<void *>(frame->rip),
+              frame->cs);
   }
 
   // Process expired timers.
