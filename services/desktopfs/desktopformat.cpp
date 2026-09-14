@@ -146,10 +146,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   // And the seal, which is the last thing before this says it can read the volume: a volume that
   // does not match what it was built as is not one to mount and then wonder about.
   if (superblock_.sealed()) {
-    // Every used block of the volume, read and hashed before anything is mounted, and the longest
-    // thing a boot does by a wide margin: a sixty-four megabyte volume is a thousand round trips to
-    // the disk holding it, which over USB is seconds with nothing else to show for them. Saying so
-    // first is the difference between a boot that is slow and one that looks stopped.
+    // Seal verification reads and hashes every allocated block before mounting.
     desktop::base::logDebug(
         "Verifying the seal on %s: %llu block(s) of %u bytes.", superblock_.label.c_str(),
         static_cast<unsigned long long>(superblock_.blockCount), desktopfs::kBlockSize);
@@ -1301,10 +1298,7 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
   auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
   auto used = [this](uint64_t block) { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; };
 
-  // Four megabytes, counted in the volume's own blocks. The whole point of reporting anything here
-  // is to tell a disk that is slow from one that has stopped answering, which a line at the start
-  // and a line at the end cannot do: on a machine whose only output is a screen, the gap between
-  // them is all there is to read. Sparse enough that a full volume still fits what a screen holds.
+  // Progress is the scan position in filesystem blocks, including skipped free blocks.
   constexpr uint64_t kAnnounceEvery = 1024;
   uint64_t announced = 0;
 
@@ -1322,11 +1316,20 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
       ++run;
     }
 
+    desktop::base::logDebug(
+        "Seal read on %s: filesystem block %llu, %llu block(s), device block %llu.",
+        superblock_.label.c_str(), static_cast<unsigned long long>(block),
+        static_cast<unsigned long long>(run), static_cast<unsigned long long>(deviceBlock(block)));
     auto held = co_await reader.read(deviceBlock(block), static_cast<uint32_t>(run * perBlock_));
     if (!held) {
+      desktop::base::logError("Seal read failed on %s at filesystem block %llu.",
+                              superblock_.label.c_str(), static_cast<unsigned long long>(block));
       co_return false;
     }
 
+    desktop::base::logDebug("Seal hashing on %s: filesystem block %llu, %llu block(s).",
+                            superblock_.label.c_str(), static_cast<unsigned long long>(block),
+                            static_cast<unsigned long long>(run));
     // The superblock is taken with its own checksum and digest read as zeroes, so that what is
     // covered does not depend on either of the two fields written after it was computed.
     if (!block) {
@@ -1355,6 +1358,7 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
   }
 
   uint8_t found[desktopfs::kDigestSize];
+  desktop::base::logDebug("Finishing the seal digest on %s.", superblock_.label.c_str());
   digest.finish(found);
   co_return memcmp(found, superblock_.digest, sizeof(found)) == 0;
 }

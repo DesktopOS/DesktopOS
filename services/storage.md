@@ -112,6 +112,13 @@ the format level. Digest calculation treats the superblock checksum and seal fie
 as zero. See the writer and reader for the exact covered block range. Mounting a
 sealed install requires reading and hashing that range before use.
 
+With `log=info,DesktopFs=debug`, seal verification logs each read before requesting
+it and each hashing step after the read succeeds. A `Seal read` without a matching
+`Seal hashing` identifies a read that has not returned successfully. Block numbers
+are relative to the volume; filesystem blocks are 4096 bytes. The `Verified`
+messages report the scan position, including skipped free blocks, at intervals of
+at least 1024 filesystem blocks.
+
 The seal detects changes relative to its stored digest. It is not authenticated:
 an attacker who can replace the image can also replace the digest. There is no
 trusted signing key or verified-boot chain in this implementation.
