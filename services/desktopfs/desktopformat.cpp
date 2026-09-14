@@ -146,6 +146,14 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   // And the seal, which is the last thing before this says it can read the volume: a volume that
   // does not match what it was built as is not one to mount and then wonder about.
   if (superblock_.sealed()) {
+    // Every used block of the volume, read and hashed before anything is mounted, and the longest
+    // thing a boot does by a wide margin: a sixty-four megabyte volume is a thousand round trips to
+    // the disk holding it, which over USB is seconds with nothing else to show for them. Saying so
+    // first is the difference between a boot that is slow and one that looks stopped.
+    desktop::base::logDebug(
+        "Verifying the seal on %s: %llu block(s) of %u bytes.", superblock_.label.c_str(),
+        static_cast<unsigned long long>(superblock_.blockCount), desktopfs::kBlockSize);
+
     if (!co_await verifySeal(reader)) {
       desktop::base::logError("%s does not match the digest it was sealed with.",
                               superblock_.label.c_str());

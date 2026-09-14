@@ -1137,12 +1137,35 @@ private:
     co_return true;
   }
 
+  // The speed identifiers the port status register reports, in its order.
+  static const char *speedName(unsigned speed) {
+    switch (speed) {
+    case 1:
+      return "full speed";
+    case 2:
+      return "low speed";
+    case 3:
+      return "high speed";
+    case 4:
+      return "SuperSpeed";
+    case 5:
+      return "SuperSpeed+";
+    default:
+      return "an unnamed speed";
+    }
+  }
+
   base::Async<bool> acceptDevice(std::unique_ptr<Device> device) {
     auto raw = device.get();
     devices_.push_back(std::move(device));
     auto published = co_await publishInterfaces(*raw);
-    base::logInfo("%s port %u has USB %04x:%04x with %u published interface(s).", name_.c_str(),
-                  raw->rootPort, raw->vendor, raw->product, published);
+
+    // The speed belongs in the line a disk is announced on. What a volume costs to read is mostly
+    // this number, and a device that negotiated lower than its port can carry looks identical here
+    // otherwise -- it is simply slow, somewhere else, much later.
+    base::logInfo("%s port %u has USB %04x:%04x at %s with %u published interface(s).",
+                  name_.c_str(), raw->rootPort, raw->vendor, raw->product, speedName(raw->speed),
+                  published);
     if (hubInterruptEndpoint(*raw) && !(co_await configureHub(*raw))) {
       base::logError("%s could not configure the hub on root port %u.", name_.c_str(),
                      raw->rootPort);
