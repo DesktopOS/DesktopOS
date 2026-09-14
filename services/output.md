@@ -35,8 +35,14 @@ stack and the allocator are the least trustworthy things in the process.
 
 Kernel diagnostics and panic output use the architecture's debug device directly
 (PC port `0xe9`, or PL011 on QEMU virt). `debugWrite` is available in production
-builds. `DbgPrintf` call sites remain conditional on `DBG`. Panic output avoids
-locks because the panic may occur while a lock is held.
+builds. `DbgPrintf` call sites remain conditional on `DBG`. The panic reason uses
+a lock-free output path because the panic may occur while a lock is held.
+
+The first CPU entering panic claims the display and prints the reason before
+requesting that other CPUs stop. Concurrent or recursive panics halt without
+clearing it again. Debug builds then dump the trap frame and attempt a stack trace
+of at most 16 frames; production builds skip unwinding. A blocked CPU-stop request
+or unwinder can prevent these later diagnostics from completing.
 
 ## Standard streams
 

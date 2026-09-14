@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <arch/context.h>
+#include <atomic>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <cstddef>
@@ -123,7 +124,6 @@ void invokeDpc(int number);
 // architecture's, so the printing is too.
 void dumpTrapFrame(const TrapFrame *frame);
 
-// Set by the first processor into panic(), and tested by the fault handlers so that a fault raised
-// while the panic is printing does not start a second one.
-extern volatile bool PanicInProgress;
+// Claimed before touching the panic display. Other panicking CPUs and recursive faults halt.
+extern std::atomic<bool> PanicInProgress;
 } // namespace desktop::kernel

@@ -6,57 +6,53 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/context.h>
+#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
+#ifdef DBG
 #define UNW_LOCAL_ONLY
-#include <kernel/console.h>
 #include <libunwind.h>
+#endif
 
 namespace desktop::kernel {
 
-volatile bool PanicInProgress;
+std::atomic<bool> PanicInProgress{false};
 
 void panic(const char *message, TrapFrame *frame) {
   InterruptProtection::raise(Irql::kHigh);
 
-  // Before the trap frame and the stack trace below, so that what a screen holds afterwards begins
-  // at the panic rather than wherever the console had wrapped to. It draws whether or not a display
-  // driver has taken the display: at this point there is no user space left whose display it is.
+  if (PanicInProgress.exchange(true, std::memory_order_acq_rel)) {
+    haltForever();
+  }
+
+  // The reason must be visible even if stopping another CPU or unwinding never returns.
   consolePanicBegin();
+  panicWrite("Desktop has encountered a problem. The kernel cannot continue.\n\n");
+  panicWrite(message);
+  panicWrite("\n\n");
 
-  DbgPrintf("Kernel panic: '%s'", message);
+  stopOtherProcessors();
 
+#ifdef DBG
   if (frame) {
     dumpTrapFrame(frame);
   }
 
-  if (!PanicInProgress) {
-    PanicInProgress = true;
-    stopOtherProcessors();
+  unw_cursor_t cursor;
+  unw_context_t uc;
+  unw_word_t ip;
 
-    unw_cursor_t cursor;
-    unw_context_t uc;
-    unw_word_t ip;
-
-    unw_getcontext(&uc);
-    unw_init_local(&cursor, &uc);
-    DbgPrintf("Stack trace:");
-    while (unw_step(&cursor) > 0) {
-      unw_get_reg(&cursor, UNW_REG_IP, &ip);
-      DbgPrintf("%p", reinterpret_cast<void *>(ip));
-    }
-    DbgPrintf("<end of stack>");
-  } else {
-    DbgPrintf("Recursive panic!");
+  unw_getcontext(&uc);
+  unw_init_local(&cursor, &uc);
+  DbgPrintf("Stack trace:");
+  for (unsigned depth = 0; depth < 16 && unw_step(&cursor) > 0; ++depth) {
+    unw_get_reg(&cursor, UNW_REG_IP, &ip);
+    DbgPrintf("%p", reinterpret_cast<void *>(ip));
   }
-
-  panicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n "
-             "all programs have been stopped.\n\n   ");
-  panicWrite(message);
-  panicWrite("\n\n Desktop Operating System\n");
-  panicWrite(" Copyright (C) Andrew Harper");
+  DbgPrintf("<end of stack, at most 16 frames>");
+#endif
 
   haltForever();
 }
