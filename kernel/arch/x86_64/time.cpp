@@ -8,6 +8,7 @@
 #include <arch/apic.h>
 #include <arch/context.h>
 #include <arch/time.h>
+#include <cstdio>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -159,9 +160,53 @@ void timerHandler(TrapFrame *frame) {
 
   if (HeartbeatInterval && (now - LastHeartbeat >= HeartbeatInterval)) {
     LastHeartbeat = now;
-    DbgPrintf("Heartbeat: %llu us, interrupted rip %p, cs %lx",
-              static_cast<unsigned long long>(now), reinterpret_cast<void *>(frame->rip),
-              frame->cs);
+
+    // Every processor, not just this one. Timers run here, so this is the only place guaranteed to
+    // be running and able to ask. What each of them is charged to, and how long each has been idle,
+    // separates a machine with nothing left to run -- every processor idle and its idle time
+    // climbing -- from one with a processor that will not let go of something, whose figures do not
+    // move between two of these lines.
+    char processors[200];
+    size_t used = 0;
+    for (uint_fast32_t i = 0; (i < NumProcessors) && (used + 1 < sizeof(processors)); ++i) {
+      auto *block = pcb(static_cast<int>(i));
+      auto running = block->runningProcessId.load(std::memory_order_relaxed);
+      auto idle = block->idleMicroseconds.load(std::memory_order_relaxed);
+
+      auto written =
+          (running == kIdleProcessor)
+              ? snprintf(processors + used, sizeof(processors) - used, " %u:idle/%llu",
+                         static_cast<unsigned>(i), static_cast<unsigned long long>(idle))
+              : snprintf(processors + used, sizeof(processors) - used, " %u:process%llu/%llu",
+                         static_cast<unsigned>(i), static_cast<unsigned long long>(running),
+                         static_cast<unsigned long long>(idle));
+      if (written <= 0) {
+        break;
+      }
+
+      used += static_cast<size_t>(written);
+    }
+
+    // And how far off what the timer queue holds is. Always slightly past due on a working machine,
+    // because the deferred call that delivers expired timers has not run yet when this does -- so
+    // what matters is the size of it. Past due by seconds is a timer that expired and was never
+    // delivered, which is a different fault from a queue that is empty because nothing asked.
+    auto previous = TimerQueueLock.acquire();
+    auto queued = !TimerQueueMin.empty();
+    auto due = queued ? TimerQueueMin.begin()->getMinExpiration() : 0;
+    TimerQueueLock.release(previous);
+
+    char timer[48];
+    if (!queued) {
+      snprintf(timer, sizeof(timer), "none");
+    } else {
+      snprintf(timer, sizeof(timer), "%s%llu us", (due >= now) ? "in " : "past due by ",
+               static_cast<unsigned long long>((due >= now) ? (due - now) : (now - due)));
+    }
+
+    DbgPrintf("Heartbeat: %llu us, rip %p, cs %lx, cpus%s, timer %s",
+              static_cast<unsigned long long>(now), reinterpret_cast<void *>(frame->rip), frame->cs,
+              processors, timer);
   }
 
   // Process expired timers.
