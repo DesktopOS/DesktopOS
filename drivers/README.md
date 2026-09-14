@@ -147,6 +147,15 @@ and alignment rules. Transfers copy through its DMA pool. Control, bulk and inte
 transfers support short packets, stalls, endpoint reset and cancellation;
 isochronous transfers are unsupported.
 
+The interrupt pump clears USBSTS.EINT and then IMAN.IP before draining events,
+and acknowledges the kernel interrupt before clearing ERDP.EHB. EHB suppresses
+new interrupts during servicing; releasing it before the kernel acknowledgement
+could let that acknowledgement discard a notification for an unprocessed event.
+The controller register ordering also follows the
+[Linux xHCI interrupt handler](https://codebrowser.dev/linux/linux/drivers/usb/host/xhci-ring.c.html#3177).
+Debug logging records endpoint transfer submissions and completions. Timeouts log
+the expected TRB, request size, controller status and software event dequeue address.
+
 Control and bulk transfers share a device-wide bounce buffer and lock, and time out
 after five seconds. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,

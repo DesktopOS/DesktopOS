@@ -385,10 +385,15 @@ public:
                                trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
     prepareTransfer(endpoint, trb, static_cast<unsigned>(length));
     activeTransfers_[device.slot][endpoint.dci] = &endpoint;
+    base::logDebug("%s USB transfer: slot %u, endpoint %02x, %zu bytes, TRB %llx.", name_.c_str(),
+                   device.slot, endpoint.address, length, static_cast<unsigned long long>(trb));
     ringDoorbell(device.slot, endpoint.dci);
     co_await CompletionAwaiter(endpoint.completion);
 
     auto result = finishTransfer(endpoint, length);
+    base::logDebug("%s USB completion: slot %u, endpoint %02x, code %u, %u bytes, timeout %u.",
+                   name_.c_str(), device.slot, endpoint.address, endpoint.completion.code,
+                   result.transferred, result.timedOut ? 1u : 0u);
     if (result.ok && length && input) {
       memcpy(buffer, bounce.memory, result.transferred);
     }
@@ -441,6 +446,7 @@ private:
   static constexpr uint32_t kCommandReset = 1 << 1;
   static constexpr uint32_t kCommandInterruptEnable = 1 << 2;
   static constexpr uint32_t kStatusHalted = 1 << 0;
+  static constexpr uint32_t kStatusEventInterrupt = 1 << 3;
   static constexpr uint32_t kStatusNotReady = 1 << 11;
   static constexpr uint32_t kPortConnected = 1 << 0;
   static constexpr uint32_t kPortEnabled = 1 << 1;
@@ -453,6 +459,8 @@ private:
   static constexpr size_t kEventRingSegmentCount = 0x08;
   static constexpr size_t kEventRingSegmentBase = 0x10;
   static constexpr size_t kEventRingDequeue = 0x18;
+  static constexpr uint32_t kInterruptPending = 1 << 0;
+  static constexpr uint64_t kEventHandlerBusy = 1 << 3;
 
   volatile uint8_t *mapInitialRegisters(::Device::Reader description) {
     auto extent =
@@ -721,6 +729,12 @@ private:
     timer.set(kSystemCallTimerRelative, 5ull * 1000 * 1000);
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (completion.active && !completion.done && (completion.serial == serial)) {
+      base::logError("%s timed out waiting for TRB %llx (%u bytes): USBSTS %08x, IMAN %08x, "
+                     "event dequeue %llx.",
+                     name_.c_str(), static_cast<unsigned long long>(completion.expected),
+                     completion.requested, read32(operational_, kOperationalStatus),
+                     read32(interrupter_, kInterrupterManagement),
+                     static_cast<unsigned long long>(eventRing_.dequeue()));
       completion.timedOut = true;
       complete(completion);
     }
@@ -730,8 +744,16 @@ private:
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_);
       if (status != SystemCallError::kSuccess) {
+        base::logError("%s interrupt wait failed: %u.", name_.c_str(),
+                       static_cast<unsigned>(status));
         co_return;
       }
+
+      // Clear USBSTS.EINT before IMAN.IP, while EHB still suppresses new interrupts.
+      write32(operational_, kOperationalStatus, kStatusEventInterrupt);
+      write32(interrupter_, kInterrupterManagement,
+              read32(interrupter_, kInterrupterManagement) | kInterruptPending);
+      (void)read32(interrupter_, kInterrupterManagement);
 
       Trb event;
       while (eventRing_.take(event)) {
@@ -773,10 +795,11 @@ private:
         }
       }
 
-      write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | (1 << 3));
-      write32(interrupter_, kInterrupterManagement,
-              read32(interrupter_, kInterrupterManagement) | 3);
+      // Ack discards accumulated kernel notifications. Do it before clearing EHB so it
+      // cannot discard the wakeup for an event arriving after the ring was drained.
       interrupt_.acknowledge();
+      write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
+      (void)read32(interrupter_, kInterrupterManagement);
       if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {
         rootChangeRunning_ = true;
         executor_.spawn(serviceRootChanges());
