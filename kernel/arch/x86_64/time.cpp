@@ -9,8 +9,10 @@
 #include <arch/context.h>
 #include <arch/time.h>
 #include <cstdio>
+#include <iterator>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/timer.h>
 #include <x86intrin.h>
@@ -35,6 +37,102 @@ uint64_t TscCyclesInOneMicrosecond;
 // machine whose only output is its screen.
 uint64_t HeartbeatInterval;
 static uint64_t LastHeartbeat;
+
+// Heartbeats in a row with nothing running before the machine is asked to say what every thread is
+// waiting for. Several rather than one, because a machine between two pieces of work is idle too.
+static constexpr unsigned kIdleHeartbeatsBeforeDump = 3;
+static unsigned IdleHeartbeats;
+
+// What every thread on the machine is doing, once the machine has stopped doing anything.
+//
+// A deferred call rather than the timer handler itself: walking the process list takes locks a
+// thread can be holding at a lower level, and taking one of those from an interrupt on the only
+// processor there is would spin against its own holder forever.
+//
+// The count of ready threads is the reason this exists. Every processor idle while a thread is
+// ready is the scheduler having lost one; every thread waiting instead means a signal nobody sent,
+// which is a different fault in a different place. Nothing else distinguishes them from outside.
+static void dumpIdleMachine(void *context) {
+  desktop::ProcessListEntry entries[8];
+  size_t starting = 0;
+  size_t ready = 0;
+  size_t running = 0;
+  size_t waiting = 0;
+  size_t ending = 0;
+  size_t processes = 0;
+
+  for (uint64_t after = 0;;) {
+    auto found = Process::list(after, entries, std::size(entries));
+    if (!found) {
+      break;
+    }
+
+    for (size_t i = 0; i < found; ++i) {
+      ++processes;
+      after = entries[i].id + 1;
+
+      char states[128];
+      size_t used = 0;
+      desktop::ThreadListEntry threads[8];
+
+      for (uint64_t next = 0;;) {
+        size_t reported = 0;
+        if (!Process::listThreads(entries[i].id, next, threads, std::size(threads), reported) ||
+            !reported) {
+          break;
+        }
+
+        for (size_t t = 0; t < reported; ++t) {
+          next = threads[t].id + 1;
+
+          const char *name = "?";
+          switch (threads[t].state) {
+          case desktop::ThreadListState::kStarting:
+            ++starting;
+            name = "starting";
+            break;
+          case desktop::ThreadListState::kReady:
+            ++ready;
+            name = "READY";
+            break;
+          case desktop::ThreadListState::kRunning:
+            ++running;
+            name = "running";
+            break;
+          case desktop::ThreadListState::kWaiting:
+            ++waiting;
+            name = "waiting";
+            break;
+          case desktop::ThreadListState::kEnding:
+            ++ending;
+            name = "ending";
+            break;
+          }
+
+          if (used + 1 < sizeof(states)) {
+            auto written =
+                snprintf(states + used, sizeof(states) - used, " %llu:%s/%llu",
+                         static_cast<unsigned long long>(threads[t].id), name,
+                         static_cast<unsigned long long>(threads[t].processorMicroseconds));
+            if (written > 0) {
+              used += static_cast<size_t>(written);
+            }
+          }
+        }
+      }
+
+      DbgPrintf("Idle: process %llu (%.*s):%s", static_cast<unsigned long long>(entries[i].id),
+                static_cast<int>(entries[i].nameLength), entries[i].name, used ? states : " none");
+    }
+  }
+
+  // Last, so that it is the newest thing on a screen that wraps.
+  DbgPrintf("Idle: %zu process(es), threads %zu waiting, %zu ready, %zu running, %zu starting, "
+            "%zu ending",
+            processes, waiting, ready, running, starting, ending);
+}
+
+static Dpc IdleDumpDpc(dumpIdleMachine);
 
 void processTimers(void *context) {
   assert(currentPcb()->number == 0);
@@ -168,9 +266,11 @@ void timerHandler(TrapFrame *frame) {
     // move between two of these lines.
     char processors[200];
     size_t used = 0;
+    bool allIdle = true;
     for (uint_fast32_t i = 0; (i < NumProcessors) && (used + 1 < sizeof(processors)); ++i) {
       auto *block = pcb(static_cast<int>(i));
       auto running = block->runningProcessId.load(std::memory_order_relaxed);
+      allIdle = allIdle && (running == kIdleProcessor);
       auto idle = block->idleMicroseconds.load(std::memory_order_relaxed);
 
       auto written =
@@ -202,6 +302,16 @@ void timerHandler(TrapFrame *frame) {
     } else {
       snprintf(timer, sizeof(timer), "%s%llu us", (due >= now) ? "in " : "past due by ",
                static_cast<unsigned long long>((due >= now) ? (due - now) : (now - due)));
+    }
+
+    // Consecutive heartbeats with every processor in its idle thread. One dump per episode, so a
+    // machine that is merely quiet says it once and a machine that is stuck says it once too.
+    if (allIdle) {
+      if (++IdleHeartbeats == kIdleHeartbeatsBeforeDump) {
+        IdleDumpDpc.queue(0);
+      }
+    } else {
+      IdleHeartbeats = 0;
     }
 
     DbgPrintf("Heartbeat: %llu us, rip %p, cs %lx, cpus%s, timer %s",
