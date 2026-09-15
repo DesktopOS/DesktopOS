@@ -154,6 +154,26 @@ static void dumpIdleMachine(void *context) {
     }
   }
 
+  // What schedule() sees when it decides what to do about a queued thread. It prefers an idle
+  // processor, and calls one idle by comparing the control block's current thread against its idle
+  // thread -- a different question from the thread's own state, which is what the lines above
+  // report. If those two disagree, they disagree here. The quantum is the other half of the
+  // decision: below kMinQuantum it asks for a timer and preempts nothing.
+  for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
+    auto *block = pcb(static_cast<int>(i));
+    auto *current = block->currentThread;
+    auto *idle = block->idleThread.get();
+    auto start = block->quantumStart.load(std::memory_order_relaxed);
+    auto now = getMonotonicTicks();
+
+    DbgPrintf("Idle: processor %u runs thread %llu, idle thread is %llu, %s, quantum %llu us",
+              static_cast<unsigned>(i),
+              static_cast<unsigned long long>(current ? current->getId() : 0),
+              static_cast<unsigned long long>(idle ? idle->getId() : 0),
+              (current && (current == idle)) ? "counted idle" : "NOT COUNTED IDLE",
+              static_cast<unsigned long long>((now > start) ? (now - start) : 0));
+  }
+
   // Last, so that it is the newest thing on a screen that wraps. The queued count is what the ready
   // count has to be read against: ready threads with nothing on a run queue are threads the
   // scheduler has lost, and ready threads that are queued are threads it is not choosing. Only the
