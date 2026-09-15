@@ -151,6 +151,11 @@ ProcessorControlBlock *currentPcb();
 // other is a panic rather than a wait.
 void reschedule();
 
+// How many threads are on a run queue. For the report an idle machine makes about itself: a thread
+// that says it is ready while this is zero is one the scheduler has lost, which is a different
+// fault from a thread that is queued and not being chosen.
+size_t queuedThreadCount();
+
 // The thread the caller is, and the process it belongs to. Both are read from the control block in
 // a single instruction, which is what makes them the caller's own rather than some processor's.
 //

@@ -126,10 +126,13 @@ static void dumpIdleMachine(void *context) {
     }
   }
 
-  // Last, so that it is the newest thing on a screen that wraps.
+  // Last, so that it is the newest thing on a screen that wraps. The queued count is what the ready
+  // count has to be read against: ready threads with nothing on a run queue are threads the
+  // scheduler has lost, and ready threads that are queued are threads it is not choosing. Only the
+  // second is a scheduler that still knows about them.
   DbgPrintf("Idle: %zu process(es), threads %zu waiting, %zu ready, %zu running, %zu starting, "
-            "%zu ending",
-            processes, waiting, ready, running, starting, ending);
+            "%zu ending; run queues hold %zu",
+            processes, waiting, ready, running, starting, ending, queuedThreadCount());
 }
 
 static Dpc IdleDumpDpc(dumpIdleMachine);

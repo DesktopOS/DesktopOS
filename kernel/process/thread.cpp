@@ -147,11 +147,41 @@ static void schedule() {
   invokeScheduler(selected);
 }
 
+// A thread onto a run queue, which is the one place that happens.
+//
+// The links live in the thread, so a thread already on a queue being put on one again overwrites
+// them: the first queue loses everything behind it and the thread is on neither. What that looks
+// like afterwards is a thread that is ready and never runs, arbitrarily far from whatever queued it
+// twice -- so it is worth the pointer test to name the path that did it.
+//
+// The scheduler lock must be held.
+static void enqueue(Thread &thread, uint_fast8_t priority) {
+  if (thread.ThreadQueueHook::is_linked()) {
+    char message[96];
+    snprintf(message, sizeof(message), "Thread %llu was queued while already queued",
+             static_cast<unsigned long long>(thread.getId()));
+    panic(message);
+  }
+
+  RunQueue[priority]->push_back(thread);
+}
+
 // Quantum expiry, deferred out of the timer interrupt as internal/kernel.h describes.
 static void quantumExpired(void *context) { schedule(); }
 static Dpc QuantumExpiredDpc(quantumExpired);
 
 void reschedule() { QuantumExpiredDpc.queue(); }
+
+size_t queuedThreadCount() {
+  size_t queued = 0;
+
+  Spinlock::Region lock(SchedulerLock);
+  for (auto priority = kMaxPriority; priority >= 0; --priority) {
+    queued += RunQueue[priority]->size();
+  }
+
+  return queued;
+}
 
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
@@ -201,7 +231,7 @@ void Thread::addToRunQueue() {
 
   {
     Spinlock::Region lock(SchedulerLock);
-    RunQueue[priority]->push_back(*this);
+    enqueue(*this, priority);
   }
 
   schedule();
@@ -504,7 +534,7 @@ void Thread::completeSwitch() {
       // block rather than through a queue. On a shared queue another processor could take it and
       // run it on the kernel stack this one idles on, and both would be standing on it.
       if (previous != currentPcb()->idleThread.get()) {
-        RunQueue[previous->getAbsolutePriority()]->push_back(*previous);
+        enqueue(*previous, previous->getAbsolutePriority());
       }
       break;
 
@@ -512,7 +542,7 @@ void Thread::completeSwitch() {
     case State::kWaitProcessing:
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but their
       // state belongs to the wait and must not change.
-      RunQueue[previous->getAbsolutePriority()]->push_back(*previous);
+      enqueue(*previous, previous->getAbsolutePriority());
       break;
 
     case State::kWaitCommitted:
