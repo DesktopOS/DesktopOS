@@ -99,6 +99,11 @@ public:
   bool create(DmaPool &pool);
   bool take(Trb &event);
 
+  // Whether an event is waiting, without taking it. What tells a handler that the controller posted
+  // something while the ring was being drained -- the one window in which it will raise no further
+  // interrupt to say so.
+  bool pending() const { return trbs_ && (((trbs_[index_].control & kCycle) != 0) == cycle_); }
+
   uint64_t physical() const { return allocation_.physical; }
   uint64_t dequeue() const { return allocation_.physical + index_ * sizeof(Trb); }
   static constexpr size_t count() { return kCount; }

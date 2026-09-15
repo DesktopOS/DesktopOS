@@ -740,6 +740,47 @@ private:
     }
   }
 
+  void drainEvents() {
+    Trb event;
+    while (eventRing_.take(event)) {
+      auto type = (event.control >> 10) & 0x3f;
+      auto code = event.status >> 24;
+      if (type == kTrbCommandCompletion) {
+        auto pointer = event.parameter & ~uint64_t{0xf};
+        if (commandCompletion_.active && (pointer == commandCompletion_.expected)) {
+          commandCompletion_.code = code;
+          commandCompletion_.slot = event.control >> 24;
+          complete(commandCompletion_);
+        }
+      } else if (type == kTrbTransferEvent) {
+        auto slot = event.control >> 24;
+        auto dci = (event.control >> 16) & 0x1f;
+        if ((slot <= kMaximumSlots) && (dci < 32)) {
+          auto endpoint = activeTransfers_[slot][dci];
+          if (endpoint && endpoint->completion.active) {
+            auto pointer = event.parameter & ~uint64_t{0xf};
+            auto residual = event.status & 0xffffff;
+            if (code == kCompletionShort) {
+              endpoint->completion.shortPacket = true;
+              endpoint->completion.shortLength = endpoint->completion.requested -
+                                                 std::min(endpoint->completion.requested, residual);
+              endpoint->completion.residual = residual;
+              if (pointer != endpoint->completion.expected) {
+                continue;
+              }
+            }
+            endpoint->completion.code = code;
+            endpoint->completion.residual = residual;
+            complete(endpoint->completion);
+            activeTransfers_[slot][dci] = nullptr;
+          }
+        }
+      } else if (type == kTrbPortStatus) {
+        portChangePending_ = true;
+      }
+    }
+  }
+
   base::Task pump() {
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_);
@@ -755,51 +796,29 @@ private:
               read32(interrupter_, kInterrupterManagement) | kInterruptPending);
       (void)read32(interrupter_, kInterrupterManagement);
 
-      Trb event;
-      while (eventRing_.take(event)) {
-        auto type = (event.control >> 10) & 0x3f;
-        auto code = event.status >> 24;
-        if (type == kTrbCommandCompletion) {
-          auto pointer = event.parameter & ~uint64_t{0xf};
-          if (commandCompletion_.active && (pointer == commandCompletion_.expected)) {
-            commandCompletion_.code = code;
-            commandCompletion_.slot = event.control >> 24;
-            complete(commandCompletion_);
-          }
-        } else if (type == kTrbTransferEvent) {
-          auto slot = event.control >> 24;
-          auto dci = (event.control >> 16) & 0x1f;
-          if ((slot <= kMaximumSlots) && (dci < 32)) {
-            auto endpoint = activeTransfers_[slot][dci];
-            if (endpoint && endpoint->completion.active) {
-              auto pointer = event.parameter & ~uint64_t{0xf};
-              auto residual = event.status & 0xffffff;
-              if (code == kCompletionShort) {
-                endpoint->completion.shortPacket = true;
-                endpoint->completion.shortLength =
-                    endpoint->completion.requested -
-                    std::min(endpoint->completion.requested, residual);
-                endpoint->completion.residual = residual;
-                if (pointer != endpoint->completion.expected) {
-                  continue;
-                }
-              }
-              endpoint->completion.code = code;
-              endpoint->completion.residual = residual;
-              complete(endpoint->completion);
-              activeTransfers_[slot][dci] = nullptr;
-            }
-          }
-        } else if (type == kTrbPortStatus) {
-          portChangePending_ = true;
+      for (;;) {
+        drainEvents();
+
+        // Ack discards accumulated kernel notifications, so it goes before the write that clears
+        // the busy flag: after that write the controller may raise an interrupt this must not
+        // throw away.
+        interrupt_.acknowledge();
+        write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
+        (void)read32(interrupter_, kInterrupterManagement);
+
+        // An event posted between the drain above and the write that cleared the busy flag is one
+        // the controller raises no further interrupt for: it was suppressed while the flag was set,
+        // and the acknowledge discarded any notification it did manage to send. Look again, and
+        // leave only with the ring empty and the flag already clear, which is the state a new event
+        // does interrupt. Without this the driver waits forever for a completion already in memory.
+        if (!eventRing_.pending()) {
+          break;
         }
+
+        base::logDebug("%s took an event that arrived while the ring was being drained.",
+                       name_.c_str());
       }
 
-      // Ack discards accumulated kernel notifications. Do it before clearing EHB so it
-      // cannot discard the wakeup for an event arriving after the ring was drained.
-      interrupt_.acknowledge();
-      write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
-      (void)read32(interrupter_, kInterrupterManagement);
       if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {
         rootChangeRunning_ = true;
         executor_.spawn(serviceRootChanges());
