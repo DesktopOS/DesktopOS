@@ -53,6 +53,29 @@ static unsigned IdleHeartbeats;
 // ready is the scheduler having lost one; every thread waiting instead means a signal nobody sent,
 // which is a different fault in a different place. Nothing else distinguishes them from outside.
 static void dumpIdleMachine(void *context) {
+  // A processor's idle thread is ready whenever that processor is running something else: it is
+  // marked ready and deliberately not queued, because it is reached through the control block.
+  // Counting those as ready would put a number in the report that is never zero and never means
+  // anything, and would hide the one that does.
+  uint64_t idleThreads[16];
+  size_t idleThreadCount = 0;
+  for (uint_fast32_t i = 0; (i < NumProcessors) && (idleThreadCount < std::size(idleThreads));
+       ++i) {
+    if (auto &thread = pcb(static_cast<int>(i))->idleThread) {
+      idleThreads[idleThreadCount++] = thread->getId();
+    }
+  }
+
+  auto isIdleThread = [&](uint64_t id) {
+    for (size_t i = 0; i < idleThreadCount; ++i) {
+      if (idleThreads[i] == id) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
   desktop::ProcessListEntry entries[8];
   size_t starting = 0;
   size_t ready = 0;
@@ -92,6 +115,11 @@ static void dumpIdleMachine(void *context) {
             name = "starting";
             break;
           case desktop::ThreadListState::kReady:
+            if (isIdleThread(threads[t].id)) {
+              name = "idle-ready";
+              break;
+            }
+
             ++ready;
             name = "READY";
             break;
