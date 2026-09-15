@@ -252,9 +252,9 @@ public:
   enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
   enum State {
-    kWaitCommitted = 0, // Referenced in asm
-    kWaiting = 1,       // Referenced in asm
-    kTerminating = 2,   // Referenced in asm
+    kWaitCommitted = 0,
+    kWaiting = 1,
+    kTerminating = 2,
     kCreating,
     kReady,
     kRunning,
@@ -338,6 +338,7 @@ public:
   friend class Object;
 
 private:
+  friend void waitHandoffSelfTest();
   Thread(unsigned id, Process *process, ThreadFunction address, void *context, void *entryPoint,
          void *stackTop);
   void addToRunQueue();
@@ -398,5 +399,11 @@ private:
   // way back to ring three. A byte rather than a flag inside state_ because the two answer
   // different questions and the trap return has to be able to ask this one without a lock.
   std::atomic<bool> terminate_;
+
+#ifdef DBG
+  // One-shot injection at wait commit, owned by this thread. False delays its scheduler IPI.
+  bool (*waitCommitTestHook_)(void *) = nullptr;
+  void *waitCommitTestContext_ = nullptr;
+#endif
 };
 } // namespace desktop::kernel

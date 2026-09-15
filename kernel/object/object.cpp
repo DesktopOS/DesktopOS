@@ -253,10 +253,8 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     timer->set(Timer::Type::kRelative, timeout);
   }
 
-  // It is now time to commit to the wait. Once the wait is committed, the scheduler must
-  // deschedule the thread, and the wait cannot abort. Additionally, this must occur at dispatch
-  // level because any signalling objects will spin waiting for the state to change from
-  // WaitCommitted to Waiting (which the scheduler sets after the thread is descheduled).
+  // Commit and request a switch at dispatch level. A signal may still abort this wait until
+  // completeSwitch publishes Waiting; until then this processor owns the thread's stack.
   {
     InterruptProtection::Region ipr(Irql::kDispatch);
 
@@ -278,12 +276,23 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       return ret;
     }
 
-    // Deschedule the thread and transition to Waiting.
-    invokeScheduler(-1);
+    // The test hook can delay the scheduler request or deliver a signal in this window.
+#ifdef DBG
+    auto hook = thread->waitCommitTestHook_;
+    thread->waitCommitTestHook_ = nullptr;
+    if (!hook || hook(thread->waitCommitTestContext_))
+#endif
+      invokeScheduler(-1);
   }
 
-  // At this point, the thread has exited the Waiting state and is now running again. Clear the
-  // wait blocks.
+  // An IPI request is asynchronous. Keep the wait blocks intact until this thread has resumed
+  // after a switch or a signal has aborted the committed wait. Interrupts must remain enabled.
+  if (thread->state_.load(std::memory_order_acquire) == Thread::State::kWaitCommitted) {
+    do {
+      cpuRelax();
+    } while (thread->state_.load(std::memory_order_acquire) == Thread::State::kWaitCommitted);
+  }
+
   return thread->processWaitBlocks(false);
 }
 
@@ -313,9 +322,11 @@ void Object::wake(int count, Notifications &pending) {
       // first), continue processing the waiters list.
       continue;
     } else if (expected == Thread::State::kWaitCommitted) {
-      // If the wait is committed but the thread is still running, spin until the state
-      // changes.
-      cpuRelax();
+      // A DPC cannot wait for the scheduler: both run at dispatch level. Abort while the
+      // outgoing processor still owns the stack; completeSwitch will queue it if needed.
+      if (thread->state_.compare_exchange_strong(expected, Thread::State::kWaitAborted)) {
+        continue;
+      }
       goto retry;
     }
 

@@ -582,10 +582,16 @@ void Thread::completeSwitch() {
       enqueue(*previous, previous->getAbsolutePriority());
       break;
 
-    case State::kWaitCommitted:
-      // Fully descheduled, which is what a signaller spinning on this state is waiting for.
-      previous->state_.store(State::kWaiting, std::memory_order_release);
+    case State::kWaitCommitted: {
+      // Publish stack ownership atomically with respect to a signal aborting the commit.
+      // Before Waiting the switch owns enqueueing; afterwards the waker owns it.
+      uint32_t expected = State::kWaitCommitted;
+      if (!previous->state_.compare_exchange_strong(expected, State::kWaiting)) {
+        assert(expected == State::kWaitAborted);
+        enqueue(*previous, previous->getAbsolutePriority());
+      }
       break;
+    }
 
     case State::kTerminating:
       // The moment the processor stops standing on the stack the reaper is about to free, which is
@@ -687,9 +693,9 @@ retry:
       (expected == State::kTerminating) || (expected == State::kTerminated)) {
     return;
   } else if (expected == State::kWaitCommitted) {
-    // The wait is committed but the thread is still running. Spin until it is descheduled and the
-    // scheduler has moved it to Waiting, which is the point at which it can be woken.
-    cpuRelax();
+    if (state_.compare_exchange_strong(expected, State::kWaitAborted)) {
+      return;
+    }
     goto retry;
   }
 

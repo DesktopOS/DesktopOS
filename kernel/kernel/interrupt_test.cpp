@@ -20,6 +20,8 @@
 #endif
 
 namespace desktop::kernel {
+void waitHandoffSelfTest();
+
 namespace {
 
 // A line nothing on the board is wired to, and how to raise it from software -- which is the only
@@ -93,6 +95,8 @@ void testAsyncAcknowledge(const InterruptRef &interrupt) {
 // the driver is told and unmasked when it acknowledges. A wrong answer to either is a machine that
 // livelocks or panics the moment a real device is attached, which is a bad way to find out.
 void interruptSelfTest() {
+  waitHandoffSelfTest();
+
   auto interrupt = Interrupt::create(kSpareLine, 0);
 
   // Taken again, which has to be refused: two holders would each be masking and unmasking a line
