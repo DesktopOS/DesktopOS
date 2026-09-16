@@ -240,7 +240,8 @@ void consolePanicBegin() {
   Console.released = false;
   Console.foreground = pack(Console.layout, 0xff, 0xff, 0xff);
   Console.background = pack(Console.layout, 0x00, 0x00, 0x80);
-  for (unsigned row = 0; row < Console.rows; ++row) {
+  // Bound the writes before the panic reason; subsequent lines clear rows as needed.
+  for (unsigned row = 0; row < Console.rows && row < 2; ++row) {
     clearRow(row);
   }
 

@@ -73,6 +73,9 @@ void machineCheckHandler(TrapFrame *frame) { panic("Machine check exception", fr
 
 void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {
+#ifdef DBG
+    capturePanicIpiState(frame);
+#endif
     for (;;) {
       asm("hlt");
     }

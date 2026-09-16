@@ -38,7 +38,7 @@ SUCCESS = {
 # And what says it did not, in either build: a suite that failed, a program the loader could not
 # start, a panic, or a CPU that cannot run the target instruction set.
 FAILURE = re.compile(
-    r"failed with \d+ failed check|could not be started|has encountered a problem|CPU requires x86-64-v3"
+    r"failed with \d+ failed check|could not be started|KERNEL PANIC:|has encountered a problem|CPU requires x86-64-v3"
 )
 
 # Where --usb puts the monitor. One port per build directory, because the lock lets the two modes

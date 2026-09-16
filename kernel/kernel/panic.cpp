@@ -29,7 +29,7 @@ void panic(const char *message, TrapFrame *frame) {
 
   // The reason must be visible even if stopping another CPU or unwinding never returns.
   consolePanicBegin();
-  panicWrite("Desktop has encountered a problem. The kernel cannot continue.\n\n");
+  panicWrite("KERNEL PANIC: ");
   panicWrite(message);
   panicWrite("\n\n");
 

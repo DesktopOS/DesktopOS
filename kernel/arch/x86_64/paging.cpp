@@ -752,8 +752,7 @@ void pageFaultHandler(TrapFrame *frame) {
     terminateCurrentThread();
   }
 
-  // In the panic message rather than a line ahead of it: consolePanicBegin clears the screen, so
-  // anything reported here is gone on a machine whose only output is that screen.
+  // Keep the fault details in the reason; panic output overwrites earlier console text.
   char message[64];
   snprintf(message, sizeof(message), "Page fault at %p (error %lx)", pointer, frame->errorCode);
   panic(message, frame);

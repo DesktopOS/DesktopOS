@@ -7,7 +7,10 @@
  **********************************************************/
 #include <arch/apic.h>
 #include <arch/context.h>
+#include <arch/exception.h>
 #include <arch/msr.h>
+#include <arch/time.h>
+#include <cstdio>
 #include <emmintrin.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -88,7 +91,105 @@ void idleForever() {
   }
 }
 
-void stopOtherProcessors() { sendNmi(); }
+#ifdef DBG
+namespace {
+// Each stopped CPU publishes its own immutable IPI-timeout snapshot.
+struct PanicIpiSnapshot {
+  std::atomic<bool> ready{false};
+  TrapFrame frame;
+  uint64_t requesters;
+  uint64_t process;
+  int outstanding;
+  uint32_t requests[8];
+  uint32_t inService[8];
+};
+PanicIpiSnapshot PanicIpiSnapshots[64];
+std::atomic<uint64_t> PanicIpiTargets{0};
+} // namespace
+
+void capturePanicIpiState(TrapFrame *frame) {
+  auto targets = PanicIpiTargets.load(std::memory_order_acquire);
+  if (!targets) {
+    return;
+  }
+
+  // An NMI can interrupt the entry window before SWAPGS. Use the APIC identity, not GS.
+  auto apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
+  for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
+    if (!(targets & (uint64_t{1} << i)) || pcb(i)->apicId != apicId) {
+      continue;
+    }
+    auto &snapshot = PanicIpiSnapshots[i];
+    snapshot.frame = *frame;
+    snapshot.requesters = pcb(i)->ipiRequesters.load(std::memory_order_relaxed);
+    snapshot.outstanding = pcb(i)->ipiOutstandingProcessors.load(std::memory_order_relaxed);
+    snapshot.process = pcb(i)->runningProcessId.load(std::memory_order_relaxed);
+    for (unsigned word = 0; word < 8; ++word) {
+      snapshot.requests[word] = readApicRegister(static_cast<ApicRegister>(
+          static_cast<unsigned>(ApicRegister::kInterruptRequest) + word * 16));
+      snapshot.inService[word] = readApicRegister(
+          static_cast<ApicRegister>(static_cast<unsigned>(ApicRegister::kInService) + word * 16));
+    }
+    snapshot.ready.store(true, std::memory_order_release);
+    return;
+  }
+}
+#endif
+
+void stopOtherProcessors() {
+  sendNmi();
+#ifdef DBG
+  auto targets = PanicIpiTargets.load(std::memory_order_acquire);
+  if (!targets) {
+    return;
+  }
+
+  auto started = getMonotonicTicks();
+  for (unsigned spins = 0; spins < (1u << 22); ++spins) {
+    bool complete = true;
+    for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
+      if ((targets & (uint64_t{1} << i)) &&
+          !PanicIpiSnapshots[i].ready.load(std::memory_order_acquire)) {
+        complete = false;
+      }
+    }
+    if (complete || getMonotonicTicks() - started >= 100000) {
+      break;
+    }
+    cpuRelax();
+  }
+
+  char line[256];
+  for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
+    if (!(targets & (uint64_t{1} << i))) {
+      continue;
+    }
+    const auto &snapshot = PanicIpiSnapshots[i];
+    if (!snapshot.ready.load(std::memory_order_acquire)) {
+      snprintf(line, sizeof(line), "CPU %u: no NMI snapshot\n", i);
+      panicWrite(line);
+      continue;
+    }
+    const auto &frame = snapshot.frame;
+    snprintf(line, sizeof(line), "CPU %u: RIP %lx CS %lx FLAGS %lx IRQL %lu RSP %lx\n", i,
+             frame.rip, frame.cs, frame.rflags, frame.previousIrql, frame.rsp);
+    panicWrite(line);
+    snprintf(line, sizeof(line), "  process %llu requesters %llx outstanding %d\n",
+             static_cast<unsigned long long>(snapshot.process),
+             static_cast<unsigned long long>(snapshot.requesters), snapshot.outstanding);
+    panicWrite(line);
+    snprintf(line, sizeof(line), "  AX %lx CX %lx DX %lx SI %lx DI %lx\n", frame.rax, frame.rcx,
+             frame.rdx, frame.rsi, frame.rdi);
+    panicWrite(line);
+    for (const auto *words : {snapshot.requests, snapshot.inService}) {
+      snprintf(line, sizeof(line), "  %s %08x %08x %08x %08x %08x %08x %08x %08x\n",
+               words == snapshot.requests ? "IRR" : "ISR", words[0], words[1], words[2], words[3],
+               words[4], words[5], words[6], words[7]);
+      panicWrite(line);
+    }
+  }
+#endif
+}
 
 void writeThreadPointer(void *address) {
   writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
@@ -218,9 +319,43 @@ void ipiCall(IpiFunction function, void *context) {
 
   sendIpiToAll(kIpiVector);
 
+#ifdef DBG
+  // Poll the clock because this wait blocks dispatch-level timers.
+  // A timeout must stop the system: outstanding CPUs may still reference the caller's context.
+  const bool watch = TscCyclesInOneMicrosecond != 0;
+  const auto started = watch ? getMonotonicTicks() : 0;
+  unsigned spins = 0;
+#endif
   // Wait until all processors have finished processing the IPI.
   while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     _mm_pause();
+#ifdef DBG
+    if (watch && (++spins % 65536 == 0) && (getMonotonicTicks() - started > 10000000)) {
+      uint64_t targets = 0;
+      for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
+        if (pcb(i)->ipiRequesters.load(std::memory_order_acquire) & requester) {
+          targets |= uint64_t{1} << i;
+        }
+      }
+      auto captureTargets = targets & ~(uint64_t{1} << currentPcb()->number);
+      if (!captureTargets) {
+        for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
+          if (i != currentPcb()->number) {
+            captureTargets |= uint64_t{1} << i;
+          }
+        }
+      }
+      PanicIpiTargets.store(captureTargets, std::memory_order_release);
+      char message[192];
+      snprintf(message, sizeof(message),
+               "IPI wait: CPU %u, outstanding %u, queued targets %llx, callback %p, context %p",
+               currentPcb()->number,
+               static_cast<unsigned>(currentPcb()->ipiOutstandingProcessors.load()),
+               static_cast<unsigned long long>(targets), reinterpret_cast<void *>(function),
+               context);
+      panic(message);
+    }
+#endif
   }
 
   currentPcb()->ipiContext = nullptr;

@@ -96,6 +96,9 @@ void interrupte0();
 void invalidTssException();
 void machineCheckException();
 void nmiInterrupt();
+#ifdef DBG
+void capturePanicIpiState(TrapFrame *frame);
+#endif
 void schedulerInterrupt();
 void segmentNotPresent();
 void simdFloatingPointException();

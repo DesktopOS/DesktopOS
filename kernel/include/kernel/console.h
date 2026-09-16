@@ -46,8 +46,8 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout);
 // so where the newest line is stays obvious.
 void consolePut(char c);
 
-// Clears the console and puts the cursor at the top, for a panic: what it is about to print is
-// worth more than whatever the wrap left on screen, and it should start where it can be read.
+// Reclaims the console for panic output, resets the cursor, and clears only the first two rows.
+// Further rows are cleared as output reaches them, keeping the initial framebuffer writes bounded.
 void consolePanicBegin();
 
 // Stops ordinary output. Called when a display driver takes the display, because two writers to one
