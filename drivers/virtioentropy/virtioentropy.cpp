@@ -9,6 +9,7 @@
 #include <virtio/queue.h>
 #include <virtio/transport.h>
 
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -18,6 +19,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/random.h>
 #include <base/vmar.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -78,6 +80,11 @@ struct BoundDevice {
   uint64_t bufferAddress = 0;
   size_t bufferSize = 0;
 
+  // Set while a request is on the queue. The device fills whatever buffer it is given and there is
+  // no ordering between callers, so serialising costs nothing that matters and means the ring never
+  // has to say which completion belongs to whom.
+  bool busy = false;
+
   desktop::base::Channel provider;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<desktop::rpc::Entropy::Server>> callers;
@@ -101,6 +108,82 @@ uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
       desktop::MemoryCache::kStrongUncacheable, 0, device.registerMapping.start());
 
   return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
+}
+
+// Puts the buffer on the queue for `wanted` bytes and tells the device. False when the queue is
+// full or a request is already outstanding.
+bool offer(BoundDevice &device, uint32_t wanted) {
+  if (device.busy) {
+    return false;
+  }
+
+  uint16_t descriptor = 0;
+  if (!device.queue.offer(device.bufferAddress, wanted, true, descriptor)) {
+    return false;
+  }
+
+  device.busy = true;
+  device.transport->notify(0);
+  return true;
+}
+
+// What to do each time the interrupt arrives: quiet the device, then take a completion if there is
+// one. True when the request finished, with `filled` holding how much of the buffer the device
+// wrote, at most `wanted`.
+//
+// The device is told first and the kernel second. The device goes on asserting the line until its
+// interrupt status is acknowledged, so acknowledging the object first would unmask a line that is
+// still raised and arrive straight back here.
+bool collect(BoundDevice &device, uint32_t wanted, uint32_t &filled) {
+  auto raised = device.transport->interruptStatus();
+  if (raised) {
+    device.transport->acknowledgeInterrupt(raised);
+  }
+
+  device.interrupt.acknowledge();
+
+  uint16_t completed = 0;
+  if (!device.queue.take(completed, filled)) {
+    return false;
+  }
+
+  filled = std::min(filled, wanted);
+  device.busy = false;
+  return true;
+}
+
+// Bytes given to the kernel's generator when a device is bound. See kernel/random.md.
+constexpr uint32_t kSeedBytes = 64;
+
+// Reads kSeedBytes from the device and adds them to the kernel's generator, once. On a board with
+// no other source this is what lets a program's getentropy return.
+desktop::base::Task seedKernel(desktop::base::Executor &executor, BoundDevice &device) {
+  auto wanted = static_cast<uint32_t>(std::min<size_t>(kSeedBytes, device.bufferSize));
+  if (!offer(device, wanted)) {
+    desktop::base::logError("Could not ask %s for a seed.", device.name.c_str());
+    co_return;
+  }
+
+  uint32_t filled = 0;
+  for (;;) {
+    auto status = co_await desktop::base::Awaitable(executor, device.interrupt.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      device.busy = false;
+      desktop::base::logError("%s stopped interrupting (%ld).", device.name.c_str(),
+                              static_cast<long>(status));
+      co_return;
+    }
+
+    if (collect(device, wanted, filled)) {
+      break;
+    }
+  }
+
+  auto added = desktop::base::randomAdd(desktop::base::systemHandle(), device.buffer, filled);
+  if (added != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The kernel refused %s's seed (%ld).", device.name.c_str(),
+                            static_cast<long>(added));
+  }
 }
 } // namespace
 
@@ -126,24 +209,11 @@ public:
       wanted = static_cast<uint32_t>(device_.bufferSize);
     }
 
-    // One request at a time. The device fills whatever buffer it is given and there is no ordering
-    // between callers, so serialising here costs nothing that matters and means the ring never has
-    // to say which completion belongs to whom.
-    if (busy_) {
+    // One request at a time, and a caller that arrives during another is told to ask again.
+    if (!offer(device_, wanted)) {
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
-
-    busy_ = true;
-
-    uint16_t descriptor = 0;
-    if (!device_.queue.offer(device_.bufferAddress, wanted, true, descriptor)) {
-      busy_ = false;
-      context.fail(desktop::SystemCallError::kNotReady);
-      co_return;
-    }
-
-    device_.transport->notify(0);
 
     // Waiting for the device the same way this program waits for anything: the interrupt is an
     // object, and awaiting it is awaiting an object. Nothing here knows it is an interrupt.
@@ -152,35 +222,18 @@ public:
     for (;;) {
       auto status = co_await desktop::base::Awaitable(executor_, device_.interrupt.handle());
       if (status != desktop::SystemCallError::kSuccess) {
-        busy_ = false;
+        device_.busy = false;
         context.fail(status);
         co_return;
       }
 
-      // The device is told first and the kernel second. The device goes on asserting the line until
-      // its interrupt status is acknowledged, so acknowledging the object first would unmask a line
-      // that is still raised and arrive straight back here.
-      auto raised = device_.transport->interruptStatus();
-      if (raised) {
-        device_.transport->acknowledgeInterrupt(raised);
-      }
-
-      device_.interrupt.acknowledge();
-
-      uint16_t completed = 0;
-      if (device_.queue.take(completed, filled)) {
+      if (collect(device_, wanted, filled)) {
         break;
       }
     }
 
-    if (filled > wanted) {
-      filled = wanted;
-    }
-
     auto data = context.results().initData(filled);
     memcpy(data.begin(), device_.buffer, filled);
-
-    busy_ = false;
     context.reply();
     co_return;
   }
@@ -188,7 +241,6 @@ public:
 private:
   desktop::base::Executor &executor_;
   BoundDevice &device_;
-  bool busy_ = false;
 };
 
 // The manager's end: one connect per caller, each getting a server of its own on the channel it
@@ -398,6 +450,8 @@ public:
     desktop::base::logInfo("Took %s: virtio device %u from vendor %x, interrupt %u.", name.c_str(),
                            device->transport->deviceId(), device->transport->vendorId(),
                            description.getInterruptNumber());
+
+    executor_.spawn(seedKernel(executor_, *device));
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));

@@ -391,7 +391,7 @@ toybox_sources = [
 program_sources += {'toybox': toybox_sources}
 program_upstream_sources += {'toybox': toybox_upstream_sources}
 program_schemas += {
-  'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger', 'device', 'entropy'],
+  'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
 
 toybox_include_flags = [
@@ -515,7 +515,7 @@ python_sources = [
 program_sources += {'python': python_sources}
 program_upstream_sources += {'python': python_upstream_sources + [python_generated[0]]}
 program_schemas += {
-  'python': ['service_registry', 'vfs', 'filesystem', 'console', 'logger', 'device', 'entropy'],
+  'python': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
 
 python_include_flags = [

@@ -1,6 +1,6 @@
 # Desktop C++ base library: executor, service clients and C++ wrappers.
 # The shared object also includes RPC, Cap'n Proto, KJ and client schemas. Static
-# constructors install file, log and entropy operations into libbase. The archives
+# constructors install file and log operations into libbase. The archives
 # remain available for the statically linked Loader. See library/README.md.
 
 base_cpp_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
@@ -19,7 +19,6 @@ endforeach
 base_cpp_library = static_library(
   'base-cpp',
   files(
-    'entropy.cpp',
     'error.cpp',
     'exception.cpp',
     'executor.cpp',

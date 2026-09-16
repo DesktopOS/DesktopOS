@@ -58,7 +58,8 @@ aliases for an inherited terminal stream, not entries in a mounted device filesy
 They let a pager read keys even when stdin is a pipe. Without a terminal, opening
 those aliases returns `ENXIO`.
 
-`mktemp` and `pwgen` use `getentropy`. The pinned `shuf` implementation seeds from
+`mktemp` and `pwgen` use `getentropy`, which reads the kernel's generator
+([random.md](../../kernel/random.md)). The pinned `shuf` implementation seeds from
 time. There is no passwd/group database, and user and group IDs are reported as zero.
 
 See [files.md](../../services/files.md), [terminal.md](../../services/terminal.md)

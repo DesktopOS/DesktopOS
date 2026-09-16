@@ -1875,6 +1875,25 @@ static int mapPageset() {
     return 1;
   }
 
+  // Reading the kernel's generator is every program's; crediting it is a driver's. Two reads that
+  // agree would mean the key never moved. See kernel/random.md.
+  uint8_t randomBytes[2][32] = {};
+  auto firstRandom = desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), -1);
+  auto secondRandom = desktop::base::randomRead(randomBytes[1], sizeof(randomBytes[1]), 0);
+  auto unwritableRandom = desktop::base::randomRead(nullptr, sizeof(randomBytes[0]), 0);
+  auto refusedSeed =
+      desktop::base::randomAdd(desktop::SystemHandle(), randomBytes[0], sizeof(randomBytes[0]));
+  debugf("Reading random bytes: %ld and %ld, into nothing %ld; crediting them: %ld.\n",
+         static_cast<long>(firstRandom), static_cast<long>(secondRandom),
+         static_cast<long>(unwritableRandom), static_cast<long>(refusedSeed));
+  if ((firstRandom != desktop::SystemCallError::kSuccess) ||
+      (secondRandom != desktop::SystemCallError::kSuccess) ||
+      !memcmp(randomBytes[0], randomBytes[1], sizeof(randomBytes[0])) ||
+      (unwritableRandom != desktop::SystemCallError::kAccess) ||
+      (refusedSeed != desktop::SystemCallError::kBadFile)) {
+    return 1;
+  }
+
   // Contiguous memory is the one call that says where memory is, which is half of what pointing a
   // device at a buffer takes. An ordinary program receives no System handle and cannot ask.
   desktop::PagesetHandle contiguous;
@@ -5494,7 +5513,7 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
 // This is the whole of what the first phase of the port claims: that the interpreter starts,
 // evaluates, and exits with the status it was asked for. Starting is the part that is not a
 // formality -- Python/bootstrap_hash.c seeds the hash randomisation before anything else runs and
-// gives up if it cannot, so a working getentropy over the entropy device is what the first of
+// gives up if it cannot, so a working getentropy over the kernel's generator is what the first of
 // these checks really proves. The standard library is not here yet; every module named below is
 // either built in or frozen into the binary.
 //
@@ -5553,7 +5572,7 @@ static int usePython() {
   expect({"python", "-c", "import os, posixpath, stat; print(posixpath.join('a', 'b'))"}, 0, "a/b");
 
   // Built-in extension modules, and the two the system had to supply something real for: time
-  // reaches the ClockGet sysdep and os.urandom reaches the entropy device.
+  // reaches the ClockGet sysdep and os.urandom reaches the kernel's generator.
   expect({"python", "-c", "import time; print(time.time() > 0)"}, 0, "True");
   expect({"python", "-c", "import os; print(len(set(os.urandom(64))) > 1)"}, 0, "True");
 
@@ -5913,7 +5932,8 @@ static int useStatsUtilities() {
 
   // Devices, and the allocator detail that was previously only ever printed to the debug port.
   expect({"lsdev"}, 0, {"NAME", "CLASS", "DRIVER", "block/0", "driver."});
-  expect({"lsdev", "-v"}, 0, {"pci:", "virtio"});
+  // Identifiers every device set has. The PC's hardware set has no virtio device at all.
+  expect({"lsdev", "-v"}, 0, {"pci:"});
   expect({"lsdev", "block"}, 0, {"block/0"});
 
   // A class nothing is bound under fails rather than printing an empty table, which is what a
@@ -10679,16 +10699,17 @@ static int usePosixFiles() {
   failures +=
       (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
 
-  // The libc-facing entropy path, separately from the direct device RPC checked later. A complete
-  // 256-byte result exercises the maximum getentropy() request, and two equal samples would mean
-  // the operation table was returning a fixed or unfilled buffer.
+  // The C library's path to the kernel's generator. A complete 256-byte result exercises the
+  // maximum getentropy() request, and two equal samples would mean a fixed or unfilled buffer.
+  // Logged as errors because the PC's hardware device set has no entropy device, and this is the
+  // check that says a real PC's getentropy works.
   unsigned char entropySamples[2][256] = {};
   if (getentropy(entropySamples[0], sizeof(entropySamples[0])) ||
       getentropy(entropySamples[1], sizeof(entropySamples[1]))) {
-    debugf("  getentropy failed with errno %d.\n", errno);
+    desktop::base::logError("getentropy failed with errno %d.", errno);
     ++failures;
   } else if (!memcmp(entropySamples[0], entropySamples[1], sizeof(entropySamples[0]))) {
-    debugf("  two complete getentropy samples were identical.\n");
+    desktop::base::logError("Two complete getentropy samples were identical.");
     ++failures;
   }
 

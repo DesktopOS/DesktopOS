@@ -717,15 +717,13 @@ foreach name, schema : capnp_schemas
   }
 endforeach
 
-# The interfaces libbase-cpp.so carries, because the descriptor table, the
-# Logger client and the entropy client are in it and speak them. A dynamic
+# The interfaces libbase-cpp.so carries, because the descriptor table and the
+# Logger client are in it and speak them. A dynamic
 # program resolves these against that object rather than linking a second copy;
 # the Loader, which is static, links the archives like any other.
 base_cpp_schemas = [
   'service_registry',
   'logger',
-  'entropy',
-  'device',
   'vfs',
   'filesystem',
   'console',
@@ -1541,11 +1539,13 @@ if machine == 'pc'
   # CF8/CFC I/O ports -- and a program cannot touch a port, by two independent
   # mechanisms. q35 memory maps it, which is what every machine built this century
   # does and what a user mode bus driver needs.
-  # The machine itself, which is the one argument the two device sets cannot
-  # share: an 8042 is part of a PC rather than something plugged into one, so
-  # the only way to keep the virtio set free of PS/2 devices is to build the
-  # machine without the controller.
-  qemu_virtio_machine_args = ['-M', 'q35,i8042=off']
+  # The machine itself, which the two device sets cannot share: an 8042 is part
+  # of a PC rather than something plugged into one, so the only way to keep the
+  # virtio set free of PS/2 devices is to build the machine without the
+  # controller. The entropy device goes with it. A PC has none, and the hardware
+  # set leaving it out checks that getentropy does not need one -- see
+  # kernel/random.md.
+  qemu_virtio_machine_args = ['-M', 'q35,i8042=off', '-device', 'virtio-rng-pci']
   qemu_hardware_machine_args = ['-M', 'q35']
 
   qemu_machine_args = [
@@ -1566,10 +1566,6 @@ if machine == 'pc'
     'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,enforce',
     '-smp',
     '4',
-    # The same devices the virt board is given, on the bus this machine has them
-    # on.
-    '-device',
-    'virtio-rng-pci',
     # Eight root ports rather than the four qemu-xhci offers by default. The hotplug test takes
     # ports 1 and 2, the keyboard and tablet 3 and 4, and a boot stick needs one of its own; a
     # controller in a real machine has more than four in any case. The driver scans as many as the

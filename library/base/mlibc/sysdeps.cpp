@@ -7,7 +7,6 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
-#include <base/entropy.h>
 #include <base/files.h>
 #include <base/log.h>
 #include <base/memory.h>
@@ -17,6 +16,7 @@
 #include <base/system/debug.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
+#include <base/system/random.h>
 #include <base/system/system.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
@@ -960,9 +960,18 @@ int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
   return 0;
 }
 
+// Waits for the kernel's generator to be seeded, as getrandom does on Linux. See kernel/random.md.
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
-  const auto *entropy = desktop::base::entropyOperations();
-  return entropy ? entropy->get(buffer, length) : ENOSYS;
+  switch (desktop::base::randomRead(buffer, length, -1)) {
+  case desktop::SystemCallError::kSuccess:
+    return 0;
+  case desktop::SystemCallError::kAccess:
+    return EFAULT;
+  case desktop::SystemCallError::kInterrupted:
+    return EINTR;
+  default:
+    return EIO;
+  }
 }
 
 int Sysdeps<Close>::operator()(int fd) {

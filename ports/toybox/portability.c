@@ -22,8 +22,8 @@
 // needs a child gets a diagnostic instead of a child.
 pid_t xfork(void) { error_exit("no fork"); }
 
-// getentropy() limits one call to 256 bytes. The sysdep beneath it fills each chunk from the first
-// entropy-class device, so success here means every requested byte arrived from that device.
+// getentropy() limits one call to 256 bytes. Each chunk comes from the kernel's generator; see
+// kernel/random.md.
 void xgetrandom(void *buf, unsigned buflen) {
   while (buflen) {
     unsigned count = buflen > 256 ? 256 : buflen;

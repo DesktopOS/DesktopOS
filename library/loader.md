@@ -50,7 +50,7 @@ build and upstream libraries.
 
 Constructors run in dependency order before the executable's entry function.
 Dependencies must be declared if one object's initialization needs another's state.
-The base C++ library has constructors that install its file, log and entropy clients.
+The base C++ library has constructors that install its file and log clients.
 Object-local `__dso_handle` values associate registered destructors with their object.
 
 `__dlapi_iterate_phdr` exposes loaded program headers to libunwind, allowing it to

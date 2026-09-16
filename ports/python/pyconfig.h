@@ -272,7 +272,7 @@
 //
 // The one that decides whether the interpreter starts at all: Python/bootstrap_hash.c has to seed
 // the hash randomisation before anything else and gives up if it cannot. getentropy is real here,
-// over the entropy device -- library/base-cpp/entropy.cpp and drivers/virtioentropy.
+// over the kernel's generator -- kernel/random.md.
 
 #define HAVE_GETENTROPY 1
 

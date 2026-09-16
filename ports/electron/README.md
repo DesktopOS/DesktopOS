@@ -90,10 +90,9 @@ Several details deserve early design work:
   sandbox and Electron's context isolation do not replace an OS process sandbox.
   See [Chromium sandbox principles](https://chromium.googlesource.com/chromium/src/+/main/docs/design/sandbox.md)
   and [Electron sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox).
-- **Entropy is more than an API:** a virtio entropy service exists, but the Loader
-  currently supplies zero-filled `AT_RANDOM` bytes in
-  [image.cpp](../../services/loader/image.cpp). Audit startup randomness and
-  address placement alongside the runtime crypto interface.
+- **Entropy is more than an API:** `getentropy` and `AT_RANDOM` come from the
+  kernel's generator ([random.md](../../kernel/random.md)), but address placement
+  is not randomized. Audit it alongside the runtime crypto interface.
 - **Database correctness comes before profiles:** filesystem checkpointing is
   useful, but does not supply all application-level locking and lifetime rules.
   SQLite provides a concrete consumer for these contracts; see its
