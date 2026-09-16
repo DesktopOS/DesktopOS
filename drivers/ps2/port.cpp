@@ -1,0 +1,113 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   PS/2 ports
+ *   Desktop Drivers
+ **********************************************************/
+#include "port.h"
+
+#include <base/log.h>
+#include <utility>
+
+namespace desktop::ps2 {
+base::Async<bool> Port::open(std::string name, ChannelHandle transport, uint32_t expected,
+                             std::vector<uint8_t> &identity) {
+  name_ = std::move(name);
+  channel_ = base::Channel(base::ChannelRef(transport));
+  if (!channel_.valid()) {
+    co_return false;
+  }
+
+  transport_ =
+      std::make_unique<base::rpc::Client>(executor_, channel_.handle(), rpc::Ps2Port::kInterfaceId);
+  port_ = std::make_unique<rpc::Ps2Port::Client>(*transport_);
+  transport_->start();
+  online_ = true;
+
+  // Identify before anything else, including a reset. It is the question whose answer says which
+  // driver the port belongs to, and it is answered immediately, where a reset is answered only
+  // after the device's own self test has run.
+  identity.clear();
+  if (!(co_await command(kIdentify, expected, &identity))) {
+    co_return false;
+  }
+
+  co_return true;
+}
+
+base::Async<bool> Port::reset(uint32_t responses) {
+  std::vector<uint8_t> answer;
+  if (!(co_await command(kReset, responses, &answer))) {
+    co_return false;
+  }
+
+  if (answer.empty() || (answer.front() != kSelfTestPassed)) {
+    base::logError("%s did not pass its self test.", name_.c_str());
+    co_return false;
+  }
+
+  co_return true;
+}
+
+base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<uint8_t> *answer) {
+  if (!online_) {
+    co_return false;
+  }
+
+  // One more than the caller asked for: the acknowledgement comes first and is this function's to
+  // consume, so that a caller reads only what its command actually answered.
+  auto request = port_->commandRequest();
+  request.setByte(byte);
+  request.setResponses(responses + 1);
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    if (response.status() == SystemCallError::kCanceled) {
+      online_ = false;
+    }
+
+    co_return false;
+  }
+
+  auto bytes = response.results().getResponse();
+  if (!bytes.size() || (bytes[0] != kAcknowledge)) {
+    co_return false;
+  }
+
+  if (answer) {
+    answer->assign(bytes.begin() + 1, bytes.end());
+  }
+
+  co_return true;
+}
+
+base::Async<std::vector<uint8_t>> Port::read(uint32_t count) {
+  std::vector<uint8_t> bytes;
+  if (!online_) {
+    co_return bytes;
+  }
+
+  auto request = port_->readRequest();
+  request.setCount(count);
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    online_ = false;
+    co_return bytes;
+  }
+
+  auto data = response.results().getBytes();
+  bytes.assign(data.begin(), data.end());
+  co_return bytes;
+}
+
+void Port::detach() {
+  online_ = false;
+  if (transport_) {
+    transport_->stop();
+  }
+
+  channel_ = base::Channel();
+}
+} // namespace desktop::ps2

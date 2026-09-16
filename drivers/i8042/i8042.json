@@ -1,0 +1,9 @@
+{
+  "program": "I8042",
+  "services": ["driver.i8042"],
+  "devices": ["acpi:PNP0303", "acpi:PNP0F13"],
+  "class": "bus",
+  "bus": true,
+  "system": ["io-ports"],
+  "dma": 0
+}

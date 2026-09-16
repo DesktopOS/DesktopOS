@@ -2805,6 +2805,13 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/ahci.json",
       "/Desktop/Manifests/Packages/atadisk.json",
+#ifdef __x86_64__
+      // The PS/2 trio, which is this architecture's alone: an 8042 is reached through the I/O
+      // ports, and the virt board has no I/O space.
+      "/Desktop/Manifests/Packages/i8042.json",
+      "/Desktop/Manifests/Packages/ps2keyboard.json",
+      "/Desktop/Manifests/Packages/ps2mouse.json",
+#endif
       "/Desktop/Manifests/Packages/xhci.json",
       "/Desktop/Manifests/Packages/usbstorage.json",
       "/Desktop/Manifests/Packages/usbkeyboard.json",
@@ -7585,8 +7592,9 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // Both QEMU machines are given the same virtio keyboard over their native transport. Opening it
-  // is enough here: a read quite correctly waits for a person, which an automatic test must not.
+  // One keyboard, whichever of the three the device set put there: virtio over the machine's own
+  // transport, USB on the xHCI, or the PC's PS/2 controller. Opening it is enough here: a read
+  // quite correctly waits for a person, which an automatic test must not.
   auto keyboardRequest = devices.listRequest();
   keyboardRequest.setClass("keyboard");
   auto keyboardList = co_await keyboardRequest.send();
@@ -8489,7 +8497,8 @@ static int useWindows() {
 // The pointer device class. See services/windows.md; the compositor is what turns these into a
 // cursor, and this checks the device underneath it.
 static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
-                                         desktop::rpc::Pointer::Client &pointer, int &failures) {
+                                         desktop::rpc::Pointer::Client &pointer, int &failures,
+                                         bool relative) {
   auto axes = co_await pointer.axesRequest().send();
   if (!axes.ok()) {
     debugf("  asking pointer/0 what it reports in failed with %ld.\n",
@@ -8503,23 +8512,27 @@ static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
   auto width = axes.results().getWidth();
   auto height = axes.results().getHeight();
 
-  // The build gives both machines a tablet rather than a mouse, so that the pointer says where it
-  // is instead of how far it moved. A relative device here is a device that was matched wrongly.
-  if (!absolute) {
-    debugf("  pointer/0 reports relative motion, and the build asks for a tablet.\n");
+  // Which kind of device the build gave this machine, decided by which driver took it rather than
+  // assumed: every set but the PC's second one asks for a tablet, so that the pointer says where it
+  // is rather than how far it moved, and the PC's second set has the mouse behind its PS/2
+  // controller. A device reporting the other kind is a device that was matched wrongly.
+  if (absolute == relative) {
+    debugf("  pointer/0 reports %s motion, and the build asks for the other.\n",
+           absolute ? "absolute" : "relative");
     ++failures;
   }
 
   // An absolute device with no range is one nothing could scale onto a screen, which the driver is
-  // meant to have declined rather than published.
-  if (!width || !height) {
-    debugf("  an absolute pointer whose axes are %ux%u.\n", width, height);
+  // meant to have declined rather than published; a relative one has no range to report at all.
+  if (absolute ? (!width || !height) : (width || height)) {
+    debugf("  a %s pointer whose axes are %ux%u.\n", absolute ? "absolute" : "relative", width,
+           height);
     ++failures;
   }
 
   // Nothing is read. There is no one at the keyboard in a headless run, so a read would be a call
   // that never returns; what the events mean is checked where the cursor is, not here.
-  debugf("  pointer/0 is absolute in %ux%u.\n", width, height);
+  debugf("  pointer/0 is %s in %ux%u.\n", absolute ? "absolute" : "relative", width, height);
   executor.stop();
 }
 
@@ -8692,6 +8705,7 @@ static int usePointer() {
   }
 
   int failures = 0;
+  bool relative = false;
   desktop::ChannelHandle device;
 
   {
@@ -8699,6 +8713,23 @@ static int usePointer() {
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client devices(transport);
     transport.start();
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::DeviceRegistry::Client &devices, bool &relative,
+                      int &failures) -> desktop::base::Task {
+      auto request = devices.describeRequest();
+      request.setClass("pointer");
+      auto response = co_await request.send();
+      if (!response.ok() || response.results().getDevices().size() != 1) {
+        desktop::base::logError("Expected exactly one bound pointer.");
+        ++failures;
+      } else {
+        auto name = response.results().getDevices()[0].getDriver();
+        relative = std::string_view(name.cStr()) == "driver.ps2-mouse";
+        desktop::base::logInfo("Pointer test driver: %s", name.cStr());
+      }
+      executor.stop();
+    }(executor, devices, relative, failures));
+    executor.run();
     executor.spawn(openDevice(executor, devices, "pointer/0", device, failures));
     executor.run();
     transport.stop();
@@ -8714,7 +8745,7 @@ static int usePointer() {
   desktop::base::rpc::Client transport(executor, device, desktop::rpc::Pointer::kInterfaceId);
   desktop::rpc::Pointer::Client pointer(transport);
   transport.start();
-  executor.spawn(pointerCaller(executor, pointer, failures));
+  executor.spawn(pointerCaller(executor, pointer, failures, relative));
   executor.run();
 
   desktop::base::handleClose(device);

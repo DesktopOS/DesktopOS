@@ -213,9 +213,44 @@ one driver, so a single interface reporting both a keyboard and a pointer is
 published as whichever claims it first; separate interfaces, as a keyboard-and-mouse
 receiver has, are published separately.
 
+The PC's second set is also where a relative pointer is covered: its mouse says how far it moved
+where every tablet in the other sets says where it is.
+
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
+
+## PS/2
+
+The 8042 is a PC's other input path and the one a machine has before any bus is enumerated: a
+laptop's built-in keyboard and touchpad are usually behind one. Three programs, split the way
+AHCI's two are. `I8042` owns the registers, both interrupt lines and the command sequencing, and
+publishes one child per port that passed its interface test, as `ps2:port1` and `ps2:port2` with a
+shared `ps2:port`. `Ps2Keyboard` and `Ps2Mouse` both claim `ps2:port`, send Identify, and decline
+what the other is for: a keyboard answers 0xab and a pointer answers 0x00, 0x03 or 0x04, and the
+ports are not typed, so which is which is the device's answer rather than the port's number.
+
+Two devices are bound rather than one, because the firmware describes the controller and its
+second port separately: `acpi:PNP0303` carries the I/O ranges and the first port's line and
+`acpi:PNP0F13` carries only the second port's. Either may be offered first, so neither bind
+declines for want of the other.
+
+[Ps2Port](ps2.capnp) is the transport: one byte out and the bytes it answered with, and a stream
+of what the device sent on its own. A command waits a second, which is what a reset takes -- the
+device runs its own self test before replying -- so a driver asks for the number of bytes its
+command actually answers with. Bytes are routed to a port by the status register's auxiliary bit
+rather than by which line was raised, which is what lets one drain serve both and lets a command
+tell its own answer from a report the other device sent meanwhile.
+
+Translation stays on, so the keyboard is asked for scan code set 2 and the controller turns it into
+set 1, which is what `Ps2Keyboard` decodes. It reports a make for a key already down as a repeat:
+a PS/2 keyboard produces its own typematic repeat and says nothing to distinguish it from a fresh
+press but that no break came in between. `Ps2Mouse` asks for the wheel with the sample-rate knock,
+reports relative motion, and resynchronises on the always-set bit of a packet's first byte.
+
+Keyboard LEDs, the keypad, the function keys and the Windows keys are unreported: `Key` has no name
+for them. Hot plug, `Resend`, the five-button wheel packet's extra buttons and horizontal scrolling
+are unsupported. There is no 8042 on the virt board, which has no I/O space at all.
 
 ## AHCI and SATA
 
@@ -253,9 +288,12 @@ command queuing, power management and the packet command set are unsupported.
 Both QEMU machines have a second device set, which replaces virtio devices with the
 emulated equivalents of real ones so that the drivers a real machine needs can be
 booted. `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it
-from the same build. Storage and input use the four disk images on SATA behind
-an ICH9 AHCI controller in place of the virtio-blk devices, and a USB keyboard and a
-USB tablet on the xHCI in place of virtio-keyboard and virtio-tablet. q35 carries an
+from the same build. Storage uses the four disk images on SATA behind
+an ICH9 AHCI controller in place of the virtio-blk devices. Input on the PC is the PS/2 keyboard
+and mouse of the machine's own 8042, which is why the first set builds the machine with
+`i8042=off`: the controller is part of a PC rather than something plugged into one, so the only
+way to keep the virtio set free of it is not to have it. The virt board has no 8042 and uses a USB
+keyboard and a USB tablet on the xHCI instead, which is what makes `drivers/usbhid` run. q35 carries an
 AHCI controller of its own, so on the PC the drives plug into the machine's and the
 firmware boots the first of them through its own AHCI driver; the virt board has no
 storage controller, so one is added. On x86, hardware mode also replaces virtio-gpu

@@ -1,0 +1,543 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   PS/2 keyboard driver
+ *   Desktop Drivers
+ **********************************************************/
+#include "port.h"
+
+#include <array>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/rpc/server.h>
+#include <cstdint>
+#include <deque>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <keyboard.capnp.h>
+#include <keyboard.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace desktop::ps2 {
+namespace {
+constexpr size_t kBufferedEvents = 1024;
+constexpr uint32_t kReadBatch = 64;
+constexpr uint32_t kStreamBatch = 32;
+
+// What Identify answers past its acknowledgement, and the byte a keyboard begins that answer with.
+// Every MF2 keyboard says 0xab and then a byte saying which of them it is, which nothing here
+// reads: what matters is that it is a keyboard and not the pointer that shares these ports.
+constexpr uint32_t kIdentifyResponses = 2;
+constexpr uint8_t kKeyboardIdentity = 0xab;
+
+// What Reset answers past its acknowledgement: the self test result and nothing else.
+constexpr uint32_t kResetResponses = 1;
+
+// The second scan code set, which is what a keyboard is asked for and what the controller then
+// translates into the first. The first is what this file decodes.
+constexpr uint8_t kScanCodeSet2 = 0x02;
+
+// Set one, as the controller's translation produces it. A make is the code and a break is the same
+// code with the top bit set; 0xe0 prefixes the keys the original layout had no room for.
+constexpr uint8_t kBreak = 0x80;
+constexpr uint8_t kExtended = 0xe0;
+
+// Pause, which is the one key that sends a sequence rather than a code: 0xe1 and then two more
+// bytes, twice. There is no Key for it, so the bytes are counted off and dropped.
+constexpr uint8_t kPausePrefix = 0xe1;
+constexpr unsigned kPauseBytes = 5;
+
+// Print Screen brackets its own extended code with extended shifts, which would otherwise read as
+// somebody pressing shift. There is no Key for Print Screen either, so both are dropped.
+constexpr uint8_t kFakeLeftShift = 0x2a;
+constexpr uint8_t kFakeRightShift = 0x36;
+
+constexpr size_t kCodeCount = 0x80;
+
+// The codes a set-one keyboard sends, which stop at the driver: callers see the transport-
+// independent Key enum from keyboard.capnp. A code this does not name is a key the enum has no
+// name for -- the function keys, the keypad and the modifiers a PC grew later -- and is dropped
+// rather than reported as something else.
+::Key translateCode(uint8_t code) {
+  switch (code) {
+  case 0x01:
+    return ::Key::ESCAPE;
+  case 0x02:
+    return ::Key::DIGIT1;
+  case 0x03:
+    return ::Key::DIGIT2;
+  case 0x04:
+    return ::Key::DIGIT3;
+  case 0x05:
+    return ::Key::DIGIT4;
+  case 0x06:
+    return ::Key::DIGIT5;
+  case 0x07:
+    return ::Key::DIGIT6;
+  case 0x08:
+    return ::Key::DIGIT7;
+  case 0x09:
+    return ::Key::DIGIT8;
+  case 0x0a:
+    return ::Key::DIGIT9;
+  case 0x0b:
+    return ::Key::DIGIT0;
+  case 0x0c:
+    return ::Key::MINUS;
+  case 0x0d:
+    return ::Key::EQUAL;
+  case 0x0e:
+    return ::Key::BACKSPACE;
+  case 0x0f:
+    return ::Key::TAB;
+  case 0x10:
+    return ::Key::Q;
+  case 0x11:
+    return ::Key::W;
+  case 0x12:
+    return ::Key::E;
+  case 0x13:
+    return ::Key::R;
+  case 0x14:
+    return ::Key::T;
+  case 0x15:
+    return ::Key::Y;
+  case 0x16:
+    return ::Key::U;
+  case 0x17:
+    return ::Key::I;
+  case 0x18:
+    return ::Key::O;
+  case 0x19:
+    return ::Key::P;
+  case 0x1a:
+    return ::Key::LEFT_BRACKET;
+  case 0x1b:
+    return ::Key::RIGHT_BRACKET;
+  case 0x1c:
+    return ::Key::ENTER;
+  case 0x1d:
+    return ::Key::LEFT_CONTROL;
+  case 0x1e:
+    return ::Key::A;
+  case 0x1f:
+    return ::Key::S;
+  case 0x20:
+    return ::Key::D;
+  case 0x21:
+    return ::Key::F;
+  case 0x22:
+    return ::Key::G;
+  case 0x23:
+    return ::Key::H;
+  case 0x24:
+    return ::Key::J;
+  case 0x25:
+    return ::Key::K;
+  case 0x26:
+    return ::Key::L;
+  case 0x27:
+    return ::Key::SEMICOLON;
+  case 0x28:
+    return ::Key::APOSTROPHE;
+  case 0x29:
+    return ::Key::GRAVE;
+  case 0x2a:
+    return ::Key::LEFT_SHIFT;
+  case 0x2b:
+    return ::Key::BACKSLASH;
+  case 0x2c:
+    return ::Key::Z;
+  case 0x2d:
+    return ::Key::X;
+  case 0x2e:
+    return ::Key::C;
+  case 0x2f:
+    return ::Key::V;
+  case 0x30:
+    return ::Key::B;
+  case 0x31:
+    return ::Key::N;
+  case 0x32:
+    return ::Key::M;
+  case 0x33:
+    return ::Key::COMMA;
+  case 0x34:
+    return ::Key::PERIOD;
+  case 0x35:
+    return ::Key::SLASH;
+  case 0x36:
+    return ::Key::RIGHT_SHIFT;
+  case 0x38:
+    return ::Key::LEFT_ALT;
+  case 0x39:
+    return ::Key::SPACE;
+  case 0x3a:
+    return ::Key::CAPS_LOCK;
+  default:
+    return ::Key::UNKNOWN;
+  }
+}
+
+// The same for a code the 0xe0 prefix introduced. The duplicated keys of the editing block and the
+// arrow keys are here; so are the right-hand modifiers, whose unprefixed codes are the left-hand
+// ones.
+::Key translateExtendedCode(uint8_t code) {
+  switch (code) {
+  case 0x1c:
+    return ::Key::ENTER;
+  case 0x1d:
+    return ::Key::RIGHT_CONTROL;
+  case 0x35:
+    return ::Key::SLASH;
+  case 0x38:
+    return ::Key::RIGHT_ALT;
+  case 0x47:
+    return ::Key::HOME;
+  case 0x48:
+    return ::Key::UP;
+  case 0x49:
+    return ::Key::PAGE_UP;
+  case 0x4b:
+    return ::Key::LEFT;
+  case 0x4d:
+    return ::Key::RIGHT;
+  case 0x4f:
+    return ::Key::END;
+  case 0x50:
+    return ::Key::DOWN;
+  case 0x51:
+    return ::Key::PAGE_DOWN;
+  case 0x52:
+    return ::Key::INSERT;
+  case 0x53:
+    return ::Key::DELETE;
+  default:
+    return ::Key::UNKNOWN;
+  }
+}
+
+struct BufferedEvent {
+  ::Key key;
+  ::KeyAction action;
+};
+
+struct BoundDevice {
+  explicit BoundDevice(base::Executor &executor) : port(executor) {}
+
+  Port port;
+  std::deque<BufferedEvent> events;
+  base::Channel readyRead;
+  base::Channel readyWrite;
+
+  // Which codes are held down, so that a make for one already down can be reported as the repeat it
+  // is. A PS/2 keyboard produces its own typematic repeat -- unlike HID, where the driver has to
+  // invent one -- and says nothing to distinguish it from a fresh press but that no break came in
+  // between. Indexed by code with the extended codes in a table of their own, because 0xe0 0x1d and
+  // 0x1d are two different keys.
+  std::array<bool, kCodeCount> down = {};
+  std::array<bool, kCodeCount> extendedDown = {};
+
+  // How many bytes of a sequence are still to be dropped, and whether the last byte was 0xe0.
+  unsigned skip = 0;
+  bool extended = false;
+
+  base::Channel provider;
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+  std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
+};
+
+void signalEvents(BoundDevice &device) {
+  if (device.readyWrite.valid()) {
+    device.readyWrite.write(nullptr, 0, nullptr, 0);
+  }
+}
+
+// One byte of the stream, turned into what it says about a key.
+void accept(BoundDevice &device, uint8_t byte) {
+  if (device.skip) {
+    --device.skip;
+    device.extended = false;
+    return;
+  }
+
+  if (byte == kPausePrefix) {
+    device.skip = kPauseBytes;
+    device.extended = false;
+    return;
+  }
+
+  if (byte == kExtended) {
+    device.extended = true;
+    return;
+  }
+
+  auto extended = device.extended;
+  device.extended = false;
+
+  auto released = (byte & kBreak) != 0;
+  auto code = static_cast<uint8_t>(byte & ~kBreak);
+
+  // Print Screen's brackets, which are an extended shift either side of the real code.
+  if (extended && ((code == kFakeLeftShift) || (code == kFakeRightShift))) {
+    return;
+  }
+
+  auto key = extended ? translateExtendedCode(code) : translateCode(code);
+  if (key == ::Key::UNKNOWN) {
+    return;
+  }
+
+  auto &held = extended ? device.extendedDown[code] : device.down[code];
+  auto action = ::KeyAction::PRESS;
+  if (released) {
+    held = false;
+    action = ::KeyAction::RELEASE;
+  } else {
+    action = held ? ::KeyAction::REPEAT : ::KeyAction::PRESS;
+    held = true;
+  }
+
+  if (device.events.size() == kBufferedEvents) {
+    device.events.pop_front();
+  }
+
+  device.events.push_back({key, action});
+}
+
+base::Task pump(BoundDevice &device) {
+  for (;;) {
+    auto bytes = co_await device.port.read(kStreamBatch);
+    if (bytes.empty()) {
+      co_return;
+    }
+
+    auto before = device.events.size();
+    for (auto byte : bytes) {
+      accept(device, byte);
+    }
+
+    if (device.events.size() != before) {
+      signalEvents(device);
+    }
+  }
+}
+} // namespace
+
+class KeyboardService : public rpc::Keyboard::Service {
+public:
+  KeyboardService(base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {}
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto wanted = context.params().getCount();
+    if (!wanted) {
+      context.results().initEvents(0);
+      context.reply();
+      co_return;
+    }
+
+    if (wanted > kReadBatch) {
+      wanted = kReadBatch;
+    }
+
+    while (device_.events.empty()) {
+      if (!device_.port.online()) {
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+
+      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
+      if (status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
+
+      size_t bytes = 0;
+      size_t handles = 0;
+      status = base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
+      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
+        context.fail(status);
+        co_return;
+      }
+    }
+
+    // The signal for events that were already here when this call began.
+    size_t bytes = 0;
+    size_t handles = 0;
+    (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
+
+    auto count = wanted < device_.events.size() ? wanted : device_.events.size();
+    auto events = context.results().initEvents(static_cast<unsigned>(count));
+    for (size_t i = 0; i < count; ++i) {
+      events[i].setKey(device_.events.front().key);
+      events[i].setAction(device_.events.front().action);
+      device_.events.pop_front();
+    }
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  BoundDevice &device_;
+};
+
+class KeyboardDeviceServer : public rpc::DeviceProvider::Service {
+public:
+  KeyboardDeviceServer(base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device), service_(executor, device) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    if (!device_.port.online()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto server =
+        std::make_unique<rpc::Keyboard::Server>(executor_, context.paramHandles.client, service_);
+    server->start();
+    device_.callers.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled detach(DetachContext context) override {
+    device_.port.detach();
+    signalEvents(device_);
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  BoundDevice &device_;
+  KeyboardService service_;
+};
+
+class Ps2Keyboard : public rpc::DriverProvider::Service {
+public:
+  explicit Ps2Keyboard(base::Executor &executor) : executor_(executor) {}
+
+  base::rpc::Handled bind(BindContext context) override {
+    auto device = std::make_unique<BoundDevice>(executor_);
+    std::string name = context.params().getDevice().getName().cStr();
+
+    std::vector<uint8_t> identity;
+    if (!(co_await device->port.open(name, context.paramHandles.transport, kIdentifyResponses,
+                                     identity))) {
+      device->port.detach();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // What makes this a keyboard is what it says it is. The pointer on the other port answers one
+    // byte that is not this one, and declines this driver's list for the mirror of this reason.
+    if (identity.empty() || (identity.front() != kKeyboardIdentity)) {
+      device->port.detach();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!(co_await start(*device))) {
+      device->port.detach();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto signal = base::Channel::create();
+    device->readyRead = std::move(signal.first);
+    device->readyWrite = std::move(signal.second);
+
+    executor_.spawn(pump(*device));
+    auto pair = base::Channel::create();
+    device->provider = std::move(pair.first);
+    servers_.push_back(std::make_unique<KeyboardDeviceServer>(executor_, *device));
+    device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
+        executor_, device->provider.handle(), *servers_.back());
+    device->providerServer->start();
+
+    base::logInfo("Took %s: PS/2 keyboard %02x %02x.", name.c_str(), identity[0],
+                  identity.size() > 1 ? identity[1] : 0);
+    context.handles.provider = pair.second.release();
+    devices_.push_back(std::move(device));
+    context.reply();
+    co_return;
+  }
+
+private:
+  // Reset, then the scan code set, then reporting. In that order because a reset puts the device
+  // back to its own defaults, which would undo the set, and because a device that has been told to
+  // report can interleave a key with the answer to whatever is asked next.
+  base::Async<bool> start(BoundDevice &device) {
+    if (!(co_await device.port.reset(kResetResponses))) {
+      co_return false;
+    }
+
+    // Set two, which the controller translates into set one. Asked for rather than assumed: it is
+    // the reset default, but a keyboard that came up in some other set would otherwise send codes
+    // this decodes as the wrong keys rather than as nothing.
+    if (!(co_await device.port.command(kSetScanCodeSet)) ||
+        !(co_await device.port.command(kScanCodeSet2))) {
+      co_return false;
+    }
+
+    co_return co_await device.port.command(kEnableReporting);
+  }
+
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<BoundDevice>> devices_;
+  std::vector<std::unique_ptr<KeyboardDeviceServer>> servers_;
+};
+
+class KeyboardProvider : public rpc::Provider::Service {
+public:
+  KeyboardProvider(base::Executor &executor, Ps2Keyboard &driver)
+      : executor_(executor), driver_(driver) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  Ps2Keyboard &driver_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace desktop::ps2
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("No port to run on.");
+    return 1;
+  }
+
+  desktop::ps2::Ps2Keyboard driver(executor);
+  desktop::ps2::KeyboardProvider answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+  executor.run();
+  desktop::base::logError("The loop ended, which it should not have.");
+  return 1;
+}

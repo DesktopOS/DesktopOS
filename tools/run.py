@@ -4,7 +4,7 @@ Test builds use build-<arch>; production uses build-<arch>-production.
 Read QEMU arguments from the build's qemu-command.txt.
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
---hardware uses SATA disks, USB input, and a UEFI framebuffer display on x86_64.
+--hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does."""
@@ -502,8 +502,9 @@ def main() -> int:
         "--hardware",
         action="store_true",
         help="the emulated real devices rather than the virtio ones: the four images on SATA"
-        " behind an AHCI controller, and a USB keyboard and tablet in place of the virtio input"
-        " pair; x86_64 also uses a UEFI framebuffer display. The same build either way, since"
+        " behind an AHCI controller, and, in place of the virtio input pair, the PS/2 keyboard and"
+        " mouse of the PC's own 8042 or a USB keyboard and tablet on the virt board, which has no"
+        " 8042; x86_64 also uses a UEFI framebuffer display. The same build either way, since"
         " what differs is the machine QEMU is given and"
         " not what was compiled for it",
     )

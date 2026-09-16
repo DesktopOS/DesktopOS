@@ -53,6 +53,34 @@ program_libraries += {
   'VirtioPointer': ['virtio'],
 }
 
+# The PS/2 trio, which is x86-64 alone: an 8042 is reached through the I/O ports, and the virt
+# board has no I/O space for `in` and `out` to name. Three over one bus, for the reason the AHCI
+# pair above are two: the controller owns two serial ports and what is on one is a keyboard or a
+# pointer, which are two device classes and neither of them the controller's. Which driver takes a
+# port is decided by asking the device what it is, exactly as the two pairs above decide it.
+ps2_drivers = arch == 'x86_64'
+
+if ps2_drivers
+  program_sources += {
+    'I8042': files('i8042/i8042.cpp'),
+    'Ps2Keyboard': files('ps2/ps2keyboard.cpp', 'ps2/port.cpp'),
+    'Ps2Mouse': files('ps2/ps2mouse.cpp', 'ps2/port.cpp'),
+  }
+
+  program_schemas += {
+    'I8042': ['device', 'ps2', 'service_registry', 'logger'],
+    'Ps2Keyboard': ['device', 'ps2', 'keyboard', 'service_registry', 'logger'],
+    'Ps2Mouse': ['device', 'ps2', 'pointer', 'service_registry', 'logger'],
+  }
+
+  service_programs += ['I8042', 'Ps2Keyboard', 'Ps2Mouse']
+  service_manifests += files(
+    'i8042/i8042.json',
+    'ps2/ps2keyboard.json',
+    'ps2/ps2mouse.json',
+  )
+endif
+
 capnp_schemas += {
   'ata': 'drivers/ata.capnp',
   'entropy': 'drivers/entropy.capnp',
@@ -60,6 +88,7 @@ capnp_schemas += {
   'display': 'drivers/display.capnp',
   'keyboard': 'drivers/keyboard.capnp',
   'pointer': 'drivers/pointer.capnp',
+  'ps2': 'drivers/ps2.capnp',
   'usb': 'drivers/usb.capnp',
 }
 

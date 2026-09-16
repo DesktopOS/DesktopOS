@@ -1,0 +1,7 @@
+{
+  "program": "Ps2Keyboard",
+  "services": ["driver.ps2-keyboard"],
+  "devices": ["ps2:port"],
+  "class": "keyboard",
+  "dma": 0
+}

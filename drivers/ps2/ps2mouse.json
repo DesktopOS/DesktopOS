@@ -1,0 +1,7 @@
+{
+  "program": "Ps2Mouse",
+  "services": ["driver.ps2-mouse"],
+  "devices": ["ps2:port"],
+  "class": "pointer",
+  "dma": 0
+}

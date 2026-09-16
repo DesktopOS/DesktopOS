@@ -1065,6 +1065,17 @@ boot_service_manifests = files(
   'drivers/virtiopointer/virtiopointer.json',
 )
 
+# The PS/2 trio, on the one architecture that has an 8042 to drive. Their manifests are here
+# rather than only on the volume for the reason every driver manifest is: the Device Manager
+# matches against these, and only the images were deferred.
+if ps2_drivers
+  boot_service_manifests += files(
+    'drivers/i8042/i8042.json',
+    'drivers/ps2/ps2keyboard.json',
+    'drivers/ps2/ps2mouse.json',
+  )
+endif
+
 boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
 boot_program_bins = []
 
@@ -1530,9 +1541,14 @@ if machine == 'pc'
   # CF8/CFC I/O ports -- and a program cannot touch a port, by two independent
   # mechanisms. q35 memory maps it, which is what every machine built this century
   # does and what a user mode bus driver needs.
+  # The machine itself, which is the one argument the two device sets cannot
+  # share: an 8042 is part of a PC rather than something plugged into one, so
+  # the only way to keep the virtio set free of PS/2 devices is to build the
+  # machine without the controller.
+  qemu_virtio_machine_args = ['-M', 'q35,i8042=off']
+  qemu_hardware_machine_args = ['-M', 'q35']
+
   qemu_machine_args = [
-    '-M',
-    'q35',
     # The firmware. Its variable store is a copy rather than the installed file, because the
     # firmware writes to it and a build directory may not write into a package manager's prefix.
     '-drive',
@@ -1669,9 +1685,16 @@ else
   # Four processors, which the kernel turns on itself: the virt board holds them
   # powered off until it issues a PSCI CPU_ON, and where they are and how to ask
   # come out of the devicetree.
-  qemu_machine_args = [
+  # The same board both ways. The virt board has no I/O space and so nothing like
+  # the 8042 the PC's two sets differ over; this pair exists so that the two
+  # machines assemble their command lines the same way.
+  qemu_virtio_machine_args = [
     '-M',
     qemu_accelerated ? 'virt,gic-version=3,msi=gicv2m,accel=hvf' : 'virt,gic-version=3',
+  ]
+  qemu_hardware_machine_args = qemu_virtio_machine_args
+
+  qemu_machine_args = [
     '-cpu',
     qemu_accelerated ? 'host' : 'cortex-a72',
     '-smp',
@@ -1783,25 +1806,40 @@ if qemu.found()
     build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=off'] : []
   )
 
-  # The second device set's input half: a USB keyboard and a USB tablet on the
-  # xHCI both machines already carry, which is what makes drivers/usbhid run at
-  # all, since QEMU's virtio input devices are the only input either machine has
-  # otherwise. Ports 3 and 4 because 1 and 2 are where a storage device is
-  # plugged, by the headless hotplug test and by hand -- see tools/run.py. Its
-  # storage half is qemu_hardware_storage_args above, which puts the same four
-  # images on SATA.
+  # The second device set's input half. Its storage half is
+  # qemu_hardware_storage_args above, which puts the same four images on SATA.
   #
   # The PC also selects a firmware framebuffer display in this set. Everything
   # not named in these device sets is the same machine both ways, so what a
   # run in this set proves is the drivers that differ and nothing else. Devices
   # join it as their drivers arrive; the set is not a claim that this is a real
   # machine.
-  qemu_hardware_input_args = [
-    '-device',
-    'usb-kbd,bus=xhci.0,port=3',
-    '-device',
-    'usb-tablet,bus=xhci.0,port=4',
-  ]
+  if machine == 'pc'
+    # The PS/2 keyboard and mouse q35 already has: an i8042 is part of the
+    # machine rather than something plugged into it, so this set adds nothing
+    # and only stops the virtio pair from being there instead. That is what a
+    # laptop's built-in keyboard and touchpad are, and it is the one input path
+    # a PC has before any bus is enumerated.
+    #
+    # The mouse is relative where the tablet the virtio set uses is absolute,
+    # which is the other thing this covers: a device that says how far it moved
+    # rather than where it is. Nothing drives it over VNC for that reason -- see
+    # the pointer tests in apps/testsuite.
+    qemu_hardware_input_args = []
+  else
+    # The virt board has no I/O space and so no 8042. A USB keyboard and a USB
+    # tablet on the xHCI it already carries stand in, which is what makes
+    # drivers/usbhid run at all: QEMU's virtio input devices are the only other
+    # input this board has. Ports 3 and 4 because 1 and 2 are where a storage
+    # device is plugged, by the headless hotplug test and by hand -- see
+    # tools/run.py.
+    qemu_hardware_input_args = [
+      '-device',
+      'usb-kbd,bus=xhci.0,port=3',
+      '-device',
+      'usb-tablet,bus=xhci.0,port=4',
+    ]
+  endif
 
   qemu_tail_arguments = [
     '-m',
@@ -1811,10 +1849,10 @@ if qemu.found()
   ] + qemu_display_arguments + get_option('qemu_extra_args')
 
   qemu_common_arguments = (
-    qemu_machine_args + qemu_virtio_display_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+    qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
   )
   qemu_hardware_arguments = (
-    qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+    qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
   )
   qemu_common = [qemu] + qemu_common_arguments
 
@@ -1855,7 +1893,7 @@ if qemu.found()
       'qemu-command-usb.txt',
       output: 'qemu-command-usb.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-        qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+        qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )
