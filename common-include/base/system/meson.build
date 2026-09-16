@@ -17,6 +17,7 @@ system_call_headers = files(
   'pageset.h',
   'port.h',
   'process.h',
+  'random.h',
   'system.h',
   'time.h',
   'thread.h',

@@ -7,6 +7,7 @@
  **********************************************************/
 #include "boot_int.h"
 #include <kernel/interrupt.h>
+#include <kernel/random.h>
 
 char **__environ;
 
@@ -170,6 +171,7 @@ int initializationThread(void *context) {
 
 #ifdef DBG
   interruptSelfTest();
+  randomSelfTest();
 #endif
 
   DbgPrintf("Desktop has booted");
@@ -221,6 +223,7 @@ void startup(const BootInfo *bootInfo) {
   initializeMemory();
 
   initializeKernel();
+  initializeRandom();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

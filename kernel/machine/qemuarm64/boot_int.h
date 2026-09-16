@@ -67,6 +67,9 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
 // this machine was started without a command line.
 bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length);
 
+// The bytes of /chosen/rng-seed, pointing into the blob. False when the firmware left none.
+bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length);
+
 // The affinity of every processor, from /cpus, in the order the tree lists them -- which puts the
 // one this kernel booted on first. Returns how many there are, more than `capacity` if there were
 // more than would fit.

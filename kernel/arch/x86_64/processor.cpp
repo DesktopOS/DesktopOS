@@ -94,6 +94,83 @@ void writeThreadPointer(void *address) {
   writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
 }
 
+namespace {
+// Intel's guidance for an instruction that reports underflow: retry a few times, then give up.
+constexpr unsigned kRandomAttempts = 10;
+
+enum RandomInstructions : uint8_t {
+  kRandomUnknown = 0,
+  kRandomChecked = 1 << 0,
+  kRandomRdrand = 1 << 1,
+  kRandomRdseed = 1 << 2,
+};
+
+std::atomic<uint8_t> RandomSupport;
+
+uint8_t randomSupport() {
+  auto support = RandomSupport.load(std::memory_order_relaxed);
+  if (support != kRandomUnknown) {
+    return support;
+  }
+
+  uint32_t maximum, eax, ebx, ecx, edx;
+  asm volatile("cpuid" : "=a"(maximum), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
+
+  support = kRandomChecked;
+  asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+  if (ecx & (1u << 30)) {
+    support |= kRandomRdrand;
+  }
+
+  if (maximum >= 7) {
+    asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    if (ebx & (1u << 18)) {
+      support |= kRandomRdseed;
+    }
+  }
+
+  RandomSupport.store(support, std::memory_order_relaxed);
+  return support;
+}
+
+// All zeroes and all ones are refused even with the carry flag set. AMD processors have returned
+// each with a success indication: RDRAND all ones on Zen 2 before a firmware update, and RDSEED
+// zero on Zen 5 (AMD-SB-7055).
+bool plausible(uint64_t value) { return value && (value != ~uint64_t{0}); }
+} // namespace
+
+bool processorRandom(uint64_t &value) {
+  auto support = randomSupport();
+
+  // RDSEED is the conditioned source itself; RDRAND is a generator reseeded from it, and is what is
+  // left when the source is briefly exhausted.
+  if (support & kRandomRdseed) {
+    for (unsigned attempt = 0; attempt < kRandomAttempts; ++attempt) {
+      uint8_t carry;
+      asm volatile("rdseed %0\n"
+                   "setc %1"
+                   : "=r"(value), "=r"(carry));
+      if (carry && plausible(value)) {
+        return true;
+      }
+    }
+  }
+
+  if (support & kRandomRdrand) {
+    for (unsigned attempt = 0; attempt < kRandomAttempts; ++attempt) {
+      uint8_t carry;
+      asm volatile("rdrand %0\n"
+                   "setc %1"
+                   : "=r"(value), "=r"(carry));
+      if (carry && plausible(value)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 void dumpTrapFrame(const TrapFrame *frame) {
   DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->rip));
   // The same qword the interrupt stubs store the protection level they interrupted in. Nothing in

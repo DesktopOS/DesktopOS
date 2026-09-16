@@ -353,6 +353,32 @@ bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &le
   return true;
 }
 
+bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length) {
+  const uint8_t *found = nullptr;
+  uint32_t size = 0;
+
+  walk(
+      fdt, [](unsigned, const char *) {},
+      [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
+          uint32_t valueLength) {
+        if ((depth != 2) || strcmp(node, "chosen") || strcmp(name, "rng-seed")) {
+          return;
+        }
+
+        found = reinterpret_cast<const uint8_t *>(value);
+        size = valueLength;
+      },
+      [](unsigned, const char *) {});
+
+  if (!found || !size) {
+    return false;
+  }
+
+  seed = found;
+  length = size;
+  return true;
+}
+
 // The memory reservation block, which is a list of address and length pairs terminated by a pair of
 // zeroes. It sits outside the structure block and predates it, so it is read directly.
 //

@@ -10,6 +10,7 @@
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/interrupt.h>
+#include <kernel/random.h>
 
 char **__environ;
 
@@ -213,6 +214,26 @@ static void initializeRealtimeClock() {
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
 
+// /chosen/rng-seed, which QEMU's virt board and the Raspberry Pi firmware both fill from a source
+// of their own. The cores neither of them run have no RNDR, so on those boards this is what seeds
+// the generator before the first process is built.
+static void addDevicetreeSeed() {
+  const uint8_t *seed = nullptr;
+  size_t length = 0;
+  if (!devicetreeRandomSeed(Devicetree, seed, length)) {
+    DbgPrintf("The devicetree carries no random seed");
+    return;
+  }
+
+  randomAdd(seed, length, 8 * length);
+
+  // Cleared in the blob, which stays in memory for the life of the system. The direct map it is
+  // read through is writable.
+  memset(const_cast<uint8_t *>(seed), 0, length);
+  DbgPrintf("Random: %zu bytes from the devicetree; %s", length,
+            randomSeeded() ? "seeded" : "waiting for a source");
+}
+
 // Every other processor the devicetree describes, turned on. Here rather than in startup() for the
 // reason the PC starts its own here: a processor being started needs to allocate, to take locks and
 // to reach the scheduler, none of which exists until the process manager is running.
@@ -259,6 +280,7 @@ int initializationThread(void *context) {
 
 #ifdef DBG
   interruptSelfTest();
+  randomSelfTest();
 #endif
 
   DbgPrintf("Desktop has booted");
@@ -331,6 +353,8 @@ void startup(uintptr_t devicetree) {
   initializeRealtimeClock();
 
   initializeKernel();
+  initializeRandom();
+  addDevicetreeSeed();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

@@ -112,6 +112,10 @@ void idleForever() NoReturn;
 // the reason there is a panic.
 void stopOtherProcessors();
 
+// A value from the processor's own random number generator. False when it has none, or it did not
+// deliver after a few attempts. RDSEED then RDRAND, RNDR.
+bool processorRandom(uint64_t &value);
+
 // Load the register user mode reads its thread local storage through. IA32_FS_BASE, TPIDR_EL0.
 // Named for the register rather than the concept, because Thread::setThreadPointer is the caller.
 void writeThreadPointer(void *address);

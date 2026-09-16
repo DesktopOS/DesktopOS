@@ -9,6 +9,7 @@
 
 #include <base/system/process.h>
 #include <kernel/loader.h>
+#include <kernel/random.h>
 #include <kernel/system.h>
 
 namespace desktop::kernel {
@@ -24,7 +25,7 @@ constexpr uintptr_t kAuxRandom = 25;
 constexpr uintptr_t kAuxExecFn = 31;
 
 // What AT_RANDOM points at. The C library seeds its stack guard from these bytes, so the size is
-// fixed by the ABI even though nothing here is random yet.
+// fixed by the ABI.
 constexpr size_t kAuxRandomSize = 16;
 
 ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *image) {
@@ -113,9 +114,10 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
     return top;
   };
 
-  // Not random. The C library only requires that AT_RANDOM point at sixteen readable bytes, and
-  // there is no entropy source here yet; this is the thing to revisit when there is one.
-  const uint8_t seed[kAuxRandomSize] = {};
+  // From the generator whether or not it is seeded: this is the first process, and the driver that
+  // could still seed the generator on a machine with no other source is one it starts.
+  uint8_t seed[kAuxRandomSize];
+  randomRead(seed, sizeof(seed));
   auto randomAddress = pushBytes(seed, sizeof(seed));
 
   std::vector<uintptr_t> argumentAddresses;

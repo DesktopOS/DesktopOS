@@ -404,8 +404,12 @@ enum class SystemRights : uint64_t {
   // pageset over a physical address cannot name a port, and a port cannot be mapped.
   kGrantIoPorts = 1ull << 7,
 
+  // Crediting bytes to the kernel's random number generator, which is what a driver for a hardware
+  // source does. See randomAdd.
+  kSeedRandom = 1ull << 8,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts
+      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

@@ -12,6 +12,7 @@
 #include <base/module.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/system/random.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
 #include <elf.h>
@@ -306,7 +307,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   constexpr uintptr_t kAuxExecFn = 31;
 
   // What AT_RANDOM points at. The C library seeds its stack guard from these bytes, so the size is
-  // fixed by the ABI even though nothing here is random yet.
+  // fixed by the ABI.
   constexpr size_t kRandomSize = 16;
 
   // Where the stack goes in the new process. Nowhere in particular: a stack is the one thing an
@@ -341,7 +342,10 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
 
   // Everything the vectors point at first, at the very top, so that the addresses are known before
   // the vectors that carry them are written.
-  const uint8_t seed[kRandomSize] = {};
+  // Without waiting. The Loader starts the drivers, so on a machine whose generator only a driver
+  // can seed a wait here would never end; that machine's programs get zeroes instead.
+  uint8_t seed[kRandomSize] = {};
+  desktop::base::randomRead(seed, sizeof(seed), 0);
   auto randomAddress = pushBytes(seed, sizeof(seed));
   auto nameAddress = pushBytes(name, strlen(name) + 1);
 

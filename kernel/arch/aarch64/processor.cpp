@@ -80,6 +80,30 @@ void stopOtherProcessors() {
 
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
+bool processorRandom(uint64_t &value) {
+  // ID_AA64ISAR0_EL1.RNDR, bits 63:60. Zero on every core without Armv8.5-A, including the
+  // Cortex-A72 the virt board runs by default and the Raspberry Pi 4's.
+  uint64_t features;
+  asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
+  if (!(features >> 60)) {
+    return false;
+  }
+
+  // RNDR clears Z on success and sets it when no value was available this time.
+  constexpr uint64_t kZero = 1ull << 30;
+  for (unsigned attempt = 0; attempt < 10; ++attempt) {
+    uint64_t flags;
+    asm volatile("mrs %0, s3_3_c2_c4_0\n"
+                 "mrs %1, nzcv"
+                 : "=r"(value), "=r"(flags));
+    if (!(flags & kZero)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 void dumpTrapFrame(const TrapFrame *frame) {
   DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->elr));
   DbgPrintf("Exception syndrome: %lx", frame->errorCode);

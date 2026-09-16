@@ -53,6 +53,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "seed-random") {
+    right = desktop::SystemRights::kSeedRandom;
+    return true;
+  }
+
   return false;
 }
 } // namespace
