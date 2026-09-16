@@ -35,6 +35,12 @@ to be tried. This is required for virtio-MMIO slots: the compatible string descr
 the transport, while its DeviceID register identifies the attached device or an
 empty slot.
 
+Binding passes are serialized across boot discovery, explicit rescans, and bus
+publication. A device is offered to the next matching driver only after the
+previous driver declines. This also keeps two clients from consuming replies on
+the same child transport. Bus publication and enumeration-complete handlers remain
+runnable while the active binding pass waits.
+
 Firmware enumeration remains in the kernel. PCI and USB bus drivers publish their
 own children through device-manager channels. A manifest's `bus` permission grants
 that channel; ordinary drivers cannot publish arbitrary hardware resources.

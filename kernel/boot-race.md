@@ -93,6 +93,47 @@ or more of the display.
 
 ## Reading the next capture
 
+### Single-processor PS/2 and entropy investigation
+
+With `smp=1`, I/O-port grants refresh the local permission bitmap without sending
+an IPI. The reported boot with i8042 enabled last displayed
+`driver.firmware-framebuffer took firmware-framebuffer as display/0, DMA at 0`.
+That message follows a successful display bind; it does not identify the next
+operation that stopped making progress.
+
+QEMU reproduced the same final line with `log=debug smp=1 keepconsole=1` and
+`--hardware`. Its CPU was in `idleForever` with interrupts enabled, its generator
+was seeded, and both PS/2 devices had initialized. Binding logs showed a rescan
+and a publication pass offering `i8042/port1` to the keyboard and mouse drivers
+concurrently. Binding passes now share an asynchronous mutex; publication handlers
+still run while a pass waits. The corrected QEMU run passed the full suite, and
+the user subsequently confirmed working keyboard and mouse on real hardware.
+
+With i8042 disabled, the reported final test messages were `Taking an interrupt
+line: 9` and `Taking a range of I/O ports: 9`. Both are expected `kBadFile`
+results from invalid System handles. The next operation is the test's first
+random read. It now has a five-second seed timeout instead of an indefinite
+wait. The user subsequently captured the explicit unseeded-generator failure.
+This establishes a missing seed, but not why the processor failed to supply one.
+PC boots now also request a firmware RNG seed; see [random.md](random.md) for the
+source contract and the remaining case where neither source supplies entropy.
+
+For this comparison, use `log=debug smp=1 keepconsole=1` and retain the initial
+`Random: ... values from the processor` and `Random: firmware status ...` lines.
+The firmware status and byte count are also in the EFI volume's `BootLog.txt`.
+DBG entropy-wait messages identify
+the blocked process and credited bits without printing seed material. DeviceManager
+logs each bind before sending it. I8042 logs port grants, controller configuration,
+interface tests, and device commands at debug level; polling timeouts and the first
+output-drain limit hit are visible at error or warning level.
+
+The interrupt pump still repeats drain/acknowledge while output remains pending.
+A persistently full output buffer can keep that coroutine from yielding even
+though each individual drain is bounded. The drain-limit diagnostic can expose
+that condition; it has not been established as the cause of this hardware hang.
+
+### Scheduler captures
+
 Keep the command line unchanged for the first comparison. Capture two consecutive
 heartbeat groups during a stall, including:
 
@@ -124,6 +165,23 @@ llvm-symbolizer --obj=build-x86_64/kernel/Kernel.dbg --inlines 0xffffffff...
 ```
 
 ## Validation
+
+On 2026-09-16, serializing binding passes made the reproduced single-processor
+PS/2 boot complete the full x86_64 hardware-device suite:
+
+```sh
+python3 tools/run.py test x86_64 --headless --hardware --command-line 'log=debug smp=1 keepconsole=1'
+python3 tools/run.py test aarch64 --headless --hardware
+python3 tools/run.py test aarch64 --headless
+```
+
+The aarch64 normal-device run passed on retry after a run that failed to bind its
+display and reported interrupt ownership conflicts. A subsequent x86_64 normal-device
+run with `log=debug smp=1 keepconsole=1` failed its processor-time accounting check.
+Neither failure was an entropy timeout. Firmware-seed checks are in
+[random.md](random.md#validation).
+The final standard x86_64 run (`python3 tools/run.py test x86_64 --headless`)
+passed the full suite with the firmware-seed handoff included.
 
 On 2026-09-16, the panic display fix was restored: initialization clears two rows
 and the reason is printed first with `KERNEL PANIC:`. A temporary x86_64 panic
@@ -158,3 +216,18 @@ As a negative control, temporarily removing the handoff wait while retaining the
 test's delayed scheduler request produced `A committed wait returned before its
 timeout` on aarch64. The fixed handoff was restored before the final suite runs.
 This validates detection of the code defect, not reproduction of the AMD stall.
+
+## Service authority checks on hardware
+
+The laptop now reports `Random: firmware status 0, 32 seed bytes; seeded`, then
+fails `useServices` with two failed checks. That test opened the service twice
+and expected a COM1 scratch-register echo on each call. A missing UART can
+therefore explain the count, but the original aggregate failure did not identify
+the failing checks.
+
+The service authority test now grants I/O permissions without accessing ports.
+It checks interrupt authority with undefined flags, which the syscall validates
+after checking rights and before touching the interrupt controller. It does not
+claim a hardcoded IRQ. Device drivers exercise actual port access and interrupt
+ownership for devices they bind. Each failed authority check logs its name,
+actual value, expected value, and connection number at error level.

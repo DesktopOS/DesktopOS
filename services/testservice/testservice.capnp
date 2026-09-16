@@ -32,13 +32,9 @@ interface TestService {
   attach @1 (name :Text) -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
   forget @2 () -> ();
 
-  # Reports the System handle this manifest granted and exercises both its allowed operations and
-  # the two things deliberately stripped from it.
-  #
-  # ioPorts is a granted range and ioPortsInvalid one past the end of the I/O space; ioPortEcho is
-  # what came back out of a port inside the granted range after a byte was written to it, or -1 on
-  # an architecture with no I/O space, where the grant answers kNoCall and nothing is attempted.
+  # Exercises manifest authority without accessing physical devices. interruptInvalid uses
+  # undefined flags: kInvalid proves the rights check passed. ioPorts grants permission without
+  # issuing port I/O; ioPortsInvalid requests a range past the end of the I/O space.
   authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64,
-                      interrupt :Int64, acknowledge :Int64,
-                      ioPorts :Int64, ioPortsInvalid :Int64, ioPortEcho :Int32);
+                      interruptInvalid :Int64, ioPorts :Int64, ioPortsInvalid :Int64);
 }

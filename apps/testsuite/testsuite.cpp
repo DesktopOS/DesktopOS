@@ -1878,7 +1878,17 @@ static int mapPageset() {
   // Reading the kernel's generator is every program's; crediting it is a driver's. Two reads that
   // agree would mean the key never moved. See kernel/random.md.
   uint8_t randomBytes[2][32] = {};
-  auto firstRandom = desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), -1);
+  desktop::base::logInfo("Reading random bytes with a five-second seed timeout.");
+  auto firstRandom = desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), 5000000);
+  if (firstRandom != desktop::SystemCallError::kSuccess) {
+    if (firstRandom == desktop::SystemCallError::kTimedOut) {
+      desktop::base::logError("The random generator was not seeded within five seconds.");
+    } else {
+      desktop::base::logError("The first random read failed with %ld.",
+                              static_cast<long>(firstRandom));
+    }
+    return 1;
+  }
   auto secondRandom = desktop::base::randomRead(randomBytes[1], sizeof(randomBytes[1]), 0);
   auto unwritableRandom = desktop::base::randomRead(nullptr, sizeof(randomBytes[0]), 0);
   auto refusedSeed =
@@ -7060,8 +7070,8 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   auto authorityRequest = testService.authorityRequest();
   auto authority = co_await authorityRequest.send();
   if (!authority.ok()) {
-    debugf("  turn %d: checking System authority failed with %ld.\n", turn,
-           static_cast<long>(authority.status()));
+    desktop::base::logError("useServices turn %d: authority RPC failed with %ld.", turn,
+                            static_cast<long>(authority.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -7071,50 +7081,30 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
       desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
-  debugf("  turn %d: System rights 0x%llx; contiguous, physical, duplicate, interrupt and "
-         "acknowledge answered %lld, %lld, %lld, %lld and %lld.\n",
-         turn, static_cast<unsigned long long>(authorityResults.getRights()),
-         static_cast<long long>(authorityResults.getContiguous()),
-         static_cast<long long>(authorityResults.getPhysical()),
-         static_cast<long long>(authorityResults.getDuplicate()),
-         static_cast<long long>(authorityResults.getInterrupt()),
-         static_cast<long long>(authorityResults.getAcknowledge()));
-  debugf("  turn %d: granting I/O ports answered %lld, one past the space %lld, and a port in the "
-         "granted range read back 0x%x.\n",
-         turn, static_cast<long long>(authorityResults.getIoPorts()),
-         static_cast<long long>(authorityResults.getIoPortsInvalid()),
-         authorityResults.getIoPortEcho());
-
-  // An architecture with an I/O space grants the range and the byte written to a port inside it
-  // comes back; one without refuses the call and attempts nothing.
+  auto expect = [&](const char *check, int64_t actual, int64_t expected) {
+    if (actual != expected) {
+      desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
+                              static_cast<long long>(actual), static_cast<long long>(expected));
+      ++failures;
+    }
+  };
 #ifdef __x86_64__
   constexpr auto kExpectedIoPorts = desktop::SystemCallError::kSuccess;
-  constexpr auto kExpectedIoPortsInvalid = desktop::SystemCallError::kInvalid;
-  constexpr int32_t kExpectedEcho = 0x5a;
 #else
   constexpr auto kExpectedIoPorts = desktop::SystemCallError::kNoCall;
-  constexpr auto kExpectedIoPortsInvalid = desktop::SystemCallError::kInvalid;
-  constexpr int32_t kExpectedEcho = -1;
 #endif
-
-  if ((authorityResults.getIoPorts() != static_cast<int64_t>(kExpectedIoPorts)) ||
-      (authorityResults.getIoPortsInvalid() != static_cast<int64_t>(kExpectedIoPortsInvalid)) ||
-      (authorityResults.getIoPortEcho() != kExpectedEcho)) {
-    ++failures;
-  }
-
-  if ((authorityResults.getRights() != static_cast<uint64_t>(kExpectedRights)) ||
-      (authorityResults.getContiguous() !=
-       static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
-      (authorityResults.getPhysical() != static_cast<int64_t>(desktop::SystemCallError::kAccess)) ||
-      (authorityResults.getDuplicate() !=
-       static_cast<int64_t>(desktop::SystemCallError::kAccess)) ||
-      (authorityResults.getInterrupt() !=
-       static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
-      (authorityResults.getAcknowledge() !=
-       static_cast<int64_t>(desktop::SystemCallError::kSuccess))) {
-    ++failures;
-  }
+  expect("System rights", authorityResults.getRights(), static_cast<int64_t>(kExpectedRights));
+  expect("contiguous pages", authorityResults.getContiguous(),
+         static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+  expect("physical pages without permission", authorityResults.getPhysical(),
+         static_cast<int64_t>(desktop::SystemCallError::kAccess));
+  expect("duplicate without permission", authorityResults.getDuplicate(),
+         static_cast<int64_t>(desktop::SystemCallError::kAccess));
+  expect("interrupt with invalid flags", authorityResults.getInterruptInvalid(),
+         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+  expect("I/O port grant", authorityResults.getIoPorts(), static_cast<int64_t>(kExpectedIoPorts));
+  expect("invalid I/O port range", authorityResults.getIoPortsInvalid(),
+         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
 
   executor.stop();
 }

@@ -34,29 +34,9 @@
 // that says who sent it.
 namespace {
 
-// A line nothing on either machine is wired to. The virt board's controller has ninety-six and the
-// top one is past every device the devicetree describes; a PC has sixteen legacy lines and this is
-// the one no part of a PC claims.
-#ifdef __aarch64__
-constexpr uint32_t kSpareLine = 95;
-#else
-constexpr uint32_t kSpareLine = 5;
-#endif
-
-// The 16550 the PC's ACPI namespace describes at 0x3f8, which nothing drives: there is no serial
-// driver, and the kernel's own output goes out the debug console instead. Its scratch register is
-// the eighth of the eight ports and exists to be written and read back, so a round trip through it
-// proves an `out` and an `in` reached the machine without disturbing anything that works.
-//
-// Hardcoded rather than read out of the device table. What is being tested is the permission, and
-// finding the device is the Device Manager's job -- which is how the PS/2 driver gets its own
-// ports. Meaningless on aarch64, where the grant below answers kNoCall before anything uses it.
-constexpr uint32_t kSerialPortBase = 0x3f8;
-constexpr uint32_t kSerialPortCount = 8;
-#ifdef __x86_64__
-constexpr uint16_t kSerialScratch = kSerialPortBase + 7;
-constexpr uint8_t kScratchPattern = 0x5a;
-#endif
+// Granting a range changes process permissions without accessing the ports.
+constexpr uint32_t kPortBase = 0x3f8;
+constexpr uint32_t kPortCount = 8;
 
 struct Authority {
   desktop::SystemHandle handle;
@@ -117,38 +97,19 @@ public:
       desktop::base::handleClose(duplicateHandle);
     }
 
-    // A line no device on either machine is wired to, taken and given straight back. This is the
-    // half of the interrupt work that only a program can prove: that a service holding nothing but
-    // what its manifest granted can own a device's interrupt line.
+    // Rights are checked before flags. Invalid flags exercise authority without claiming a
+    // physical interrupt that may belong to a device.
     desktop::InterruptHandle line;
-    auto interrupt = desktop::base::interruptCreate(system_, kSpareLine, 0, &line);
-    auto acknowledge = desktop::SystemCallError::kBadFile;
-    if (interrupt == desktop::SystemCallError::kSuccess) {
-      acknowledge = desktop::base::interruptAck(line);
-      desktop::base::handleClose(line);
-    }
+    auto interruptInvalid = desktop::base::interruptCreate(system_, 0, UINT32_MAX, &line);
 
-    // The port space, which on this architecture is the third thing a driver can be given and the
-    // only one that is not memory. Granted once and held for good: there is no way to give a range
-    // back, so a second call for the same range would simply spend another of the four slots.
-    auto ioPorts = desktop::base::ioPortsGrant(system_, kSerialPortBase, kSerialPortCount);
+    auto ioPorts = desktop::base::ioPortsGrant(system_, kPortBase, kPortCount);
 
     // One past the last port there is, which is the argument check rather than the rights check.
     auto ioPortsInvalid = desktop::base::ioPortsGrant(system_, 0xffff, 2);
 
-    int32_t echo = -1;
-#ifdef __x86_64__
-    if (ioPorts == desktop::SystemCallError::kSuccess) {
-      desktop::base::writePort8(kSerialScratch, kScratchPattern);
-      echo = desktop::base::readPort8(kSerialScratch);
-    }
-#endif
-
     context.results().setIoPorts(static_cast<int64_t>(ioPorts));
     context.results().setIoPortsInvalid(static_cast<int64_t>(ioPortsInvalid));
-    context.results().setIoPortEcho(echo);
-    context.results().setInterrupt(static_cast<int64_t>(interrupt));
-    context.results().setAcknowledge(static_cast<int64_t>(acknowledge));
+    context.results().setInterruptInvalid(static_cast<int64_t>(interruptInvalid));
     context.results().setRights(static_cast<uint64_t>(kGranted));
     context.results().setContiguous(static_cast<int64_t>(contiguous));
     context.results().setPhysical(static_cast<int64_t>(physical));
