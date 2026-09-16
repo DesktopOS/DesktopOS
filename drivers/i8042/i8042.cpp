@@ -206,6 +206,7 @@ public:
     if (!readConfiguration(configuration)) {
       return false;
     }
+    base::logDebug("PS/2 configuration is 0x%02x.", configuration);
 
     // Both ports stopped and neither raising a line, and every other bit left as the firmware set
     // it. Building the byte from scratch instead would clear bit two, which says the machine passed
@@ -240,6 +241,9 @@ public:
 
     ports_[0].present = commandResult(kTestKeyboard, result) && !result;
     ports_[1].present = dual && commandResult(kTestAuxiliary, result) && !result;
+    base::logDebug("PS/2 interface tests: first port %s, second port %s.",
+                   ports_[0].present ? "present" : "absent",
+                   ports_[1].present ? "present" : "absent");
 
     if (!ports_[0].present && !ports_[1].present) {
       base::logError("Neither PS/2 port passed its interface test.");
@@ -290,8 +294,13 @@ public:
   void drain() {
     uint8_t byte = 0;
     auto auxiliary = false;
-    for (unsigned read = 0; (read < kDrainLimit) && readByte(byte, auxiliary); ++read) {
+    unsigned read = 0;
+    for (; (read < kDrainLimit) && readByte(byte, auxiliary); ++read) {
       deliver(auxiliary ? 1u : 0u, byte);
+    }
+    if (read == kDrainLimit && !drainLimitReported_) {
+      drainLimitReported_ = true;
+      base::logWarning("PS/2 output drain reached its %u-byte limit.", kDrainLimit);
     }
   }
 
@@ -396,6 +405,8 @@ private:
       }
     }
 
+    base::logError("PS/2 controller command 0x%02x did not answer after %u polls.", command,
+                   kBusyPolls);
     return false;
   }
 
@@ -411,6 +422,7 @@ private:
   base::AsyncMutex commandLock_;
   Port ports_[kPortCount];
   bool running_ = false;
+  bool drainLimitReported_ = false;
 };
 
 namespace {
@@ -629,6 +641,7 @@ private:
       auto first = range.getBase();
       auto count = range.getCount();
 
+      base::logDebug("Requesting PS/2 I/O ports: base 0x%x, count %u.", first, count);
       try {
         base::grantIoPorts(system, first, count);
       } catch (const std::exception &thrown) {
@@ -636,6 +649,7 @@ private:
                        thrown.what());
         return false;
       }
+      base::logDebug("Granted PS/2 I/O ports: base 0x%x, count %u.", first, count);
 
       data = data || ((first <= kDataPort) && (kDataPort < first + count));
       command = command || ((first <= kCommandPort) && (kCommandPort < first + count));

@@ -217,7 +217,7 @@ public:
 
   Manager(desktop::base::Executor &executor, desktop::SystemHandle system,
           desktop::ChannelHandle registry)
-      : executor_(executor), system_(system),
+      : executor_(executor), bindingLock_(executor), system_(system),
         registryTransport_(executor, registry, desktop::rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
@@ -311,6 +311,9 @@ public:
   // bootOnly excludes images unavailable until the system volume mounts. The later pass
   // includes them; Pending::tried prevents repeating earlier allocations and bind attempts.
   desktop::base::Async<size_t> bindPass(bool bootOnly) {
+    // A rescan and a publication must not offer the same device to different drivers concurrently.
+    // Publication handlers remain runnable while this pass awaits driver replies or enumeration.
+    auto held = co_await bindingLock_.lock();
     size_t count = 0;
     size_t at = 0;
     bool firmwarePass = false;
@@ -511,6 +514,8 @@ public:
               desktop::base::debugConsoleRelease();
             }
 
+            desktop::base::logDebug("Binding %s to %s.", driver.service.c_str(),
+                                    device.name.c_str());
             auto response = co_await request.send();
             if (!response.ok()) {
               if (driver.bus) {
@@ -600,6 +605,7 @@ public:
 
       auto signal = desktop::base::Channel::create();
       enumerationWaiters_.push_back(std::move(signal.first));
+      desktop::base::logDebug("Waiting for %zu bus enumeration(s).", enumerating_);
       (void)co_await desktop::base::Awaitable(executor_, signal.second.handle());
     }
 
@@ -977,6 +983,7 @@ private:
   }
 
   desktop::base::Executor &executor_;
+  desktop::base::AsyncMutex bindingLock_;
   desktop::SystemHandle system_;
   desktop::base::rpc::Client registryTransport_;
   desktop::rpc::ServiceRegistry::Client registry_;
