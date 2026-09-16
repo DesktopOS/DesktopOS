@@ -1298,10 +1298,6 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
   auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
   auto used = [this](uint64_t block) { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; };
 
-  // Progress is the scan position in filesystem blocks, including skipped free blocks.
-  constexpr uint64_t kAnnounceEvery = 1024;
-  uint64_t announced = 0;
-
   for (uint64_t block = 0; block < superblock_.blockCount;) {
     if (!used(block)) {
       ++block;
@@ -1316,10 +1312,6 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
       ++run;
     }
 
-    desktop::base::logDebug(
-        "Seal read on %s: filesystem block %llu, %llu block(s), device block %llu.",
-        superblock_.label.c_str(), static_cast<unsigned long long>(block),
-        static_cast<unsigned long long>(run), static_cast<unsigned long long>(deviceBlock(block)));
     auto held = co_await reader.read(deviceBlock(block), static_cast<uint32_t>(run * perBlock_));
     if (!held) {
       desktop::base::logError("Seal read failed on %s at filesystem block %llu.",
@@ -1327,9 +1319,6 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
       co_return false;
     }
 
-    desktop::base::logDebug("Seal hashing on %s: filesystem block %llu, %llu block(s).",
-                            superblock_.label.c_str(), static_cast<unsigned long long>(block),
-                            static_cast<unsigned long long>(run));
     // The superblock is taken with its own checksum and digest read as zeroes, so that what is
     // covered does not depend on either of the two fields written after it was computed.
     if (!block) {
@@ -1348,13 +1337,6 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
     }
 
     block += run;
-
-    if (block - announced >= kAnnounceEvery) {
-      announced = block;
-      desktop::base::logDebug(
-          "Verified %llu of %llu block(s) of %s.", static_cast<unsigned long long>(block),
-          static_cast<unsigned long long>(superblock_.blockCount), superblock_.label.c_str());
-    }
   }
 
   uint8_t found[desktopfs::kDigestSize];

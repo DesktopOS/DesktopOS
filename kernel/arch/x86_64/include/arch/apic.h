@@ -24,14 +24,23 @@ enum class ApicDeliveryMode {
 enum class ApicRegister {
   kLocalApicId = 0x20,
   kLocalApicVersion = 0x30,
+
+  // The upper nibble of the protection level this processor is at, which on this architecture is
+  // the same register cr8 writes.
+  kTaskPriority = 0x80,
+
+  // What the controller could not do, latched. It is updated by a write of any value and read back
+  // afterwards, so a read alone reports the state as of the last write rather than now.
+  kErrorStatus = 0x280,
+
   kSpuriousInterruptVector = 0xf0,
 
   // Eight consecutive 32-bit words, one bit per vector, holding what the controller has delivered
   // and is waiting to be told the end of. Read at kInService + word * 0x10.
   kInService = 0x100,
 
-  // Eight words like kInService, holding what has been raised and not yet delivered. A vector set
-  // here and not in service is one the task priority register is holding back.
+  // Eight words like kInService, holding what has been raised and not yet delivered. Delivery
+  // depends on IF and processor priority (both task priority and in-service interrupts).
   kInterruptRequest = 0x200,
 
   kLvtCmci = 0x2f0,

@@ -24,29 +24,6 @@ static uint_fast64_t quantumOf(ProcessorControlBlock *pcb) {
   return (now > start) ? (now - start) : 0;
 }
 
-// The two questions asked of a run queue have to agree.
-//
-// schedule() decides there is something to run from empty() and reports how much from size(), and
-// of a constant time size list those are different things: empty() is whether the header points at
-// itself, size() is a stored counter. A queue that answers empty while holding one is a scheduler
-// correctly seeing nothing to do while every report insists a thread is waiting -- which from
-// outside is indistinguishable from a lost wakeup, and is what this names.
-//
-// The scheduler lock must be held.
-static void checkRunQueues() {
-  for (auto priority = kMaxPriority; priority >= 0; --priority) {
-    auto *queue = RunQueue[priority];
-    if (queue->empty() == (queue->size() == 0)) {
-      continue;
-    }
-
-    char message[112];
-    snprintf(message, sizeof(message), "Run queue %d is %s and holds %zu",
-             static_cast<int>(priority), queue->empty() ? "empty" : "not empty", queue->size());
-    panic(message);
-  }
-}
-
 // Whether anything is queued that could take a processor away from a thread of this priority.
 // Anything at or above it can: schedule() preempts the lowest priority thread running anywhere once
 // its quantum is up, and a queue below it is never a reason to interrupt it.
@@ -84,7 +61,6 @@ static void schedule() {
   }
 
   Spinlock::Region lock(SchedulerLock);
-  checkRunQueues();
 
   // The highest priority queue with anything in it, which is what every decision below is made
   // against: a lower queue is never a reason to interrupt a thread the higher one could not.
@@ -429,7 +405,6 @@ void Thread::selectThread() {
   Thread *selected = nullptr;
 
   Spinlock::Region lock(SchedulerLock);
-  checkRunQueues();
 
   for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
@@ -440,8 +415,6 @@ void Thread::selectThread() {
     RunQueue[i]->pop_front();
     break;
   }
-
-  checkRunQueues();
 
   if (!selected && current && (current->state_ == State::kRunning)) {
     return;

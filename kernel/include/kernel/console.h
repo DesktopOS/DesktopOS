@@ -56,4 +56,12 @@ void consolePanicBegin();
 void consoleRelease();
 
 bool consoleActive();
+
+// Whether there is a framebuffer to draw on at all, which is a different question from whether this
+// console still owns it. A machine booted with no display has neither.
+bool consoleHasScanout();
+
+// Whether a display driver has asked for the screen, which is true even when keepconsole kept it.
+// It is how far the boot got, rather than what is on the screen.
+bool consoleHandoverRequested();
 } // namespace desktop::kernel

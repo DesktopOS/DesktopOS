@@ -9,22 +9,11 @@ child environments.
 | `log=info,Vfs=debug` | `DESKTOP_LOG` | Default level and comma-separated `tag=level` overrides |
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
-| `heartbeat=2` | none | Seconds between a line from the bootstrap processor's timer. Absent means none |
+| `keepconsole=1` | none | Keep drawing kernel output after a display driver takes the screen |
 
-`smp=` and `heartbeat=` are the exceptions to the rule below: the kernel reads
-them itself, through `commandLineNumber`, because both are decided long before
-there is a program to ask. It is a bring-up tool -- a fault that goes away at
-`smp=1` has something to do with running on more than one processor, and one that
-does not has nothing to do with them -- and nothing propagates it to user space.
-A program that wants the number asks `systemProcessorInfo`, which answers what was
-actually started.
-
-`heartbeat=` is the other one. Timers are processed on the bootstrap processor and
-nowhere else, so a machine that stops printing this has stopped running timers for
-every program on it, while one that keeps printing it while a program waits forever
-has a fault that is not the clock. Each line carries the interrupted instruction
-pointer, which says what that processor was doing. It is a bring-up tool: leave it
-off unless a machine is not finishing its boot.
+`keepconsole=`: Setting this keeps the kernel drawing. The driver then draws
+over the kernel and the kernel over the driver, which is why it is off unless
+asked for, and why it is a bring-up tool rather than something to leave on.
 
 Command-line values override boot configuration. An empty `trace=` disables
 configured tracing. Unknown keys and words without `=` are ignored. The shared

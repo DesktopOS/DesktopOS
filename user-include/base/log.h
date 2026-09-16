@@ -211,11 +211,8 @@ Export void setLogOperations(const LogOperations *operations);
 
 // Sends this program's lines straight to the kernel's debug port, whatever was installed.
 //
-// libbase-cpp carries the Logger client and installs it in every program that loads it, which is
-// the right answer for all but two: the Logger itself, which would be sending its lines to itself,
-// and anything running before there is a Logger to send to. Those say so here. It used to be said
-// by leaving a source file out of the link, which made the target a property of the build rather
-// than a decision the program had made.
+// Bypasses the Logger client and its queue. Used by the Logger, bootstrap code and services
+// requiring synchronous diagnostics. Filtering uses logThreshold(), including DESKTOP_LOG.
 Export void logToDebugPort();
 
 // What is installed, or null in a program that has said it wants the port.

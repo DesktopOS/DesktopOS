@@ -20,7 +20,8 @@ a full logging channel drops the record instead of waiting for space.
 `libbase` declares the logging operations table, and `libbase-cpp` installs the RPC
 client. If the client is unavailable, logging writes directly to `debugWrite`.
 The Loader uses this fallback during bootstrap. The Logger explicitly selects it
-to avoid logging to itself.
+to avoid logging to itself. Boot-storage services also select direct output at a
+debug or trace boot threshold; see [storage diagnostics](storage.md#compression-and-sealing).
 
 The Logger reads `Log.json`; the fallback does not. Both apply `DESKTOP_LOG`
 overrides and default to an info threshold. See [commandline.md](../library/commandline.md)

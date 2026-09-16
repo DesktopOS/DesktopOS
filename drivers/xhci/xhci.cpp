@@ -385,15 +385,10 @@ public:
                                trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
     prepareTransfer(endpoint, trb, static_cast<unsigned>(length));
     activeTransfers_[device.slot][endpoint.dci] = &endpoint;
-    base::logDebug("%s USB transfer: slot %u, endpoint %02x, %zu bytes, TRB %llx.", name_.c_str(),
-                   device.slot, endpoint.address, length, static_cast<unsigned long long>(trb));
     ringDoorbell(device.slot, endpoint.dci);
     co_await CompletionAwaiter(endpoint.completion);
 
     auto result = finishTransfer(endpoint, length);
-    base::logDebug("%s USB completion: slot %u, endpoint %02x, code %u, %u bytes, timeout %u.",
-                   name_.c_str(), device.slot, endpoint.address, endpoint.completion.code,
-                   result.transferred, result.timedOut ? 1u : 0u);
     if (result.ok && length && input) {
       memcpy(buffer, bounce.memory, result.transferred);
     }
@@ -814,9 +809,6 @@ private:
         if (!eventRing_.pending()) {
           break;
         }
-
-        base::logDebug("%s took an event that arrived while the ring was being drained.",
-                       name_.c_str());
       }
 
       if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {

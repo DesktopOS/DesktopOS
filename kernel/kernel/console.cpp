@@ -5,6 +5,7 @@
  *   Kernel framebuffer console
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <kernel/commandline.h>
 #include <kernel/console.h>
 #include <kernel/processor.h>
 
@@ -24,6 +25,11 @@ struct {
   uint32_t foreground;
   uint32_t background;
   bool released;
+
+  // Whether a display driver asked for the screen, which keepconsole makes a different question
+  // from whether it got it. A boot that never reaches a display driver never sets this, and that is
+  // worth being able to tell apart from one that reached it and stopped afterwards.
+  bool releaseRequested;
 } Console;
 
 // A channel's value packed where its mask wants it. The mask is contiguous and its lowest set bit
@@ -243,7 +249,24 @@ void consolePanicBegin() {
   completeWrites();
 }
 
-void consoleRelease() { Console.released = true; }
+void consoleRelease() {
+  // A machine with no serial port has nothing to report with but this screen, and everything the
+  // kernel says stops here: the display driver takes over and a boot that does not finish looks
+  // exactly like one that died. The boot line can ask to keep it. The driver then draws over the
+  // kernel and the kernel over the driver, which is the trade for being able to see anything at
+  // all, and is why it is off unless asked for.
+  Console.releaseRequested = true;
+
+  if (commandLineNumber("keepconsole", 0)) {
+    return;
+  }
+
+  Console.released = true;
+}
 
 bool consoleActive() { return Console.scanout && !Console.released; }
+
+bool consoleHasScanout() { return Console.scanout != nullptr; }
+
+bool consoleHandoverRequested() { return Console.releaseRequested; }
 } // namespace desktop::kernel
