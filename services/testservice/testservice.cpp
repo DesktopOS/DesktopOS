@@ -9,6 +9,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/ioport.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -40,6 +41,21 @@ namespace {
 constexpr uint32_t kSpareLine = 95;
 #else
 constexpr uint32_t kSpareLine = 5;
+#endif
+
+// The 16550 the PC's ACPI namespace describes at 0x3f8, which nothing drives: there is no serial
+// driver, and the kernel's own output goes out the debug console instead. Its scratch register is
+// the eighth of the eight ports and exists to be written and read back, so a round trip through it
+// proves an `out` and an `in` reached the machine without disturbing anything that works.
+//
+// Hardcoded rather than read out of the device table. What is being tested is the permission, and
+// finding the device is the Device Manager's job -- which is how the PS/2 driver gets its own
+// ports. Meaningless on aarch64, where the grant below answers kNoCall before anything uses it.
+constexpr uint32_t kSerialPortBase = 0x3f8;
+constexpr uint32_t kSerialPortCount = 8;
+#ifdef __x86_64__
+constexpr uint16_t kSerialScratch = kSerialPortBase + 7;
+constexpr uint8_t kScratchPattern = 0x5a;
 #endif
 
 struct Authority {
@@ -93,9 +109,9 @@ public:
     auto physical = desktop::base::pagesetCreatePhysical(system_, 0, 0, &physicalPages);
 
     desktop::SystemHandle duplicateHandle;
-    constexpr auto kGranted = desktop::SystemRights::kTransfer |
-                              desktop::SystemRights::kCreateContiguousPageset |
-                              desktop::SystemRights::kCreateInterrupt;
+    constexpr auto kGranted =
+        desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
+        desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -112,6 +128,25 @@ public:
       desktop::base::handleClose(line);
     }
 
+    // The port space, which on this architecture is the third thing a driver can be given and the
+    // only one that is not memory. Granted once and held for good: there is no way to give a range
+    // back, so a second call for the same range would simply spend another of the four slots.
+    auto ioPorts = desktop::base::ioPortsGrant(system_, kSerialPortBase, kSerialPortCount);
+
+    // One past the last port there is, which is the argument check rather than the rights check.
+    auto ioPortsInvalid = desktop::base::ioPortsGrant(system_, 0xffff, 2);
+
+    int32_t echo = -1;
+#ifdef __x86_64__
+    if (ioPorts == desktop::SystemCallError::kSuccess) {
+      desktop::base::writePort8(kSerialScratch, kScratchPattern);
+      echo = desktop::base::readPort8(kSerialScratch);
+    }
+#endif
+
+    context.results().setIoPorts(static_cast<int64_t>(ioPorts));
+    context.results().setIoPortsInvalid(static_cast<int64_t>(ioPortsInvalid));
+    context.results().setIoPortEcho(echo);
     context.results().setInterrupt(static_cast<int64_t>(interrupt));
     context.results().setAcknowledge(static_cast<int64_t>(acknowledge));
     context.results().setRights(static_cast<uint64_t>(kGranted));
@@ -176,9 +211,9 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  constexpr auto kExpectedRights = desktop::SystemRights::kTransfer |
-                                   desktop::SystemRights::kCreateContiguousPageset |
-                                   desktop::SystemRights::kCreateInterrupt;
+  constexpr auto kExpectedRights =
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
+      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

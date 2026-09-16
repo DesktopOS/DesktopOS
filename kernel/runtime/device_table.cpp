@@ -18,7 +18,7 @@ PagesetRef DeviceTablePageset;
 
 namespace {
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'D', 'E', 'V', 'S'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 // The reader in common/device_table.cpp accepts the base node prefix and reads the optional
 // framebuffer extension when nodeSize includes it. Sections remain eight-byte aligned.
@@ -33,10 +33,11 @@ struct Header {
   uint32_t registersOffset;
   uint32_t interruptCount;
   uint32_t interruptsOffset;
+  uint32_t portCount;
+  uint32_t portsOffset;
   uint32_t stringsOffset;
   uint32_t stringsSize;
   uint32_t tableSize;
-  uint32_t reserved[2];
 } Packed(8);
 
 struct WireNode {
@@ -48,11 +49,13 @@ struct WireNode {
   uint32_t registerCount;
   uint32_t interruptFirst;
   uint32_t interruptCount;
+  uint32_t portFirst;
+  uint32_t portCount;
   FramebufferLayout framebuffer;
 } Packed(8);
 
 static_assert(sizeof(Header) == 64);
-static_assert(sizeof(WireNode) == 64);
+static_assert(sizeof(WireNode) == 72);
 
 // The strings section, built as runs rather than as strings.
 //
@@ -128,6 +131,7 @@ bool DeviceTableBuilder::build() {
   std::vector<WireNode> nodes;
   std::vector<DeviceRegister> registers;
   std::vector<DeviceInterrupt> interrupts;
+  std::vector<DevicePort> ports;
   nodes.reserve(devices_.size());
 
   for (const auto &device : devices_) {
@@ -140,9 +144,12 @@ bool DeviceTableBuilder::build() {
     node.registerCount = static_cast<uint32_t>(device.registers.size());
     node.interruptFirst = static_cast<uint32_t>(interrupts.size());
     node.interruptCount = static_cast<uint32_t>(device.interrupts.size());
+    node.portFirst = static_cast<uint32_t>(ports.size());
+    node.portCount = static_cast<uint32_t>(device.ports.size());
 
     registers.insert(registers.end(), device.registers.begin(), device.registers.end());
     interrupts.insert(interrupts.end(), device.interrupts.begin(), device.interrupts.end());
+    ports.insert(ports.end(), device.ports.begin(), device.ports.end());
     nodes.push_back(node);
   }
 
@@ -160,8 +167,10 @@ bool DeviceTableBuilder::build() {
   header.interruptCount = static_cast<uint32_t>(interrupts.size());
   header.interruptsOffset =
       header.registersOffset + header.registerCount * uint32_t{sizeof(DeviceRegister)};
-  header.stringsOffset =
+  header.portCount = static_cast<uint32_t>(ports.size());
+  header.portsOffset =
       header.interruptsOffset + header.interruptCount * uint32_t{sizeof(DeviceInterrupt)};
+  header.stringsOffset = header.portsOffset + header.portCount * uint32_t{sizeof(DevicePort)};
   header.stringsSize = static_cast<uint32_t>(text.size());
   header.tableSize = header.stringsOffset + header.stringsSize;
 
@@ -200,6 +209,7 @@ bool DeviceTableBuilder::build() {
          registers.size() * sizeof(DeviceRegister));
   memcpy(base + header.interruptsOffset, interrupts.data(),
          interrupts.size() * sizeof(DeviceInterrupt));
+  memcpy(base + header.portsOffset, ports.data(), ports.size() * sizeof(DevicePort));
   memcpy(base + header.stringsOffset, text.data(), text.size());
 
   DeviceTablePageset = Pageset::createPhysical(physical, extent);

@@ -11,6 +11,7 @@ system_call_headers = files(
   'futex.h',
   'handle.h',
   'interrupt.h',
+  'ioport.h',
   'object.h',
   'pager.h',
   'pageset.h',

@@ -45,6 +45,14 @@ struct Device {
 
   # Active firmware scanout; width zero means absent. Its aperture is registers[0].
   framebuffer @10 :FramebufferLayout;
+
+  # The I/O ports the firmware said this device decodes, on a machine that has an I/O space.
+  #
+  # Numbers rather than a handle, because permission to reach a port is not an object: a driver
+  # holding `io-ports` in its manifest calls ioPortsGrant with what it reads here, and the manager
+  # has nothing to mint on its behalf. Empty on aarch64 and for anything a bus published, neither of
+  # which describes a port range.
+  ports @11 :List(PortRange);
 }
 
 struct FramebufferLayout {
@@ -63,6 +71,12 @@ struct Region {
   address @0 :UInt64;
   size @1 :UInt64;
   busAddress @2 :UInt64;
+}
+
+# One run of I/O ports a device decodes.
+struct PortRange {
+  base @0 :UInt32;
+  count @1 :UInt32;
 }
 
 # One device, as somebody asking what this machine has is told about it.

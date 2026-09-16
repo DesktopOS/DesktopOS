@@ -11,6 +11,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/ioport.h>
 #include <base/log.h>
 #include <base/memory.h>
 #include <base/object.h>
@@ -1862,6 +1863,15 @@ static int mapPageset() {
   auto refusedInterrupt = desktop::base::interruptCreate(desktop::SystemHandle(), 0, 0, &line);
   debugf("Taking an interrupt line: %ld.\n", static_cast<long>(refusedInterrupt));
   if (refusedInterrupt != desktop::SystemCallError::kBadFile) {
+    return 1;
+  }
+
+  // And the I/O ports, which are the same rule about a different space: reaching one takes a System
+  // handle carrying the right, and an ordinary program holds no System handle at all. Whether a
+  // handle that does carry it works is the test service's to say; see testServiceCaller.
+  auto refusedPorts = desktop::base::ioPortsGrant(desktop::SystemHandle(), 0x3f8, 8);
+  debugf("Taking a range of I/O ports: %ld.\n", static_cast<long>(refusedPorts));
+  if (refusedPorts != desktop::SystemCallError::kBadFile) {
     return 1;
   }
 
@@ -7031,9 +7041,9 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   }
 
   auto authorityResults = authority.results();
-  constexpr auto kExpectedRights = desktop::SystemRights::kTransfer |
-                                   desktop::SystemRights::kCreateContiguousPageset |
-                                   desktop::SystemRights::kCreateInterrupt;
+  constexpr auto kExpectedRights =
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
+      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
   debugf("  turn %d: System rights 0x%llx; contiguous, physical, duplicate, interrupt and "
          "acknowledge answered %lld, %lld, %lld, %lld and %lld.\n",
          turn, static_cast<unsigned long long>(authorityResults.getRights()),
@@ -7042,6 +7052,29 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
          static_cast<long long>(authorityResults.getDuplicate()),
          static_cast<long long>(authorityResults.getInterrupt()),
          static_cast<long long>(authorityResults.getAcknowledge()));
+  debugf("  turn %d: granting I/O ports answered %lld, one past the space %lld, and a port in the "
+         "granted range read back 0x%x.\n",
+         turn, static_cast<long long>(authorityResults.getIoPorts()),
+         static_cast<long long>(authorityResults.getIoPortsInvalid()),
+         authorityResults.getIoPortEcho());
+
+  // An architecture with an I/O space grants the range and the byte written to a port inside it
+  // comes back; one without refuses the call and attempts nothing.
+#ifdef __x86_64__
+  constexpr auto kExpectedIoPorts = desktop::SystemCallError::kSuccess;
+  constexpr auto kExpectedIoPortsInvalid = desktop::SystemCallError::kInvalid;
+  constexpr int32_t kExpectedEcho = 0x5a;
+#else
+  constexpr auto kExpectedIoPorts = desktop::SystemCallError::kNoCall;
+  constexpr auto kExpectedIoPortsInvalid = desktop::SystemCallError::kInvalid;
+  constexpr int32_t kExpectedEcho = -1;
+#endif
+
+  if ((authorityResults.getIoPorts() != static_cast<int64_t>(kExpectedIoPorts)) ||
+      (authorityResults.getIoPortsInvalid() != static_cast<int64_t>(kExpectedIoPortsInvalid)) ||
+      (authorityResults.getIoPortEcho() != kExpectedEcho)) {
+    ++failures;
+  }
 
   if ((authorityResults.getRights() != static_cast<uint64_t>(kExpectedRights)) ||
       (authorityResults.getContiguous() !=

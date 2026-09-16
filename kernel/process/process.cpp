@@ -438,6 +438,34 @@ HandleTable &Process::handles() { return *handles_; }
 
 bool Process::isSystem() { return !id_; }
 
+namespace {
+// What the inter-processor call runs on each processor, itself included: reload the I/O permission
+// bitmap from whatever process is running there. A processor running some other process reloads
+// what that one holds, which is what it already had.
+void reloadIoPortsWorker(void *) { setIoPortPermissions(currentPcb()->currentProcess); }
+} // namespace
+
+bool Process::grantIoPorts(uint32_t base, uint32_t count) {
+  {
+    Spinlock::Region lock(lock_);
+
+    auto at = ioPortRangeCount_.load(std::memory_order_relaxed);
+    if (at == kMaxIoPortRanges) {
+      return false;
+    }
+
+    // The entry before the count that covers it, so that a switch on another processor either does
+    // not see the range at all or sees all of it.
+    ioPortRanges_[at] = {base, count};
+    ioPortRangeCount_.store(at + 1, std::memory_order_release);
+  }
+
+  // Every processor, not only this one. A thread of this process may already be running elsewhere,
+  // and it was switched in against a bitmap that predates this grant.
+  ipiCall(reloadIoPortsWorker);
+  return true;
+}
+
 void Process::setPriority(Priority priority) {
   priority_ = priority;
 

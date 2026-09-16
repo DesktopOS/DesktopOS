@@ -18,7 +18,8 @@ The kernel normalizes firmware descriptions into a versioned device table, expos
 read-only by `pagesetDeviceTable`. The layout is in
 [device_table.h](../common-include/desktop/device_table.h), with validation shared
 through `common/device_table.cpp`. Nodes contain parent relationships, ordered
-identifiers, register windows, interrupt descriptions and optional framebuffer layouts.
+identifiers, register windows, interrupt descriptions, I/O port ranges and optional
+framebuffer layouts.
 
 Identifier prefixes distinguish firmware and bus naming schemes:
 
@@ -44,8 +45,8 @@ supported QEMU machines. The PC target uses q35.
 
 The kernel gives the Loader a System handle with all rights. The Loader grants
 manifest-selected subsets to services through `kAuxSystem`, including transfer
-but excluding duplication. Physical, contiguous and scattered pageset creation
-and interrupt allocation each require their corresponding System right.
+but excluding duplication. Physical, contiguous and scattered pageset creation,
+interrupt allocation and I/O port grants each require their corresponding System right.
 
 A driver normally uses handles prepared by the Device Manager. Some drivers receive
 additional rights explicitly, such as VirtioGpu's scattered-memory allocation.
@@ -110,7 +111,30 @@ memory and can return partial transfers according to buffer capacity.
 
 Physical addresses are currently bus addresses. Adding an IOMMU/SMMU requires a
 per-device mapping and lifetime API; the current physical-address interface is not
-sufficient for isolation. There is no user-space port-I/O permission mechanism.
+sufficient for isolation.
+
+## I/O ports
+
+x86-64 has a second address space that registers cannot be mapped into, and the legacy
+devices a PC still describes in its ACPI namespace live there. `_CRS` I/O descriptors
+become the `ports` list on the device table node and on the `Device` a driver is bound
+with, and `ioPortsGrant` opens a range for the calling process.
+
+Permission is the processor's own: each processor's task state segment carries an I/O
+permission bitmap, and the thread switch opens what the incoming process holds and closes
+what the outgoing one did. A grant lasts for the life of the process and cannot be
+returned. A range is not exclusive, so two processes granted the same ports both reach
+them, exactly as two pagesets over one physical page both reach it.
+
+The authority is a manifest `system` right, `io-ports`, rather than something the Device
+Manager mints. A pageset names the physical addresses it covers, so the manager can make
+one that reaches a device's registers and nothing else; there is no object that names a
+port, so the right is authority over the whole space and the ports a driver asks for are
+the ones its device description gave it. A driver holding `io-ports` is trusted not to ask
+for others, which is the same trust `physical-memory` already carries.
+
+Nothing on aarch64 has an I/O space: no device node carries ports and `ioPortsGrant`
+answers `kNoCall` once it has checked the handle, the right and the range.
 
 ## Virtio and class protocols
 

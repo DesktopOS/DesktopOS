@@ -17,7 +17,8 @@ namespace desktop {
 // Dynamic bus publication is handled separately by Device Manager.
 // Sections are eight-byte aligned and use native little-endian fields. Stored header/node
 // sizes allow readers to step over extended records. Sections contain nodes, register ranges,
-// interrupt descriptions and NUL-terminated strings referenced by section-relative offsets.
+// interrupt descriptions, I/O port ranges and NUL-terminated strings referenced by section-relative
+// offsets.
 
 // Why a blob could not be read as a device table. The reader has no failure policy of its own: the
 // kernel builds this and can fail loudly, while a program that is handed one can report it and go
@@ -58,9 +59,18 @@ struct DeviceInterrupt {
 inline constexpr uint32_t kInterruptLevel = 1u << 0;
 inline constexpr uint32_t kInterruptActiveLow = 1u << 1;
 
+// One run of I/O ports a device decodes, on a machine that has an I/O space at all. Separate from
+// DeviceRegister because the two are reached by different instructions and handed over in different
+// ways: a register window becomes a pageset somebody maps, and a port range becomes permission to
+// execute `in` and `out` against those numbers. Nothing on aarch64 produces one.
+struct DevicePort {
+  uint32_t base;
+  uint32_t count;
+};
+
 // A validated view of the table. It owns no memory and allocates none: a node's name and
-// identifiers are the blob's own bytes, and its registers and interrupts point into the blob's
-// arrays.
+// identifiers are the blob's own bytes, and its registers, interrupts and ports point into the
+// blob's arrays.
 class DeviceTable {
 public:
   // What a node's parent says when there is none. The tree is flat on both machines today -- every
@@ -119,6 +129,8 @@ public:
     uint32_t registerCount = 0;
     const DeviceInterrupt *interrupts = nullptr;
     uint32_t interruptCount = 0;
+    const DevicePort *ports = nullptr;
+    uint32_t portCount = 0;
     FramebufferLayout framebuffer{};
   };
 
@@ -159,11 +171,13 @@ private:
   const uint8_t *nodes_ = nullptr;
   const DeviceRegister *registers_ = nullptr;
   const DeviceInterrupt *interrupts_ = nullptr;
+  const DevicePort *ports_ = nullptr;
   const char *strings_ = nullptr;
   uint32_t count_ = 0;
   uint32_t nodeSize_ = 0;
   uint32_t registerCount_ = 0;
   uint32_t interruptCount_ = 0;
+  uint32_t portCount_ = 0;
   uint32_t stringsSize_ = 0;
   DeviceTableStatus status_ = DeviceTableStatus::kTruncated;
 };

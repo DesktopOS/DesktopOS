@@ -123,6 +123,13 @@ struct ProcessorControlBlock {
 
   void *tss;
 
+  // The I/O port ranges currently reachable from ring three on this processor, which is what the
+  // task state segment's bitmap has been opened for. A copy rather than a pointer to the process
+  // that was granted them: taking them back is done on the way out of that process, and by then it
+  // may be being torn down.
+  IoPortRange ioPortRanges[kMaxIoPortRanges];
+  unsigned ioPortRangeCount;
+
   // Where a system call from ring three lands, and where it parks the user stack pointer while it
   // builds its frame. The syscall instruction switches no stack of its own, so the entry stub does
   // it by hand out of these. Unused on aarch64, where the exception vectors get sp_el1 from the
@@ -178,6 +185,13 @@ void requestTimer(uint64_t microseconds);
 // segment on the privilege change, so it has to name the incoming thread's kernel stack before that
 // thread can run.
 void setKernelStack(void *top);
+
+// Opens the I/O ports `process` holds on this processor and closes whatever the last one held.
+// Called on every thread switch, because permission follows the process and a processor runs
+// several; a null process, which is what a kernel thread amounts to here, closes all of them.
+//
+// Nothing on aarch64, which has no I/O space and grants none.
+void setIoPortPermissions(Process *process);
 
 // Destroys the running thread. Used by the fault handlers, which have no better way to unwind out
 // of a thread that has done something the kernel cannot let it continue past, and by the trap

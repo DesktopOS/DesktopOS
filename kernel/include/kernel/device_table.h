@@ -38,6 +38,7 @@ struct DeviceTableEntry {
   std::vector<std::string> identifiers;
   std::vector<DeviceRegister> registers;
   std::vector<DeviceInterrupt> interrupts;
+  std::vector<DevicePort> ports;
   FramebufferLayout framebuffer{};
 
   void identifier(std::string_view value) { identifiers.emplace_back(value); }
@@ -45,6 +46,7 @@ struct DeviceTableEntry {
     registers.push_back({address, size, busAddress ? busAddress : address});
   }
   void interrupt(uint32_t number, uint32_t flags) { interrupts.push_back({number, flags}); }
+  void port(uint32_t base, uint32_t count) { ports.push_back({base, count}); }
 
   void clear() {
     parent = DeviceTable::kNoNode;
@@ -52,6 +54,7 @@ struct DeviceTableEntry {
     identifiers.clear();
     registers.clear();
     interrupts.clear();
+    ports.clear();
     framebuffer = {};
   }
 

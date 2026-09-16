@@ -121,6 +121,7 @@ struct Pending {
   std::string name;
   std::vector<std::string> identifiers;
   std::vector<desktop::DeviceRegister> registers;
+  std::vector<desktop::DevicePort> ports;
   desktop::FramebufferLayout framebuffer{};
   uint32_t interruptNumber = 0;
   uint32_t interruptFlags = 0;
@@ -288,6 +289,10 @@ public:
 
       for (uint32_t i = 0; i < device.registerCount; ++i) {
         pending.registers.push_back(device.registers[i]);
+      }
+
+      for (uint32_t i = 0; i < device.portCount; ++i) {
+        pending.ports.push_back(device.ports[i]);
       }
 
       if (device.interruptCount) {
@@ -473,6 +478,12 @@ public:
               describedRegisters[i].setAddress(device.registers[i].address);
               describedRegisters[i].setSize(device.registers[i].size);
               describedRegisters[i].setBusAddress(device.registers[i].busAddress);
+            }
+
+            auto describedPorts = description.initPorts(static_cast<unsigned>(device.ports.size()));
+            for (unsigned i = 0; i < device.ports.size(); ++i) {
+              describedPorts[i].setBase(device.ports[i].base);
+              describedPorts[i].setCount(device.ports[i].count);
             }
 
             description.setRegisterOffset(offset);

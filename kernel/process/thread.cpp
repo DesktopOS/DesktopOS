@@ -507,6 +507,13 @@ void Thread::selectThread() {
     switchAddressSpace(currentPcb()->pageDirectory);
   }
 
+  // And whatever I/O ports it holds. Outside the test above rather than inside it, because a
+  // processor can be started while its control block already names the process it is about to run:
+  // there would then be no change to notice, and the ports would stay shut for the life of the
+  // thread. It costs two loads when neither process holds any, which is every switch but a
+  // driver's.
+  setIoPortPermissions(process);
+
   // Nothing is done with the outgoing thread here. This processor is still standing on its kernel
   // stack -- the call frame this function is executing in is on it, and so is the return into the
   // scheduler stub -- so a thread put back on a run queue now could be picked up by another

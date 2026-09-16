@@ -48,6 +48,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "io-ports") {
+    right = desktop::SystemRights::kGrantIoPorts;
+    return true;
+  }
+
   return false;
 }
 } // namespace

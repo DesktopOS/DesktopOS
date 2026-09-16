@@ -57,6 +57,9 @@ private:
 } Packed(4);
 #pragma clang diagnostic pop
 
+// How many ports the permission bitmap below covers, which is the whole of the x86 I/O space.
+inline constexpr size_t kIoPortCount = 0x10000;
+
 struct Tss {
   uint32_t reserved;
   void *rsp0;
@@ -72,8 +75,30 @@ struct Tss {
   void *ist7;
   uint64_t reserved3;
   uint16_t reserved4;
+
+  // Where `ioMap` begins, measured from the start of this structure. The processor treats a base at
+  // or past the segment limit as no map at all, so this and the descriptor's limit have to agree:
+  // the limit in GdtBsp covers everything below, and startProcessor uses the same number.
   uint16_t ioMapAddress;
+
+  // One bit per port, set to deny. The processor consults the bit for every port an `in` or an
+  // `out` names whenever the current privilege level is above IOPL, which in ring three it always
+  // is, IOPL being zero for every thread. Each processor has its own, holding whatever the process
+  // running there was granted; see setIoPortPermissions.
+  uint8_t ioMap[kIoPortCount / 8];
+
+  // The all-ones byte the specification requires past the end of the map. A four-byte access to
+  // port 0xffff reads two bytes of the bitmap, and this is the second of them.
+  uint8_t ioMapTerminator;
 } Packed(4);
+
+// Fills a task state segment's bitmap in, denying every port, and points ioMapAddress at it. Both
+// the boot processor's segment and each one startProcessor allocates go through here.
+void initializeIoMap(Tss &tss);
+
+// The limit the TSS descriptor carries, which must reach the last byte of the segment for the
+// permission bitmap to be consulted at all.
+inline constexpr uint32_t kTssLimit = sizeof(Tss) - 1;
 
 extern uint32_t GdtBsp[18] Aligned(16);
 extern IdtEntry Idt[256] Aligned(8);

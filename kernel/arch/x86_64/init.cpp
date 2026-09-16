@@ -98,6 +98,11 @@ static void cpuid(unsigned code, CpuidRegisters *cpuid) {
 }
 
 static void initializeProcessor() {
+  // Every port denied, on this processor's own task state segment. It has to happen before
+  // anything reaches ring three: the segment is otherwise zeroed memory, and a zero bit is a port
+  // the processor would let a program touch.
+  initializeIoMap(*static_cast<Tss *>(StartApData->pcb->tss));
+
   // Initialize the PAT as follows:
   //
   // PAT0 = write-back
@@ -294,7 +299,7 @@ static void startProcessor(uint8_t apicId) {
   StartApData->gdtr.base = offsetof(ApStartupData, tempGdt) + 0x9000;
   StartApData->gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
   auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
-  StartApData->tempGdt[8] = (tssAddr << 16) | 0x67;
+  StartApData->tempGdt[8] = (tssAddr << 16) | kTssLimit;
   StartApData->tempGdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
   StartApData->tempGdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
   StartApData->tempGdt[11] = 0;

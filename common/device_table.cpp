@@ -12,7 +12,7 @@
 namespace desktop {
 namespace {
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'D', 'E', 'V', 'S'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 struct Header {
   char magic[8];
@@ -25,10 +25,11 @@ struct Header {
   uint32_t registersOffset;
   uint32_t interruptCount;
   uint32_t interruptsOffset;
+  uint32_t portCount;
+  uint32_t portsOffset;
   uint32_t stringsOffset;
   uint32_t stringsSize;
   uint32_t tableSize;
-  uint32_t reserved[2];
 } __attribute__((packed, aligned(8)));
 
 struct WireNode {
@@ -40,12 +41,15 @@ struct WireNode {
   uint32_t registerCount;
   uint32_t interruptFirst;
   uint32_t interruptCount;
+  uint32_t portFirst;
+  uint32_t portCount;
 } __attribute__((packed, aligned(8)));
 
 static_assert(sizeof(Header) == 64);
-static_assert(sizeof(WireNode) == 32);
+static_assert(sizeof(WireNode) == 40);
 static_assert(sizeof(DeviceRegister) == 24);
 static_assert(sizeof(DeviceInterrupt) == 8);
+static_assert(sizeof(DevicePort) == 8);
 
 // A section is `count` items of `size` starting at `offset`. Everything below is checked against
 // the blob's own extent, so a table that says it is larger than the memory holding it is refused
@@ -147,6 +151,7 @@ DeviceTable::DeviceTable(const void *base, size_t size) {
             8) ||
       !fits(header.interruptsOffset, uint64_t{header.interruptCount} * sizeof(DeviceInterrupt),
             extent, 8) ||
+      !fits(header.portsOffset, uint64_t{header.portCount} * sizeof(DevicePort), extent, 8) ||
       !fits(header.stringsOffset, header.stringsSize, extent, 8)) {
     return;
   }
@@ -177,7 +182,8 @@ DeviceTable::DeviceTable(const void *base, size_t size) {
     }
 
     if ((uint64_t{node.registerFirst} + node.registerCount > header.registerCount) ||
-        (uint64_t{node.interruptFirst} + node.interruptCount > header.interruptCount)) {
+        (uint64_t{node.interruptFirst} + node.interruptCount > header.interruptCount) ||
+        (uint64_t{node.portFirst} + node.portCount > header.portCount)) {
       status_ = DeviceTableStatus::kInvalidNode;
       return;
     }
@@ -187,11 +193,13 @@ DeviceTable::DeviceTable(const void *base, size_t size) {
   nodes_ = nodes;
   registers_ = reinterpret_cast<const DeviceRegister *>(bytes + header.registersOffset);
   interrupts_ = reinterpret_cast<const DeviceInterrupt *>(bytes + header.interruptsOffset);
+  ports_ = reinterpret_cast<const DevicePort *>(bytes + header.portsOffset);
   strings_ = strings;
   count_ = header.nodeCount;
   nodeSize_ = header.nodeSize;
   registerCount_ = header.registerCount;
   interruptCount_ = header.interruptCount;
+  portCount_ = header.portCount;
   stringsSize_ = header.stringsSize;
   status_ = DeviceTableStatus::kSuccess;
 }
@@ -218,6 +226,8 @@ DeviceTable::Node DeviceTable::node(uint32_t index) const {
   result.registerCount = wire.registerCount;
   result.interrupts = interrupts_ + wire.interruptFirst;
   result.interruptCount = wire.interruptCount;
+  result.ports = ports_ + wire.portFirst;
+  result.portCount = wire.portCount;
   return result;
 }
 

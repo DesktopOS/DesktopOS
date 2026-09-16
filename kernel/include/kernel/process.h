@@ -30,6 +30,18 @@ typedef boost::intrusive_ptr<Process> ProcessRef;
 typedef int (*ThreadFunction)(void *context);
 typedef boost::intrusive_ptr<Thread> ThreadRef;
 
+// One run of I/O ports a process may reach from ring three. Meaningful only on x86-64; nothing
+// grants one on aarch64, which has no I/O space.
+struct IoPortRange {
+  uint32_t base;
+  uint32_t count;
+};
+
+// How many separate runs one process may hold. Four is more than the drivers here ask for -- the
+// PS/2 controller's two registers are one run -- and a fixed bound is what keeps loading them into
+// a task state segment a cost the thread switch can pay.
+inline constexpr unsigned kMaxIoPortRanges = 4;
+
 // Declared ahead of Thread, which befriends it, because an attribute has to appear on a function's
 // first declaration and a friend declaration is not one. What it does is described where the rest
 // of the kernel's own interface is, in internal/kernel.h.
@@ -156,6 +168,21 @@ public:
   bool isSystem();
   void setPriority(Priority priority);
 
+  // Lets this process reach `count` I/O ports from `base`. False when the range would be the fifth,
+  // which is the only way it fails; overlapping and repeated grants are accepted and cost a slot
+  // each. The grant lasts for the life of the process and there is no way to give one back.
+  //
+  // The ports are opened on every processor before this returns, this one included, so a thread of
+  // the same process running elsewhere can use them the moment the caller does.
+  bool grantIoPorts(uint32_t base, uint32_t count);
+
+  // What has been granted, read by the thread switch on whatever processor is about to run one of
+  // this process's threads. Appended to and never otherwise changed, which is what lets the switch
+  // read it at dispatch level without taking this object's lock: an entry is published by the store
+  // to the count, and an entry the count covers never moves.
+  unsigned ioPortRangeCount() const { return ioPortRangeCount_.load(std::memory_order_acquire); }
+  IoPortRange ioPortRange(unsigned index) const { return ioPortRanges_[index]; }
+
   // How many threads this process has. Kept as a count of its own rather than read off threads_,
   // because that list is guarded by this object's lock and the walk that wants the number is
   // holding the live list's -- and nesting the two to get one integer would be a new ordering rule
@@ -220,6 +247,9 @@ private:
   ProcessThreads threads_;
   std::atomic<uint32_t> threadCount_ = 0;
   std::atomic_uint_fast64_t processorMicroseconds_ = 0;
+
+  IoPortRange ioPortRanges_[kMaxIoPortRanges] = {};
+  std::atomic<unsigned> ioPortRangeCount_ = 0;
 };
 
 // A thread's place on a run queue, and its place in the list of threads the reaper has still to

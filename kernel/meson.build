@@ -118,6 +118,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'syscall/futex.cpp',
   'syscall/handle.cpp',
   'syscall/interrupt.cpp',
+  'syscall/ioport.cpp',
   'syscall/object.cpp',
   'syscall/pager.cpp',
   'syscall/pageset.cpp',

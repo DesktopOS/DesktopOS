@@ -399,8 +399,13 @@ enum class SystemRights : uint64_t {
   kCreateInterrupt = 1ull << 5,
   kCreateScatterPageset = 1ull << 6,
 
+  // Reaching the machine's I/O ports from ring three, on an architecture that has them. It is its
+  // own right rather than part of physical-memory authority because it is a different space: a
+  // pageset over a physical address cannot name a port, and a port cannot be mapped.
+  kGrantIoPorts = 1ull << 7,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset
+      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;
