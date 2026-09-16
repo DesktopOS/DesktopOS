@@ -28,6 +28,7 @@ The kernel's own reads do not wait.
 | Monotonic and wall clocks | `initializeRandom` | none |
 | RDSEED, falling back to RDRAND | `processorRandom` on x86-64, at `initializeRandom` | 64 bits per value |
 | RNDR | `processorRandom` on aarch64, at `initializeRandom` | 64 bits per value |
+| UEFI `EFI_RNG_PROTOCOL` | PC loader, consumed after `initializeRandom` | 256 bits on a successful 32-byte seed |
 | `/chosen/rng-seed` | qemuarm64 `addDevicetreeSeed`, then zeroed in the blob | all of it |
 | A driver holding `seed-random` | `randomAdd` system call; VirtioEntropy adds 64 bytes per device it binds | all of it |
 
@@ -39,15 +40,26 @@ What each target has at boot:
 
 - **QEMU PC** (`Haswell-v2`): RDRAND.
 - **QEMU virt** (`cortex-a72`): no RNDR. QEMU writes `/chosen/rng-seed`.
-- **AMD and Intel PCs from the last decade**: RDSEED and RDRAND.
+- **Physical PCs**: processor instructions detected with CPUID, plus optional UEFI RNG support.
 - **Raspberry Pi 4**: no RNDR. The firmware writes `/chosen/rng-seed`.
+
+Processor support does not guarantee a successful boot seed. A PC also asks the
+firmware's [EFI RNG protocol](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Guid/Rng.h)
+for raw entropy, falling back to its default algorithm only when raw is unsupported.
+Failed requests and all-zero or all-one output are discarded. These checks detect
+stuck output, not arbitrary firmware RNG defects. The firmware is trusted to supply
+random bytes on success; its default algorithm may use the same processor source.
+
+The loader records status and byte count in `BootLog.txt`, never seed bytes. The
+kernel erases the loader's copy after copying the handoff and its own copy after
+mixing the seed. DBG logs report firmware status and whether the generator is seeded.
 
 ## Limitations
 
 - Nothing adds new input on a schedule. After boot, input arrives only when a driver binds.
 - Interrupt timing is not collected.
-- The EFI loader does not ask the firmware's `EFI_RNG_PROTOCOL` for a seed, so a PC processor
-  without RDRAND has no source until a driver adds one.
+- Firmware RNG support is optional. A PC with neither usable processor randomness
+  nor a firmware seed still needs a driver source before blocking reads can finish.
 - A process started before the generator is seeded, on a machine where only a driver can seed
   it, receives zeroes for `AT_RANDOM`. The user-space Loader does not wait, because it starts that
   driver.

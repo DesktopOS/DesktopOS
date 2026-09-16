@@ -9,8 +9,7 @@
 #include <stdint.h>
 
 // Only what kernel/machine/pc/efi/loader.cpp calls, transcribed from the UEFI specification rather
-// than taken from edk2: the loader uses nine boot services and four protocols, and a submodule of
-// firmware headers to declare them would be more to keep current than to write.
+// than taken from edk2. Only the services and protocols used by the loader are declared here.
 //
 // Every table below is a firmware-owned structure at a fixed layout, so a member this loader does
 // not use still has to occupy its place. Those are declared `void *Unused<n>` -- one per entry, not
@@ -31,6 +30,7 @@ constexpr Status kError = uint64_t{1} << 63;
 constexpr Status kInvalidParameter = kError | 2;
 constexpr Status kUnsupported = kError | 3;
 constexpr Status kBufferTooSmall = kError | 5;
+constexpr Status kDeviceError = kError | 7;
 constexpr Status kNotFound = kError | 14;
 
 struct Guid {
@@ -59,6 +59,15 @@ constexpr Guid kFileInfo{
     0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 constexpr Guid kGraphicsOutputProtocol{
     0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
+constexpr Guid kRngProtocol{
+    0x3152bca5, 0xeade, 0x433d, {0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44}};
+constexpr Guid kRngAlgorithmRaw{
+    0xe43176d7, 0xb6e8, 0x4827, {0xb7, 0x84, 0x7f, 0xfd, 0xc4, 0xb6, 0x85, 0x61}};
+
+struct RngProtocol {
+  void *unusedGetInfo;
+  Status (*getRng)(RngProtocol *self, const Guid *algorithm, uint64_t length, uint8_t *value);
+};
 
 // The ACPI 2.0 and later table, which is the one with an XSDT in it. The 1.0 GUID is accepted only
 // as a fallback, and gives ACPICA a 32-bit RSDT to walk.

@@ -96,5 +96,11 @@ struct BootInfo {
 
   // Null terminated, and empty if the boot medium carried no command line.
   char commandLine[kBootInfoCommandLine];
+
+  // Optional tail, available only when size covers it. The loader credits a complete seed only
+  // after EFI_RNG_PROTOCOL succeeds. The kernel erases both copies after transferring it.
+  uint64_t randomSeedStatus;
+  uint32_t randomSeedSize;
+  uint8_t randomSeed[32];
 };
 } // namespace desktop::kernel::boot

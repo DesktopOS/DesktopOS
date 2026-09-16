@@ -10,7 +10,9 @@
 #include <bit>
 #include <cstring>
 #include <kernel/debug.h>
+#include <kernel/kernel.h>
 #include <kernel/object.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/random.h>
 #include <kernel/spinlock.h>

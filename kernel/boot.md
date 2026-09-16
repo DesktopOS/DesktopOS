@@ -54,8 +54,8 @@ the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in
 address in `rdi`.
 
 `BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
-line and where the boot archive was placed. Four things about it are easy to
-break:
+line, an optional firmware random seed, and where the boot archive was placed.
+Four things about it are easy to break:
 
 - **The block must be below one gigabyte physical.** The kernel reads it as
   `physical | kernel_mapping_addr`, and the boot page tables map that range with a
@@ -79,6 +79,10 @@ The loader selects a directly addressable GOP mode before leaving boot services 
 carries its aperture and pixel layout in `BootInfo`. Scanout pages are excluded from
 usable RAM. The kernel publishes this as a firmware display device; see the
 [firmware framebuffer contract](../drivers/firmwarefb/README.md).
+
+The optional random-seed tail is covered by `BootInfo::size`; older loaders need
+not supply it. Seed acquisition, validation, and erasure are described in
+[random.md](random.md).
 
 The loader then fills that scanout, and the kernel draws its own diagnostics into it
 from `startup()` onwards through a boot page table, until `machineMapEarlyDevices`

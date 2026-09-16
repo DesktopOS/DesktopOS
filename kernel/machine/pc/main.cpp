@@ -18,6 +18,28 @@ namespace desktop::kernel::boot {
 // allocator with the rest of what the loader used.
 static BootInfo Boot;
 
+static void clearRandomSeed(volatile uint8_t *seed) {
+  for (size_t i = 0; i < sizeof(Boot.randomSeed); ++i) {
+    seed[i] = 0;
+  }
+}
+
+static void addFirmwareSeed() {
+  if (Boot.size < offsetof(BootInfo, randomSeed) + sizeof(Boot.randomSeed)) {
+    DbgPrintf("Random: the boot loader provided no firmware seed field");
+    return;
+  }
+
+  if (!Boot.randomSeedStatus && Boot.randomSeedSize == sizeof(Boot.randomSeed)) {
+    randomAdd(Boot.randomSeed, sizeof(Boot.randomSeed), 8 * sizeof(Boot.randomSeed));
+  }
+  clearRandomSeed(Boot.randomSeed);
+  DbgPrintf("Random: firmware status %llx, %u seed bytes; %s",
+            static_cast<unsigned long long>(Boot.randomSeedStatus), Boot.randomSeedSize,
+            randomSeeded() ? "seeded" : "waiting for a source");
+  Boot.randomSeedSize = 0;
+}
+
 static_assert(sizeof(BootRange) == sizeof(MemoryRange) &&
                   offsetof(BootRange, start) == offsetof(MemoryRange, start) &&
                   offsetof(BootRange, size) == offsetof(MemoryRange, size),
@@ -202,6 +224,9 @@ void startup(const BootInfo *bootInfo) {
   // Copied whole, and before anything else reads it: everything below either reserves memory or
   // hands it to the allocator, and the block itself is in the memory being handed over.
   memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
+  if (Boot.size >= offsetof(BootInfo, randomSeed) + sizeof(Boot.randomSeed)) {
+    clearRandomSeed(const_cast<uint8_t *>(bootInfo->randomSeed));
+  }
   setCommandLine(Boot.commandLine, sizeof(Boot.commandLine));
 
   // Before anything that can fail. A real PC decodes nothing at the debug port, so until this runs
@@ -224,6 +249,7 @@ void startup(const BootInfo *bootInfo) {
 
   initializeKernel();
   initializeRandom();
+  addFirmwareSeed();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

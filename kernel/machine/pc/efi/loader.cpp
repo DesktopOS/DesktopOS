@@ -6,6 +6,7 @@
  *   Desktop Boot Loader
  **********************************************************/
 #include "efi.h"
+#include "random.h"
 #include <machine/boot_info.h>
 #include <stddef.h>
 
@@ -761,6 +762,14 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   }
 
   readFramebuffer(info);
+
+  info->randomSeedStatus = readRandomSeed(*Boot, info->randomSeed, sizeof(info->randomSeed));
+  if (info->randomSeedStatus == kSuccess) {
+    info->randomSeedSize = sizeof(info->randomSeed);
+  }
+  recordHex("random.status", info->randomSeedStatus);
+  recordHex("random.bytes", info->randomSeedSize);
+  debugHex("boot: firmware random status", info->randomSeedStatus);
 
   recordHex("framebuffer.base", info->framebufferBase);
   recordHex("framebuffer.size", info->framebufferSize);
