@@ -3,7 +3,9 @@
 
     tools/deploy.py list                                       what could be written to
     tools/deploy.py write     test --disk /dev/disk4           the whole image, once
+    tools/deploy.py write     test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
+    tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py system    test --disk /dev/disk4           the system volume, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py log       test --disk /dev/disk4           what the loader said on its last boot
@@ -13,8 +15,9 @@ stick is the difference between a machine that says what it is doing and one tha
 defaulting that quietly is how the wrong one gets written.
 
 `write` is for a stick that does not hold this system yet. Everything after it exists so that
-trying a kernel again does not mean writing 180 MB and waiting: `update` copies three files onto
-the EFI system partition, which is what a kernel or boot-archive change amounts to.
+trying a kernel again does not mean writing 180 MB and waiting: `update` copies the loader,
+kernel and boot archive onto the EFI system partition. With `--image`, it also copies that
+image's kernel command line.
 
 The data volume is never written by anything but `write`, so /Home survives a refresh."""
 
@@ -33,7 +36,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from run import ARCHITECTURES, MODES, build_directory, prepare
+from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
 
 # What the EFI loader reads, and what has to travel together, named within the EFI system
 # partition. BOOTX64.EFI and Kernel share BootInfo: a stick carrying one from this build and one
@@ -306,6 +309,21 @@ def put(point: str, path: str, content: bytes) -> None:
         os.remove(sidecar)
 
 
+def image_esp_file(image: str, path: str) -> bytes:
+    environment = dict(os.environ)
+    environment["MTOOLS_SKIP_CHECK"] = "1"
+    result = subprocess.run(
+        ["mcopy", "-i", f"{image}@@{BOOT_PARTITION_OFFSET}", f"::{path}", "-"],
+        capture_output=True,
+        env=environment,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"deploy: could not read {path} from {image}:\n" + result.stderr.decode(errors="replace"))
+
+    return result.stdout
+
+
 def copy_region(source: str, source_offset: int, target: str, target_offset: int, size: int) -> None:
     """dd one partition's worth, by block so that macOS dd has something efficient to do."""
     block = 1024 * 1024
@@ -338,10 +356,14 @@ def main() -> int:
     parser.add_argument("mode", nargs="?", choices=MODES, help="which build to write; required")
     parser.add_argument("architecture", nargs="?", default="x86_64", choices=ARCHITECTURES)
     parser.add_argument("--disk", help="the whole disk to write, as /dev/diskN")
+    parser.add_argument("--image", help="a prebuilt USB image for write or update, in place of the current build")
     parser.add_argument("--command-line", default="", help="the kernel command line, for boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
     parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
     options = parser.parse_args()
+
+    if options.image and options.action not in ("write", "update"):
+        parser.error("--image is only supported with write or update")
 
     # Naming no build is refused rather than assumed. Every action but the listing writes to a
     # disk, and writing the wrong build is a boot spent finding that out.
@@ -359,40 +381,47 @@ def main() -> int:
         return 0
 
     directory = build_directory(options.mode, options.architecture)
-    if not options.no_build:
+    if not options.no_build and not options.image:
         prepare(directory, options.mode, options.architecture, IMAGE)
 
     # Only the actions that relay a partition read the image; a refresh goes through the volume
     # the stick already has.
-    image = os.path.join(directory, IMAGE)
-    if options.action in ("write", "system") and not os.path.exists(image):
-        raise SystemExit(f"deploy: {image} is missing; build it, or drop --no-build.")
+    image = os.path.abspath(options.image) if options.image else os.path.join(directory, IMAGE)
+    if (options.image or options.action in ("write", "system")) and not os.path.exists(image):
+        raise SystemExit(f"deploy: {image} is missing; build it or choose an existing image.")
 
     info = chosen(options.disk)
     identifier = info["DeviceIdentifier"]
 
     if options.action == "write":
-        confirm(info, f"overwrite the whole disk with {IMAGE}", options.yes)
-        quiesce(identifier)
         size = os.path.getsize(image)
-        copy_region(image, 0, raw(identifier), 0, size - size % (1024 * 1024))
+        if size % (1024 * 1024):
+            raise SystemExit("deploy: the image size must be a whole number of MiB.")
+        confirm(info, f"overwrite the whole disk with {image}", options.yes)
+        quiesce(identifier)
+        copy_region(image, 0, raw(identifier), 0, size)
         subprocess.run(["sync"], check=False)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print("deploy: written and ejected.")
         return 0
 
     if options.action == "update":
-        # No confirmation: this writes three files onto the partition holding the same three, and
-        # the volumes are not touched. Everything is read before the volume is mounted, so a build
-        # that is missing a file leaves the stick as it was.
+        # No confirmation: this replaces boot files on the existing EFI partition. A saved image
+        # also supplies its own command line. Read everything before mounting the stick so a
+        # missing source leaves it untouched.
         sources = []
-        for esp_path, source in ESP_FILES:
-            local = os.path.join(directory, source)
-            if not os.path.exists(local):
-                raise SystemExit(f"deploy: {local} is missing.")
+        if options.image:
+            for esp_path, _source in ESP_FILES:
+                sources.append((esp_path, image_esp_file(image, esp_path)))
+            sources.append((COMMAND_LINE_PATH, image_esp_file(image, COMMAND_LINE_PATH)))
+        else:
+            for esp_path, source in ESP_FILES:
+                local = os.path.join(directory, source)
+                if not os.path.exists(local):
+                    raise SystemExit(f"deploy: {local} is missing.")
 
-            with open(local, "rb") as handle:
-                sources.append((esp_path, handle.read()))
+                with open(local, "rb") as handle:
+                    sources.append((esp_path, handle.read()))
 
         with esp(identifier) as point:
             for esp_path, content in sources:
@@ -400,7 +429,10 @@ def main() -> int:
                 print(f"deploy: {esp_path}")
 
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
-        print("deploy: the loader, the kernel and the boot archive are this build's.")
+        if options.image:
+            print(f"deploy: boot files and boot arguments are from {image}.")
+        else:
+            print("deploy: the loader, kernel and boot archive are from the selected build.")
         return 0
 
     if options.action == "system":

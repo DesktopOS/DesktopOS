@@ -41,6 +41,10 @@ FAILURE = re.compile(
     r"failed with \d+ failed check|could not be started|KERNEL PANIC:|has encountered a problem|CPU requires x86-64-v3"
 )
 
+# How long to keep reading after a failure matches. A panic prints its reason first and its
+# processor snapshots and stack trace afterwards.
+FAILURE_DRAIN_SECONDS = 3.0
+
 # Where --usb puts the monitor. One port per build directory, because the lock lets the two modes
 # and the two architectures run at once, and each of them would otherwise want the same one.
 MONITOR_PORTS = {
@@ -406,6 +410,7 @@ def watch(
     outcome = 1
     qmp = None
     next_hotplug_marker = 0
+    failed_at = None
 
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
@@ -413,19 +418,25 @@ def watch(
     try:
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if failed_at is not None:
+                remaining = failed_at + FAILURE_DRAIN_SECONDS - time.monotonic()
+                if remaining <= 0:
+                    break
+            elif remaining <= 0:
                 print("\nNothing said the system came up within " + str(int(timeout)) + " seconds.", file=sys.stderr)
                 break
 
             if not selector.select(min(remaining, 1.0)):
                 if process.poll() is not None:
-                    print("\nQEMU exited before the system came up.", file=sys.stderr)
+                    if failed_at is None:
+                        print("\nQEMU exited before the system came up.", file=sys.stderr)
                     break
                 continue
 
             data = os.read(process.stdout.fileno(), 65536)
             if not data:
-                print("\nThe debug console ended before the system came up.", file=sys.stderr)
+                if failed_at is None:
+                    print("\nThe debug console ended before the system came up.", file=sys.stderr)
                 break
 
             text = data.decode("utf-8", "replace")
@@ -444,16 +455,22 @@ def watch(
                 hotplug(qmp, marker)
                 next_hotplug_marker += 1
 
+            if failed_at is not None:
+                continue
+
             if FAILURE.search(transcript):
-                sys.stdout.flush()
-                print("\nThe boot failed. The lines above say where.", file=sys.stderr)
-                break
+                failed_at = time.monotonic()
+                continue
 
             if success.search(transcript):
                 sys.stdout.flush()
                 print("\nThe system came up.", file=sys.stderr)
                 outcome = 0
                 break
+
+        if failed_at is not None:
+            sys.stdout.flush()
+            print("\nThe boot failed. The lines above say where.", file=sys.stderr)
     finally:
         selector.close()
         if screenshot and qmp_path:

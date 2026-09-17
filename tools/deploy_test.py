@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def load_deploy():
@@ -147,6 +148,60 @@ class ArgumentTest(unittest.TestCase):
         code, output = self.run_deploy("write", "test", "aarch64", "--disk", "/dev/disk99", "--no-build")
         self.assertNotEqual(code, 0)
         self.assertIn("PC boot medium", output)
+
+    def test_a_saved_image_is_only_accepted_for_write_or_update(self) -> None:
+        code, output = self.run_deploy(
+            "system", "test", "x86_64", "--disk", "/dev/disk99", "--image", "/tmp/Desktop.usb"
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("--image is only supported with write or update", output)
+
+    def test_a_saved_image_is_written_without_rebuilding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "Desktop.usb"
+            with image.open("wb") as into:
+                into.truncate(1024 * 1024)
+
+            arguments = ["deploy.py", "write", "test", "x86_64", "--disk", "/dev/disk4", "--image", str(image)]
+            with (
+                mock.patch.object(deploy.sys, "argv", arguments),
+                mock.patch.object(deploy.sys, "platform", "darwin"),
+                mock.patch.object(deploy, "prepare") as prepare,
+                mock.patch.object(deploy, "chosen", return_value=stick()),
+                mock.patch.object(deploy, "confirm"),
+                mock.patch.object(deploy, "quiesce"),
+                mock.patch.object(deploy, "copy_region") as copy_region,
+                mock.patch.object(deploy.subprocess, "run"),
+            ):
+                self.assertEqual(deploy.main(), 0)
+
+            prepare.assert_not_called()
+            copy_region.assert_called_once_with(str(image), 0, "/dev/rdisk4", 0, 1024 * 1024)
+
+    def test_a_saved_image_updates_boot_files_and_arguments_without_rebuilding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "Desktop.usb"
+            image.touch()
+            source_paths = [path for path, _source in deploy.ESP_FILES] + [deploy.COMMAND_LINE_PATH]
+            contents = {path: path.encode() for path in source_paths}
+            arguments = ["deploy.py", "update", "test", "x86_64", "--disk", "/dev/disk4", "--image", str(image)]
+            with (
+                mock.patch.object(deploy.sys, "argv", arguments),
+                mock.patch.object(deploy.sys, "platform", "darwin"),
+                mock.patch.object(deploy, "prepare") as prepare,
+                mock.patch.object(deploy, "chosen", return_value=stick()),
+                mock.patch.object(
+                    deploy, "image_esp_file", side_effect=lambda _image, path: contents[path]
+                ) as read_file,
+                mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)),
+                mock.patch.object(deploy, "put") as put,
+                mock.patch.object(deploy.subprocess, "run"),
+            ):
+                self.assertEqual(deploy.main(), 0)
+
+            prepare.assert_not_called()
+            self.assertEqual(read_file.call_args_list, [mock.call(str(image), path) for path in source_paths])
+            self.assertEqual(put.call_args_list, [mock.call(directory, path, contents[path]) for path in source_paths])
 
 
 class EspFilesTest(unittest.TestCase):
