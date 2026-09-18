@@ -25,9 +25,14 @@ const LogOperations *Installed = nullptr;
 // is either a literal or the process name, and both outlive the program's logging.
 const char *Tag = nullptr;
 
-// What the fallback keeps. Info, which is the Logger's default too: a line that cannot reach the
-// Logger should be kept on the same terms as one that can, so far as anything here can arrange it.
+// What the fallback keeps, which is the Logger's default too: a line that cannot reach the Logger
+// should be kept on the same terms as one that can, so far as anything here can arrange it. Info in
+// a test build and warning in the product, matching the Log.json the build installs.
+#ifdef DBG
 LogLevel Threshold = LogLevel::kInfo;
+#else
+LogLevel Threshold = LogLevel::kWarning;
+#endif
 
 // Whether DESKTOP_LOG has been looked at. Read on demand rather than where the tag is set, because
 // on the dynamic path the tag is known before the environment is: the constructor that fills

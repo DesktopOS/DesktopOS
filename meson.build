@@ -233,10 +233,17 @@ boot_configuration = configure_file(
   configuration: boot_configuration_data,
 )
 
-# What the Logger keeps. A plain file rather than a configured one, there being nothing in it the
-# build knows: it is the one place somebody says how much of what the system has to say they want to
-# hear, and editing it and rebooting is the whole of changing that. See services/output.md.
-log_configuration = files('binaries/boot/Log.json')
+# What the Logger keeps. Info for a test build, where a working boot is what the console is for, and
+# warning for the product, where it is what went wrong. That one decision is the build's; everything
+# else about the file is the reader's, and editing the installed copy and rebooting is the whole of
+# changing it. See services/output.md.
+log_configuration_data = configuration_data()
+log_configuration_data.set('LOG_LEVEL', testing ? 'info' : 'warning')
+log_configuration = configure_file(
+  input: 'binaries/boot/Log.json.in',
+  output: 'Log.json',
+  configuration: log_configuration_data,
+)
 
 # And what a shell starts with, which is a plain file for the same reason: nothing in it is the
 # build's to decide. It is seeded into the home volume rather than installed under /Desktop,
@@ -1137,7 +1144,7 @@ boot_archive_command += [
   boot_configuration,
   '--entry',
   '/Desktop/Configuration/Log.json',
-  log_configuration[0],
+  log_configuration,
 ]
 
 boot_archive = custom_target(
@@ -1148,7 +1155,7 @@ boot_archive = custom_target(
     cxx_shared_library[0],
     base_cpp_shared_library[0],
     boot_configuration,
-    log_configuration[0],
+    log_configuration,
   ],
   command: boot_archive_command,
   build_by_default: true,
@@ -1352,7 +1359,7 @@ desktop_command += [
   boot_configuration,
   '--entry',
   '/Configuration/Log.json',
-  log_configuration[0],
+  log_configuration,
 ]
 desktop_inputs += boot_configuration
 desktop_inputs += log_configuration

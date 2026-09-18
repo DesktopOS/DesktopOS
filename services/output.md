@@ -24,9 +24,11 @@ to avoid logging to itself. Boot-storage services also select direct output at a
 debug or trace boot threshold; see [storage diagnostics](storage.md#compression-and-sealing).
 
 The Logger reads `Log.json`; the fallback does not. Both apply `DESKTOP_LOG`
-overrides and default to an info threshold. See [commandline.md](../library/commandline.md)
-for boot-time configuration. `debugf` is subject to filtering and normally does not
-reach the captured console; tests must use `logError` for failures.
+overrides. The default threshold is info in a test build and warning in a
+production build, in the installed `Log.json` and in the fallback alike. See
+[commandline.md](../library/commandline.md) for boot-time configuration. `debugf`
+is subject to filtering and normally does not reach the captured console; tests
+must use `logError` for failures.
 
 The C library's own diagnostics take the same fallback, tagged with the program
 name: mlibc's panics, an unhandled C++ exception, and the line a program ends on
