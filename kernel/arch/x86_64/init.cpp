@@ -27,6 +27,17 @@ extern void *StartApEnd;
 
 namespace desktop::kernel::boot {
 
+constexpr uint64_t kKernelPat = 0x0007040100070406;
+static bool BootPatInitialized;
+
+void initializeBootPat() {
+  asm volatile("wbinvd" ::: "memory");
+  invalidateTlb();
+  writeMsr(kIA32Pat, kKernelPat);
+  invalidateTlb();
+  BootPatInitialized = true;
+}
+
 struct CpuidRegisters {
   uint32_t eax;
   uint32_t ebx;
@@ -113,7 +124,9 @@ static void initializeProcessor() {
   // PAT5 = write-through
   // PAT6 = uncacheable
   // PAT7 = strong-uncacheable
-  writeMsr(kIA32Pat, 0x0007040100070406);
+  if (StartApData->pcb->number != 0 || !BootPatInitialized) {
+    writeMsr(kIA32Pat, kKernelPat);
+  }
 
   if (StartApData->pcb->number != 0) {
     asm volatile("lidtq %0" ::"m"(IdtRegister));

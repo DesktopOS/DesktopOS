@@ -273,13 +273,15 @@ bool processorRandom(uint64_t &value) {
 }
 
 void dumpTrapFrame(const TrapFrame *frame) {
-  DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->rip));
+  char text[256];
   // The same qword the interrupt stubs store the protection level they interrupted in. Nothing in
   // the frame says which of the two it is holding.
-  DbgPrintf("Error code or previous level: %lx", frame->errorCode);
-  DbgPrintf("Code segment: %lx", frame->cs);
-  DbgPrintf("Flags: %lx", frame->rflags);
-  DbgPrintf("Stack pointer: %p", reinterpret_cast<void *>(frame->rsp));
+  snprintf(text, sizeof(text),
+           "Instruction pointer: %p\nError code or previous level: %lx\n"
+           "Code segment: %lx\nFlags: %lx\nStack pointer: %p\n",
+           reinterpret_cast<void *>(frame->rip), frame->errorCode, frame->cs, frame->rflags,
+           reinterpret_cast<void *>(frame->rsp));
+  panicWrite(text);
 }
 
 ProcessorControlBlock *pcb(int number) {

@@ -16,7 +16,7 @@ namespace desktop::kernel::boot {
 //
 // Write combining rather than uncached: every glyph is a run of stores to consecutive addresses,
 // and uncached makes each of them a separate bus transaction. Small pages, so unlike the boot
-// mapping this can express it.
+// mapping this can express it. Program PAT before the page table entry selects its WC slot.
 void machineMapEarlyDevices() {
   physaddr_t framebuffer = 0;
   uint64_t extent = 0;
@@ -24,6 +24,8 @@ void machineMapEarlyDevices() {
   if (!bootFramebuffer(framebuffer, extent, layout)) {
     return;
   }
+
+  initializeBootPat();
 
   auto *address = reinterpret_cast<void *>(kEarlyDeviceBase);
   mapPageRange(address, framebuffer, extent, MemoryPermissions::kReadWrite,

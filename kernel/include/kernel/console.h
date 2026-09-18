@@ -42,12 +42,12 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout);
 //
 // Reaching the last row wraps to the first rather than scrolling: scrolling means either reading
 // scanout back, which from write-combining memory is extremely slow, or repainting every cell, and
-// neither belongs on the path that reports a fault. The two rows ahead of the cursor are cleared,
-// so where the newest line is stays obvious.
+// neither belongs on the path that reports a fault. Normal output clears the two rows ahead of the
+// cursor; panic output only overwrites the cells it prints.
 void consolePut(char c);
 
-// Reclaims the console for panic output, resets the cursor, and clears only the first two rows.
-// Further rows are cleared as output reaches them, keeping the initial framebuffer writes bounded.
+// Reclaims the console for panic output and resets the cursor. The first write draws the reason,
+// without clearing rows or waiting for a bulk framebuffer write first.
 void consolePanicBegin();
 
 // Stops ordinary output. Called when a display driver takes the display, because two writers to one

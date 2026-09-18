@@ -74,6 +74,9 @@ void debugWrite(const char *buffer, size_t length) {
   PortLock lock;
 
   for (size_t i = 0; i < length; i++) {
+    if (kernel::PanicInProgress.load(std::memory_order_relaxed)) {
+      break;
+    }
     if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
       kernel::machineDebugPut('\r');
     }

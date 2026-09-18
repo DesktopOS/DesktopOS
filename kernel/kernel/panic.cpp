@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/context.h>
+#include <cstdio>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -33,8 +34,6 @@ void panic(const char *message, TrapFrame *frame) {
   panicWrite(message);
   panicWrite("\n\n");
 
-  stopOtherProcessors();
-
 #ifdef DBG
   if (frame) {
     dumpTrapFrame(frame);
@@ -46,13 +45,22 @@ void panic(const char *message, TrapFrame *frame) {
 
   unw_getcontext(&uc);
   unw_init_local(&cursor, &uc);
-  DbgPrintf("Stack trace:");
+  char trace[640];
+  size_t used = static_cast<size_t>(snprintf(trace, sizeof(trace), "Stack trace:\n"));
   for (unsigned depth = 0; depth < 16 && unw_step(&cursor) > 0; ++depth) {
     unw_get_reg(&cursor, UNW_REG_IP, &ip);
-    DbgPrintf("%p", reinterpret_cast<void *>(ip));
+    auto count =
+        snprintf(trace + used, sizeof(trace) - used, "  %p\n", reinterpret_cast<void *>(ip));
+    if (count < 0 || static_cast<size_t>(count) >= sizeof(trace) - used) {
+      break;
+    }
+    used += static_cast<size_t>(count);
   }
-  DbgPrintf("<end of stack, at most 16 frames>");
+  snprintf(trace + used, sizeof(trace) - used, "<end of stack, at most 16 frames>\n");
+  panicWrite(trace);
 #endif
+
+  stopOtherProcessors();
 
   haltForever();
 }

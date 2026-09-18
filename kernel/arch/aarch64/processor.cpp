@@ -8,6 +8,7 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <cstdio>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -105,22 +106,27 @@ bool processorRandom(uint64_t &value) {
 }
 
 void dumpTrapFrame(const TrapFrame *frame) {
-  DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->elr));
-  DbgPrintf("Exception syndrome: %lx", frame->errorCode);
-  DbgPrintf("Fault address: %p", reinterpret_cast<void *>(frame->faultAddress));
-  DbgPrintf("Processor state: %lx", frame->spsr);
-
+  char text[256];
   // Which stack pointer was in use is what the saved mode says. A frame from the kernel was taken
   // on SP_EL1 and its value is not saved anywhere, because it is this frame's own address plus the
   // frame -- SP_EL0 is whatever user mode last left there, and reporting that for a kernel fault
   // says nothing and looks like a null stack pointer.
   if (fromUserMode(frame)) {
-    DbgPrintf("Stack pointer: %p (EL0)", reinterpret_cast<void *>(frame->sp));
+    snprintf(text, sizeof(text),
+             "Instruction pointer: %p\nException syndrome: %lx\nFault address: %p\n"
+             "Processor state: %lx\nStack pointer: %p (EL0)\nLink register: %p\n",
+             reinterpret_cast<void *>(frame->elr), frame->errorCode,
+             reinterpret_cast<void *>(frame->faultAddress), frame->spsr,
+             reinterpret_cast<void *>(frame->sp), reinterpret_cast<void *>(frame->x[30]));
   } else {
-    DbgPrintf("Stack pointer: %p", static_cast<const void *>(frame + 1));
+    snprintf(text, sizeof(text),
+             "Instruction pointer: %p\nException syndrome: %lx\nFault address: %p\n"
+             "Processor state: %lx\nStack pointer: %p\nLink register: %p\n",
+             reinterpret_cast<void *>(frame->elr), frame->errorCode,
+             reinterpret_cast<void *>(frame->faultAddress), frame->spsr,
+             static_cast<const void *>(frame + 1), reinterpret_cast<void *>(frame->x[30]));
   }
-
-  DbgPrintf("Link register: %p", reinterpret_cast<void *>(frame->x[30]));
+  panicWrite(text);
 }
 
 uint_fast32_t NumProcessors;

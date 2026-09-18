@@ -25,4 +25,6 @@ struct ApStartupData {
 
 extern void *StartApCode;
 extern ApStartupData *StartApData;
+
+void initializeBootPat();
 } // namespace desktop::kernel::boot

@@ -142,8 +142,10 @@ void newline() {
     Console.row = 0;
   }
 
-  clearRow(Console.row);
-  clearRow((Console.row + 1) % Console.rows);
+  if (!PanicInProgress.load(std::memory_order_relaxed)) {
+    clearRow(Console.row);
+    clearRow((Console.row + 1) % Console.rows);
+  }
 }
 
 void put(char c) {
@@ -240,14 +242,8 @@ void consolePanicBegin() {
   Console.released = false;
   Console.foreground = pack(Console.layout, 0xff, 0xff, 0xff);
   Console.background = pack(Console.layout, 0x00, 0x00, 0x80);
-  // Bound the writes before the panic reason; subsequent lines clear rows as needed.
-  for (unsigned row = 0; row < Console.rows && row < 2; ++row) {
-    clearRow(row);
-  }
-
   Console.column = 0;
   Console.row = 0;
-  completeWrites();
 }
 
 void consoleRelease() {

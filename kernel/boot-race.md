@@ -231,3 +231,24 @@ after checking rights and before touching the interrupt controller. It does not
 claim a hardcoded IRQ. Device drivers exercise actual port access and interrupt
 ownership for devices they bind. Each failed authority check logs its name,
 actual value, expected value, and connection number at error level.
+
+## AMD SMP boot investigation
+
+On the AMD laptop, two or more CPUs intermittently hang during boot with debug
+logging to the framebuffer. Some runs end in an IPI wait panic for a TLB
+invalidation callback; others stop with no readable panic. Lower log volume or
+user log output to the debug port yielded successful boots in the reported
+runs. Removing the debug output lock did not prevent a hang. Separate IPI
+traffic and a 5 ms high-IRQL hold did not reproduce it in the reported runs.
+These observations keep framebuffer output and its interaction with concurrent
+CPU activity in scope; they do not establish that an IPI was lost.
+
+The firmware framebuffer uses PAT entry 4 for its write-combining kernel
+mapping. The boot CPU now programs that entry before creating the mapping; APs
+program their own PAT during startup. A hardware boot with this ordering still
+reached an IPI wait panic, so the ordering fix does not resolve the hang.
+
+Panic output now starts drawing the reason without clearing framebuffer rows
+first. Ordinary debug writers stop when a panic begins, while trap-frame and
+stack output use the lock-free panic writer. Hardware validation of this panic
+path and root-cause investigation of the boot hang remain open.
