@@ -654,12 +654,12 @@ program_extra_flags += {
 
 ui_input_source = files('../library/ui/input.cpp')
 program_sources += {'Settings': files('settings/main.cpp') + ui_input_source}
-program_libraries += {'Settings': ['ui', 'window', 'font', 'skia', 'drawing']}
+program_libraries += {'Settings': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Console']
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
-program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['ui']}
+program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
 ui_test = executable(
   'ui-test',

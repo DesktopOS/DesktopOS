@@ -1100,6 +1100,7 @@ system_libraries = {
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],
+  'libsettings.so': settings_shared_library[0],
 }
 
 # And the ones the archive carries: the three every program links, and the three
@@ -1325,6 +1326,12 @@ foreach name : app_programs
   desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
   desktop_inputs += program_bin_map[name]
 endforeach
+
+# The schema is a user-visible contract and is installed beside the built-in configuration files so
+# the GUI, CLI and automation can inspect it without embedding a second copy.
+settings_schema = files('apps/settings/settings.schema.json')[0]
+desktop_command += ['--entry', '/Configuration/Settings.schema.json', settings_schema]
+desktop_inputs += settings_schema
 
 # Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
 # one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See

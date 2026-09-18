@@ -13,6 +13,7 @@ See [loader.md](loader.md) for dynamic linking and process startup.
 | `libfont.so` | Font mapping and FreeType rasterization | `libc++.so`, `libbase.so` |
 | `libpci.so` | PCI configuration and interrupt helpers | `libc++.so`, `libbase.so` |
 | `libvirtio.so` | Virtio transports and queues | `libpci.so`, `libc++.so`, `libbase.so` |
+| `libsettings.so` | Schema-driven settings values, TOML persistence and JSON adapters | `libc++.so`, `libbase.so` |
 
 `libbase` and `libbase-cpp` share the `<base/...>` headers and `desktop::base`
 namespace. The C library uses operations tables for facilities that require RPC;

@@ -8,6 +8,8 @@
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cstring>
+#include <string_view>
+#include <unistd.h>
 #include <window/window.h>
 
 namespace desktop {
@@ -356,6 +358,35 @@ template <typename Predicate> base::Async<bool> eventually(Harness &test, Predic
   co_return ready();
 }
 
+// The presentation test supplies only the fields it edits so it can run without depending on the
+// installed Settings asset.
+settings::Schema settingsSchema() {
+  settings::Schema schema;
+  settings::Diagnostic error;
+  constexpr std::string_view text = R"json(
+    {
+      "type": "object",
+      "properties": {
+        "desktop": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "default": "My Desktop"},
+            "notifications": {"type": "boolean", "default": true},
+            "reducedMotion": {"type": "boolean", "default": false},
+            "features": {"type": "array", "items": {"type": "boolean"},
+                         "default": [true, true, true, false, false, false, false, false]}
+          }
+        }
+      }
+    }
+  )json";
+  if (!settings::Schema::parse(text, schema, error)) {
+    base::logError("Window presentation: could not build the Settings test schema: %s.",
+                   error.format().c_str());
+  }
+  return schema;
+}
+
 base::Task settingsTests(Harness &test, settings::Application &application, bool cancel) {
   test.service.reconfigure(480, 660, 150);
   test.executor.spawn(application.start(std::move(test.libraryPair.second)));
@@ -489,7 +520,12 @@ int testWindowPresentation() {
   }
   for (bool cancel : {false, true}) {
     Harness test;
-    settings::Application application(test.executor);
+    const char *userPath =
+        cancel ? "/Home/Settings-window-cancel.toml" : "/Home/Settings-window-normal.toml";
+    ::unlink(userPath);
+    settings::Application application(
+        test.executor, settingsSchema(), false,
+        settings::SettingsPaths{"/Desktop/Configuration/Settings.toml", userPath});
     test.executor.spawn(settingsTests(test, application, cancel));
     test.executor.run();
     application.stop();
@@ -499,6 +535,7 @@ int testWindowPresentation() {
     test.check(application.result == 0 && application.work == 0,
                "Settings drains input, configuration, presentation and async work on close");
     application.close();
+    ::unlink(userPath);
     failures += test.failures;
   }
   for (const char *program : {"Settings", "Shell"}) {

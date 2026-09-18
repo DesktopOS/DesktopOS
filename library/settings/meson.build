@@ -1,0 +1,63 @@
+# The settings library owns the serialization adapters and the schema-driven store. TOML and JSON
+# remain implementation details: callers depend on Value, Schema and Store rather than on either
+# parser's types.
+
+settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + toml_include + [
+  '-fmacro-prefix-map=../library/=',
+]
+
+settings_library = static_library(
+  'settings',
+  files('value.cpp', 'settings.cpp', 'json.cpp'),
+  sources: system_call_generated_headers,
+  cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags,
+  pic: true,
+)
+
+settings_shared_library = custom_target(
+  'libsettings.so',
+  output: ['libsettings.so', 'libsettings.so.dbg'],
+  input: [settings_library, cxx_shared_library[0], base_shared_library[0]],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libsettings.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+user_libraries += {'settings': settings_shared_library[0]}
+user_library_schemas += {'settings': []}
+
+settings_test = executable(
+  'settings-test',
+  files('settings_test.cpp', 'value.cpp', 'settings.cpp', 'json.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + toml_include + first_party_warning_flags,
+)
+test('settings configuration', settings_test)

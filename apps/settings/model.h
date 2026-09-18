@@ -48,6 +48,14 @@ public:
     status = "Preview defaults restored.";
   }
 
+  void setFeature(size_t index, bool enabled) {
+    if (index < features_.size()) {
+      features_[index].set(enabled);
+    }
+  }
+
+  bool feature(size_t index) const { return index < features_.size() && features_[index].get(); }
+
 private:
   const std::array<const char *, 8> names_{"Files",        "Console",           "Settings",
                                            "Drawing demo", "Processes",         "Storage",

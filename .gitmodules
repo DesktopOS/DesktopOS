@@ -40,3 +40,6 @@
 [submodule "external/skia"]
 	path = external/skia
 	url = https://github.com/google/skia.git
+[submodule "external/toml11"]
+	path = external/toml11
+	url = https://github.com/ToruNiina/toml11.git

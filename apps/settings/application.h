@@ -3,6 +3,7 @@
 #include <base/log.h>
 #include <base/timer.h>
 #include <drawing/raster.h>
+#include <settings/store.h>
 #include <ui/input.h>
 #include <ui/paint.h>
 #include <utility>
@@ -35,8 +36,11 @@ class Application {
   };
 
 public:
-  explicit Application(base::Executor &executor, bool smoke = false)
-      : executor_(executor), window_(executor), changed_{executor, false, {}}, smoke_(smoke) {
+  explicit Application(base::Executor &executor, Schema schema, bool smoke = false,
+                       SettingsPaths paths = {"/Desktop/Configuration/Settings.toml",
+                                              "/Home/Settings.toml"})
+      : store_(std::move(schema)), settingsPaths_(std::move(paths)), executor_(executor),
+        window_(executor), changed_{executor, false, {}}, smoke_(smoke) {
     model.save = [this] {
       if (!running_ || model.busy) {
         return;
@@ -63,6 +67,13 @@ public:
     if (!opened) {
       fail("Could not open Settings.");
       co_return;
+    }
+    Diagnostic error;
+    if (!store_.load(settingsPaths_, error)) {
+      base::logError("Could not load settings: %s", error.format().c_str());
+      model.status = "Using defaults; the settings file is invalid.";
+    } else {
+      loadModel();
     }
     font_ = font::Font::open("NotoSans-Regular");
     if (!font_) {
@@ -116,8 +127,15 @@ private:
     if (!running_ || !*live || status != SystemCallError::kSuccess) {
       co_return;
     }
+    Diagnostic error;
+    if (!saveModel(error)) {
+      model.busy = false;
+      model.status = "Could not save settings: " + error.format();
+      invalidate();
+      co_return;
+    }
     model.busy = false;
-    model.status = "Preview updated. Preferences remain in this window.";
+    model.status = "Preview updated; preferences saved.";
     invalidate();
   }
   base::Task input() {
@@ -220,6 +238,42 @@ private:
       }
     }
   }
+  void loadModel() {
+    if (const auto *value = store_.get("desktop.name"); value && value->isString()) {
+      model.name.set(value->asString());
+    }
+    if (const auto *value = store_.get("desktop.notifications"); value && value->isBoolean()) {
+      model.notifications.set(value->asBoolean());
+    }
+    if (const auto *value = store_.get("desktop.reducedMotion"); value && value->isBoolean()) {
+      model.reducedMotion.set(value->asBoolean());
+    }
+    if (const auto *value = store_.get("desktop.features"); value && value->isArray()) {
+      for (size_t index = 0; index < value->asArray().size(); ++index) {
+        if (value->asArray()[index].isBoolean()) {
+          model.setFeature(index, value->asArray()[index].asBoolean());
+        }
+      }
+    }
+    model.status = "Loaded settings; changes are saved to /Home/Settings.toml.";
+  }
+
+  bool saveModel(Diagnostic &error) {
+    std::vector<SettingUpdate> updates{
+        {"desktop.name", Value(model.name.get())},
+        {"desktop.notifications", Value(model.notifications.get())},
+        {"desktop.reducedMotion", Value(model.reducedMotion.get())},
+    };
+    Value::Array features;
+    for (size_t index = 0; index < 8; ++index) {
+      features.emplace_back(model.feature(index));
+    }
+    updates.push_back({"desktop.features", Value(std::move(features))});
+    return store_.setMany(updates, error) && store_.save(error);
+  }
+
+  Store store_;
+  SettingsPaths settingsPaths_;
   base::Executor &executor_;
   window::Window window_;
   Wake changed_;
