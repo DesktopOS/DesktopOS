@@ -21,6 +21,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -36,6 +37,7 @@
 #include <pointer.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,14 +55,40 @@
 // say it says through the Logger, like every other service.
 namespace {
 
-#ifndef DESKTOP_DISPLAY_SCALE
-#define DESKTOP_DISPLAY_SCALE 240
-#endif
+// How dense the screen is taken to be, in 120ths, when settings cannot say. There is nothing to
+// ask the device: virtio-gpu negotiates no EDID, so it knows how many pixels it has and nothing
+// about how large they are. 240 is two pixels to the logical unit, which is what the schema
+// defaults to as well; this constant is only what a broken install falls back on.
+constexpr uint32_t kFallbackScale = 240;
 
-// How dense the screen is taken to be, in 120ths. There is nothing to ask: virtio-gpu negotiates no
-// EDID, so the device knows how many pixels it has and nothing about how large they are. It comes
-// from the build for now, beside the size the same build asks QEMU for.
-constexpr uint32_t kOutputScale = DESKTOP_DISPLAY_SCALE;
+// The screen's density from system.display.scale.
+//
+// Settings spell the scale as a multiplier a person reads and writes -- 2.0 is 200% -- and
+// everything below here counts in 120ths of a logical unit, so this is the one place the two meet.
+//
+// Absent settings files are not a failure: the schema's default is the system's answer. /Home is
+// published only once its volume attaches, so a compositor that started first sees no user layer
+// and composes at the system scale until it is restarted. There is no file watcher to notice one
+// appearing, and a live rescale is a mode change this does not have a path for yet.
+uint32_t outputScale() {
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, "system.display", error);
+  if (!store) {
+    desktop::base::logError("Could not read the display settings (%s); composing at %u/120.",
+                            error.format().c_str(), kFallbackScale);
+    return kFallbackScale;
+  }
+  if (!error.message.empty()) {
+    desktop::base::logError("The display settings were not usable (%s); using their defaults.",
+                            error.format().c_str());
+  }
+
+  const auto *scale = store->get("scale");
+  if (scale == nullptr || !scale->isNumber()) {
+    return kFallbackScale;
+  }
+  return static_cast<uint32_t>(std::lround(scale->asNumber() * 120.0));
+}
 
 // The font a caption is drawn in. Bold, because that is what Windows 2000 draws one in and what the
 // frame's other measurements were taken against.
@@ -191,7 +219,7 @@ private:
   uint32_t *pixels_ = nullptr;
   size_t extent_ = 0;
   uint32_t generation_ = 0;
-  uint32_t scale_ = kOutputScale;
+  uint32_t scale_ = outputScale();
 
   // The font a caption is drawn in, opened once. The mapping outlives every face made from it, so
   // the two are held together and in this order: a Face reads through the bytes and does not own

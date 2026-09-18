@@ -63,11 +63,3 @@ option(
   description: 'What an install traces wherever it boots, as comma separated category names or "all". Empty traces nothing. Reaches the Loader and everything it starts, through Boot.json; the kernel command line\'s trace= overrides it per run and costs no rebuild. See library/trace.md.',
 )
 
-option(
-  'display_scale',
-  type: 'integer',
-  min: 120,
-  max: 480,
-  value: 240,
-  description: 'Logical display scale in 120ths (120 = 1.0, 180 = 1.5, 240 = 2.0)',
-)

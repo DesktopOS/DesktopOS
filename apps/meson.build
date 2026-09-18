@@ -250,12 +250,12 @@ program_extra_flags += {'zsh': zsh_include_flags}
 
 # What the run target asks QEMU for, so that the suite can check the display driver reported the
 # same thing. Passed in rather than written down here, because a second copy of the resolution is
-# what this whole arrangement exists to be rid of.
+# what this whole arrangement exists to be rid of. The scale is not among them: it is a setting, so
+# the suite reads it from the same place the compositor does.
 program_extra_flags += {
   'TestSuite': [
     '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
-    '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
   ],
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}

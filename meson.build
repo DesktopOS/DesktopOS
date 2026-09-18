@@ -191,9 +191,6 @@ home_volume_identifier = 'desktopfs:' + data_volume_uuid
 display_width = 2560
 display_height = 1920
 
-# Logical scale is configured separately from the pixel mode; see services/windows.md.
-display_scale = get_option('display_scale')
-
 # Production starts the desktop shell; tests start TestSuite. The desktop shell
 # passes this session environment to applications and Console launches.
 initial_program = testing ? 'TestSuite' : 'Shell'

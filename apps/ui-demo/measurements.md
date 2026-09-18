@@ -35,6 +35,8 @@ matrix configurations and the larger-window validation repeat), and one HVF run.
 Each median comes from sixty paired samples. The [recorded data](measurements-2026-09-09.json)
 contains every size/scale, means, medians, p95 values, checksums and exact commands.
 The broad TCG ranges are a reason to avoid treating these as precise hardware ratios.
+Scale is in 120ths, and these runs predate it becoming a setting; select one now with
+`Settings set system.display.scale 1.5` and reboot.
 
 | Environment | Scale | Native median (µs) | Skia median (µs) |
 |---|---:|---:|---:|
@@ -51,7 +53,7 @@ HVF executes the guest CPU on the M1 Pro. It does not accelerate drawing with a
 GPU, and display devices remain emulated. Reproduce that additional run with:
 
 ```sh
-meson configure build-aarch64 -Ddisplay_scale=240 -Dqemu_hardware_acceleration=true
+meson configure build-aarch64 -Dqemu_hardware_acceleration=true
 tools/run.py test aarch64 --headless
 meson configure build-aarch64 -Dqemu_hardware_acceleration=false
 ```

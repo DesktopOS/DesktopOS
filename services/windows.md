@@ -30,9 +30,17 @@ the compositor resamples. The Console recreates its font faces at the configured
 scale while retaining mapped font files. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
 
-The Meson `display_scale` option selects the output scale (120–480, default 240).
-For example, `meson configure build-aarch64 -Ddisplay_scale=180` selects 1.5×.
-Rebuild before booting; scale selection currently applies to the whole output.
+The output scale comes from the `system.display.scale` setting, which is a
+multiplier a person reads and writes: 2.0 is 200%, and the compositor converts it
+to the 120ths everything below it counts in. Its schema declares the default of
+2.0, so an install that ships no settings file composes at 200%. Change it with
+`Settings set system.display.scale 1.5` and reboot.
+
+The compositor reads the setting once, at startup. `/Home` is published only once
+its volume attaches, so a compositor that started first sees no user layer for
+that boot. There is no file watcher, and a live rescale is a mode change the
+compositor has no path for yet, so scale selection applies to the whole output and
+takes effect on the next boot. See [library/settings.md](../library/settings.md).
 
 ## Window and buffer lifetime
 

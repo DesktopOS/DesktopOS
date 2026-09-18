@@ -82,7 +82,7 @@ program_sources += {
 # schema rather than calling it.
 program_libraries += {
   'Console': ['window', 'font', 'skia', 'drawing'],
-  'Compositor': ['font', 'skia', 'drawing'],
+  'Compositor': ['font', 'skia', 'drawing', 'settings'],
   # A format program is the format and nothing else: the reading, the caching and
   # the paging are the library's. ArchiveFs is not here because an archive is
   # already in memory and none of that applies to it.
@@ -160,12 +160,11 @@ program_schemas += {
 # include path rather than a relative include, so that adding an architecture
 # adds a directory and changes nothing else.
 program_extra_flags += {
-  # scene.h, layout.h and frame.h are beside the compositor. The scale is what the build asks QEMU
-  # for, given here for the reason display_width is given to the test suite: there is no EDID and
-  # no other way to learn how dense a screen is.
+  # scene.h, layout.h and frame.h are beside the compositor. The screen's density is not here: it
+  # comes from system.display.scale at startup, since there is no EDID and no other way to learn
+  # how dense a screen is. See library/settings.md.
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
-    '-DDESKTOP_DISPLAY_SCALE=@0@'.format(display_scale),
   ] + skia_public_flags,
   'Console': skia_public_flags,
   'DeviceManager': boost_include,

@@ -42,6 +42,15 @@ Export std::string nameFor(std::string_view path);
 Export std::string schemaFile(const Roots &roots, std::string_view name);
 Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
 
+// One domain, without walking the schema tree: reads its schema and loads its two files. This is
+// what a service that consumes its own settings uses.
+//
+// Null only when the schema is missing or will not parse, which is a broken install. Files that are
+// absent or invalid leave the store at its schema defaults and are reported through the diagnostic,
+// because a settings file the system cannot read is worth saying out loud even though the domain
+// still answers.
+Export std::unique_ptr<Store> open(const Roots &roots, std::string_view name, Diagnostic &error);
+
 } // namespace domain
 
 // Every installed domain, keyed by name, and the fully-qualified key space they add up to.

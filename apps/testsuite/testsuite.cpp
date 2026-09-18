@@ -51,6 +51,7 @@
 #include <block.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <cmath>
 #include <console.capnp.h>
 #include <console.rpc.h>
 #include <desktop/boot_archive.h>
@@ -80,6 +81,7 @@
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
 #include <signal.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
@@ -8095,9 +8097,22 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   auto scale = configured.results().getScale();
   auto generation = configured.results().getGeneration();
 
-  if (scale != DESKTOP_DISPLAY_SCALE) {
-    debugf("  a scale of %u where the build asked for %u.\n", scale, DESKTOP_DISPLAY_SCALE);
-    ++failures;
+  // The compositor takes its scale from system.display.scale, so the settings say what a window
+  // should have been given. Read the same way the compositor reads it, which is what makes this a
+  // check on the compositor rather than a second copy of the number.
+  {
+    desktop::settings::Diagnostic error;
+    auto display = desktop::settings::domain::open({}, "system.display", error);
+    const auto *wanted = display ? display->get("scale") : nullptr;
+    if (wanted == nullptr || !wanted->isNumber()) {
+      desktop::base::logError("  the display settings say no scale: %s", error.format().c_str());
+      ++failures;
+    } else if (auto expected = static_cast<uint32_t>(std::lround(wanted->asNumber() * 120.0));
+               scale != expected) {
+      desktop::base::logError("  a scale of %u where system.display.scale asks for %u.", scale,
+                              expected);
+      ++failures;
+    }
   }
 
   if (!generation) {

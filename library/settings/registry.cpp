@@ -210,6 +210,32 @@ SettingsPaths filesFor(const Roots &roots, std::string_view name) {
   return {join(roots.system, leaf), join(roots.user, leaf)};
 }
 
+std::unique_ptr<Store> open(const Roots &roots, std::string_view name, Diagnostic &error) {
+  const auto path = schemaFile(roots, name);
+  if (path.empty()) {
+    error = {std::string(name), "is not a usable domain name"};
+    return nullptr;
+  }
+  std::string text;
+  if (!readFile(path, text, error)) {
+    return nullptr;
+  }
+  Schema schema;
+  if (!Schema::parse(text, schema, error)) {
+    error.source = path;
+    return nullptr;
+  }
+
+  auto store = std::make_unique<Store>(std::move(schema));
+  if (!store->load(filesFor(roots, name), error)) {
+    Diagnostic defaults;
+    if (!store->loadText({}, {}, defaults)) {
+      return nullptr;
+    }
+  }
+  return store;
+}
+
 } // namespace domain
 
 struct Registry::Impl {
