@@ -5984,6 +5984,80 @@ static int useStatsUtilities() {
   return failures;
 }
 
+// The Settings command line, run as a shell would run it.
+//
+// What this proves that the host test cannot is the installed tree: that /Desktop/Schemas holds a
+// schema per domain, that a fully-qualified key reaches the right one, and that a user write lands
+// under /Home/Settings and is read back. See library/settings.md.
+static int useSettingsCommand() {
+  int failures = 0;
+  long code = 0;
+
+  auto contains = [](const std::string &output, const char *what) {
+    return output.find(what) != std::string::npos;
+  };
+
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    std::initializer_list<const char *> parts) {
+    code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != wanted) {
+      desktop::base::logError("  Settings %s exited %ld, wanted %ld: %s", command[1].c_str(), code,
+                              wanted, output.c_str());
+      ++failures;
+    }
+    for (const auto *part : parts) {
+      if (!contains(output, part)) {
+        desktop::base::logError("  Settings %s printed no \"%s\": %s", command[1].c_str(), part,
+                                output.c_str());
+        ++failures;
+      }
+    }
+    return output;
+  };
+
+  // Every installed domain's keys, fully qualified. A key from each group proves both schemas were
+  // found by walking the tree rather than by naming one file.
+  expect({"Settings", "list"}, 0,
+         {"system.display.scale", "system.display.color.temperature", "system.desktop.name",
+          "apps.settings.quickAccess"});
+
+  // The schema default, which is where the 200% the system ships with comes from.
+  auto exact = [&](const std::vector<std::string> &command, const char *wanted) {
+    auto output = expect(command, 0, {});
+    if (output != wanted) {
+      desktop::base::logError("  Settings %s printed \"%s\", wanted \"%s\".", command[1].c_str(),
+                              output.c_str(), wanted);
+      ++failures;
+    }
+  };
+
+  exact({"Settings", "get", "system.display.scale"}, "2\n");
+
+  expect({"Settings", "describe", "system.display.scale"}, 0,
+         {"Display scaling", "Type: number", "Range: 0.5", "Default: 2", "Current: 2"});
+
+  // A key no domain owns, and a key its domain declares nothing for.
+  expect({"Settings", "get", "nothing.here"}, 1, {});
+  expect({"Settings", "describe", "system.display.nonesuch"}, 1, {});
+
+  // A write outside the schema's range must not reach the file.
+  expect({"Settings", "set", "system.display.scale", "9.0"}, 1, {});
+  exact({"Settings", "get", "system.display.scale"}, "2\n");
+
+  // And one inside it must, and must survive into the next process.
+  expect({"Settings", "set", "system.display.scale", "1.5"}, 0, {});
+  exact({"Settings", "get", "system.display.scale"}, "1.5\n");
+
+  // Reset drops the user layer and falls back to the schema default. Left this way on purpose: the
+  // home volume keeps its writes across runs, so a test that set a scale and stopped would change
+  // every boot after it.
+  expect({"Settings", "reset", "system.display.scale"}, 0, {});
+  exact({"Settings", "get", "system.display.scale"}, "2\n");
+
+  return failures;
+}
+
 // Ends a run that has stopped waiting for the keyboard.
 //
 // A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream more
@@ -14020,6 +14094,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStatsUtilities", useStatsUtilities)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSettingsCommand", useSettingsCommand)) {
     return result;
   }
 

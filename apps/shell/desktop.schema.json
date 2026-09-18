@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Desktop",
+  "description": "The desktop session the shell presents.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "title": "Desktop name",
+      "description": "The name shown for this desktop session.",
+      "default": "My Desktop",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "notifications": {
+      "type": "boolean",
+      "title": "Show notifications",
+      "description": "Allow applications to show desktop notifications.",
+      "default": true
+    },
+    "reducedMotion": {
+      "type": "boolean",
+      "title": "Reduce motion",
+      "description": "Prefer reduced animation in desktop controls.",
+      "default": false
+    }
+  }
+}

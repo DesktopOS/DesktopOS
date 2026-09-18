@@ -1,11 +1,15 @@
 #include <settings/json.h>
+#include <settings/registry.h>
 #include <settings/store.h>
 #include <settings/toml.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -59,6 +63,14 @@ bool writeSeed(const char *path, const char *text) {
   return ::close(descriptor) == 0;
 }
 
+bool writeTree(const std::string &path, const char *text) {
+  for (size_t position = path.find('/', 1); position != std::string::npos;
+       position = path.find('/', position + 1)) {
+    ::mkdir(path.substr(0, position).c_str(), 0700);
+  }
+  return writeSeed(path.c_str(), text);
+}
+
 std::string readAll(const char *path) {
   auto *file = std::fopen(path, "rb");
   if (!file) {
@@ -71,6 +83,94 @@ std::string readAll(const char *path) {
   }
   std::fclose(file);
   return result;
+}
+// The domain layout: name-to-path mapping, schema discovery, fully-qualified keys, and which layer
+// a value comes from. See library/settings.md.
+void registryTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Registry;
+  using desktop::settings::Roots;
+  using desktop::settings::Value;
+  namespace domain = desktop::settings::domain;
+
+  check(domain::pathFor("system.display") == "System/Display", "domain path mapping");
+  check(domain::pathFor("apps.settings") == "Apps/Settings", "app domain path mapping");
+  check(domain::nameFor("System/Display") == "system.display", "domain name mapping");
+  check(domain::nameFor(domain::pathFor("apps.uiDemo")) == "apps.uiDemo",
+        "domain mapping does not round trip");
+  check(domain::pathFor("").empty() && domain::pathFor("system..display").empty() &&
+            domain::pathFor("system.2display").empty() && domain::pathFor("sys tem").empty(),
+        "a malformed domain name was accepted");
+
+  char base[128];
+  std::snprintf(base, sizeof(base), "/tmp/desktopos-registry-test-%ld",
+                static_cast<long>(::getpid()));
+  const std::string root(base);
+  const Roots roots{root + "/Schemas", root + "/System", root + "/User"};
+
+  check(writeTree(roots.schemas + "/System/Display.json",
+                  R"json({"type":"object","properties":{
+                    "scale":{"type":"number","minimum":0.5,"maximum":4.0,"default":2.0},
+                    "color":{"type":"object","properties":{
+                      "temperature":{"type":"integer","default":6500}}}}})json"),
+        "could not seed the display schema");
+  check(writeTree(roots.schemas + "/Apps/Settings.json",
+                  R"json({"type":"object","properties":{
+                    "quickAccess":{"type":"boolean","default":true}}})json"),
+        "could not seed the app schema");
+  check(writeTree(roots.system + "/System/Display.toml", "scale = 1.5\n"),
+        "could not seed the system layer");
+
+  Registry registry(roots);
+  std::vector<Diagnostic> diagnostics;
+  check(registry.load(diagnostics), "the schema tree was not read");
+  check(diagnostics.empty(), "a well-formed schema tree reported diagnostics");
+  check(registry.domains().size() == 2 && registry.domains()[0] == "apps.settings" &&
+            registry.domains()[1] == "system.display",
+        "domains were not discovered in tree order");
+
+  // The system layer overrides the schema default, and a key the system layer is silent about
+  // falls through to it.
+  check(registry.get("system.display.scale")->asNumber() == 1.5, "the system layer did not win");
+  check(registry.get("system.display.color.temperature")->asInteger() == 6500,
+        "a nested schema default did not apply");
+  check(registry.get("apps.settings.quickAccess")->asBoolean(), "an app default did not apply");
+  check(registry.get("system.display.missing") == nullptr, "an undeclared key resolved");
+  check(registry.get("nothing.here") == nullptr, "a key in no domain resolved");
+
+  // A user write creates the user tree, wins over the system layer, and survives a reload.
+  Diagnostic error;
+  check(registry.set("system.display.scale", Value(2.5), error), "a valid user write was refused");
+  check(registry.get("system.display.scale")->asNumber() == 2.5, "the user layer did not win");
+  check(!registry.set("system.display.scale", Value(9.0), error),
+        "a write outside the schema range was accepted");
+  check(registry.get("system.display.scale")->asNumber() == 2.5,
+        "a rejected write changed the active value");
+  check(!registry.set("nothing.here", Value(1), error), "a write to no domain was accepted");
+
+  Registry reopened(roots);
+  diagnostics.clear();
+  check(reopened.load(diagnostics) && diagnostics.empty(), "the written tree did not reload");
+  check(reopened.get("system.display.scale")->asNumber() == 2.5, "the user write did not persist");
+  check(reopened.reset("system.display.scale", error), "reset was refused");
+  check(reopened.get("system.display.scale")->asNumber() == 1.5,
+        "reset did not fall back to the system layer");
+
+  const auto keys = registry.keys();
+  check(std::find(keys.begin(), keys.end(), "system.display.color.temperature") != keys.end(),
+        "a nested key was missing from the key space");
+  check(registry.describe("system.display.scale") != nullptr &&
+            registry.describe("system.display.scale")->find("maximum") != nullptr,
+        "a key was not described by its schema");
+
+  for (const char *leaf : {"/Schemas/System/Display.json", "/Schemas/Apps/Settings.json",
+                           "/System/Display.toml", "/User/System/Display.toml"}) {
+    ::unlink((root + leaf).c_str());
+  }
+  for (const char *leaf :
+       {"/Schemas/System", "/Schemas/Apps", "/Schemas", "/System", "/User/System", "/User", ""}) {
+    ::rmdir((root + leaf).c_str());
+  }
 }
 } // namespace
 
@@ -147,6 +247,8 @@ int main() {
   check(fileStore.get("display.scale")->asNumber() == 2.0,
         "invalid external edit replaced the active configuration");
   ::unlink(path);
+
+  registryTests();
 
   Value json;
   check(desktop::settings::parseJson(R"({"enabled":true,"count":3})", json, error),

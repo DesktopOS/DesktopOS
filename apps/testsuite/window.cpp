@@ -8,7 +8,10 @@
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cstring>
+#include <fcntl.h>
+#include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <window/window.h>
 
@@ -358,33 +361,68 @@ template <typename Predicate> base::Async<bool> eventually(Harness &test, Predic
   co_return ready();
 }
 
-// The presentation test supplies only the fields it edits so it can run without depending on the
-// installed Settings asset.
-settings::Schema settingsSchema() {
-  settings::Schema schema;
-  settings::Diagnostic error;
-  constexpr std::string_view text = R"json(
+// The presentation test builds its own schema tree under /Home and declares only the fields it
+// edits, so it runs without depending on the installed assets and without writing to the user's own
+// settings. The paths exercise the same domain mapping the product uses.
+bool writeFile(const std::string &path, std::string_view text) {
+  for (size_t position = path.find('/', 1); position != std::string::npos;
+       position = path.find('/', position + 1)) {
+    ::mkdir(path.substr(0, position).c_str(), 0700);
+  }
+  const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (descriptor < 0) {
+    return false;
+  }
+  const bool written =
+      ::write(descriptor, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+  return ::close(descriptor) == 0 && written;
+}
+
+// Leaves nothing behind on the home volume, which keeps its state across runs.
+void removeSettingsTree(const std::string &root) {
+  for (const char *leaf :
+       {"/Schemas/System/Desktop.json", "/Schemas/Apps/Settings.json",
+        "/User-settings/System/Desktop.toml", "/User-settings/Apps/Settings.toml"}) {
+    ::unlink((root + leaf).c_str());
+  }
+  for (const char *leaf : {"/Schemas/System", "/Schemas/Apps", "/Schemas", "/User-settings/System",
+                           "/User-settings/Apps", "/User-settings", ""}) {
+    ::rmdir((root + leaf).c_str());
+  }
+}
+
+settings::Registry settingsRegistry(const std::string &root, bool &ready) {
+  ready = writeFile(root + "/Schemas/System/Desktop.json", R"json(
     {
       "type": "object",
       "properties": {
-        "desktop": {
-          "type": "object",
-          "properties": {
-            "name": {"type": "string", "default": "My Desktop"},
-            "notifications": {"type": "boolean", "default": true},
-            "reducedMotion": {"type": "boolean", "default": false},
-            "features": {"type": "array", "items": {"type": "boolean"},
-                         "default": [true, true, true, false, false, false, false, false]}
-          }
-        }
+        "name": {"type": "string", "default": "My Desktop"},
+        "notifications": {"type": "boolean", "default": true},
+        "reducedMotion": {"type": "boolean", "default": false}
       }
     }
-  )json";
-  if (!settings::Schema::parse(text, schema, error)) {
-    base::logError("Window presentation: could not build the Settings test schema: %s.",
-                   error.format().c_str());
+  )json") &&
+          writeFile(root + "/Schemas/Apps/Settings.json", R"json(
+    {
+      "type": "object",
+      "properties": {
+        "quickAccess": {"type": "array", "items": {"type": "boolean"},
+                        "default": [true, true, true, false, false, false, false, false]}
+      }
+    }
+  )json");
+
+  settings::Registry registry(
+      {root + "/Schemas", root + "/System-settings", root + "/User-settings"});
+  std::vector<settings::Diagnostic> diagnostics;
+  if (!registry.load(diagnostics)) {
+    ready = false;
   }
-  return schema;
+  for (const auto &diagnostic : diagnostics) {
+    base::logError("Window presentation: settings test tree: %s.", diagnostic.format().c_str());
+    ready = false;
+  }
+  return registry;
 }
 
 base::Task settingsTests(Harness &test, settings::Application &application, bool cancel) {
@@ -520,12 +558,11 @@ int testWindowPresentation() {
   }
   for (bool cancel : {false, true}) {
     Harness test;
-    const char *userPath =
-        cancel ? "/Home/Settings-window-cancel.toml" : "/Home/Settings-window-normal.toml";
-    ::unlink(userPath);
-    settings::Application application(
-        test.executor, settingsSchema(), false,
-        settings::SettingsPaths{"/Desktop/Configuration/Settings.toml", userPath});
+    const std::string root =
+        cancel ? "/Home/Settings-window-cancel" : "/Home/Settings-window-normal";
+    bool ready = false;
+    settings::Application application(test.executor, settingsRegistry(root, ready), false);
+    test.check(ready, "the Settings test schema tree loads its domains");
     test.executor.spawn(settingsTests(test, application, cancel));
     test.executor.run();
     application.stop();
@@ -535,7 +572,7 @@ int testWindowPresentation() {
     test.check(application.result == 0 && application.work == 0,
                "Settings drains input, configuration, presentation and async work on close");
     application.close();
-    ::unlink(userPath);
+    removeSettingsTree(root);
     failures += test.failures;
   }
   for (const char *program : {"Settings", "Shell"}) {

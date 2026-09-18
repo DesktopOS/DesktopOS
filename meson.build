@@ -1327,11 +1327,26 @@ foreach name : app_programs
   desktop_inputs += program_bin_map[name]
 endforeach
 
-# The schema is a user-visible contract and is installed beside the built-in configuration files so
-# the GUI, CLI and automation can inspect it without embedding a second copy.
-settings_schema = files('apps/settings/settings.schema.json')[0]
-desktop_command += ['--entry', '/Configuration/Settings.schema.json', settings_schema]
-desktop_inputs += settings_schema
+# The settings schemas, which are the contract the GUI, CLI and automation all read rather than
+# embedding a copy of. Each entry maps a domain name to the schema its owner wrote: the installed
+# path is the domain's, so services/compositor/display.schema.json becomes
+# /Desktop/Schemas/System/Display.json and answers for the keys under system.display. See
+# library/settings.md.
+settings_schemas = {
+  'system.display': 'services/compositor/display.schema.json',
+  'system.desktop': 'apps/shell/desktop.schema.json',
+  'apps.settings': 'apps/settings/settings.schema.json',
+}
+
+foreach name, source : settings_schemas
+  components = []
+  foreach component : name.split('.')
+    components += component.substring(0, 1).to_upper() + component.substring(1)
+  endforeach
+  schema_file = files(source)[0]
+  desktop_command += ['--entry', '/Schemas/' + '/'.join(components) + '.json', schema_file]
+  desktop_inputs += schema_file
+endforeach
 
 # Python's standard library, beside the interpreter rather than under a lib/ of its own: it is
 # one file, and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See

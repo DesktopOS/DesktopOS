@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <functional>
 #include <limits>
+#include <sys/stat.h>
 
 // toml11 declares file-stream overloads alongside its string parser. The target libc++ build
 // disables filesystem support globally, so expose the stream definitions only while including
@@ -522,12 +523,31 @@ bool readTextFile(const std::string &path, std::string &text, bool &missing, Dia
   return true;
 }
 
+// Makes the directories a file's path needs, as `mkdir -p` does. The user layer is a tree whose
+// interior directories nothing else creates, so the first save of a domain is what brings them into
+// being. An existing directory is success; anything else is left for the open below to report,
+// which keeps one diagnostic for one failure.
+void ensureDirectories(const std::string &path) {
+  for (size_t position = path.find('/', 1); position != std::string::npos;
+       position = path.find('/', position + 1)) {
+    ::mkdir(path.substr(0, position).c_str(), 0700);
+  }
+}
+
 bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &error) {
   if (path.empty()) {
     error = {"", "no user settings path was configured"};
     return false;
   }
+  ensureDirectories(path);
+
+  // The temporary is named for this process so that two writers never share one. It is removed
+  // before it is created because the name only identifies a live writer: a process that died
+  // between creating it and renaming it leaves the name behind, and a later process that the system
+  // gives the same identifier would otherwise find its own temporary already there and never be
+  // able to save again. O_EXCL still stands, so a writer that really is live is not clobbered.
   const auto temporary = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+  ::unlink(temporary.c_str());
   const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
   if (descriptor < 0) {
     error = {path,

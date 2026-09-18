@@ -4,17 +4,21 @@ Run `Settings` from the DesktopOS shell. The application previews a desktop name
 notification and motion checkboxes, and a scrolling quick-access list. Its
 [declaration](model.h) uses the [native controls](../../library/ui/README.md).
 
-Preferences are loaded from the system and user settings layers and saved to
-`/Home/Settings.toml`. Apply validates the complete update against the installed
-JSON Schema before atomically replacing the user file. It disables itself for an
-empty name or a pending update and completes a half-second timer-backed preview
-update. Restore defaults resets the preview. Closing during an update cancels it
-and drains outstanding window work.
+Preferences are loaded from the installed settings domains and saved under
+`/Home/Settings`. The desktop name and the two checkboxes belong to
+`system.desktop`; the quick access list belongs to `apps.settings`. Apply
+validates each domain's complete update against its JSON Schema before atomically
+replacing that domain's user file. It disables itself for an empty name or a
+pending update and completes a half-second timer-backed preview update. Restore
+defaults resets the preview. Closing during an update cancels it and drains
+outstanding window work.
 
-The settings data model, schema validator, TOML adapter and layered store are
-documented in [library/settings.md](../../library/settings.md). The command-line
-interface uses the same store: `Settings get`, `Settings set`, `Settings reset`,
-`Settings describe` and `Settings list`.
+The settings data model, schema validator, TOML adapter, domain layout and
+layered store are documented in
+[library/settings.md](../../library/settings.md). The command-line interface uses
+the same domains, with fully-qualified keys: `Settings get system.display.scale`,
+and likewise `Settings set`, `Settings reset`, `Settings describe` and
+`Settings list`.
 
 Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space to
 activate a button. The name field accepts printable ASCII and supports arrow keys,

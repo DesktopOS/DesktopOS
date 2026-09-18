@@ -3,7 +3,7 @@
 #include <base/log.h>
 #include <base/timer.h>
 #include <drawing/raster.h>
-#include <settings/store.h>
+#include <settings/registry.h>
 #include <ui/input.h>
 #include <ui/paint.h>
 #include <utility>
@@ -36,11 +36,9 @@ class Application {
   };
 
 public:
-  explicit Application(base::Executor &executor, Schema schema, bool smoke = false,
-                       SettingsPaths paths = {"/Desktop/Configuration/Settings.toml",
-                                              "/Home/Settings.toml"})
-      : store_(std::move(schema)), settingsPaths_(std::move(paths)), executor_(executor),
-        window_(executor), changed_{executor, false, {}}, smoke_(smoke) {
+  explicit Application(base::Executor &executor, Registry registry, bool smoke = false)
+      : registry_(std::move(registry)), executor_(executor), window_(executor),
+        changed_{executor, false, {}}, smoke_(smoke) {
     model.save = [this] {
       if (!running_ || model.busy) {
         return;
@@ -68,13 +66,7 @@ public:
       fail("Could not open Settings.");
       co_return;
     }
-    Diagnostic error;
-    if (!store_.load(settingsPaths_, error)) {
-      base::logError("Could not load settings: %s", error.format().c_str());
-      model.status = "Using defaults; the settings file is invalid.";
-    } else {
-      loadModel();
-    }
+    loadModel();
     font_ = font::Font::open("NotoSans-Regular");
     if (!font_) {
       fail("Could not load the Settings font.");
@@ -239,41 +231,53 @@ private:
     }
   }
   void loadModel() {
-    if (const auto *value = store_.get("desktop.name"); value && value->isString()) {
+    if (const auto *value = registry_.get("system.desktop.name"); value && value->isString()) {
       model.name.set(value->asString());
     }
-    if (const auto *value = store_.get("desktop.notifications"); value && value->isBoolean()) {
+    if (const auto *value = registry_.get("system.desktop.notifications");
+        value && value->isBoolean()) {
       model.notifications.set(value->asBoolean());
     }
-    if (const auto *value = store_.get("desktop.reducedMotion"); value && value->isBoolean()) {
+    if (const auto *value = registry_.get("system.desktop.reducedMotion");
+        value && value->isBoolean()) {
       model.reducedMotion.set(value->asBoolean());
     }
-    if (const auto *value = store_.get("desktop.features"); value && value->isArray()) {
+    if (const auto *value = registry_.get("apps.settings.quickAccess"); value && value->isArray()) {
       for (size_t index = 0; index < value->asArray().size(); ++index) {
         if (value->asArray()[index].isBoolean()) {
           model.setFeature(index, value->asArray()[index].asBoolean());
         }
       }
     }
-    model.status = "Loaded settings; changes are saved to /Home/Settings.toml.";
+    model.status = "Loaded settings; changes are saved under /Home/Settings.";
+  }
+
+  // Each domain is updated and written on its own, because a domain is the unit a file and a
+  // validation cover. Within one domain setMany is still atomic, so a rejected field leaves that
+  // file as it was.
+  bool saveDomain(std::string_view name, std::vector<SettingUpdate> updates, Diagnostic &error) {
+    auto *store = registry_.domain(name);
+    if (store == nullptr) {
+      error = {std::string(name), "is not an installed settings domain"};
+      return false;
+    }
+    return store->setMany(updates, error) && store->save(error);
   }
 
   bool saveModel(Diagnostic &error) {
-    std::vector<SettingUpdate> updates{
-        {"desktop.name", Value(model.name.get())},
-        {"desktop.notifications", Value(model.notifications.get())},
-        {"desktop.reducedMotion", Value(model.reducedMotion.get())},
-    };
-    Value::Array features;
+    Value::Array quickAccess;
     for (size_t index = 0; index < 8; ++index) {
-      features.emplace_back(model.feature(index));
+      quickAccess.emplace_back(model.feature(index));
     }
-    updates.push_back({"desktop.features", Value(std::move(features))});
-    return store_.setMany(updates, error) && store_.save(error);
+    return saveDomain("system.desktop",
+                      {{"name", Value(model.name.get())},
+                       {"notifications", Value(model.notifications.get())},
+                       {"reducedMotion", Value(model.reducedMotion.get())}},
+                      error) &&
+           saveDomain("apps.settings", {{"quickAccess", Value(std::move(quickAccess))}}, error);
   }
 
-  Store store_;
-  SettingsPaths settingsPaths_;
+  Registry registry_;
   base::Executor &executor_;
   window::Window window_;
   Wake changed_;
