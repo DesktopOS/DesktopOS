@@ -1,5 +1,5 @@
 #pragma once
-#include "model.h"
+#include "form.h"
 #include <base/log.h>
 #include <base/timer.h>
 #include <drawing/raster.h>
@@ -39,17 +39,17 @@ public:
   explicit Application(base::Executor &executor, Registry registry, bool smoke = false)
       : registry_(std::move(registry)), executor_(executor), window_(executor),
         changed_{executor, false, {}}, smoke_(smoke) {
-    model.save = [this] {
-      if (!running_ || model.busy) {
+    form.save = [this] {
+      if (!running_ || form.busy) {
         return;
       }
-      model.busy = true;
-      model.status = "Updating the preview...";
-      executor_.spawn(apply(model.lifetime.token()));
+      form.busy = true;
+      form.status = "Updating the preview...";
+      executor_.spawn(apply(form.lifetime.token()));
       invalidate();
     };
   }
-  Model model;
+  Form form;
   ui::Tree tree;
   int result = 0;
   unsigned work = 0;
@@ -79,7 +79,7 @@ public:
   }
   void stop() {
     running_ = false;
-    model.lifetime.cancel();
+    form.lifetime.cancel();
     window_.stop();
     timer_.close();
     changed_.set();
@@ -99,7 +99,7 @@ private:
     if (!running_) {
       return;
     }
-    if (!tree.update(model.view())) {
+    if (!tree.update(form.view())) {
       fail("Invalid Settings declaration.");
       return;
     }
@@ -120,14 +120,14 @@ private:
       co_return;
     }
     Diagnostic error;
-    if (!saveModel(error)) {
-      model.busy = false;
-      model.status = "Could not save settings: " + error.format();
+    if (!form.apply(registry_, error)) {
+      form.busy = false;
+      form.status = "Could not save settings: " + error.format();
       invalidate();
       co_return;
     }
-    model.busy = false;
-    model.status = "Preview updated; preferences saved.";
+    form.busy = false;
+    form.status = "Preview updated; preferences saved.";
     invalidate();
   }
   base::Task input() {
@@ -225,56 +225,15 @@ private:
       }
       ++frames;
       if (smoke_) {
-        model.save();
+        form.save();
         stop();
       }
     }
   }
   void loadModel() {
-    if (const auto *value = registry_.get("system.desktop.name"); value && value->isString()) {
-      model.name.set(value->asString());
-    }
-    if (const auto *value = registry_.get("system.desktop.notifications");
-        value && value->isBoolean()) {
-      model.notifications.set(value->asBoolean());
-    }
-    if (const auto *value = registry_.get("system.desktop.reducedMotion");
-        value && value->isBoolean()) {
-      model.reducedMotion.set(value->asBoolean());
-    }
-    if (const auto *value = registry_.get("apps.settings.quickAccess"); value && value->isArray()) {
-      for (size_t index = 0; index < value->asArray().size(); ++index) {
-        if (value->asArray()[index].isBoolean()) {
-          model.setFeature(index, value->asArray()[index].asBoolean());
-        }
-      }
-    }
-    model.status = "Loaded settings; changes are saved under /Home/Settings.";
-  }
-
-  // Each domain is updated and written on its own, because a domain is the unit a file and a
-  // validation cover. Within one domain setMany is still atomic, so a rejected field leaves that
-  // file as it was.
-  bool saveDomain(std::string_view name, std::vector<SettingUpdate> updates, Diagnostic &error) {
-    auto *store = registry_.domain(name);
-    if (store == nullptr) {
-      error = {std::string(name), "is not an installed settings domain"};
-      return false;
-    }
-    return store->setMany(updates, error) && store->save(error);
-  }
-
-  bool saveModel(Diagnostic &error) {
-    Value::Array quickAccess;
-    for (size_t index = 0; index < 8; ++index) {
-      quickAccess.emplace_back(model.feature(index));
-    }
-    return saveDomain("system.desktop",
-                      {{"name", Value(model.name.get())},
-                       {"notifications", Value(model.notifications.get())},
-                       {"reducedMotion", Value(model.reducedMotion.get())}},
-                      error) &&
-           saveDomain("apps.settings", {{"quickAccess", Value(std::move(quickAccess))}}, error);
+    form.build(registry_);
+    form.status = form.empty() ? "No settings schemas are installed."
+                               : "Loaded settings; changes are saved under /Home/Settings.";
   }
 
   Registry registry_;

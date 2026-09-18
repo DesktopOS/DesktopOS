@@ -425,6 +425,13 @@ settings::Registry settingsRegistry(const std::string &root, bool &ready) {
   return registry;
 }
 
+// The form is generated from the schemas, so the control the test types into is looked up by the
+// key its schema property declares rather than named here.
+std::string desktopName(settings::Application &application) {
+  auto *field = application.form.field("system.desktop.name");
+  return field ? field->content.get() : std::string();
+}
+
 base::Task settingsTests(Harness &test, settings::Application &application, bool cancel) {
   test.service.reconfigure(480, 660, 150);
   test.executor.spawn(application.start(std::move(test.libraryPair.second)));
@@ -447,14 +454,12 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.post(event);
   event.code = static_cast<uint16_t>(::Key::B);
   test.service.post(event);
-  test.check(
-      co_await eventually(test, [&] { return application.model.name.get() == "My DesktopB"; }),
-      "Settings receives Tab and holds Shift before overflow");
+  test.check(co_await eventually(test, [&] { return desktopName(application) == "My DesktopB"; }),
+             "Settings receives Tab and holds Shift before overflow");
   event.code = static_cast<uint16_t>(::Key::BACKSPACE);
   test.service.post(event);
-  test.check(
-      co_await eventually(test, [&] { return application.model.name.get() == "My Desktop"; }),
-      "Settings edits before overflowing input");
+  test.check(co_await eventually(test, [&] { return desktopName(application) == "My Desktop"; }),
+             "Settings edits before overflowing input");
   // Satisfy the pending read, then overflow the backlog containing Shift's release.
   event.kind = compositor::Input::kMotion;
   test.service.post(event);
@@ -466,7 +471,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   for (int i = 0; i < 300; ++i) {
     test.service.post(event);
   }
-  auto field = application.tree.find("name")->bounds;
+  auto field = application.tree.find("system.desktop.name")->bounds;
   event.kind = compositor::Input::kButton;
   event.code = static_cast<uint16_t>(::Button::LEFT);
   event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
@@ -476,12 +481,12 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::A);
   test.service.post(event);
-  test.check(
-      co_await eventually(test, [&] { return application.model.name.get() != "My Desktop"; }),
-      "Settings processes input following overflow");
-  test.check(application.model.name.get() == "My Desktopa",
+  test.check(co_await eventually(test, [&] { return desktopName(application) != "My Desktop"; }),
+             "Settings processes input following overflow");
+  test.check(desktopName(application) == "My Desktopa",
              "input loss clears held Shift before editing");
-  test.check(application.tree.focus() == "name", "Settings binding refresh preserves focus");
+  test.check(application.tree.focus() == "system.desktop.name",
+             "Settings binding refresh preserves focus");
   frames = application.frames;
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
@@ -490,17 +495,17 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
                                           application.frames > frames;
                                  }),
              "Settings presents the resized declaration");
-  test.check(application.tree.focus() == "name", "Settings resize preserves focus");
+  test.check(application.tree.focus() == "system.desktop.name", "Settings resize preserves focus");
   test.hold = cancel;
   test.submitted.signaled = false;
-  application.model.save();
+  application.form.save();
   if (cancel) {
     co_await test.submitted;
-    test.check(application.model.busy && application.work == 4,
+    test.check(application.form.busy && application.work == 4,
                "Settings has async work during held presentation");
   } else {
-    test.check(co_await eventually(test, [&] { return !application.model.busy; }) &&
-                   application.model.status.starts_with("Preview updated"),
+    test.check(co_await eventually(test, [&] { return !application.form.busy; }) &&
+                   application.form.status.starts_with("Preview updated"),
                "Settings async completion updates the declaration");
   }
   event.kind = compositor::Input::kClose;

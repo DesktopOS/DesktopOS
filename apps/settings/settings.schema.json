@@ -9,12 +9,31 @@
       "type": "array",
       "title": "Quick access items",
       "description": "Whether each quick access item is shown.",
-      "default": [true, true, true, false, false, false, false, false],
+      "default": [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
       "minItems": 8,
       "maxItems": 8,
       "items": {
         "type": "boolean"
-      }
+      },
+      "x-ui-titles": [
+        "Files",
+        "Console",
+        "Settings",
+        "Drawing demo",
+        "Processes",
+        "Storage",
+        "Devices",
+        "System information"
+      ]
     }
   }
 }

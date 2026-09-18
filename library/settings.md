@@ -15,7 +15,8 @@ a string with a JSON Schema `format` annotation.
 `Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
 types, properties, required members, additional properties, array items, enum and const values,
 numeric and collection limits, and defaults. Presentation annotations such as `x-ui-control` are
-retained in the schema document for GUI and tooling consumers.
+retained in the schema document for GUI and tooling consumers; `apps/settings/README.md` lists the
+`x-ui-` annotations the Settings window reads.
 
 ## Domains
 
@@ -95,6 +96,10 @@ write the owning domain's user file.
 
 The executable is installed as `/Apps/Settings`; it runs the GUI with no command and the CLI with a
 command. `apps/testsuite/testsuite.cpp` exercises the CLI against the installed tree.
+
+The GUI is generated from the schemas rather than written out: a schema property is all it takes to
+put a control in the window. [apps/settings/README.md](../apps/settings/README.md) says which schema
+shape produces which control, and which `x-ui-` annotations it reads.
 
 ## Machine-oriented JSON
 

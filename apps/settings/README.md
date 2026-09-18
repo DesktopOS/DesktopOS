@@ -1,16 +1,33 @@
 # Settings
 
-Run `Settings` from the DesktopOS shell. The application previews a desktop name,
-notification and motion checkboxes, and a scrolling quick-access list. Its
-[declaration](model.h) uses the [native controls](../../library/ui/README.md).
+Run `Settings` from the DesktopOS shell.
 
-Preferences are loaded from the installed settings domains and saved under
-`/Home/Settings`. The desktop name and the two checkboxes belong to
-`system.desktop`; the quick access list belongs to `apps.settings`. Apply
-validates each domain's complete update against its JSON Schema before atomically
-replacing that domain's user file. It disables itself for an empty name or a
-pending update and completes a half-second timer-backed preview update. Restore
-defaults resets the preview. Closing during an update cancels it and drains
+**The window is generated from the installed schemas.** [The form](form.h) walks
+every domain in `/Desktop/Schemas` and builds one control per leaf key using the
+[native controls](../../library/ui/README.md). The schema chooses the control:
+
+| Schema | Control |
+|---|---|
+| `"type": "boolean"` | checkbox |
+| a property with `enum` | a button per choice, the current one disabled |
+| `"type": "object"` | a heading, and the properties below it |
+| a fixed-length array | a bounded scroll of one control per element |
+| anything else | a text field |
+
+A field's caption is the schema's `title` followed by whatever `minimum`,
+`maximum` and `x-ui-unit` it declares, so a range is visible before it is
+enforced. `x-ui-titles` names an array's elements individually; without it they
+are numbered. `x-ui-control` is read but `slider` is still drawn as a field,
+because the UI framework has no slider yet. Adding a setting to this window is
+adding a property to a schema; nothing in `form.h` names one.
+
+Domains are ordered with `system` first, then the rest, each alphabetically.
+Values are loaded from the installed domains and saved under `/Home/Settings`.
+Apply validates each domain's complete update against its JSON Schema before
+atomically replacing that domain's user file, one domain at a time. It disables
+itself for an empty field or a pending update and completes a half-second
+timer-backed preview update. Restore defaults puts every control back to what its
+schema declares, without writing. Closing during an update cancels it and drains
 outstanding window work.
 
 The settings data model, schema validator, TOML adapter, domain layout and
@@ -21,7 +38,7 @@ and likewise `Settings set`, `Settings reset`, `Settings describe` and
 `Settings list`.
 
 Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space to
-activate a button. The name field accepts printable ASCII and supports arrow keys,
+activate a button. Text fields accept printable ASCII and support arrow keys,
 Home/End, Backspace and Delete. Wheel or Up/Down/Page Up/Page Down scroll the list;
 Tab also brings focused controls into view. The whole form scrolls in a short
 window. The scroll indicator does not support dragging yet.

@@ -661,12 +661,22 @@ app_programs += ['Settings', 'Console']
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
+# The settings sources are here because the Settings form is generated from a schema, so the test
+# that checks which controls a schema produces needs a registry to build one from.
 ui_test = executable(
   'ui-test',
-  files('settings/controls_test.cpp', '../library/ui/controls.cpp', '../library/ui/paint.cpp'),
+  files(
+    'settings/controls_test.cpp',
+    '../library/ui/controls.cpp',
+    '../library/ui/paint.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/settings.cpp',
+    '../library/settings/json.cpp',
+    '../library/settings/registry.cpp',
+  ),
   native: true,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
-  cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
+  cpp_args: skia_flags + font_native_flags + boost_include + toml_include + first_party_warning_flags,
 )
 test('declarative controls', ui_test)
 
