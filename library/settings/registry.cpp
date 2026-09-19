@@ -78,9 +78,10 @@ bool isDirectory(const std::string &path) {
   return ::stat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode);
 }
 
-// Every schema file below a directory, as paths relative to the schema root and without their
-// extension, sorted so that a registry's domain order does not depend on the filesystem's. False
-// only when the directory itself cannot be opened.
+// Every schema file below a directory, as paths relative to the system root and without their
+// extension, sorted so that a registry's domain order does not depend on the filesystem's. The
+// .toml files beside them are values, not declarations, so only .json names a domain. False only
+// when the directory itself cannot be opened.
 bool collectSchemas(const std::string &directory, const std::string &prefix,
                     std::vector<std::string> &into) {
   DIR *handle = ::opendir(directory.c_str());
@@ -198,7 +199,7 @@ std::string nameFor(std::string_view path) {
 
 std::string schemaFile(const Roots &roots, std::string_view name) {
   const auto path = pathFor(name);
-  return path.empty() ? std::string() : join(roots.schemas, path + std::string(kSchemaExtension));
+  return path.empty() ? std::string() : join(roots.system, path + std::string(kSchemaExtension));
 }
 
 SettingsPaths filesFor(const Roots &roots, std::string_view name) {
@@ -287,9 +288,9 @@ bool Registry::load(std::vector<Diagnostic> &diagnostics) {
   impl_->stores.clear();
 
   std::vector<std::string> relative;
-  if (!collectSchemas(impl_->roots.schemas, {}, relative)) {
-    diagnostics.push_back({impl_->roots.schemas,
-                           std::string("could not read the schema tree: ") + std::strerror(errno)});
+  if (!collectSchemas(impl_->roots.system, {}, relative)) {
+    diagnostics.push_back({impl_->roots.system, std::string("could not read the settings tree: ") +
+                                                    std::strerror(errno)});
     return false;
   }
 

@@ -106,35 +106,40 @@ void registryTests() {
   std::snprintf(base, sizeof(base), "/tmp/desktopos-registry-test-%ld",
                 static_cast<long>(::getpid()));
   const std::string root(base);
-  const Roots roots{root + "/Schemas", root + "/System", root + "/User"};
+  const Roots roots{root + "/System", root + "/User"};
 
-  check(writeTree(roots.schemas + "/System/Display.json",
+  // Two domains, and a .toml beside a schema in the same tree: the schema declares the domain and
+  // carries the defaults, and the TOML next to it is an install differing from them.
+  check(writeTree(roots.system + "/System/Display.json",
                   R"json({"type":"object","properties":{
                     "scale":{"type":"number","minimum":0.5,"maximum":4.0,"default":2.0},
                     "color":{"type":"object","properties":{
                       "temperature":{"type":"integer","default":6500}}}}})json"),
         "could not seed the display schema");
-  check(writeTree(roots.schemas + "/Apps/Settings.json",
+  check(writeTree(roots.system + "/Apps/Example.json",
                   R"json({"type":"object","properties":{
-                    "quickAccess":{"type":"boolean","default":true}}})json"),
+                    "enabled":{"type":"boolean","default":true}}})json"),
         "could not seed the app schema");
   check(writeTree(roots.system + "/System/Display.toml", "scale = 1.5\n"),
         "could not seed the system layer");
+  // A TOML with no schema beside it declares nothing and must not become a domain.
+  check(writeTree(roots.system + "/System/Orphan.toml", "value = 1\n"),
+        "could not seed an orphan settings file");
 
   Registry registry(roots);
   std::vector<Diagnostic> diagnostics;
   check(registry.load(diagnostics), "the schema tree was not read");
   check(diagnostics.empty(), "a well-formed schema tree reported diagnostics");
-  check(registry.domains().size() == 2 && registry.domains()[0] == "apps.settings" &&
+  check(registry.domains().size() == 2 && registry.domains()[0] == "apps.example" &&
             registry.domains()[1] == "system.display",
-        "domains were not discovered in tree order");
+        "domains were not discovered in tree order, or a schemaless TOML became one");
 
   // The system layer overrides the schema default, and a key the system layer is silent about
   // falls through to it.
   check(registry.get("system.display.scale")->asNumber() == 1.5, "the system layer did not win");
   check(registry.get("system.display.color.temperature")->asInteger() == 6500,
         "a nested schema default did not apply");
-  check(registry.get("apps.settings.quickAccess")->asBoolean(), "an app default did not apply");
+  check(registry.get("apps.example.enabled")->asBoolean(), "an app default did not apply");
   check(registry.get("system.display.missing") == nullptr, "an undeclared key resolved");
   check(registry.get("nothing.here") == nullptr, "a key in no domain resolved");
 
@@ -163,12 +168,13 @@ void registryTests() {
             registry.describe("system.display.scale")->find("maximum") != nullptr,
         "a key was not described by its schema");
 
-  for (const char *leaf : {"/Schemas/System/Display.json", "/Schemas/Apps/Settings.json",
-                           "/System/Display.toml", "/User/System/Display.toml"}) {
+  for (const char *leaf :
+       {"/System/System/Display.json", "/System/System/Display.toml", "/System/System/Orphan.toml",
+        "/System/Apps/Example.json", "/User/System/Display.toml"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
-       {"/Schemas/System", "/Schemas/Apps", "/Schemas", "/System", "/User/System", "/User", ""}) {
+       {"/System/System", "/System/Apps", "/System", "/User/System", "/User", ""}) {
     ::rmdir((root + leaf).c_str());
   }
 }

@@ -1325,15 +1325,11 @@ foreach name : app_programs
 endforeach
 
 # The settings schemas, which are the contract the GUI, CLI and automation all read rather than
-# embedding a copy of. Each entry maps a domain name to the schema its owner wrote: the installed
-# path is the domain's, so services/compositor/display.schema.json becomes
-# /Desktop/Schemas/System/Display.json and answers for the keys under system.display. See
-# library/settings.md.
-settings_schemas = {
-  'system.display': 'services/compositor/display.schema.json',
-  'system.desktop': 'apps/shell/desktop.schema.json',
-  'apps.settings': 'apps/settings/settings.schema.json',
-}
+# embedding a copy of, and which carry the defaults the system ships. Each entry maps a domain name
+# to the schema its owner wrote: the installed path is the domain's, so
+# services/compositor/display.json becomes /Desktop/Settings/System/Display.json and answers for the
+# keys under system.display. See library/settings.md.
+settings_schemas = {'system.display': 'services/compositor/display.json'}
 
 foreach name, source : settings_schemas
   components = []
@@ -1341,7 +1337,7 @@ foreach name, source : settings_schemas
     components += component.substring(0, 1).to_upper() + component.substring(1)
   endforeach
   schema_file = files(source)[0]
-  desktop_command += ['--entry', '/Schemas/' + '/'.join(components) + '.json', schema_file]
+  desktop_command += ['--entry', '/Settings/' + '/'.join(components) + '.json', schema_file]
   desktop_inputs += schema_file
 endforeach
 

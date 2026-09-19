@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Display",
+  "description": "The screen the compositor draws on.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scale": {
+      "type": "number",
+      "title": "Display scaling",
+      "description": "The size of text and interface elements. 2.0 draws every logical unit as two pixels.",
+      "minimum": 0.5,
+      "maximum": 4.0,
+      "default": 2.0,
+      "x-ui-unit": "×"
+    }
+  }
+}

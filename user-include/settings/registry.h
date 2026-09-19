@@ -9,20 +9,24 @@
 
 namespace desktop::settings {
 
-// The three trees a domain is resolved in. Held as data rather than compiled in so that a test can
+// The two trees a domain is resolved in. Held as data rather than compiled in so that a test can
 // point a registry at a scratch directory.
 struct Export Roots {
-  std::string schemas = "/Desktop/Schemas";
   std::string system = "/Desktop/Settings";
   std::string user = "/Home/Settings";
 };
 
-// A settings domain: one schema, one system file and one user file.
+// A settings domain: a schema and the files that override it.
 //
 // A domain's name is the dotted prefix every key in it carries, and is also its location within
-// each of the three trees. "system.display" is /Desktop/Schemas/System/Display.json,
-// /Desktop/Settings/System/Display.toml and /Home/Settings/System/Display.toml, and it owns the key
-// "system.display.scale".
+// each tree. "system.display" is /Desktop/Settings/System/Display.json, optionally
+// /Desktop/Settings/System/Display.toml, and /Home/Settings/System/Display.toml, and it owns the
+// key "system.display.scale".
+//
+// **The schema is the system layer.** It sits in the system tree beside the values that override
+// it, and the defaults it declares are what the system ships; the TOML beside it exists for an
+// install that wants to differ from them and is normally absent. A .toml with no .json next to it
+// declares no domain and is not read.
 //
 // A domain's files hold only the keys below its name. System/Display.toml says `scale = 2.0`, not
 // `[system.display]`, because the name is already the path the file was found at.
@@ -37,12 +41,12 @@ Export std::string pathFor(std::string_view name);
 // Empty when the path has a component that no name maps to.
 Export std::string nameFor(std::string_view path);
 
-// The three files a name resolves to under the given roots. The schema is the JSON file; the paths
-// are the TOML pair a Store loads.
+// Where a name resolves to under the given roots: the JSON schema in the system tree, and the TOML
+// pair a Store loads.
 Export std::string schemaFile(const Roots &roots, std::string_view name);
 Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
 
-// One domain, without walking the schema tree: reads its schema and loads its two files. This is
+// One domain, without walking the system tree: reads its schema and loads its two files. This is
 // what a service that consumes its own settings uses.
 //
 // Null only when the schema is missing or will not parse, which is a broken install. Files that are
@@ -56,7 +60,7 @@ Export std::unique_ptr<Store> open(const Roots &roots, std::string_view name, Di
 // Every installed domain, keyed by name, and the fully-qualified key space they add up to.
 //
 // This is what the Settings GUI, the CLI and automation see. A program that wants one domain does
-// not need it: it opens that domain's Store directly with domain::filesFor.
+// not need it: it opens that domain directly with domain::open.
 class Export Registry {
 public:
   explicit Registry(Roots roots = {});
@@ -69,11 +73,11 @@ public:
 
   const Roots &roots() const noexcept;
 
-  // Loads every domain the schema tree declares, in tree order. A domain whose schema will not
-  // parse is left out and appended to the diagnostics; a domain whose settings files are absent or
-  // invalid is kept at its schema defaults and also reported, because a bad file is worth saying
-  // out loud even though it changes nothing. False means the schema tree itself could not be read,
-  // which leaves the registry empty.
+  // Loads every domain the system tree declares a schema for, in tree order. A domain whose schema
+  // will not parse is left out and appended to the diagnostics; a domain whose settings files are
+  // absent or invalid is kept at its schema defaults and also reported, because a bad file is worth
+  // saying out loud even though it changes nothing. False means the schema tree itself could not be
+  // read, which leaves the registry empty.
   bool load(std::vector<Diagnostic> &diagnostics);
 
   // Domain names in the order load() found them.

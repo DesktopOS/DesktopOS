@@ -20,33 +20,38 @@ retained in the schema document for GUI and tooling consumers; `apps/settings/RE
 
 ## Domains
 
-Settings are divided into domains. **A domain is one schema, one system file and one user file.**
-Its name is the dotted prefix every key in it carries, and is also its location within each of the
-three trees:
+Settings are divided into domains. **A domain is a schema and the files that override it.** Its
+name is the dotted prefix every key in it carries, and is also its location within each tree:
 
 | | |
 |---|---|
-| schema | `/Desktop/Schemas/System/Display.json` |
-| system layer | `/Desktop/Settings/System/Display.toml` |
+| schema | `/Desktop/Settings/System/Display.json` |
+| system overrides | `/Desktop/Settings/System/Display.toml`, normally absent |
 | user layer | `/Home/Settings/System/Display.toml` |
-| keys | `system.display.scale`, `system.display.color.temperature` |
+| keys | `system.display.scale` |
+
+**The schema is the system layer.** It sits in the system tree beside the values that would
+override it, and the defaults it declares are what the system ships, so a TOML beside it is only for
+an install that wants to differ from them. A `.toml` with no `.json` next to it declares no domain
+and is not read.
 
 The mapping between a name and a path capitalizes the first letter of each dotted component, and is
-reversible: `domain::pathFor("apps.settings")` is `Apps/Settings` and `domain::nameFor` is its
+reversible: `domain::pathFor("system.display")` is `System/Display` and `domain::nameFor` is its
 inverse. A component that is not alphanumeric, or that begins with a digit, is not a domain name.
 
 Names begin with `system` for settings the system owns and `apps.<app>` for settings that belong to
 one application. A domain's files hold only the keys below its name: `System/Display.toml` says
 `scale = 2.0`, not `[system.display]`, because the name is already the path the file was found at.
 
-A schema lives in the source tree beside whatever owns the settings it describes, and `meson.build`
-maps it to its installed path. `/Desktop` is sealed, so the schema and system trees are read only on
-a running system; the user tree is the writable one.
+A schema lives in the source tree beside whatever owns the settings it describes --
+`services/compositor/display.json` -- and the `settings_schemas` map in `meson.build` gives it its
+installed path. `/Desktop` is sealed, so the system tree is read only on a running system; the user
+tree is the writable one.
 
-`Registry` walks `/Desktop/Schemas`, loads a `Store` per domain, and resolves fully-qualified keys
+`Registry` walks `/Desktop/Settings`, loads a `Store` per domain, and resolves fully-qualified keys
 to the longest declared domain that prefixes them. It is what the GUI, the CLI and automation use. A
 program that wants one domain does not need it and opens that domain's `Store` directly with
-`domain::filesFor`.
+`domain::open`.
 
 A domain whose schema will not parse is left out of the registry and reported. A domain whose
 settings files are absent or invalid is kept at its schema defaults and also reported, so the GUI
@@ -93,6 +98,9 @@ Settings list
 A key is fully qualified, so `Settings get system.display.scale` names its domain and its path
 within it, and `Settings list` prints every key every installed schema declares. `set` and `reset`
 write the owning domain's user file.
+
+The system currently declares one setting, `system.display.scale`. The layering, the CLI and the
+generated window are general; what is installed is only what the system actually has.
 
 The executable is installed as `/Apps/Settings`; it runs the GUI with no command and the CLI with a
 command. `apps/testsuite/testsuite.cpp` exercises the CLI against the installed tree.

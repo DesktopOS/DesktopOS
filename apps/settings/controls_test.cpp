@@ -21,41 +21,30 @@ void check(bool condition, const char *message) {
   }
 }
 
-// A schema tree this test owns, so that what the form is built from is visible here rather than in
-// whatever happens to be installed. The keys and the controls they produce are the point: nothing
-// below names a control that a schema property did not ask for.
-const char *kDesktopSchema = R"json(
-{
-  "title": "Desktop", "type": "object", "additionalProperties": false,
-  "properties": {
-    "name": {"type": "string", "title": "Desktop name", "default": "My Desktop",
-             "minLength": 1, "maxLength": 80},
-    "notifications": {"type": "boolean", "title": "Show notifications", "default": true},
-    "reducedMotion": {"type": "boolean", "title": "Reduce motion", "default": false}
-  }
-}
-)json";
-
+// A schema tree this test owns. Its domains are fixtures, not proposed settings: what is being
+// checked is that each schema shape produces the control it should, so one of each shape has to
+// exist somewhere, and the installed tree declares only what the system actually has.
 const char *kDisplaySchema = R"json(
 {
   "title": "Display", "type": "object", "additionalProperties": false,
   "properties": {
     "scale": {"type": "number", "title": "Display scaling", "minimum": 0.5, "maximum": 4.0,
-              "default": 2.0, "x-ui-unit": "x"},
-    "rotation": {"type": "integer", "title": "Rotation", "enum": [0, 90, 180, 270], "default": 0}
+              "default": 2.0, "x-ui-unit": "x"}
   }
 }
 )json";
 
-const char *kAppSchema = R"json(
+const char *kExampleSchema = R"json(
 {
-  "title": "Settings", "type": "object", "additionalProperties": false,
+  "title": "Example", "type": "object", "additionalProperties": false,
   "properties": {
-    "quickAccess": {"type": "array", "title": "Quick access items", "minItems": 8, "maxItems": 8,
-                    "items": {"type": "boolean"},
-                    "x-ui-titles": ["Files", "Console", "Settings", "Drawing demo", "Processes",
-                                    "Storage", "Devices", "System information"],
-                    "default": [true, true, true, false, false, false, false, false]}
+    "name": {"type": "string", "title": "Example name", "default": "My Desktop",
+             "minLength": 1, "maxLength": 80},
+    "enabled": {"type": "boolean", "title": "Enabled", "default": true},
+    "rotation": {"type": "integer", "title": "Rotation", "enum": [0, 90, 180, 270], "default": 0},
+    "flags": {"type": "array", "title": "Flags", "minItems": 8, "maxItems": 8,
+              "items": {"type": "boolean"},
+              "default": [true, true, true, false, false, false, false, false]}
   }
 }
 )json";
@@ -82,13 +71,12 @@ std::string scratchRoot() {
 }
 
 void removeTree(const std::string &root) {
-  for (const char *leaf : {"/Schemas/System/Desktop.json", "/Schemas/System/Display.json",
-                           "/Schemas/Apps/Settings.json", "/User/System/Desktop.toml",
-                           "/User/System/Display.toml", "/User/Apps/Settings.toml"}) {
+  for (const char *leaf : {"/System/System/Display.json", "/System/Apps/Example.json",
+                           "/User/System/Display.toml", "/User/Apps/Example.toml"}) {
     ::unlink((root + leaf).c_str());
   }
-  for (const char *leaf : {"/Schemas/System", "/Schemas/Apps", "/Schemas", "/User/System",
-                           "/User/Apps", "/User", ""}) {
+  for (const char *leaf :
+       {"/System/System", "/System/Apps", "/System", "/User/System", "/User/Apps", "/User", ""}) {
     ::rmdir((root + leaf).c_str());
   }
 }
@@ -96,12 +84,10 @@ void removeTree(const std::string &root) {
 // The registry the form tests are built on. Returned by pointer because the form holds schema nodes
 // that belong to it, so it has to outlive every tree built from it.
 std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
-  const bool seeded = writeTree(root + "/Schemas/System/Desktop.json", kDesktopSchema) &&
-                      writeTree(root + "/Schemas/System/Display.json", kDisplaySchema) &&
-                      writeTree(root + "/Schemas/Apps/Settings.json", kAppSchema);
+  const bool seeded = writeTree(root + "/System/System/Display.json", kDisplaySchema) &&
+                      writeTree(root + "/System/Apps/Example.json", kExampleSchema);
   check(seeded, "the form test schema tree was written");
-  auto registry =
-      std::make_unique<Registry>(Roots{root + "/Schemas", root + "/System", root + "/User"});
+  auto registry = std::make_unique<Registry>(Roots{root + "/System", root + "/User"});
   std::vector<Diagnostic> diagnostics;
   check(registry->load(diagnostics) && diagnostics.empty(), "the form test schema tree loaded");
   return registry;
@@ -111,9 +97,9 @@ void controls() {
   auto registry = scratchRegistry(root);
   Form form;
   form.build(*registry);
-  auto *name = form.field("system.desktop.name");
-  auto *notifications = form.field("system.desktop.notifications");
-  auto *rotation = form.field("system.display.rotation");
+  auto *name = form.field("apps.example.name");
+  auto *notifications = form.field("apps.example.enabled");
+  auto *rotation = form.field("apps.example.rotation");
   auto *scale = form.field("system.display.scale");
   check(name && notifications && rotation && scale, "every schema property produced a control");
   if (!name || !notifications || !rotation || !scale) {
@@ -128,18 +114,21 @@ void controls() {
   // The schema chose each control: a string is a field, a boolean a checkbox, and an enum a row of
   // buttons. The caption carries the range and unit the schema declared.
   check(scale->title == "Display scaling (0.5-4 x)", "a numeric caption carries range and unit");
-  check(tree.find("system.display.rotation-90"), "an enum property produced a button per choice");
-  check(!ui::enabled(tree.find("system.display.rotation-0")->element),
+  check(tree.find("apps.example.rotation-90"), "an enum property produced a button per choice");
+  check(!ui::enabled(tree.find("apps.example.rotation-0")->element),
         "the chosen enum value is the one that cannot be chosen again");
 
-  // System domains come before application ones, so the first field is the desktop's name.
-  check(tree.key(ui::Key::Tab) && tree.focus() == "system.desktop.name",
-        "Tab focuses the first generated field");
+  // System domains come before application ones, so the display scale is the first field and the
+  // example domain's controls follow it.
+  check(tree.key(ui::Key::Tab) && tree.focus() == "system.display.scale",
+        "Tab focuses the first field of the first system domain");
+  check(tree.key(ui::Key::Tab) && tree.focus() == "apps.example.name",
+        "the next domain's fields follow it");
   tree.key(ui::Key::Home);
   tree.text("A");
   check(name->content.get() == "AMy Desktop", "field writes the bound value");
   tree.update(form.view());
-  check(tree.focus() == "system.desktop.name" && tree.find("system.desktop.name")->caret == 1,
+  check(tree.focus() == "apps.example.name" && tree.find("apps.example.name")->caret == 1,
         "rebuild preserves focus and caret");
   tree.text("B");
   tree.key(ui::Key::Delete);
@@ -152,28 +141,27 @@ void controls() {
   check(!tree.key(ui::Key::Space, false, true) && !notifications->flag.get(),
         "repeat cannot retoggle");
   tree.update(form.view());
-  check(tree.focus() == "system.desktop.notifications", "checkbox focus survives state update");
+  check(tree.focus() == "apps.example.enabled", "checkbox focus survives state update");
 
   // Pressing an enum button is the schema-driven way to set that property.
-  check(tree.pointer(tree.find("system.display.rotation-90")->bounds.x + 2,
-                     tree.find("system.display.rotation-90")->bounds.y + 2),
+  check(tree.pointer(tree.find("apps.example.rotation-90")->bounds.x + 2,
+                     tree.find("apps.example.rotation-90")->bounds.y + 2),
         "an enum button takes a click");
   check(rotation->content.get() == "90", "the enum button set its property");
 
   // The array's elements are in a scroll of their own, which is what keeps a long one from pushing
   // the rest of the form off the window.
   tree.update(form.view());
-  while (tree.focus() != "apps.settings.quickAccess-7" && tree.key(ui::Key::Tab)) {
+  while (tree.focus() != "apps.example.flags-7" && tree.key(ui::Key::Tab)) {
   }
-  check(tree.focus() == "apps.settings.quickAccess-7" &&
-            tree.find("apps.settings.quickAccess-items")->offset > 0,
+  check(tree.focus() == "apps.example.flags-7" && tree.find("apps.example.flags-items")->offset > 0,
         "Tab reveals clipped array items");
   tree.key(ui::Key::Tab, true);
-  check(tree.focus() == "apps.settings.quickAccess-6", "reverse traversal");
-  auto list = tree.find("apps.settings.quickAccess-items")->clip;
+  check(tree.focus() == "apps.example.flags-6", "reverse traversal");
+  auto list = tree.find("apps.example.flags-items")->clip;
   tree.wheel(list.x + 2, list.y + 2, -10000);
   tree.update(form.view());
-  check(tree.find("apps.settings.quickAccess-items")->offset == 0,
+  check(tree.find("apps.example.flags-items")->offset == 0,
         "declaration refresh preserves wheel position");
   tree.focusWindow(false);
   check(!tree.key(ui::Key::Space), "unfocused window rejects keys");
@@ -199,8 +187,8 @@ void controls() {
   std::vector<Diagnostic> diagnostics;
   check(reopened.load(diagnostics) && diagnostics.empty(), "the written tree reloaded");
   check(reopened.get("system.display.scale")->asNumber() == 1.25 &&
-            reopened.get("system.display.rotation")->asInteger() == 90 &&
-            reopened.get("apps.settings.quickAccess")->asArray().size() == 8,
+            reopened.get("apps.example.rotation")->asInteger() == 90 &&
+            reopened.get("apps.example.flags")->asArray().size() == 8,
         "each domain's values reached its own file");
 
   // A field that will not parse as its schema type is refused before anything is written, and one

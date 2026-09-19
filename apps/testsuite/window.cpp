@@ -380,40 +380,28 @@ bool writeFile(const std::string &path, std::string_view text) {
 
 // Leaves nothing behind on the home volume, which keeps its state across runs.
 void removeSettingsTree(const std::string &root) {
-  for (const char *leaf :
-       {"/Schemas/System/Desktop.json", "/Schemas/Apps/Settings.json",
-        "/User-settings/System/Desktop.toml", "/User-settings/Apps/Settings.toml"}) {
+  for (const char *leaf : {"/System/Apps/Example.json", "/User/Apps/Example.toml"}) {
     ::unlink((root + leaf).c_str());
   }
-  for (const char *leaf : {"/Schemas/System", "/Schemas/Apps", "/Schemas", "/User-settings/System",
-                           "/User-settings/Apps", "/User-settings", ""}) {
+  for (const char *leaf : {"/System/Apps", "/System", "/User/Apps", "/User", ""}) {
     ::rmdir((root + leaf).c_str());
   }
 }
 
 settings::Registry settingsRegistry(const std::string &root, bool &ready) {
-  ready = writeFile(root + "/Schemas/System/Desktop.json", R"json(
+  // A fixture rather than a real domain: what these tests drive is the window -- input, focus,
+  // presentation and shutdown -- and all they need from settings is a text field to type into.
+  ready = writeFile(root + "/System/Apps/Example.json", R"json(
     {
       "type": "object",
       "properties": {
         "name": {"type": "string", "default": "My Desktop"},
-        "notifications": {"type": "boolean", "default": true},
-        "reducedMotion": {"type": "boolean", "default": false}
-      }
-    }
-  )json") &&
-          writeFile(root + "/Schemas/Apps/Settings.json", R"json(
-    {
-      "type": "object",
-      "properties": {
-        "quickAccess": {"type": "array", "items": {"type": "boolean"},
-                        "default": [true, true, true, false, false, false, false, false]}
+        "enabled": {"type": "boolean", "default": true}
       }
     }
   )json");
 
-  settings::Registry registry(
-      {root + "/Schemas", root + "/System-settings", root + "/User-settings"});
+  settings::Registry registry({root + "/System", root + "/User"});
   std::vector<settings::Diagnostic> diagnostics;
   if (!registry.load(diagnostics)) {
     ready = false;
@@ -428,7 +416,7 @@ settings::Registry settingsRegistry(const std::string &root, bool &ready) {
 // The form is generated from the schemas, so the control the test types into is looked up by the
 // key its schema property declares rather than named here.
 std::string desktopName(settings::Application &application) {
-  auto *field = application.form.field("system.desktop.name");
+  auto *field = application.form.field("apps.example.name");
   return field ? field->content.get() : std::string();
 }
 
@@ -471,7 +459,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   for (int i = 0; i < 300; ++i) {
     test.service.post(event);
   }
-  auto field = application.tree.find("system.desktop.name")->bounds;
+  auto field = application.tree.find("apps.example.name")->bounds;
   event.kind = compositor::Input::kButton;
   event.code = static_cast<uint16_t>(::Button::LEFT);
   event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
@@ -485,7 +473,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
              "Settings processes input following overflow");
   test.check(desktopName(application) == "My Desktopa",
              "input loss clears held Shift before editing");
-  test.check(application.tree.focus() == "system.desktop.name",
+  test.check(application.tree.focus() == "apps.example.name",
              "Settings binding refresh preserves focus");
   frames = application.frames;
   test.service.reconfigure(320, 420, 180);
@@ -495,7 +483,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
                                           application.frames > frames;
                                  }),
              "Settings presents the resized declaration");
-  test.check(application.tree.focus() == "system.desktop.name", "Settings resize preserves focus");
+  test.check(application.tree.focus() == "apps.example.name", "Settings resize preserves focus");
   test.hold = cancel;
   test.submitted.signaled = false;
   application.form.save();

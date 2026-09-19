@@ -5988,7 +5988,7 @@ static int useStatsUtilities() {
 
 // The Settings command line, run as a shell would run it.
 //
-// What this proves that the host test cannot is the installed tree: that /Desktop/Schemas holds a
+// What this proves that the host test cannot is the installed tree: that /Desktop/Settings holds a
 // schema per domain, that a fully-qualified key reaches the right one, and that a user write lands
 // under /Home/Settings and is read back. See library/settings.md.
 static int useSettingsCommand() {
@@ -6018,11 +6018,14 @@ static int useSettingsCommand() {
     return output;
   };
 
-  // Every installed domain's keys, fully qualified. A key from each group proves both schemas were
-  // found by walking the tree rather than by naming one file.
-  expect({"Settings", "list"}, 0,
-         {"system.display.scale", "system.display.color.temperature", "system.desktop.name",
-          "apps.settings.quickAccess"});
+  // Every installed domain's keys, fully qualified, found by walking the settings tree rather than
+  // by naming a file. The display scale is the only setting the system has so far.
+  auto keys = expect({"Settings", "list"}, 0, {"system.display.scale"});
+  if (keys != "system.display.scale\n") {
+    desktop::base::logError("  Settings list printed more than the installed keys: %s",
+                            keys.c_str());
+    ++failures;
+  }
 
   // The schema default, which is where the 200% the system ships with comes from.
   auto exact = [&](const std::vector<std::string> &command, const char *wanted) {

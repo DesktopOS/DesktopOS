@@ -17,8 +17,8 @@ namespace desktop::settings {
 // booleans becomes a group of checkboxes. A schema property is all it takes to add a setting here;
 // nothing in this file names one.
 //
-// `x-ui-control` is read for the control it asks for, but the UI framework has no slider yet, so a
-// property annotated `slider` is still drawn as a field. See library/ui.md.
+// The only presentation annotation read so far is `x-ui-unit`, which a caption carries. Everything
+// else the control choice needs is standard JSON Schema.
 class Form {
 public:
   // What one control edits. The value lives as text or as a flag because that is what the controls
@@ -294,18 +294,9 @@ private:
       return;
     }
     add(key, caption(node, name), "object", node);
-    // An array's elements are alike by definition, so a schema that wants them individually named
-    // says so with x-ui-titles. Without it they are numbered.
-    const auto *titles = node.find("x-ui-titles");
     const auto type = typeOf(*items);
     for (int64_t index = 0; index < minimum->asInteger(); ++index) {
-      std::string title = "Item " + std::to_string(index + 1);
-      if (titles != nullptr && titles->isArray() &&
-          static_cast<size_t>(index) < titles->asArray().size() &&
-          titles->asArray()[index].isString()) {
-        title = titles->asArray()[index].asString();
-      }
-      auto &element = add(key, std::move(title), type, node);
+      auto &element = add(key, "Item " + std::to_string(index + 1), type, node);
       element.element = static_cast<size_t>(index);
       element.array = true;
     }

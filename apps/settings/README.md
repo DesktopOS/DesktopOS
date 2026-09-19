@@ -3,7 +3,7 @@
 Run `Settings` from the DesktopOS shell.
 
 **The window is generated from the installed schemas.** [The form](form.h) walks
-every domain in `/Desktop/Schemas` and builds one control per leaf key using the
+every domain in `/Desktop/Settings` and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). The schema chooses the control:
 
 | Schema | Control |
@@ -16,10 +16,13 @@ every domain in `/Desktop/Schemas` and builds one control per leaf key using the
 
 A field's caption is the schema's `title` followed by whatever `minimum`,
 `maximum` and `x-ui-unit` it declares, so a range is visible before it is
-enforced. `x-ui-titles` names an array's elements individually; without it they
-are numbered. `x-ui-control` is read but `slider` is still drawn as a field,
-because the UI framework has no slider yet. Adding a setting to this window is
-adding a property to a schema; nothing in `form.h` names one.
+enforced. Adding a setting to this window is adding a property to a schema;
+nothing in `form.h` names one.
+
+The system declares one setting so far, `system.display.scale`, so the window
+holds one field. The table above is what the generator supports; the shapes no
+installed schema uses yet are covered by [the host test](controls_test.cpp)
+against fixtures of its own.
 
 Domains are ordered with `system` first, then the rest, each alphabetically.
 Values are loaded from the installed domains and saved under `/Home/Settings`.
