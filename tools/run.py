@@ -2,7 +2,8 @@
 """Build and boot DesktopOS under QEMU.
 Test builds use build-<arch>; production uses build-<arch>-production.
 Read QEMU arguments from the build's qemu-command.txt.
---headless captures the debug console and exits according to test results.
+--headless captures the debug console and exits according to test results; a production
+build boots at log=info so that the line saying it came up is kept.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
 --usb adds an unattached drive and monitor support for manual hotplug.
@@ -589,9 +590,17 @@ def main() -> int:
 
     command = qemu_command(directory, arguments.hardware, arguments.usb_image)
 
+    line = arguments.command_line
+
+    # Before whatever --command-line said, so that an explicit log= still wins: the Loader takes the
+    # last word of a kind. The product keeps warning and above, but what says it came up is an info
+    # line, so a headless run that did not ask for a level would wait out its timeout on a system
+    # that booted. The window shows the screen and needs no such thing.
+    if arguments.headless and arguments.mode == "production":
+        line = ("log=info " + line).strip()
+
     # After whatever --command-line said, so that the two together are not a contradiction: the
     # Loader takes the last word of a kind, and --trace is the more specific request.
-    line = arguments.command_line
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
 
