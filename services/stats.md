@@ -26,6 +26,10 @@ thread totals. Otherwise an unpreempted CPU-bound thread would show no work unti
 it yielded. Processor identity and quantum-start fields are sampled separately,
 so the correction is approximate under concurrent scheduling.
 
+The elapsed part is the uptime less the quantum start, and `systemProcessorInfo`
+reads the uptime after the per-processor counters and clamps them to it, so
+neither that subtraction nor uptime less idle time can underflow.
+
 Listings are cursor-based, not atomic snapshots. A process alive throughout a walk
 appears once, in ascending identity order. Process and thread identities share a
 counter and therefore have gaps. `threadList` acquires a process reference before
