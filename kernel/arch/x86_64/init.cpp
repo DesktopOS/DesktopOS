@@ -20,6 +20,7 @@
 #include <kernel/memory.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
+#include <machine/firmware_tables.h>
 #include <x86intrin.h>
 
 extern void *StartAp16;
@@ -460,11 +461,87 @@ void initializeKernel() {
   PageMagazinesEnabled = true;
 }
 
-void initializeProcessors() {
-  // AcpiGetTable takes a char *, so the signature cannot be the string literal itself.
+#ifdef DBG
+// The same walk through ACPICA, so that the fixed-format reader is checked against the interpreter
+// on every machine the tests run on for as long as both are in the kernel. Reports rather than
+// asserts: a disagreement is worth seeing in full, and a test build that panics here would say
+// nothing about which of the two was wrong.
+void verifyMadt() {
   char signature[] = ACPI_SIG_MADT;
-  ACPI_TABLE_HEADER *madt;
-  if (AcpiGetTable(signature, 1, &madt) != AE_OK) {
+  ACPI_TABLE_HEADER *madt = nullptr;
+  auto found = AcpiGetTable(signature, 1, &madt) == AE_OK;
+  if (found != firmware::readTables().hasMadt) {
+    DbgPrintf("MADT disagreement: ACPICA %s it, the table reader %s",
+              found ? "found" : "did not find", firmware::readTables().hasMadt ? "did" : "did not");
+  }
+
+  if (!found) {
+    return;
+  }
+
+  auto entry = firmware::madtEntries().begin();
+  auto end = firmware::madtEntries().end();
+  for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt->Length;) {
+    auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(addPtr(madt, i));
+    i += subheader->Length;
+
+    bool matched = true;
+    switch (subheader->Type) {
+    case ACPI_MADT_TYPE_LOCAL_APIC: {
+      auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(subheader);
+      matched = (entry != end) && ((*entry).kind == firmware::MadtEntry::Kind::kProcessor) &&
+                ((*entry).processor.apicId == lapic->Id) &&
+                ((*entry).processor.enabled == ((lapic->LapicFlags & ACPI_MADT_ENABLED) != 0));
+      break;
+    }
+
+    case ACPI_MADT_TYPE_IO_APIC: {
+      auto ioapic = reinterpret_cast<const ACPI_MADT_IO_APIC *>(subheader);
+      matched = (entry != end) && ((*entry).kind == firmware::MadtEntry::Kind::kIoApic) &&
+                ((*entry).ioApic.address == ioapic->Address) &&
+                ((*entry).ioApic.irqBase == ioapic->GlobalIrqBase);
+      break;
+    }
+
+    case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE: {
+      auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(subheader);
+      matched = (entry != end) &&
+                ((*entry).kind == firmware::MadtEntry::Kind::kInterruptOverride) &&
+                ((*entry).interruptOverride.globalIrq == intover->GlobalIrq) &&
+                ((*entry).interruptOverride.source == intover->SourceIrq);
+      break;
+    }
+
+    default:
+      // Not a kind the reader reports, so there is nothing to line up against.
+      continue;
+    }
+
+    if (!matched) {
+      DbgPrintf("The table reader disagrees with ACPICA about MADT entry %hhu", subheader->Type);
+
+      break;
+    }
+
+    ++entry;
+  }
+
+  if (entry != end) {
+    DbgPrintf("The table reader found MADT entries ACPICA did not");
+  }
+
+  AcpiPutTable(madt);
+}
+#endif
+
+void initializeProcessors() {
+  const auto &tables = firmware::readTables();
+
+#ifdef DBG
+  verifyMadt();
+#endif
+
+  if (!tables.hasMadt) {
     // This system does not have an MADT.
     return;
   }
@@ -479,76 +556,60 @@ void initializeProcessors() {
   auto processorLimit = commandLineNumber("smp", 0);
 
   bool bspProcessed = false;
-  for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt->Length;) {
-    auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(addPtr(madt, i));
-    switch (subheader->Type) {
-    case ACPI_MADT_TYPE_LOCAL_APIC: {
-      auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(subheader);
+  for (const auto &entry : firmware::madtEntries()) {
+    switch (entry.kind) {
+    case firmware::MadtEntry::Kind::kProcessor: {
+      const auto &processor = entry.processor;
 
       if (!bspProcessed) {
         bspProcessed = true;
         break;
       }
 
-      if (!(lapic->LapicFlags & ACPI_MADT_ENABLED)) {
-        DbgPrintf("Processor %hhu is disabled", lapic->ProcessorId);
+      if (!processor.enabled) {
+        DbgPrintf("Processor %llu is disabled",
+                  static_cast<unsigned long long>(processor.processorId));
         break;
       }
 
       if (processorLimit && (NumProcessors >= processorLimit)) {
-        DbgPrintf("Processor %hhu is not started: smp=%llu", lapic->ProcessorId,
+        DbgPrintf("Processor %llu is not started: smp=%llu",
+                  static_cast<unsigned long long>(processor.processorId),
                   static_cast<unsigned long long>(processorLimit));
         break;
       }
 
-      startProcessor(lapic->Id);
+      startProcessor(processor.apicId);
       break;
     }
 
-    case ACPI_MADT_TYPE_IO_APIC: {
-      auto table = reinterpret_cast<const ACPI_MADT_IO_APIC *>(subheader);
-
+    case firmware::MadtEntry::Kind::kIoApic: {
       auto itr = IoApics.begin();
       for (; itr != IoApics.end(); ++itr) {
-        if (itr->irqBase < table->GlobalIrqBase) {
+        if (itr->irqBase < entry.ioApic.irqBase) {
           break;
         }
       }
 
-      IoApic ioapic = {.address = reinterpret_cast<volatile uint32_t *>(
-                           mapIoSpace(table->Address, kPageSize, MemoryPermissions::kReadWrite,
-                                      MemoryCache::kStrongUncacheable)),
+      IoApic ioapic = {.address = reinterpret_cast<volatile uint32_t *>(mapIoSpace(
+                           entry.ioApic.address, kPageSize, MemoryPermissions::kReadWrite,
+                           MemoryCache::kStrongUncacheable)),
 
-                       .irqBase = table->GlobalIrqBase};
+                       .irqBase = entry.ioApic.irqBase};
 
       IoApics.insert(itr, ioapic);
       break;
     }
 
-    case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE: {
-      auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(subheader);
+    case firmware::MadtEntry::Kind::kInterruptOverride: {
+      const auto &redirect = entry.interruptOverride;
+      legacyIrq |= 1 << redirect.source;
 
-      legacyIrq |= 1 << intover->SourceIrq;
-
-      bool activeHigh = true;
-      if ((intover->IntiFlags & 3) == 3) {
-        activeHigh = false;
-      }
-
-      IrqTriggerMode mode = IrqTriggerMode::kEdge;
-      if ((intover->IntiFlags & 0xc) == 0xc) {
-        mode = IrqTriggerMode::kLevel;
-      }
-
-      writeIoApicIrq(intover->GlobalIrq, activeHigh, mode);
+      writeIoApicIrq(static_cast<int>(redirect.globalIrq), !redirect.activeLow,
+                     redirect.level ? IrqTriggerMode::kLevel : IrqTriggerMode::kEdge);
       break;
     }
-
-    default:
-      DbgPrintf("Unknown MADT entry %hhu", subheader->Type);
     }
-
-    i += subheader->Length;
   }
 
   // Program remaining legacy IRQs.
@@ -559,7 +620,5 @@ void initializeProcessors() {
 
     writeIoApicIrq(i);
   }
-
-  AcpiPutTable(madt);
 }
 } // namespace desktop::kernel::boot

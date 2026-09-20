@@ -1,0 +1,402 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Fixed-format firmware tables
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#include "boot_int.h"
+#include <machine/firmware_tables.h>
+
+namespace desktop::kernel::boot::firmware {
+namespace {
+
+// Every ACPI table but the RSDP begins with this. The length is the whole table including the
+// header, and the checksum covers exactly that many bytes.
+struct TableHeader {
+  char signature[4];
+  uint32_t length;
+  uint8_t revision;
+  uint8_t checksum;
+  char oemId[6];
+  char oemTableId[8];
+  uint32_t oemRevision;
+  uint32_t creatorId;
+  uint32_t creatorRevision;
+} Packed(1);
+
+static_assert(sizeof(TableHeader) == 36);
+
+// The root pointer itself, which is the one table that does not carry a TableHeader. Revision 0 is
+// ACPI 1.0 and stops after rsdtAddress; everything later carries the 64-bit pointer and a second
+// checksum over the whole of it.
+struct RootPointer {
+  char signature[8];
+  uint8_t checksum;
+  char oemId[6];
+  uint8_t revision;
+  uint32_t rsdtAddress;
+  uint32_t length;
+  uint64_t xsdtAddress;
+  uint8_t extendedChecksum;
+  uint8_t reserved[3];
+} Packed(1);
+
+static_assert(sizeof(RootPointer) == 36);
+
+constexpr size_t kRootPointerLegacySize = 20;
+
+struct MadtHeader {
+  TableHeader header;
+  uint32_t localApicAddress;
+  uint32_t flags;
+} Packed(1);
+
+static_assert(sizeof(MadtHeader) == 44);
+
+struct SubtableHeader {
+  uint8_t type;
+  uint8_t length;
+} Packed(1);
+
+struct MadtLocalApic {
+  SubtableHeader header;
+  uint8_t processorId;
+  uint8_t apicId;
+  uint32_t flags;
+} Packed(1);
+
+struct MadtIoApicEntry {
+  SubtableHeader header;
+  uint8_t id;
+  uint8_t reserved;
+  uint32_t address;
+  uint32_t globalIrqBase;
+} Packed(1);
+
+struct MadtOverride {
+  SubtableHeader header;
+  uint8_t bus;
+  uint8_t sourceIrq;
+  uint32_t globalIrq;
+  uint16_t intiFlags;
+} Packed(1);
+
+struct MadtLocalX2Apic {
+  SubtableHeader header;
+  uint16_t reserved;
+  uint32_t apicId;
+  uint32_t flags;
+  uint32_t processorUid;
+} Packed(1);
+
+enum SubtableType : uint8_t {
+  kLocalApic = 0,
+  kIoApic = 1,
+  kInterruptOverride = 2,
+  kLocalX2Apic = 9,
+};
+
+constexpr uint32_t kMadtEnabled = 1 << 0;
+
+// Polarity and trigger mode occupy two bits each, and in both the value that means "whatever the
+// bus normally does" is zero. Only the explicit deviation is acted on, which is why the other three
+// values of each field collapse into one answer here.
+constexpr uint16_t kIntiPolarityMask = 3;
+constexpr uint16_t kIntiActiveLow = 3;
+constexpr uint16_t kIntiTriggerMask = 0xc;
+constexpr uint16_t kIntiLevel = 0xc;
+
+// Fields of the FADT past its first revision, by offset, because the structure grew several times
+// and a short table stops partway through it. A table that does not reach past a field's end does
+// not have that field.
+constexpr uint32_t kFadtSciInterrupt = 46;
+constexpr uint32_t kFadtFlags = 112;
+constexpr uint32_t kFadtResetRegister = 116;
+constexpr uint32_t kFadtResetValue = 128;
+constexpr uint32_t kFadtResetSupported = 1 << 10;
+
+bool checksums(const void *table, size_t length) {
+  auto bytes = static_cast<const uint8_t *>(table);
+  uint8_t sum = 0;
+  for (size_t i = 0; i < length; ++i) {
+    sum = static_cast<uint8_t>(sum + bytes[i]);
+  }
+
+  return sum == 0;
+}
+
+bool signatureIs(const char (&signature)[4], const char *wanted) {
+  return memcmp(signature, wanted, sizeof(signature)) == 0;
+}
+
+// Maps a table whose length is in its own header: the header has to be read before the size of what
+// it belongs to is known, so this maps twice. Null for a table whose header does not checksum or
+// whose length cannot hold a header.
+const TableHeader *mapTable(physaddr_t address) {
+  auto probe = static_cast<const TableHeader *>(
+      mapIoSpace(address, sizeof(TableHeader), MemoryPermissions::kRead));
+  auto length = probe->length;
+  unmapIoSpace(const_cast<TableHeader *>(probe));
+
+  if (length < sizeof(TableHeader)) {
+    return nullptr;
+  }
+
+  auto table =
+      static_cast<const TableHeader *>(mapIoSpace(address, length, MemoryPermissions::kRead));
+  if (!checksums(table, length)) {
+    DbgPrintf("A firmware table at %llx does not checksum",
+              static_cast<unsigned long long>(address));
+    unmapIoSpace(const_cast<TableHeader *>(table));
+
+    return nullptr;
+  }
+
+  return table;
+}
+
+void unmapTable(const TableHeader *table) { unmapIoSpace(const_cast<TableHeader *>(table)); }
+
+// A field the FADT only has if it is long enough to reach past the end of it.
+template <typename T> bool readFadtField(const TableHeader *fadt, uint32_t offset, T &value) {
+  if (fadt->length < offset + sizeof(T)) {
+    return false;
+  }
+
+  memcpy(&value, addPtr(fadt, offset), sizeof(T));
+
+  return true;
+}
+
+void readFadt(const TableHeader *fadt, Tables &tables) {
+  uint16_t sci = 0;
+  if (readFadtField(fadt, kFadtSciInterrupt, sci)) {
+    tables.hasSciInterrupt = true;
+    tables.sciInterrupt = sci;
+  }
+
+  uint32_t flags = 0;
+  GenericAddress reset;
+  uint8_t value = 0;
+  if (readFadtField(fadt, kFadtFlags, flags) && (flags & kFadtResetSupported) &&
+      readFadtField(fadt, kFadtResetRegister, reset) &&
+      readFadtField(fadt, kFadtResetValue, value) && reset.address &&
+      ((reset.spaceId == kAddressSpaceSystemMemory) || (reset.spaceId == kAddressSpaceSystemIo))) {
+    tables.hasResetRegister = true;
+    tables.resetRegister = reset;
+    tables.resetValue = value;
+  }
+}
+
+// The MADT stays mapped for the life of the machine: madtEntries() hands out a range over it, and
+// re-reading firmware memory every time something asks what processors there are buys nothing.
+const MadtHeader *Madt;
+Tables Read;
+bool HasRead;
+
+// Walks the root table's entries, keeping the two the kernel needs. `stride` is 4 for an RSDT and 8
+// for an XSDT; entries are read by copy because neither table aligns them.
+void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
+  for (uint32_t offset = sizeof(TableHeader); offset + stride <= root->length; offset += stride) {
+    physaddr_t address = 0;
+    memcpy(&address, addPtr(root, offset), stride);
+    if (!address) {
+      continue;
+    }
+
+    auto table = mapTable(address);
+    if (!table) {
+      continue;
+    }
+
+    if (signatureIs(table->signature, "APIC") && !Madt) {
+      if (table->length < sizeof(MadtHeader)) {
+        DbgPrintf("The MADT is too short to hold its own header");
+        unmapTable(table);
+        continue;
+      }
+
+      Madt = reinterpret_cast<const MadtHeader *>(table);
+      tables.hasMadt = true;
+      continue;
+    }
+
+    if (signatureIs(table->signature, "FACP")) {
+      readFadt(table, tables);
+    }
+
+    unmapTable(table);
+  }
+}
+} // namespace
+
+MadtIterator &MadtIterator::operator++() {
+  offset_ += reinterpret_cast<const SubtableHeader *>(table_ + offset_)->length;
+  decode();
+
+  return *this;
+}
+
+void MadtIterator::decode() {
+  while (offset_ < length_) {
+    if (offset_ + sizeof(SubtableHeader) > length_) {
+      break;
+    }
+
+    auto subheader = reinterpret_cast<const SubtableHeader *>(table_ + offset_);
+    if ((subheader->length < sizeof(SubtableHeader)) || (offset_ + subheader->length > length_)) {
+      break;
+    }
+
+    switch (subheader->type) {
+    case kLocalApic: {
+      if (subheader->length < sizeof(MadtLocalApic)) {
+        break;
+      }
+
+      auto lapic = reinterpret_cast<const MadtLocalApic *>(subheader);
+      entry_.kind = MadtEntry::Kind::kProcessor;
+      entry_.processor = {.apicId = lapic->apicId,
+                          .processorId = lapic->processorId,
+                          .enabled = (lapic->flags & kMadtEnabled) != 0};
+
+      return;
+    }
+
+    case kLocalX2Apic: {
+      if (subheader->length < sizeof(MadtLocalX2Apic)) {
+        break;
+      }
+
+      // An x2APIC entry describes the same processor as a Local APIC entry whenever the identifier
+      // fits in eight bits, and firmware that publishes both expects one to be ignored. Reporting
+      // only the ones that could not have been described the other way is what keeps a processor
+      // from being started twice.
+      auto x2apic = reinterpret_cast<const MadtLocalX2Apic *>(subheader);
+      if (x2apic->apicId < 0xff) {
+        break;
+      }
+
+      entry_.kind = MadtEntry::Kind::kProcessor;
+      entry_.processor = {.apicId = x2apic->apicId,
+                          .processorId = x2apic->processorUid,
+                          .enabled = (x2apic->flags & kMadtEnabled) != 0};
+
+      return;
+    }
+
+    case kIoApic: {
+      if (subheader->length < sizeof(MadtIoApicEntry)) {
+        break;
+      }
+
+      auto ioapic = reinterpret_cast<const MadtIoApicEntry *>(subheader);
+      entry_.kind = MadtEntry::Kind::kIoApic;
+      entry_.ioApic = {.address = ioapic->address, .irqBase = ioapic->globalIrqBase};
+
+      return;
+    }
+
+    case kInterruptOverride: {
+      if (subheader->length < sizeof(MadtOverride)) {
+        break;
+      }
+
+      auto redirect = reinterpret_cast<const MadtOverride *>(subheader);
+      entry_.kind = MadtEntry::Kind::kInterruptOverride;
+      entry_.interruptOverride = {.source = redirect->sourceIrq,
+                                  .globalIrq = redirect->globalIrq,
+                                  .activeLow =
+                                      (redirect->intiFlags & kIntiPolarityMask) == kIntiActiveLow,
+                                  .level = (redirect->intiFlags & kIntiTriggerMask) == kIntiLevel};
+
+      return;
+    }
+
+    default:
+      break;
+    }
+
+    offset_ += subheader->length;
+  }
+
+  offset_ = length_;
+}
+
+MadtIterator MadtRange::begin() const {
+  MadtIterator iterator(table_, length_, table_ ? sizeof(MadtHeader) : 0);
+  iterator.decode();
+
+  return iterator;
+}
+
+MadtRange madtEntries() {
+  if (!Madt) {
+    return MadtRange();
+  }
+
+  return MadtRange(reinterpret_cast<const uint8_t *>(Madt), Madt->header.length);
+}
+
+const Tables &readTables() {
+  if (HasRead) {
+    return Read;
+  }
+
+  HasRead = true;
+
+  auto rsdp = acpiRootPointer();
+  if (!rsdp) {
+    DbgPrintf("This machine publishes no ACPI root pointer");
+
+    return Read;
+  }
+
+  auto root = static_cast<const RootPointer *>(
+      mapIoSpace(rsdp, sizeof(RootPointer), MemoryPermissions::kRead));
+
+  physaddr_t rootTable = 0;
+  size_t stride = 0;
+  if (memcmp(root->signature, "RSD PTR ", sizeof(root->signature)) != 0) {
+    DbgPrintf("The ACPI root pointer at %llx is not one", static_cast<unsigned long long>(rsdp));
+  } else if (!checksums(root, kRootPointerLegacySize)) {
+    DbgPrintf("The ACPI root pointer does not checksum");
+  } else if ((root->revision >= 2) && checksums(root, root->length) && root->xsdtAddress) {
+    rootTable = root->xsdtAddress;
+    stride = sizeof(uint64_t);
+  } else if (root->rsdtAddress) {
+    rootTable = root->rsdtAddress;
+    stride = sizeof(uint32_t);
+  }
+
+  unmapIoSpace(const_cast<RootPointer *>(root));
+  if (!rootTable) {
+    DbgPrintf("The ACPI root pointer names no root table");
+
+    return Read;
+  }
+
+  auto table = mapTable(rootTable);
+  if (!table) {
+    return Read;
+  }
+
+  Read.valid = true;
+  readRootTable(table, stride, Read);
+  unmapTable(table);
+
+  if (Read.hasSciInterrupt) {
+    DbgPrintf("The firmware raises its own events on interrupt %llu",
+              static_cast<unsigned long long>(Read.sciInterrupt));
+  }
+
+  if (Read.hasResetRegister) {
+    DbgPrintf("The machine resets by writing %hhx to %s %llx", Read.resetValue,
+              Read.resetRegister.spaceId == kAddressSpaceSystemIo ? "port" : "address",
+              static_cast<unsigned long long>(Read.resetRegister.address));
+  }
+
+  return Read;
+}
+} // namespace desktop::kernel::boot::firmware

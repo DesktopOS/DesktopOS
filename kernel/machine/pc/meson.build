@@ -8,6 +8,7 @@ kernel_cpp_sources += files(
   'acpi_os.cpp',
   'debugcon.cpp',
   'devices.cpp',
+  'firmware_tables.cpp',
   'init.cpp',
   'main.cpp',
 )
