@@ -46,7 +46,7 @@ asmoffsets = custom_target(
   # is a race rather than a failure: it fails when a header is half-written, and
   # succeeds on the rerun that follows. The libraries in kernel/meson.build take
   # the same three edges for the same reason.
-  depends: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
+  depends: [libc_generated_headers, system_call_generated_headers],
   command: [
     asmoffsets_tool,
     '--output',

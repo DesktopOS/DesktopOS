@@ -12,7 +12,6 @@
 #include <arch/msr.h>
 #include <arch/port.h>
 #include <arch/time.h>
-#include <kernel/acpi.h>
 #include <kernel/boot.h>
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
@@ -21,6 +20,7 @@
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 #include <machine/firmware_tables.h>
+#include <stdlib.h>
 #include <x86intrin.h>
 
 extern void *StartAp16;
@@ -493,86 +493,8 @@ void initializeKernel() {
   PageMagazinesEnabled = true;
 }
 
-#ifdef DBG
-// The same walk through ACPICA, so that the fixed-format reader is checked against the interpreter
-// on every machine the tests run on for as long as both are in the kernel. Reports rather than
-// asserts: a disagreement is worth seeing in full, and a test build that panics here would say
-// nothing about which of the two was wrong.
-void verifyMadt() {
-  char signature[] = ACPI_SIG_MADT;
-  ACPI_TABLE_HEADER *madt = nullptr;
-  auto found = AcpiGetTable(signature, 1, &madt) == AE_OK;
-  if (found != firmware::readTables().hasMadt) {
-    DbgPrintf("MADT disagreement: ACPICA %s it, the table reader %s",
-              found ? "found" : "did not find", firmware::readTables().hasMadt ? "did" : "did not");
-  }
-
-  if (!found) {
-    return;
-  }
-
-  auto entry = firmware::madtEntries().begin();
-  auto end = firmware::madtEntries().end();
-  for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt->Length;) {
-    auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(addPtr(madt, i));
-    i += subheader->Length;
-
-    bool matched = true;
-    switch (subheader->Type) {
-    case ACPI_MADT_TYPE_LOCAL_APIC: {
-      auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(subheader);
-      matched = (entry != end) && ((*entry).kind == firmware::MadtEntry::Kind::kProcessor) &&
-                ((*entry).processor.apicId == lapic->Id) &&
-                ((*entry).processor.enabled == ((lapic->LapicFlags & ACPI_MADT_ENABLED) != 0));
-      break;
-    }
-
-    case ACPI_MADT_TYPE_IO_APIC: {
-      auto ioapic = reinterpret_cast<const ACPI_MADT_IO_APIC *>(subheader);
-      matched = (entry != end) && ((*entry).kind == firmware::MadtEntry::Kind::kIoApic) &&
-                ((*entry).ioApic.address == ioapic->Address) &&
-                ((*entry).ioApic.irqBase == ioapic->GlobalIrqBase);
-      break;
-    }
-
-    case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE: {
-      auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(subheader);
-      matched = (entry != end) &&
-                ((*entry).kind == firmware::MadtEntry::Kind::kInterruptOverride) &&
-                ((*entry).interruptOverride.globalIrq == intover->GlobalIrq) &&
-                ((*entry).interruptOverride.source == intover->SourceIrq);
-      break;
-    }
-
-    default:
-      // Not a kind the reader reports, so there is nothing to line up against.
-      continue;
-    }
-
-    if (!matched) {
-      DbgPrintf("The table reader disagrees with ACPICA about MADT entry %hhu", subheader->Type);
-
-      break;
-    }
-
-    ++entry;
-  }
-
-  if (entry != end) {
-    DbgPrintf("The table reader found MADT entries ACPICA did not");
-  }
-
-  AcpiPutTable(madt);
-}
-#endif
-
 void initializeProcessors() {
   const auto &tables = firmware::readTables();
-
-#ifdef DBG
-  verifyMadt();
-#endif
-
   if (!tables.hasMadt) {
     // This system does not have an MADT.
     return;

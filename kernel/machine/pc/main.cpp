@@ -148,9 +148,12 @@ static void describeMemory() {
 // What the machine has, out of the namespace the firmware describes it with, written where user
 // space can read it. The builder collects on the kernel heap, which is why this is here and not in
 // startup().
+// What the machine has, out of what the firmware left where the kernel can read it. Two entries:
+// the scanout the loader kept running, and the ACPI service, which owns the namespace and publishes
+// everything in it. The builder collects on the kernel heap, which is why this is here and not in
+// startup().
 void buildDeviceTable() {
   DeviceTableBuilder builder;
-  auto found = acpiDevices(builder);
 
   // What the Acpi service is bound to. It is a device in the sense that matters here: it is
   // matched, bound and handed its authority the way every other device is, and what it carries is
@@ -160,7 +163,7 @@ void buildDeviceTable() {
   // Manager mints that too and the service needs no right to claim one.
   //
   // Absent on a machine that publishes no root pointer, which is then a machine with no devices at
-  // all -- everything else in the table comes out of the namespace this reaches.
+  // all -- everything else comes out of the namespace this reaches.
   const auto &tables = firmware::readTables();
   if (Boot.acpiRsdp && tables.valid) {
     DeviceTableEntry acpi;
@@ -175,6 +178,7 @@ void buildDeviceTable() {
   } else {
     DbgPrintf("No ACPI root pointer, so nothing will own the namespace");
   }
+
   if (Boot.framebufferBase && Boot.framebuffer.valid(Boot.framebufferSize)) {
     DeviceTableEntry display;
     display.name = "firmware-framebuffer";
@@ -187,7 +191,6 @@ void buildDeviceTable() {
               static_cast<unsigned long long>(Boot.framebufferBase));
   }
 
-  DbgPrintf("The ACPI namespace describes %llu devices", static_cast<unsigned long long>(found));
   if (!builder.build()) {
     DbgPrintf("This machine boots without a device table, and so without drivers");
   }
@@ -199,21 +202,11 @@ int initializationThread(void *context) {
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
-  // Both halves run here rather than in startup(), because ACPICA expects a thread to be running
-  // underneath it: AcpiOsGetThreadId and AcpiOsExecute have nothing to answer with until the
-  // scheduler exists.
-  acpi::initialize();
-
-  // Start additional processors. Needs the tables loaded above, for the MADT.
+  // Start additional processors, from the MADT. The tables are read on the way in and stay read,
+  // which is also where buildDeviceTable below gets the interrupt the firmware raises its own
+  // events on.
   initializeProcessors();
 
-  // After the IO APICs, because \_PIC(1) tells the firmware that the APIC interrupt model is the
-  // one in use, which is only true once they have been programmed.
-  acpi::enable();
-
-  // And after that, because the namespace is not loaded and _STA has not run until
-  // AcpiInitializeObjects has: a walk before this reports devices the firmware would have said were
-  // not there.
   buildDeviceTable();
 
 #ifdef DBG

@@ -90,10 +90,11 @@ maps it properly. This is the only thing a physical PC can say about itself befo
 display driver runs: nothing decodes the debug port. See
 [logging and program output](../services/output.md).
 
-The ACPI root pointer comes from the EFI configuration table rather than from
-ACPICA's `AcpiFindRootPointer`, which scans the BIOS data area and the read-only
-region below a megabyte. UEFI firmware is not obliged to have left a copy in
-either.
+The ACPI root pointer comes from the EFI configuration table rather than from a
+scan of the BIOS data area and the read-only region below a megabyte: UEFI
+firmware is not obliged to have left a copy in either. The kernel reads the MADT
+and FADT from it and publishes it to the [ACPI service](../services/acpi/acpi.md),
+which owns everything else ACPI describes.
 
 [`arch/x86_64/boot.S`](arch/x86_64/boot.S) is entered in long mode with paging
 already on, so it replaces state rather than establishing it: its own GDT, its own

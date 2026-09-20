@@ -1037,6 +1037,10 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     published.interruptFlags = context.params().getInterruptFlags();
   }
 
+  for (auto range : context.params().getPorts()) {
+    published.ports.push_back({range.getBase(), range.getCount()});
+  }
+
   published.messageRequester = context.params().getMessageRequester();
   if (context.paramHandles.transport.isValid()) {
     published.childTransport = std::make_shared<desktop::base::Channel>(

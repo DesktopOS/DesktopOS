@@ -6,11 +6,16 @@ DMA pool and optional bus transport. Kernel object rights restrict those handles
 There is no IOMMU, so these restrictions do not isolate device DMA from physical RAM.
 
 ```text
-ACPI / devicetree -> kernel device table -> Device Manager -> DriverProvider.bind
-                                               ^                   |
-                                      bus publication              v
+devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider.bind
+                                                    ^                   |
+                                           bus publication              v
 applications -> DeviceRegistry.open("block/0") -> DeviceProvider -> Block
 ```
+
+On the PC the kernel's table holds two entries, the firmware scanout and the ACPI
+service; everything with an `acpi:` identifier is published by that service, which
+owns the namespace and the interpreter in user space. See
+[services/acpi/acpi.md](../services/acpi/acpi.md).
 
 ## Enumeration and matching
 
@@ -123,8 +128,14 @@ sufficient for isolation.
 
 x86-64 has a second address space that registers cannot be mapped into, and the legacy
 devices a PC still describes in its ACPI namespace live there. `_CRS` I/O descriptors
-become the `ports` list on the device table node and on the `Device` a driver is bound
+become the `ports` list the ACPI service publishes and the `Device` a driver is bound
 with, and `ioPortsGrant` opens a range for the calling process.
+
+The ACPI service itself is granted the whole space in one call. AML reaches a port
+through an OperationRegion that is not known about until the method holding it runs,
+and ACPICA has no callback that says which ports a method is about to touch, so there
+is no narrower set to ask for. That service also holds `physical-memory`, which makes
+the process running firmware-supplied bytecode an authority over all of RAM.
 
 Permission is the processor's own: each processor's task state segment carries an I/O
 permission bitmap, and the thread switch opens what the incoming process holds and closes

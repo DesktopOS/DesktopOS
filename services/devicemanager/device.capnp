@@ -50,8 +50,8 @@ struct Device {
   #
   # Numbers rather than a handle, because permission to reach a port is not an object: a driver
   # holding `io-ports` in its manifest calls ioPortsGrant with what it reads here, and the manager
-  # has nothing to mint on its behalf. Empty on aarch64 and for anything a bus published, neither of
-  # which describes a port range.
+  # has nothing to mint on its behalf. Empty on aarch64, which has no I/O space, and for a device
+  # published by a bus whose children decode no ports.
   ports @11 :List(PortRange);
 }
 
@@ -150,6 +150,11 @@ interface DeviceManager {
               interruptFlags  :UInt32,
               # PCI segment/requester, or 0xffffffff when this is not a PCI function.
               messageRequester :UInt32,
+              # The I/O ports this device decodes, for a bus whose children have any. A PCI bus
+              # publishes none -- a function's I/O base address registers are not something a
+              # program can be handed -- but an ACPI namespace describes them, and the legacy
+              # devices that are reachable no other way are described nowhere else.
+              ports           :List(PortRange),
               # The bus-specific channel the eventual class driver talks to.
               transport       :UInt32 $Rpc.handle(channel))
           -> (deviceId :UInt64);

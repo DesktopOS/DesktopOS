@@ -719,10 +719,10 @@ endif
 #   ACPICA
 #
 #   Consumed straight out of the acpica submodule: the sources below build into
-#   the kernel, alongside kernel/machine/pc/acpi_os.cpp, and source/include is
-#   on the kernel's include path (kernel/include/private/kernel.h includes
-#   acpi.h). The private copy this replaced was ACPICA 20160527, split across
-#   common-include/acpi and drivers/Acpi/components.
+#   the Acpi service, alongside services/acpi/acpi_os.cpp, which is the operating
+#   system layer for them. Nothing here is in the kernel -- see
+#   services/acpi/acpi.md. The private copy this replaced was ACPICA 20160527,
+#   split across common-include/acpi and drivers/Acpi/components.
 #
 #   That copy was verbatim upstream apart from one edit, which the generated
 #   acenv.h below carries forward: acenv.h ends its chain of host configuration
@@ -774,8 +774,9 @@ acpica_include = [
 #                   set. acdesktop.h sets none of the three.
 #
 # and utprint.c, which defines snprintf, vsnprintf and sprintf for hosts that
-# have none. acdesktop.h sets ACPI_USE_SYSTEM_CLIBRARY, so those come from
-# llvm-libc and ACPICA's are duplicate definitions the kernel link rejects.
+# have none. acdesktop.h sets ACPI_USE_SYSTEM_CLIBRARY, so those come from mlibc.
+# A duplicate there is silently preferred rather than refused, which is a worse
+# failure than a link error, so the file stays out.
 # Nothing else needs the file: the AcpiUt* helpers it also defines are declared
 # in acclib.h, which accommon.h includes only under
 # #ifndef ACPI_USE_SYSTEM_CLIBRARY -- the same guard utclib.c wraps its entire

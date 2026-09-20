@@ -8,8 +8,40 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace desktop::acpi {
+
+// DeviceInterrupt::flags, spelled here rather than reached through <desktop/device_table.h>: this
+// service publishes devices and does not read the kernel's table.
+inline constexpr uint32_t kInterruptLevel = 1u << 0;
+inline constexpr uint32_t kInterruptActiveLow = 1u << 1;
+
+// One device out of the namespace, in the terms DeviceManager.publish takes.
+struct Device {
+  struct Register {
+    uint64_t address;
+    uint64_t size;
+  };
+
+  struct Interrupt {
+    uint32_t number;
+    uint32_t flags;
+    bool present;
+  };
+
+  struct Port {
+    uint32_t base;
+    uint32_t count;
+  };
+
+  std::string name;
+  std::vector<std::string> identifiers;
+  std::vector<Register> registers;
+  Interrupt interrupt = {};
+  std::vector<Port> ports;
+};
 
 // Where AcpiOsGetRootPointer answers from. The service does not go looking for the root pointer:
 // the Device Manager mints a mapping of the page the kernel said it was on and hands it over with
@@ -18,12 +50,24 @@ namespace desktop::acpi {
 // this service on a machine that publishes no root pointer.
 void setRootPointer(uint64_t address);
 
+// Every device the namespace describes that carries an identifier. Belongs after
+// AcpiInitializeObjects: _STA has not run until then, and a walk before it reports devices the
+// firmware would have said were not there.
+std::vector<Device> namespaceDevices();
+
 // Where a PCI function's configuration space is, physically, from the MCFG. The address of the
 // function at the start of `bus`, to which its own offset is added. Zero for a segment and bus no
 // window covers, which is AML naming configuration space this machine does not map.
 //
 // Read on the first call, so the tables have to be loaded before it.
 uint64_t configurationWindow(uint16_t segment, uint8_t bus);
+
+// Applies the MADT's interrupt source overrides to an ISA interrupt number, which is what an IRQ
+// resource descriptor carries. `number` and `flags` are updated where the firmware moved the line
+// or said it idles the other way, and left alone where it did not.
+//
+// Read on the first call, so the tables have to be loaded before it.
+void interruptOverride(uint32_t source, uint32_t &number, uint32_t &flags);
 
 // Drains whatever AcpiOsExecute was handed. Called where it is known to be safe to run ACPICA
 // reentrantly, which is between operations rather than inside one.

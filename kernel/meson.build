@@ -145,10 +145,10 @@ kernel_c_sources = files(
 kernel_asm_sources = []
 
 # The same three lists for upstream code that builds with the kernel's own
-# flags, which is ACPICA and libunwind. They are separate only so that
+# flags, which is libunwind. They are separate only so that
 # first_party_warning_flags can apply to the first-party archives and not to
-# these: the flags each object is compiled with are otherwise identical, and the
-# machine directory that wants ACPICA appends to these the way it appends to the
+# these: the flags each object is compiled with are otherwise identical, and a
+# machine or architecture directory appends to these the way it appends to the
 # others.
 kernel_upstream_c_sources = []
 kernel_upstream_cpp_sources = []
@@ -197,25 +197,23 @@ kernel_main = static_library(
   # friends for every translation unit here, and without this Ninja is free to
   # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
   # above describes, and the same fix.
-  # acpica_acenv is the same kind of edge: kernel/include/kernel/acpi.h
-  # includes acpi.h, and the -include in acpica_include has to exist first.
-  # The generated system call headers are a third: <base/system/numbers.h> and
+  # The generated system call headers are a second: <base/system/numbers.h> and
   # <base/system/kernel.h> are what every handler includes.
-  sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + first_party_warning_flags,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + first_party_warning_flags,
+  sources: [libc_generated_headers, system_call_generated_headers],
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
 )
 
-# ACPICA and libunwind, compiled exactly as kernel_main is but without
-# first_party_warning_flags. Both are warning clean under -Wall today and
-# neither is code this tree can fix, so a warning from one is something to read
-# rather than something that should stop the build.
+# libunwind, compiled exactly as kernel_main is but without
+# first_party_warning_flags. It is warning clean under -Wall today and is not
+# code this tree can fix, so a warning from it is something to read rather than
+# something that should stop the build.
 kernel_upstream = static_library(
   'kernel_upstream',
   kernel_upstream_cpp_sources + kernel_upstream_c_sources,
-  sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
+  sources: [libc_generated_headers, system_call_generated_headers],
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
 )
 
 #############################################################

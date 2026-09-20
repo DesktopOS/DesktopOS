@@ -38,45 +38,6 @@ bool failed(const char *what, ACPI_STATUS status) {
   return true;
 }
 
-// One namespace object, as a line in the log.
-//
-// The whole walk is reported because this is what says the interpreter reached the same devices the
-// kernel's copy of it does. Nothing is published yet: the kernel still builds the device table off
-// its own walk, and two publishers of the same device would be two drivers bound to it.
-ACPI_STATUS describeDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
-  auto count = static_cast<size_t *>(context);
-  ++*count;
-
-  ACPI_DEVICE_INFO *info = nullptr;
-  if (ACPI_FAILURE(AcpiGetObjectInfo(object, &info))) {
-    return AE_OK;
-  }
-
-  char path[128];
-  ACPI_BUFFER name = {sizeof(path), path};
-  if (ACPI_FAILURE(AcpiGetName(object, ACPI_FULL_PATHNAME, &name))) {
-    path[0] = 0;
-  }
-
-  std::string identifiers;
-  if (info->Valid & ACPI_VALID_HID) {
-    identifiers = info->HardwareId.String;
-  }
-
-  if (info->Valid & ACPI_VALID_CID) {
-    for (UINT32 i = 0; i < info->CompatibleIdList.Count; ++i) {
-      identifiers += identifiers.empty() ? "" : " ";
-      identifiers += info->CompatibleIdList.Ids[i].String;
-    }
-  }
-
-  desktop::base::logInfo("%s: %s", path,
-                         identifiers.empty() ? "(no identifier)" : identifiers.c_str());
-  ACPI_FREE(info);
-
-  return AE_OK;
-}
-
 // The service has nothing to say to a caller, and still has to take one: every bound device is
 // reachable by the name the manager gave it. What is worth talking to in an ACPI namespace is the
 // devices in it, and each of those is a device of its own.
@@ -185,14 +146,55 @@ private:
   }
 
   desktop::base::Task enumerate() {
-    size_t found = 0;
-    AcpiGetDevices(nullptr, describeDevice, &found, nullptr);
-    desktop::base::logInfo("The ACPI namespace describes %llu device(s), none of them published "
-                           "yet; the kernel still builds the device table.",
-                           static_cast<unsigned long long>(found));
+    size_t published = 0;
 
-    // Said with nothing published. The manager counts buses rather than devices, so a bus that
-    // publishes none still has to say it is finished or the boot pass waits for it forever.
+    for (const auto &device : desktop::acpi::namespaceDevices()) {
+      auto request = devices_->publishRequest();
+      request.setParent(node_);
+      request.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
+
+      auto identifiers = request.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
+      for (unsigned i = 0; i < device.identifiers.size(); ++i) {
+        identifiers.set(
+            i, capnp::Text::Reader(device.identifiers[i].data(), device.identifiers[i].size()));
+      }
+
+      auto registers = request.initRegisters(static_cast<unsigned>(device.registers.size()));
+      for (unsigned i = 0; i < device.registers.size(); ++i) {
+        registers[i].setAddress(device.registers[i].address);
+        registers[i].setSize(device.registers[i].size);
+        registers[i].setBusAddress(device.registers[i].address);
+      }
+
+      auto ports = request.initPorts(static_cast<unsigned>(device.ports.size()));
+      for (unsigned i = 0; i < device.ports.size(); ++i) {
+        ports[i].setBase(device.ports[i].base);
+        ports[i].setCount(device.ports[i].count);
+      }
+
+      request.setInterruptNumber(device.interrupt.present ? device.interrupt.number : 0);
+      request.setInterruptFlags(device.interrupt.flags);
+
+      // Not a PCI function. The bridge this publishes is where PCI begins, and what is behind it is
+      // PciBus's to publish and to say the requester of.
+      request.setMessageRequester(0xffffffff);
+
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        desktop::base::logError("Publishing %s failed with %ld.", device.name.c_str(),
+                                static_cast<long>(response.status()));
+        continue;
+      }
+
+      ++published;
+    }
+
+    desktop::base::logInfo("The ACPI namespace describes %llu device(s).",
+                           static_cast<unsigned long long>(published));
+
+    // The manager is walking its list waiting for this. Everything above arrived after it had gone
+    // past the device that produced it, so until this is said it has no way to know whether more is
+    // coming -- and on this machine the PCI host bridge every disk is behind is one of them.
     auto finished = co_await devices_->enumeratedRequest().send();
     if (!finished.ok()) {
       desktop::base::logError("Saying the ACPI namespace is enumerated failed with %ld.",
