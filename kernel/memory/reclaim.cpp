@@ -83,6 +83,21 @@ constexpr int64_t kKillTimeout = 2000000;
 
 std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
 
+// How many pages to pretend are gone. See setSimulatedShortage in memory.h for what it is for.
+//
+// Subtracted wherever a shortage is decided and nowhere else, so that it moves the level and drives
+// the sweep without a single allocation being refused. Zero on a machine nobody is testing, which
+// is every production machine: nothing sets this but the system call, and that call is not built
+// into a production kernel.
+std::atomic<uint64_t> SimulatedShortage;
+
+// Free pages as the reclaimer is to believe them, which is the real count less what is being
+// pretended away, floored at zero.
+uint64_t shortOf(uint64_t pages) {
+  auto pretended = SimulatedShortage.load(std::memory_order_relaxed);
+  return (pages > pretended) ? (pages - pretended) : 0;
+}
+
 const char *pressureName(MemoryPressure level) {
   switch (level) {
   case MemoryPressure::kWarning:
@@ -136,7 +151,7 @@ void evaluatePressure() {
     return;
   }
 
-  auto available = freePageCount() + cachedPageCount();
+  auto available = shortOf(freePageCount() + cachedPageCount());
   auto current = Level.load(std::memory_order_relaxed);
   auto next = levelFor(current, available, total);
   if (next == current) {
@@ -171,7 +186,7 @@ int reclaimThread(void *) {
     traceCounter(TraceCategory::kCompress, "compressedPages", compressedPageCount());
     traceCounter(TraceCategory::kCompress, "storePages", compressedStorePages());
 
-    auto free = freePageCount();
+    auto free = shortOf(freePageCount());
     if (free >= LowWater) {
       continue;
     }
@@ -206,6 +221,16 @@ void countFaultReclaim() {
 }
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
+
+uint64_t setSimulatedShortage(uint64_t pages) {
+  auto previous = SimulatedShortage.exchange(pages, std::memory_order_relaxed);
+
+  // Told rather than waited for. The sweep looks every 250 ms and would find this on its own, but a
+  // caller that has just asked for a shortage is about to wait for the level to move, and the wait
+  // it writes should be for the level and not for the tick.
+  evaluatePressure();
+  return previous;
+}
 
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
 
@@ -258,7 +283,7 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
 
   // Keep headroom for allocating compression-store pages and restoring compressed pages.
   // Severe shortages must use reclamation or process termination.
-  if (freePageCount() < (LowWater / 2)) {
+  if (shortOf(freePageCount()) < (LowWater / 2)) {
     return 0;
   }
 

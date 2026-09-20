@@ -157,4 +157,29 @@ SystemCallError systemPressureObject(desktop::PressureHandle *pressure) {
   space.copyIn(pressure, &handle, sizeof(handle));
   return SystemCallError::kSuccess;
 }
+
+SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
+#ifdef DBG
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, previous)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Refused rather than clamped. A shortage larger than the machine is a caller that has worked one
+  // out wrongly, and answering it with the largest sensible number would hide that.
+  if (pages > totalPageCount()) {
+    return SystemCallError::kOutOfBounds;
+  }
+
+  auto was = setSimulatedShortage(pages);
+  space.copyIn(previous, &was, sizeof(was));
+  return SystemCallError::kSuccess;
+#else
+  // A production kernel has no business pretending anything about its memory. The call is declared
+  // in both builds so that the numbers of the calls after it do not move; only the answer differs.
+  (void)pages;
+  (void)previous;
+  return SystemCallError::kNoCall;
+#endif
+}
 } // namespace desktop::kernel::syscall

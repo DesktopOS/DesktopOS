@@ -60,6 +60,19 @@ uint64_t faultReclaimCount();
 // to reclaim, against free memory plus the file cache.
 MemoryPressure memoryPressure();
 
+// Pretends the machine is short of `pages` more than it is, and says what it was pretending before.
+//
+// Everything that decides whether the machine is short reads one number -- free pages, plus the
+// cache for the level -- and this is subtracted from it. The sweep then compresses and reclaims,
+// and the level moves, exactly as they would against a real shortage, while every page is still
+// there for whoever asks. Nothing else changes: an allocation is refused only when the pages are
+// genuinely gone.
+//
+// It exists so that the reclaim and pressure paths can be tested without taking the machine's
+// memory away from the services running on it, which is a cascade rather than a test. Reachable
+// only from a test build; see purgesVolatileUnderPressure and memory.md.
+uint64_t setSimulatedShortage(uint64_t pages);
+
 void unmapIoSpace(void *address);
 
 // size_t rather than unsigned, because it is masked against physical addresses. `~(kPageSize - 1)`

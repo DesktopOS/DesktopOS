@@ -193,6 +193,22 @@ SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
 // Unprivileged, for the reason systemMemoryInfo is: what this machine was booted with is not a
 // secret from the programs running on it.
 SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length);
+
+// Tells the kernel to behave as though `pages` more were gone than are, and says through
+// `previous` what it was pretending before. Zero stops it pretending.
+//
+// The reclaim sweep and the pressure level both decide from one number -- free pages, plus the
+// cache for the level -- and this is subtracted from it. Compression, reclamation and the level
+// itself then run as they would against a real shortage, while every page remains there for
+// whoever asks: no allocation anywhere is refused because of this.
+//
+// It exists so that a test can exercise those paths without taking the machine's memory away from
+// the services running on it. Doing that for real refuses allocations in every process at once,
+// across code that is not all hardened for it, which is a cascade rather than a test.
+//
+// Test builds only. A production kernel answers kNoCall, which is what a caller should expect and
+// is why the call is declared either way rather than moving the numbers of the calls after it.
+SystemCall SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

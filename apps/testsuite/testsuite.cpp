@@ -562,25 +562,29 @@ static int offersVolatileMemory() {
 
 // And what it means when the system does need it.
 //
-// Create pressure until the sweep recovers the offered cache. Ordinary memory must survive,
-// and releasing the pressure must restore the normal level. Exhaustion belongs to endsTheLargest.
+// The machine is told to believe it has no memory left rather than actually being emptied. Every
+// path this came for reads one number -- free pages, plus the cache for the level -- and
+// systemSimulateShortage is subtracted from it, so the sweep compresses and reclaims and the level
+// moves exactly as they would against a real shortage. See kernel/memory/memory.md.
 //
-// Nothing here asserts that a *fault* reclaimed a page. It cannot: the sweep can recover enough
-// memory before the allocation loop ends that no fault ever has to, which is timing and not
-// behaviour. See kernel/memory/memory.md.
+// Taking the memory for real is what this used to do, and it was the least reliable test in the
+// suite. Emptying the machine refuses allocations in every other process at the same time --
+// DesktopFs, Volumes, the Compositor -- across paths that are not all hardened for it, so a failure
+// here was as likely to be a service dying as anything about reclamation. It also took minutes,
+// because it faulted in every page the machine had one at a time.
+//
+// What is given up: nothing here proves that an allocation which genuinely cannot be answered
+// reclaims a page. That path is endsTheLargest's, which reaches it with a bounded process rather
+// than a bounded machine.
 static int purgesVolatileUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
-  constexpr size_t kChunkPages = 512;
-  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
 
-  // Leave room for page tables and other processes while waiting for the reclaim sweep.
-  constexpr uint64_t kReservePages = 4096;
+  // How long to wait for the sweep, which looks every 250 ms. Generous: what is being waited for is
+  // one tick, and a machine that has not managed one in five seconds has something else wrong.
+  constexpr int kSweepAttempts = 100;
+  constexpr long kSweepPause = 50 * 1000 * 1000;
 
-  // How often to ask where the pressure level has got to. Often, because the level is what this
-  // came for and the answer is wanted from the machine at its tightest rather than after it.
-  constexpr size_t kPollPages = 8;
-
-  debugf("Taking the machine's memory away from it:\n");
+  debugf("Telling the machine its memory is gone:\n");
   int failures = 0;
 
   desktop::SystemMemoryInfo before = {};
@@ -589,6 +593,10 @@ static int purgesVolatileUnderPressure() {
     debugf("  systemMemoryInfo failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
+
+  // At rest, with the machine having read a great many files by now.
+  failures += before.pressure != desktop::MemoryPressure::kNormal;
+  failures += !before.cachedPages;
 
   // Two caches of the same size: one offered to the system and one not. What separates them by the
   // end is the whole of what volatile memory means.
@@ -614,12 +622,8 @@ static int purgesVolatileUnderPressure() {
               desktop::SystemCallError::kSuccess;
   failures += !retained;
 
-  // At rest, with the machine having read a great many files by now.
-  failures += before.pressure != desktop::MemoryPressure::kNormal;
-  failures += !before.cachedPages;
-
-  // Watching the level rather than asking for it. Bound before anything is taken, so that the
-  // binding is in place for the first move and not made after it.
+  // Watching the level rather than asking for it. Bound before anything is pretended away, so that
+  // the binding is in place for the first move and not made after it.
   constexpr uintptr_t kPressureKey = 0x9e55;
   desktop::PressureHandle pressure;
   desktop::PortHandle port;
@@ -635,91 +639,74 @@ static int purgesVolatileUnderPressure() {
     return 1;
   }
 
-  auto limit = before.freePages;
-  auto reclaims = before.faultReclaims;
-  auto highest = before.pressure;
-  std::vector<void *> chunks;
-  uint64_t taken = 0;
-
-  // Stop once both observable contracts are exercised, retaining headroom for the sweep.
-  while (taken < limit) {
-    auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
-    if (chunk == MAP_FAILED) {
-      break;
-    }
-
-    chunks.push_back(chunk);
-
-    // Every page of it, because a page nothing touches is never faulted on and never costs
-    // anything, which is the whole of what makes this system overcommit.
-    auto bytes = static_cast<volatile char *>(chunk);
-    for (size_t page = 0; (page < kChunkPages) && (taken < limit); ++page) {
-      bytes[page * kPageSize] = 1;
-      ++taken;
-
-      if (page % kPollPages) {
-        continue;
-      }
-
-      desktop::SystemMemoryInfo now = {};
-      if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
-        reclaims = now.faultReclaims;
-        if (now.pressure > highest) {
-          highest = now.pressure;
-        }
-        // Repeating the current volatility state reports retention without withdrawing the offer.
-        if (highest != desktop::MemoryPressure::kNormal) {
-          failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
-                      desktop::SystemCallError::kSuccess;
-        }
-        if ((highest != desktop::MemoryPressure::kNormal && !retained) ||
-            now.freePages <= kReservePages) {
-          limit = taken;
-        }
-      }
-    }
+  // Everything the level counts as available, so that whatever the thresholds are the machine is
+  // below all of them. Asking for a shortage that lands exactly on one would be testing arithmetic
+  // this has no business knowing; asking for all of it cannot land anywhere but the bottom.
+  //
+  // It also means the sweep skips compression, which it does below half its mark. That is the same
+  // choice a real severe shortage gets, and compression has its own test in
+  // kernel/memory/compress_test.cpp.
+  auto shortage = before.freePages + before.cachedPages;
+  uint64_t restored = 0;
+  if (auto told = desktop::base::systemSimulateShortage(shortage, &restored);
+      told != desktop::SystemCallError::kSuccess) {
+    debugf("  simulating a shortage of %llu page(s) failed with %ld.\n",
+           static_cast<unsigned long long>(shortage), static_cast<long>(told));
+    return failures + 1;
   }
+  failures += restored != 0;
 
-  // At the reserve, allow the background sweep to run without allocating more memory.
-  for (int attempt = 0; retained && attempt < 40; ++attempt) {
-    timespec pause = {0, 50 * 1000 * 1000};
-    nanosleep(&pause, nullptr);
-    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
-                desktop::SystemCallError::kSuccess;
-    desktop::SystemMemoryInfo now = {};
-    if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
-      highest = std::max(highest, now.pressure);
-      reclaims = now.faultReclaims;
-    }
-  }
-
-  for (auto chunk : chunks) {
-    failures += munmap(chunk, kChunkPages * kPageSize) != 0;
-  }
-
-  // The pressure must have been observed before the allocations were released.
+  // The level moves on the same call, so this is already true; read rather than waited for, because
+  // a wait here would pass whether or not it was.
+  desktop::SystemMemoryInfo during = {};
+  desktop::base::systemMemoryInfo(&during);
+  auto highest = during.pressure;
   if (highest == desktop::MemoryPressure::kNormal) {
-    debugf("  taking %llu page(s) never raised the pressure level.\n",
-           static_cast<unsigned long long>(taken));
+    debugf("  pretending %llu page(s) away left the level at normal.\n",
+           static_cast<unsigned long long>(shortage));
     ++failures;
   }
 
-  // And giving it back has to be noticed too, which is the looser threshold a level is left at
-  // doing its job. The sweep is what looks, so this waits rather than asking once.
-  desktop::MemoryPressure settled = highest;
-  for (int attempt = 0; (attempt < 40) && (settled != desktop::MemoryPressure::kNormal);
-       ++attempt) {
-    timespec pause = {0, 50 * 1000 * 1000};
+  // And the sweep takes the offer. Repeating the current volatility state reports retention without
+  // withdrawing the offer, which is how this asks without changing the answer.
+  int sweeps = 0;
+  for (; retained && (sweeps < kSweepAttempts); ++sweeps) {
+    timespec pause = {0, kSweepPause};
     nanosleep(&pause, nullptr);
+    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+                desktop::SystemCallError::kSuccess;
+  }
 
+  if (retained) {
+    debugf("  a volatile cache survived %d sweep(s) of simulated pressure.\n", sweeps);
+    ++failures;
+  }
+
+  // Given back, whatever happened above. Leaving the machine pretending would leave every test
+  // after this one running against a kernel that thinks it is out of memory.
+  uint64_t stillPretending = 0;
+  failures += desktop::base::systemSimulateShortage(0, &stillPretending) !=
+              desktop::SystemCallError::kSuccess;
+  failures += stillPretending != shortage;
+
+  // And giving it back has to be noticed too, which is the looser threshold a level is left at
+  // doing its job.
+  desktop::MemoryPressure settled = highest;
+  for (int attempt = 0; (attempt < kSweepAttempts) && (settled != desktop::MemoryPressure::kNormal);
+       ++attempt) {
     desktop::SystemMemoryInfo now = {};
     if (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) {
       settled = now.pressure;
     }
+    if (settled != desktop::MemoryPressure::kNormal) {
+      timespec pause = {0, kSweepPause};
+      nanosleep(&pause, nullptr);
+    }
   }
 
   if (settled != desktop::MemoryPressure::kNormal) {
-    debugf("  pressure stayed at %d after the memory was given back.\n", static_cast<int>(settled));
+    debugf("  pressure stayed at %d after the shortage was given back.\n",
+           static_cast<int>(settled));
     ++failures;
   }
 
@@ -751,9 +738,6 @@ static int purgesVolatileUnderPressure() {
     }
   }
 
-  desktop::base::logInfo("%zu of %zu offered page(s) survived; ordinary memory kept all of its.",
-                         survivors, kCachePages);
-
   failures += desktop::base::vmarFree(cacheVmar, offeredAt, kCachePages * kPageSize) !=
               desktop::SystemCallError::kSuccess;
   failures += desktop::base::vmarFree(cacheVmar, keptAt, kCachePages * kPageSize) !=
@@ -778,12 +762,12 @@ static int purgesVolatileUnderPressure() {
   failures += desktop::base::handleClose(port) != desktop::SystemCallError::kSuccess;
   failures += desktop::base::handleClose(pressure) != desktop::SystemCallError::kSuccess;
 
-  // The fault reclaims are reported and not asserted, for the reason above the function.
   desktop::base::logInfo(
-      "Took %llu page(s) against %llu free, %llu fault reclaim(s), cache %llu, peak pressure %d.",
-      static_cast<unsigned long long>(taken), static_cast<unsigned long long>(before.freePages),
-      static_cast<unsigned long long>(reclaims - before.faultReclaims),
-      static_cast<unsigned long long>(before.cachedPages), static_cast<int>(highest));
+      "Pretended %llu page(s) away against %llu free and %llu cached; %zu of %zu offered page(s) "
+      "survived %d sweep(s), peak pressure %d.",
+      static_cast<unsigned long long>(shortage), static_cast<unsigned long long>(before.freePages),
+      static_cast<unsigned long long>(before.cachedPages), survivors, kCachePages, sweeps,
+      static_cast<int>(highest));
 
   return failures;
 }

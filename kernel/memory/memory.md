@@ -41,6 +41,26 @@ running to its trap return and will not spend what a kill would recover, and
 fault ends a second, unrelated process -- in practice a service, those being what is
 left once the runaway is exiting.
 
+## Simulating a shortage
+
+Everything that decides whether the machine is short reads one number: free pages for the
+sweep, free pages plus the cache for the level. `setSimulatedShortage` in
+[reclaim.cpp](reclaim.cpp) subtracts a count from that number wherever it is read and
+nowhere else. Compression, reclamation and the level then run as they would against a real
+shortage, while every page is still there for whoever asks -- no allocation is refused
+because of it.
+
+It exists for the tests. Reaching these paths by actually emptying the machine refuses
+allocations in every process at once, across code that is not all hardened for it, so a
+failure is as likely to be a service dying as anything about reclamation.
+`purgesVolatileUnderPressure` uses it; the out-of-memory kill path cannot, because it is
+reached only from an allocation that genuinely failed, and `endsTheLargest` bounds one
+process instead.
+
+`systemSimulateShortage` is the system call. It is answered only by a test build; a
+production kernel returns `kNoCall`. The call is declared in both so that the numbers of
+the calls after it do not move.
+
 ## The reserve
 
 [reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MiB, in
