@@ -128,6 +128,8 @@ struct SystemProcessorInfo {
 
   // Microseconds this processor spent in its idle thread. What is left of the machine's uptime is
   // what it did instead, so utilisation is a subtraction rather than a second counter.
+  //
+  // Never greater than the uptime reported alongside it, so that subtraction cannot underflow.
   uint64_t idleMicroseconds;
 
   // The process whose thread it is running, or kIdleProcessor while it is idle. The kernel's own
@@ -137,6 +139,11 @@ struct SystemProcessorInfo {
   // Start of the running quantum on the upMicroseconds clock. Add elapsed time to
   // runningProcessId's charged CPU time. These fields are sampled separately, so the
   // identity and start time may come from different scheduling states.
+  //
+  // Never later than the uptime reported alongside it: `upMicroseconds - quantumStart` is the
+  // elapsed time and cannot underflow. A quantum that began during the call, or one timed by a
+  // processor whose clock runs a little ahead of the one that read the uptime, is reported as
+  // having begun at the uptime, so the elapsed time is zero rather than enormous.
   uint64_t quantumStart;
 };
 } // namespace desktop
@@ -166,7 +173,8 @@ SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressur
 // `reported` receives how many entries were written, which is how many processors there are when
 // `count` was at least that; a smaller `count` fills what it can and is not an error. The uptime
 // comes back beside them because every ratio a caller works out is taken against it, and reading it
-// separately would be reading it at a different moment from the counters.
+// separately would be reading it at a different moment from the counters. It is read after them and
+// is never earlier than any figure reported with it, so a caller's subtractions cannot underflow.
 //
 // Unprivileged, for the reason systemMemoryInfo is.
 SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,

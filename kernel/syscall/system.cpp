@@ -9,6 +9,8 @@
 
 #include "../memory/memory_int.h"
 
+#include <algorithm>
+
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
 #include <kernel/pressure.h>
@@ -54,11 +56,6 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
     return SystemCallError::kAccess;
   }
 
-  // The uptime first, and once. Every ratio a caller works out is taken against it, so reading it
-  // per processor would be measuring each one against a different moment -- and a processor whose
-  // quantum began after the uptime was read would appear to have started in the future.
-  auto now = getMonotonicTicks();
-
   desktop::SystemProcessorInfo staged[desktop::kMaxProcessorInfoCount];
   size_t written = 0;
   for (unsigned number = 0; (number < processorCount()) && (written < count); ++number) {
@@ -77,6 +74,23 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
         .quantumStart = block->quantumStart.load(std::memory_order_relaxed),
     };
     ++written;
+  }
+
+  // The uptime last, and once. Once because every ratio a caller works out is taken against it, and
+  // reading it per processor would measure each against a different moment. Last because the
+  // counters above are what it has to be no earlier than: read first, every processor that starts a
+  // quantum or accumulates idle time during the walk reports a figure past an uptime that was taken
+  // before it happened, and a caller subtracting one from the other underflows.
+  auto now = getMonotonicTicks();
+
+  // And clamped, which is what makes it a guarantee rather than a near-certainty. The ordering
+  // above settles it on a machine whose processors read one counter, which is what aarch64 has; on
+  // x86_64 the clock is each processor's own timestamp counter, and two of them need not agree to
+  // the microsecond. A start reported later than the uptime is reported as the uptime instead, so
+  // the difference is zero rather than enormous.
+  for (size_t index = 0; index < written; ++index) {
+    staged[index].quantumStart = std::min(staged[index].quantumStart, now);
+    staged[index].idleMicroseconds = std::min(staged[index].idleMicroseconds, now);
   }
 
   space.copyIn(entries, staged, written * sizeof(*staged));
