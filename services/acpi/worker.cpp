@@ -9,6 +9,7 @@
 #include <base/error.h>
 #include <base/log.h>
 #include <base/port.h>
+#include <base/system/port.h>
 #include <deque>
 #include <pthread.h>
 
@@ -35,6 +36,19 @@ pthread_mutex_t QueueLock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t QueueChanged = PTHREAD_COND_INITIALIZER;
 pthread_cond_t QueueIdle = PTHREAD_COND_INITIALIZER;
 bool Running;
+
+// What an RPC handler asked to have run, and where to say it is finished. The work itself is on the
+// caller's stack frame -- a suspended coroutine -- so nothing here owns it.
+struct Call {
+  void (*run)(void *);
+  void *state;
+  PortHandle port;
+  uintptr_t key;
+};
+
+std::deque<Call> Calls;
+pthread_mutex_t CallLock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t CallQueued = PTHREAD_COND_INITIALIZER;
 
 uint32_t (*InterruptHandler)(void *);
 void *InterruptContext;
@@ -73,6 +87,41 @@ void finishWork() {
     pthread_cond_broadcast(&QueueIdle);
   }
   pthread_mutex_unlock(&QueueLock);
+}
+
+// One thread, not a pool. Two calls into the interpreter at once would be serialised by ACPICA's
+// own locks anyway, and running them in the order they were asked for is worth more than the
+// overlap: a caller evaluating one object after another sees them happen that way.
+void *runCalls(void *) {
+  for (;;) {
+    Call call = {};
+
+    pthread_mutex_lock(&CallLock);
+    while (Calls.empty() && Running) {
+      pthread_cond_wait(&CallQueued, &CallLock);
+    }
+
+    if (!Running) {
+      pthread_mutex_unlock(&CallLock);
+
+      return nullptr;
+    }
+
+    call = Calls.front();
+    Calls.pop_front();
+    pthread_mutex_unlock(&CallLock);
+
+    call.run(call.state);
+
+    // The executor's own port. The packet's key is the suspended coroutine, which the stray handler
+    // in main.cpp resumes -- so what continues after the await continues on the executor thread,
+    // where everything else this service says over RPC happens.
+    PortPacket packet = {
+        .key = call.key, .type = PortPacket::Type::kUser, .status = 0, .signal = {}};
+    if (base::portSend(call.port, &packet) != SystemCallError::kSuccess) {
+      base::logError("An ACPI caller cannot be told its call finished, and is left waiting.");
+    }
+  }
 }
 
 void *runWork(void *) {
@@ -118,6 +167,13 @@ void *serviceInterrupts(void *context) {
   return nullptr;
 }
 } // namespace
+
+void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state) {
+  pthread_mutex_lock(&CallLock);
+  Calls.push_back({.run = run, .state = state, .port = port, .key = key});
+  pthread_cond_signal(&CallQueued);
+  pthread_mutex_unlock(&CallLock);
+}
 
 void queueDeferred(void (*function)(void *), void *context) {
   pthread_mutex_lock(&QueueLock);
@@ -186,6 +242,13 @@ void startEventDelivery(base::Interrupt &line) {
   }
 
   Running = true;
+
+  pthread_t commands;
+  if (pthread_create(&commands, nullptr, runCalls, nullptr) != 0) {
+    base::logError("The ACPI command thread could not be started.");
+  } else {
+    pthread_detach(commands);
+  }
 
   for (size_t i = 0; i < kWorkerCount; ++i) {
     pthread_t worker;

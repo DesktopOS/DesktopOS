@@ -13,8 +13,9 @@
 // What the kernel has to know about the machine before user space exists, read straight out of the
 // ACPI tables by walking fixed-format records. No namespace, no AML, no interpreter: the MADT says
 // which processors and interrupt controllers there are, and the FADT says which line the firmware
-// raises its own events on and how to reset the machine. Everything else ACPI describes belongs to
-// the Acpi service, which owns ACPICA in user space.
+// raises its own events on. Everything else ACPI describes belongs to the Acpi service, which owns
+// ACPICA in user space -- including turning the machine off and restarting it, both of which need
+// the interpreter.
 //
 // Nothing here allocates or takes a lock, and a table that does not checksum is treated as a table
 // that is not there. Readable only after the memory manager can map I/O space.
@@ -23,20 +24,6 @@ namespace desktop::kernel::boot::firmware {
 // How long the root pointer is, for a caller that has to say how much of it to hand over. The ACPI
 // 2.0 structure; the 1.0 one stops at twenty bytes and is covered by it.
 inline constexpr size_t kRootPointerSize = 36;
-
-// One address as ACPI writes them: a space, a width and a number that means different things in
-// each space. Only the reset register uses one here, which is either in system memory or in I/O
-// space and has never in practice been anywhere else.
-struct GenericAddress {
-  uint8_t spaceId;
-  uint8_t bitWidth;
-  uint8_t bitOffset;
-  uint8_t accessWidth;
-  uint64_t address;
-} Packed(1);
-
-inline constexpr uint8_t kAddressSpaceSystemMemory = 0;
-inline constexpr uint8_t kAddressSpaceSystemIo = 1;
 
 struct MadtProcessor {
   // The number the local interrupt controller answers to, which is what startProcessor takes. Wide
@@ -124,14 +111,10 @@ struct Tables {
 
   bool hasMadt = false;
 
+  // The line the firmware raises its own events on, which is published with the ACPI service so
+  // that the Device Manager can mint it the way it mints any other device's.
   bool hasSciInterrupt = false;
   uint32_t sciInterrupt = 0;
-
-  // The register the panic path writes to restart the machine, when the FADT both carries one and
-  // sets the flag saying it works. Without it a panicked machine has nothing to do but stop.
-  bool hasResetRegister = false;
-  GenericAddress resetRegister = {};
-  uint8_t resetValue = 0;
 };
 
 // Reads the tables, once. Later calls answer the first call's result without touching firmware

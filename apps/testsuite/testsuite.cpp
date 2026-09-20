@@ -66,6 +66,10 @@
 #include <entropy.rpc.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifdef __x86_64__
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
+#endif
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <iostream>
@@ -13841,6 +13845,89 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+// Asks the firmware to evaluate a namespace object, through the interface the ACPI service answers
+// on firmware/0.
+//
+// What it proves is the path an ordinary caller takes and the hop the service makes underneath it:
+// the call arrives on the service's executor, is handed to the thread that owns the interpreter,
+// and the reply is written back on the executor once that thread is done. A service that ran the
+// interpreter on its executor would answer this too, and would stop answering anything else while a
+// control method slept.
+static int evaluateAcpiObject() {
+#ifndef __x86_64__
+  return 0;
+#else
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  desktop::ChannelHandle devices;
+  if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("ACPI: opening \"devices\" failed with %ld.",
+                            static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::ChannelHandle device;
+  {
+    desktop::base::rpc::Client transport(executor, devices,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, registry, "firmware/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(devices);
+
+  if (!device.isValid()) {
+    // A machine with no ACPI has no firmware/0 and nothing to ask.
+    return 0;
+  }
+
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::rpc::Acpi::Client firmware(transport);
+  transport.start();
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
+                    int &failures) -> desktop::base::Task {
+    // The PCI host bridge's unique identifier. Every machine with an ACPI namespace has the bridge,
+    // and _UID is a plain integer rather than a method -- which is the point: what is being checked
+    // is the path to the interpreter, not what any particular firmware chose to put behind it.
+    auto request = firmware.evaluateRequest();
+    request.setPath("\\_SB.PCI0._UID");
+
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      desktop::base::logError("ACPI: evaluating the host bridge's _UID failed with %ld.",
+                              static_cast<long>(answered.status()));
+      ++failures;
+    } else {
+      desktop::base::logInfo("ACPI: the PCI host bridge is _UID %llu.",
+                             static_cast<unsigned long long>(answered.results().getValue()));
+    }
+
+    // And one that is not there, which has to be refused rather than answered with a zero somebody
+    // could mistake for a reading.
+    auto missing = firmware.evaluateRequest();
+    missing.setPath("\\_SB.NOPE._STA");
+    if ((co_await missing.send()).ok()) {
+      desktop::base::logError("ACPI: evaluating an object that does not exist answered anyway.");
+      ++failures;
+    }
+
+    executor.stop();
+  }(executor, firmware, failures));
+
+  executor.run();
+  transport.stop();
+
+  return failures ? 1 : 0;
+#endif
+}
+
 // Asks the emulator to press the power button, which is the one ACPI event a q35 guest can be made
 // to raise without attaching hardware to it.
 //
@@ -14254,6 +14341,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUsbHotplug", useUsbHotplug)) {
+    return result;
+  }
+
+  if (auto result = runTest("evaluateAcpiObject", evaluateAcpiObject)) {
     return result;
   }
 

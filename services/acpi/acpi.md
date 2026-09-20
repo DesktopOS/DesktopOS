@@ -16,9 +16,11 @@ interpreter and no namespace:
   legacy lines the firmware wired somewhere other than where their numbers say.
   The machine cannot come up without this and it has to happen before user space
   exists.
-- The **FADT**, for the interrupt the firmware raises its own events on and the
-  register that resets the machine. The reset register is the panic path's;
-  poweroff is not the kernel's at all, because S5 needs `\_S5_` out of the DSDT.
+- The **FADT**, for the interrupt the firmware raises its own events on. Nothing
+  else: turning the machine off needs `\_S5_` out of the DSDT and restarting it
+  needs the FADT's reset register written, and both of those are the
+  interpreter's, so both are here. A panicked kernel stops with a message, which
+  is what it did before any of this.
 
 The RSDP comes from the EFI configuration table through `BootInfo`; see
 [kernel/boot.md](../../kernel/boot.md).
@@ -119,12 +121,35 @@ see what this service logged, so the arrival is not asserted -- look for
 interpreter would hang that boot rather than fail a test, which is the better
 failure: it says exactly where it stopped.
 
+## The interface
+
+[acpi.capnp](acpi.capnp) is what a caller asks. It is reached the way any bound
+device is -- the service registers under the class `firmware`, so a caller opens
+`firmware/0` through the `DeviceRegistry`. The service's own name,
+`firmware.acpi`, is the Device Manager's, and what it answers there is
+`DriverProvider`.
+
+`evaluate` answers with the integer a namespace object produced. Integers alone:
+most of what is worth asking for is one, and a method answering with a package or
+a buffer needs a way to say what shape it is that the schema does not have yet.
+`powerOff` and `reset` do not answer, because the caller is gone before a reply
+could be written. `watch` answers when there has been an event the caller has not
+been told about, and carries a count so that a slow caller learns it missed some.
+
+None of these runs on the executor. Every one is handed to a command thread that
+owns the interpreter and resumed on the executor when that thread is finished:
+the coroutine handle is the key of a `portSend` back to the executor's own port,
+and the `stray` handler turns it back into the handle. A control method may sleep
+or wait on an Embedded Controller, and an RPC loop is not somewhere to do either.
+
+`powerOff` and `reset` are not exercised by anything, for the obvious reason.
+
 ## Not implemented
 
-Nothing consumes an event. They are reported and dropped, so there is no
-Embedded Controller, battery, lid or thermal support, and no way to ask this
-service anything -- it has no interface of its own yet. Sleep states past S5 need
-a device quiesce and restore protocol that does not exist.
+No caller acts on an event. The buttons are reported through `watch` and the
+service does nothing about them itself, so there is no Embedded Controller,
+battery, lid or thermal support. Sleep states past S5 need a device quiesce and
+restore protocol that does not exist.
 
 `_PRT` is not read. PciBus uses message interrupts, and a routed line frequently
 could not be represented anyway.

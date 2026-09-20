@@ -90,7 +90,15 @@ void waitForDeferredWork();
 void recordInterruptHandler(uint32_t number, uint32_t (*handler)(void *), void *context);
 bool forgetInterruptHandler(uint32_t (*handler)(void *));
 
-// Starts the worker threads and, if ACPICA asked for an interrupt, the thread that waits on it.
+// Runs `run(state)` on the ACPI thread and then sends a kUser packet carrying `key` to `port`.
+//
+// This is what keeps the interpreter off the executor. An RPC handler suspends, its coroutine
+// handle is the key, and the stray handler resumes it when the packet arrives -- so the call runs
+// on a thread that may block and the reply is written on the thread that writes every other reply.
+void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state);
+
+// Starts the command thread, the worker threads and, if ACPICA asked for an interrupt, the thread
+// that waits on it.
 // Called once the service is otherwise idle: the bring-up runs ACPICA on one thread and this is
 // where that stops being true.
 void startEventDelivery(base::Interrupt &line);

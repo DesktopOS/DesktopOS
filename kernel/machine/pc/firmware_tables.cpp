@@ -107,14 +107,10 @@ constexpr uint16_t kIntiActiveLow = 3;
 constexpr uint16_t kIntiTriggerMask = 0xc;
 constexpr uint16_t kIntiLevel = 0xc;
 
-// Fields of the FADT past its first revision, by offset, because the structure grew several times
-// and a short table stops partway through it. A table that does not reach past a field's end does
-// not have that field.
+// The one FADT field the kernel reads, by offset: the structure grew several times and a short
+// table stops partway through it, so a table that does not reach past a field's end does not have
+// that field.
 constexpr uint32_t kFadtSciInterrupt = 46;
-constexpr uint32_t kFadtFlags = 112;
-constexpr uint32_t kFadtResetRegister = 116;
-constexpr uint32_t kFadtResetValue = 128;
-constexpr uint32_t kFadtResetSupported = 1 << 10;
 
 bool checksums(const void *table, size_t length) {
   auto bytes = static_cast<const uint8_t *>(table);
@@ -174,18 +170,6 @@ void readFadt(const TableHeader *fadt, Tables &tables) {
   if (readFadtField(fadt, kFadtSciInterrupt, sci)) {
     tables.hasSciInterrupt = true;
     tables.sciInterrupt = sci;
-  }
-
-  uint32_t flags = 0;
-  GenericAddress reset;
-  uint8_t value = 0;
-  if (readFadtField(fadt, kFadtFlags, flags) && (flags & kFadtResetSupported) &&
-      readFadtField(fadt, kFadtResetRegister, reset) &&
-      readFadtField(fadt, kFadtResetValue, value) && reset.address &&
-      ((reset.spaceId == kAddressSpaceSystemMemory) || (reset.spaceId == kAddressSpaceSystemIo))) {
-    tables.hasResetRegister = true;
-    tables.resetRegister = reset;
-    tables.resetValue = value;
   }
 }
 
@@ -389,12 +373,6 @@ const Tables &readTables() {
   if (Read.hasSciInterrupt) {
     DbgPrintf("The firmware raises its own events on interrupt %llu",
               static_cast<unsigned long long>(Read.sciInterrupt));
-  }
-
-  if (Read.hasResetRegister) {
-    DbgPrintf("The machine resets by writing %hhx to %s %llx", Read.resetValue,
-              Read.resetRegister.spaceId == kAddressSpaceSystemIo ? "port" : "address",
-              static_cast<unsigned long long>(Read.resetRegister.address));
   }
 
   return Read;

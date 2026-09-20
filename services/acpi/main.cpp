@@ -7,6 +7,9 @@
  **********************************************************/
 #include "acpi_int.h"
 #include "acpica.h"
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
+#include <atomic>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -18,15 +21,51 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <coroutine>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
 #include <vector>
 
 namespace {
+
+// Runs something on the ACPI thread and resumes here when it is done.
+//
+// The coroutine handle is the key, so there is nothing to look anything up in: the stray handler
+// below turns the packet's key straight back into the handle it came from. The handle is alive for
+// exactly as long as the coroutine is suspended, which is exactly as long as the call is running.
+class OnAcpiThread {
+public:
+  OnAcpiThread(desktop::PortHandle port, void (*run)(void *), void *state)
+      : port_(port), run_(run), state_(state) {}
+
+  bool await_ready() const { return false; }
+
+  void await_suspend(std::coroutine_handle<> handle) const {
+    desktop::acpi::submitCall(port_, reinterpret_cast<uintptr_t>(handle.address()), run_, state_);
+  }
+
+  void await_resume() const {}
+
+private:
+  desktop::PortHandle port_;
+  void (*run_)(void *);
+  void *state_;
+};
+
+// Every packet the executor gets that is not a binding's is one of the above, finished.
+void resumeCaller(const desktop::PortPacket &packet) {
+  if (packet.type != desktop::PortPacket::Type::kUser) {
+    return;
+  }
+
+  std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
+}
+
 // What ACPICA answered, as something to put in a message. Its own strings are compiled in here --
 // unlike in the kernel, where ACPI_NO_ERROR_MESSAGES takes them out.
 bool failed(const char *what, ACPI_STATUS status) {
@@ -38,25 +77,199 @@ bool failed(const char *what, ACPI_STATUS status) {
   return true;
 }
 
-// The service has nothing to say to a caller, and still has to take one: every bound device is
-// reachable by the name the manager gave it. What is worth talking to in an ACPI namespace is the
-// devices in it, and each of those is a device of its own.
-class Callers : public desktop::rpc::DeviceProvider::Service {
+// How many events there have been and what the last one was. Written by the interrupt thread inside
+// ACPICA's dispatch and read by the executor, so both are atomic; the pair is not, which is why the
+// count is stored last and read first.
+std::atomic<uint64_t> EventCount;
+std::atomic<::Event> LastEvent{::Event::NONE};
+
+// Coroutines parked in watch(), and the executor port to wake them through.
+std::vector<std::coroutine_handle<>> Watchers;
+pthread_mutex_t WatcherLock = PTHREAD_MUTEX_INITIALIZER;
+desktop::PortHandle ExecutorPort;
+
+// Wakes everything parked in watch(). Called from the interrupt thread.
+void reportEventToWatchers() {
+  pthread_mutex_lock(&WatcherLock);
+  auto waiting = std::move(Watchers);
+  Watchers.clear();
+  pthread_mutex_unlock(&WatcherLock);
+
+  for (auto handle : waiting) {
+    desktop::PortPacket packet = {.key = reinterpret_cast<uintptr_t>(handle.address()),
+                                  .type = desktop::PortPacket::Type::kUser,
+                                  .status = 0,
+                                  .signal = {}};
+    if (desktop::base::portSend(ExecutorPort, &packet) != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("An ACPI watcher cannot be woken, and is left waiting.");
+    }
+  }
+}
+
+// Parks until the event count passes what the caller has already seen.
+class UntilEvent {
 public:
-  desktop::base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
+  explicit UntilEvent(uint64_t seen) : seen_(seen) {}
+
+  bool await_ready() const { return EventCount.load(std::memory_order_acquire) > seen_; }
+
+  bool await_suspend(std::coroutine_handle<> handle) const {
+    pthread_mutex_lock(&WatcherLock);
+
+    // Checked again under the lock: an event between await_ready and here would otherwise park a
+    // coroutine that nothing is going to wake, because the wake has already happened.
+    if (EventCount.load(std::memory_order_acquire) > seen_) {
+      pthread_mutex_unlock(&WatcherLock);
+
+      return false;
+    }
+
+    Watchers.push_back(handle);
+    pthread_mutex_unlock(&WatcherLock);
+
+    return true;
+  }
+
+  void await_resume() const {}
+
+private:
+  uint64_t seen_;
+};
+
+// What the firmware can be asked to do. One of these per caller.
+class Firmware : public desktop::rpc::Acpi::Service {
+public:
+  explicit Firmware(desktop::PortHandle port) : port_(port) {}
+
+  desktop::base::rpc::Handled evaluate(EvaluateContext context) override {
+    Evaluation work = {.path = context.params().getPath().cStr()};
+
+    co_await OnAcpiThread(port_, runEvaluate, &work);
+
+    if (ACPI_FAILURE(work.status)) {
+      desktop::base::logDebug("%s does not evaluate: %s", work.path.c_str(),
+                              AcpiFormatException(work.status));
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    context.results().setValue(work.value);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled powerOff(PowerOffContext context) override {
+    desktop::base::logInfo("Turning the machine off.");
+
+    Sleep work = {.state = ACPI_STATE_S5};
+    co_await OnAcpiThread(port_, runSleep, &work);
+
+    // Only reached when it did not work, because it does not come back when it did.
+    desktop::base::logError("The machine will not turn off: %s", AcpiFormatException(work.status));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled reset(ResetContext context) override {
+    desktop::base::logInfo("Restarting the machine.");
+
+    Sleep work = {.state = 0};
+    co_await OnAcpiThread(port_, runReset, &work);
+
+    desktop::base::logError("The machine will not restart: %s", AcpiFormatException(work.status));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled watch(WatchContext context) override {
+    co_await UntilEvent(context.params().getSeen());
+
+    // The count before the event, because the interrupt thread writes them the other way round: a
+    // reader that took the count last could read a count that belongs to an event it has not seen.
+    auto event = LastEvent.load(std::memory_order_acquire);
+    context.results().setCount(EventCount.load(std::memory_order_acquire));
+    context.results().setEvent(event);
     context.reply();
     co_return;
   }
 
 private:
-  std::vector<desktop::base::Channel> held_;
+  struct Evaluation {
+    std::string path;
+    uint64_t value = 0;
+    ACPI_STATUS status = AE_OK;
+  };
+
+  struct Sleep {
+    UINT8 state;
+    ACPI_STATUS status = AE_OK;
+  };
+
+  // The three below run on the ACPI thread. Nothing in them touches the executor or anything it
+  // owns; what they write is read after the await that submitted them has resumed.
+  static void runEvaluate(void *state) {
+    auto &work = *static_cast<Evaluation *>(state);
+
+    ACPI_OBJECT answer = {};
+    ACPI_BUFFER buffer = {sizeof(answer), &answer};
+    work.status = AcpiEvaluateObjectTyped(nullptr, ACPI_STRING(work.path.c_str()), nullptr, &buffer,
+                                          ACPI_TYPE_INTEGER);
+    if (ACPI_SUCCESS(work.status)) {
+      work.value = answer.Integer.Value;
+    }
+  }
+
+  static void runSleep(void *state) {
+    auto &work = *static_cast<Sleep *>(state);
+
+    work.status = AcpiEnterSleepStatePrep(work.state);
+    if (ACPI_FAILURE(work.status)) {
+      return;
+    }
+
+    // Interrupts stay on, which a kernel would turn off here. There is no way to turn them off from
+    // a program and nothing to gain by it: what the register write does is stop the machine.
+    work.status = AcpiEnterSleepState(work.state);
+  }
+
+  static void runReset(void *state) {
+    auto &work = *static_cast<Sleep *>(state);
+    work.status = AcpiReset();
+  }
+
+  desktop::PortHandle port_;
+};
+
+// A caller reaches the interface above by opening `firmware/0` through the DeviceRegistry, which is
+// how every bound device is reached. The service's own name is the Device Manager's, and what it
+// answers there is DriverProvider.
+class Callers : public desktop::rpc::DeviceProvider::Service {
+public:
+  explicit Callers(desktop::base::Executor &executor) : executor_(executor) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto firmware = std::make_unique<Firmware>(executor_.port());
+    auto server = std::make_unique<desktop::rpc::Acpi::Server>(
+        executor_, context.paramHandles.client, *firmware);
+    server->start();
+
+    held_.push_back({std::move(firmware), std::move(server)});
+    context.reply();
+    co_return;
+  }
+
+private:
+  struct Held {
+    std::unique_ptr<Firmware> firmware;
+    std::unique_ptr<desktop::rpc::Acpi::Server> server;
+  };
+
+  desktop::base::Executor &executor_;
+  std::vector<Held> held_;
 };
 
 // The service, bound to the firmware:acpi node the kernel publishes.
-class Acpi : public desktop::rpc::DriverProvider::Service {
+class AcpiBus : public desktop::rpc::DriverProvider::Service {
 public:
-  explicit Acpi(desktop::base::Executor &executor) : executor_(executor) {}
+  explicit AcpiBus(desktop::base::Executor &executor) : executor_(executor), callers_(executor) {}
 
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
@@ -235,19 +448,26 @@ private:
     // Firmware that describes its buttons as namespace devices instead declares PNP0C0C and
     // PNP0C0E, raises a general purpose event and notifies them; those arrive through the handler
     // above without any of this.
-    enableButton(ACPI_EVENT_POWER_BUTTON, "power");
-    enableButton(ACPI_EVENT_SLEEP_BUTTON, "sleep");
+    static const Button kPower = {"power", ::Event::POWER_BUTTON};
+    static const Button kSleep = {"sleep", ::Event::SLEEP_BUTTON};
+    enableButton(ACPI_EVENT_POWER_BUTTON, kPower);
+    enableButton(ACPI_EVENT_SLEEP_BUTTON, kSleep);
   }
 
-  void enableButton(UINT32 event, const char *what) {
-    auto status = AcpiInstallFixedEventHandler(event, reportButton, const_cast<char *>(what));
+  struct Button {
+    const char *name;
+    ::Event event;
+  };
+
+  void enableButton(UINT32 event, const Button &which) {
+    auto status = AcpiInstallFixedEventHandler(event, reportButton, const_cast<Button *>(&which));
     if (status == AE_NOT_EXIST) {
       // This machine's firmware does not have that button as a fixed event, which is ordinary.
       return;
     }
 
     if (ACPI_FAILURE(status)) {
-      desktop::base::logError("The %s button cannot be handled: %s", what,
+      desktop::base::logError("The %s button cannot be handled: %s", which.name,
                               AcpiFormatException(status));
 
       return;
@@ -255,7 +475,7 @@ private:
 
     status = AcpiEnableEvent(event, 0);
     if (ACPI_FAILURE(status)) {
-      desktop::base::logError("The %s button cannot be enabled: %s", what,
+      desktop::base::logError("The %s button cannot be enabled: %s", which.name,
                               AcpiFormatException(status));
     }
   }
@@ -263,8 +483,14 @@ private:
   // Runs on the interrupt thread, inside ACPICA's own dispatch. Says it was handled, because
   // answering otherwise leaves ACPICA to disable the event as unclaimed.
   static UINT32 reportButton(void *context) {
-    desktop::base::logInfo("ACPI event: the %s button was pressed.",
-                           static_cast<const char *>(context));
+    auto which = static_cast<const Button *>(context);
+    desktop::base::logInfo("ACPI event: the %s button was pressed.", which->name);
+
+    // The event before the count, because a watcher reads the count last and would otherwise be
+    // told about an event whose identity had not been written yet.
+    LastEvent.store(which->event, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
 
     return ACPI_INTERRUPT_HANDLED;
   }
@@ -290,7 +516,7 @@ private:
 // What the Loader says to this process when the Device Manager opened the name it declared.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
-  ProviderImplementation(desktop::base::Executor &executor, Acpi &service)
+  ProviderImplementation(desktop::base::Executor &executor, AcpiBus &service)
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
@@ -305,7 +531,7 @@ public:
 
 private:
   desktop::base::Executor &executor_;
-  Acpi &service_;
+  AcpiBus &service_;
   std::vector<std::unique_ptr<desktop::rpc::DriverProvider::Server>> callers_;
 };
 } // namespace
@@ -327,11 +553,12 @@ int main(int, char *[], char *[]) {
   desktop::base::grantIoPorts(desktop::base::systemHandle(), 0, 0x10000);
 
   desktop::base::Executor executor;
-  Acpi service(executor);
+  ExecutorPort = executor.port();
+  AcpiBus service(executor);
   ProviderImplementation answering(executor, service);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
-  executor.run();
+  executor.run(resumeCaller);
 
   return 0;
 }

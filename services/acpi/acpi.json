@@ -2,7 +2,7 @@
   "program": "Acpi",
   "services": ["firmware.acpi"],
   "devices": ["firmware:acpi"],
-  "class": "bus",
+  "class": "firmware",
   "bus": true,
   "system": ["physical-memory", "io-ports"],
   "dma": 0

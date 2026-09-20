@@ -230,7 +230,8 @@ if host_machine.cpu_family() == 'x86_64'
   # target has to have run before either compiles.
   program_generated_headers += {'Acpi': [acpica_acenv]}
 
-  program_schemas += {'Acpi': ['device', 'service_registry', 'logger']}
+  capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
+  program_schemas += {'Acpi': ['acpi', 'device', 'service_registry', 'logger']}
 
   service_programs += ['Acpi']
   service_manifests += files('acpi/acpi.json')

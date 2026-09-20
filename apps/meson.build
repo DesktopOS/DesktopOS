@@ -228,7 +228,7 @@ program_schemas += {
     'pointer',
     'window',
     'stats',
-  ],
+  ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
 
