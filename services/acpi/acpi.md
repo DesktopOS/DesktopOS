@@ -75,7 +75,7 @@ there is no protection level for a lock to raise.
 **`AcpiOsExecute` queues rather than running.** ACPICA hands over global event and
 notify work expecting it to happen later; what it does not expect is for it to
 happen inside the call, where the caller holds the interpreter and the callback
-wants it. `AcpiOsWaitEventsComplete` drains the queue.
+wants it.
 
 **Configuration space is ECAM, not `0xcf8`/`0xcfc`.** Those are an address
 register and a data register written one after the other, and PciBus reaches the
@@ -86,13 +86,45 @@ A fatal AML error ends this service rather than the machine. That is the right
 cost, and it is worth knowing what it looks like: the service dies mid-pass,
 `enumerated()` never arrives, and the boot waits rather than failing.
 
+## Threads
+
+This is the one service with any, and [worker.cpp](worker.cpp) holds all of them.
+Everything up to and including the namespace walk runs on the executor thread;
+`startEventDelivery` is where that stops being true, and it is called once the
+service is otherwise idle.
+
+- The **interrupt thread** binds the line to a port and waits. The kernel masks
+  the line when it arrives and the acknowledgement lifts that, so nothing arrives
+  twice while the handler runs and nothing raised while it runs is lost. ACPICA's
+  handler is the same one a kernel would call from interrupt context; running it
+  on a thread is what Linux does and what ACPICA is written to tolerate.
+- Two **worker threads** drain `AcpiOsExecute`'s queue.
+  `AcpiOsWaitEventsComplete` waits for the queue to be empty and nothing in
+  flight; before the workers exist it runs the queue inline, which is the whole
+  of the bring-up case.
+
+Everything ACPICA needs to be safe across these is its own, and the locks and
+semaphores it asks for are real pthread ones.
+
+General purpose events are enabled with `AcpiUpdateAllGpes` after the walk: a
+`_PRW` method says which event belongs to which device, and evaluating one
+against a namespace that is still being built is evaluating it against the wrong
+thing. The power and sleep buttons are asked for by name, because a fixed event
+is not a GPE and ACPICA disables one that arrives with no handler installed.
+
+Delivery is exercised from the test suite, which logs `ACPI-EVENT power-button`;
+`tools/run.py` sees that and has QEMU raise the event. Nothing in the suite can
+see what this service logged, so the arrival is not asserted -- look for
+`ACPI event:` in the console. A deadlock between the interrupt thread and the
+interpreter would hang that boot rather than fail a test, which is the better
+failure: it says exactly where it stopped.
+
 ## Not implemented
 
-The system control interrupt is accepted and never delivered. Nothing waits on
-the interrupt object, so general purpose events, fixed events and notifications
-do not arrive, and there is no Embedded Controller, battery, lid or thermal
-support. Sleep states past S5 need a device quiesce and restore protocol that
-does not exist.
+Nothing consumes an event. They are reported and dropped, so there is no
+Embedded Controller, battery, lid or thermal support, and no way to ask this
+service anything -- it has no interface of its own yet. Sleep states past S5 need
+a device quiesce and restore protocol that does not exist.
 
 `_PRT` is not read. PciBus uses message interrupts, and a routed line frequently
 could not be represented anyway.

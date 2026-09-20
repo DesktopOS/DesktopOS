@@ -18,7 +18,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <pthread.h>
 #include <time.h>
 #include <vector>
@@ -110,27 +109,6 @@ struct Semaphore {
   uint32_t maximum;
 };
 
-// Work AcpiOsExecute was handed, run by runDeferredWork rather than on a thread of its own.
-//
-// ACPICA hands over global event and notify work this way and expects it to happen later; what it
-// does not expect is for it to happen inside the call, where the caller is holding the interpreter
-// and the callback wants it. Deferring costs nothing while the service is single threaded and
-// everything it does happens in one operation.
-struct DeferredCall {
-  ACPI_OSD_EXEC_CALLBACK function;
-  void *context;
-};
-
-std::deque<DeferredCall> Deferred;
-pthread_mutex_t DeferredLock = PTHREAD_MUTEX_INITIALIZER;
-
-// The handler ACPICA installed for the system control interrupt, and the line it asked for.
-// Recorded rather than wired up: nothing delivers to it until the service has a thread waiting on
-// the interrupt object.
-ACPI_OSD_HANDLER InterruptHandler;
-void *InterruptContext;
-uint32_t InterruptNumber;
-
 // How many times around a pause loop makes a microsecond, measured once against the monotonic
 // clock. AcpiOsStall promises a busy wait of a few microseconds and reading the clock per
 // iteration would cost more than the wait.
@@ -165,25 +143,6 @@ void calibrateStall() {
 
 namespace desktop::acpi {
 void setRootPointer(uint64_t address) { RootPointer = address; }
-
-void runDeferredWork() {
-  for (;;) {
-    DeferredCall call;
-
-    pthread_mutex_lock(&DeferredLock);
-    if (Deferred.empty()) {
-      pthread_mutex_unlock(&DeferredLock);
-
-      return;
-    }
-
-    call = Deferred.front();
-    Deferred.pop_front();
-    pthread_mutex_unlock(&DeferredLock);
-
-    call.function(call.context);
-  }
-}
 } // namespace desktop::acpi
 
 void *AcpiOsAllocate(ACPI_SIZE Size) { return malloc(Size); }
@@ -543,14 +502,12 @@ AcpiOsExecute(ACPI_EXECUTE_TYPE Type, ACPI_OSD_EXEC_CALLBACK Function, void *Con
     return AE_BAD_PARAMETER;
   }
 
-  pthread_mutex_lock(&DeferredLock);
-  Deferred.push_back({.function = Function, .context = Context});
-  pthread_mutex_unlock(&DeferredLock);
+  desktop::acpi::queueDeferred(Function, Context);
 
   return AE_OK;
 }
 
-void AcpiOsWaitEventsComplete(void) { desktop::acpi::runDeferredWork(); }
+void AcpiOsWaitEventsComplete(void) { desktop::acpi::waitForDeferredWork(); }
 
 void AcpiOsSleep(UINT64 Milliseconds) {
   struct timespec requested = {.tv_sec = static_cast<time_t>(Milliseconds / 1000),
@@ -586,34 +543,17 @@ AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRo
     return AE_BAD_PARAMETER;
   }
 
-  if (InterruptHandler) {
-    return AE_ALREADY_EXISTS;
-  }
-
-  InterruptHandler = ServiceRoutine;
-  InterruptContext = Context;
-  ::InterruptNumber = InterruptNumber;
-
-  // Recorded, not wired up. Delivering to it takes a thread waiting on the interrupt object the
-  // Device Manager minted, which this service does not have yet -- so the firmware's own events are
-  // accepted and never arrive.
-  logInfo("ACPI would take its events on interrupt %u through %p, which nothing delivers yet",
-          ::InterruptNumber, InterruptContext);
+  // Recorded here and delivered to later. The thread that waits on the line is started once the
+  // service is otherwise idle, because the bring-up runs ACPICA on one thread and there is nothing
+  // to be gained by making that untrue while it is still walking the namespace.
+  desktop::acpi::recordInterruptHandler(InterruptNumber, ServiceRoutine, Context);
 
   return AE_OK;
 }
 
 ACPI_STATUS
 AcpiOsRemoveInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRoutine) {
-  if (InterruptHandler != ServiceRoutine) {
-    return AE_NOT_EXIST;
-  }
-
-  InterruptHandler = nullptr;
-  InterruptContext = nullptr;
-  ::InterruptNumber = 0;
-
-  return AE_OK;
+  return desktop::acpi::forgetInterruptHandler(ServiceRoutine) ? AE_OK : AE_NOT_EXIST;
 }
 
 ACPI_STATUS

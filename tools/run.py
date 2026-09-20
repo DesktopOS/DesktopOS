@@ -63,12 +63,15 @@ BOOT_PARTITION_OFFSET = 1024 * 1024
 COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
 
 
-HOTPLUG_MARKERS = (
+# Lines the running system prints to ask for something only the emulator can do, in the order it
+# prints them. Each is matched once, and `provoke` below says what to do about it.
+MARKERS = (
     "USB-HOTPLUG remove-root",
     "USB-HOTPLUG add-nested",
     "USB-HOTPLUG remove-nested",
     "USB-HOTPLUG reinsert-nested",
     "USB-HOTPLUG complete",
+    "ACPI-EVENT power-button",
 )
 
 
@@ -146,10 +149,15 @@ class Qmp:
                 self.events.append(response)
 
 
-def hotplug(qmp: Qmp, marker: str) -> None:
-    if marker == HOTPLUG_MARKERS[0]:
+def provoke(qmp: Qmp, marker: str) -> None:
+    if marker == MARKERS[5]:
+        # The ACPI power button, which is the one event a q35 guest can be made to take without
+        # attaching hardware to it. QEMU raises the fixed event and goes on running; what the guest
+        # does about it is the guest's business, and this one only reports it.
+        qmp.execute("system_powerdown")
+    elif marker == MARKERS[0]:
         qmp.unplug("usb-root")
-    elif marker == HOTPLUG_MARKERS[1]:
+    elif marker == MARKERS[1]:
         qmp.execute(
             "device_add",
             {"driver": "usb-hub", "id": "usb-hub", "bus": "xhci.0", "port": "2"},
@@ -164,9 +172,9 @@ def hotplug(qmp: Qmp, marker: str) -> None:
                 "port": "2.1",
             },
         )
-    elif marker == HOTPLUG_MARKERS[2]:
+    elif marker == MARKERS[2]:
         qmp.unplug("usb-hot")
-    elif marker == HOTPLUG_MARKERS[3]:
+    elif marker == MARKERS[3]:
         qmp.execute(
             "device_add",
             {
@@ -409,7 +417,7 @@ def watch(
     transcript = ""
     outcome = 1
     qmp = None
-    next_hotplug_marker = 0
+    next_marker = 0
     failed_at = None
 
     selector = selectors.DefaultSelector()
@@ -444,16 +452,12 @@ def watch(
             sys.stdout.flush()
             transcript += text
 
-            while (
-                qmp_path
-                and next_hotplug_marker < len(HOTPLUG_MARKERS)
-                and HOTPLUG_MARKERS[next_hotplug_marker] in transcript
-            ):
-                marker = HOTPLUG_MARKERS[next_hotplug_marker]
+            while qmp_path and next_marker < len(MARKERS) and MARKERS[next_marker] in transcript:
+                marker = MARKERS[next_marker]
                 if qmp is None:
                     qmp = Qmp(qmp_path, deadline)
-                hotplug(qmp, marker)
-                next_hotplug_marker += 1
+                provoke(qmp, marker)
+                next_marker += 1
 
             if failed_at is not None:
                 continue

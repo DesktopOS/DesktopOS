@@ -13841,6 +13841,36 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+// Asks the emulator to press the power button, which is the one ACPI event a q35 guest can be made
+// to raise without attaching hardware to it.
+//
+// What it proves is that the firmware's own interrupt reaches the ACPI service at all: the line is
+// delivered to a thread rather than to an interrupt handler, that thread calls into the interpreter
+// while the rest of the service is running, and what the interpreter queues is run by somebody. A
+// deadlock between those would hang this boot rather than fail this test, which is the failure
+// worth having -- a hang says exactly where it stopped.
+//
+// Nothing here can see what the service logged, so this does not check the event arrived. The
+// service reports it, and services/acpi/acpi.md says where to look. There is no way to ask the
+// service anything until it has an interface to ask.
+static int pressPowerButton() {
+#ifndef __x86_64__
+  return 0;
+#else
+  struct stat manifest = {};
+  if (stat("/Desktop/Manifests/Packages/acpi.json", &manifest)) {
+    return 0;
+  }
+
+  desktop::base::logInfo("ACPI-EVENT power-button");
+
+  // Long enough for the emulator to be told, to raise the line, and for the service to walk from
+  // its interrupt thread through the interpreter to the handler that reports it.
+  usleep(500000);
+  return 0;
+#endif
+}
+
 static int useUsbHotplug() {
   struct stat usb = {};
   if (stat("/Volumes/USBTEST", &usb)) {
@@ -14224,6 +14254,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUsbHotplug", useUsbHotplug)) {
+    return result;
+  }
+
+  if (auto result = runTest("pressPowerButton", pressPowerButton)) {
     return result;
   }
 

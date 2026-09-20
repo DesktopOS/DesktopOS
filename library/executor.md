@@ -25,16 +25,30 @@ the flag, so a coroutine that asks between the queueing and the resumption canno
 take the lock the waiter was woken for. It is not recursive and not thread safe;
 it belongs to one executor, like everything else here.
 
+## Waking an executor from another thread
+
+`portSend` in [port.h](../common-include/base/system/port.h) queues a `kUser`
+packet to any port from any thread or process, and `run` takes a `stray` handler
+for packets that are not a binding's. That is the wake path, and it needs no new
+mechanism. The queue is bounded, so a full port answers `kNotReady`: send one
+idempotent "work pending" packet behind a flag rather than one packet per item,
+and let the handler drain whatever is there.
+
+The ACPI service is the one service with threads today. ACPICA's event model is
+not a coroutine one -- a handler runs on the interrupt thread and blocks -- so
+event delivery is on threads of its own and the executor is left to RPC. See
+[services/acpi/acpi.md](../services/acpi/acpi.md).
+
 ## Possible parallel execution
 
 This is a proposal, not an implemented API. Preserve serial executors unless
 measurements show that a service needs parallel CPU work. The compositor's pixel
 composition is one candidate; [tracing](trace.md) can help identify others.
 
-A possible extension is a thread-safe `post` that queues work and wakes the owning
-executor, plus a bounded worker pool for isolated or immutable jobs. Completion
-would resume on the originating executor. Shared service state and RPC clients
-would remain on that executor.
+A possible extension is an `Executor::post` wrapping the above, plus a bounded
+worker pool for isolated or immutable jobs. Completion would resume on the
+originating executor. Shared service state and RPC clients would remain on that
+executor.
 
 Before adding this, measure uninterrupted continuation time and request latency.
 Tests would need to cover concurrent posting, wakeups, queue saturation,

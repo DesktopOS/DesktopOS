@@ -201,7 +201,79 @@ private:
                               static_cast<long>(finished.status()));
     }
 
+    // And only now does the service stop being single threaded. Everything above ran ACPICA on this
+    // one thread; from here the firmware's own events arrive on another, and what they queue runs
+    // on two more.
+    deliverEvents();
     co_return;
+  }
+
+  // General purpose events, which is how the firmware asks for anything: a button, a lid, a thermal
+  // trip, a device appearing. Enabled after the namespace is walked, because a _PRW method says
+  // which event belongs to which device and evaluating one before its device exists is evaluating
+  // it against a namespace that is still being built.
+  void deliverEvents() {
+    desktop::acpi::startEventDelivery(sci_);
+
+    auto status = AcpiUpdateAllGpes();
+    if (ACPI_FAILURE(status)) {
+      desktop::base::logError("The ACPI events cannot be enabled: %s", AcpiFormatException(status));
+
+      return;
+    }
+
+    // Nothing consumes an event yet. What this proves is that one arrives at all -- that the line
+    // is delivered, that the handler runs on its own thread without deadlocking against the
+    // interpreter, and that what it queues is run.
+    AcpiInstallGlobalEventHandler(reportEvent, nullptr);
+
+    // The buttons, which are fixed events rather than general purpose ones on firmware that
+    // declares them that way -- and a fixed event is not enabled by AcpiUpdateAllGpes and is
+    // disabled again by ACPICA if it arrives with no handler installed, to stop one nobody is
+    // listening to from arriving forever. So each is asked for by name.
+    //
+    // Firmware that describes its buttons as namespace devices instead declares PNP0C0C and
+    // PNP0C0E, raises a general purpose event and notifies them; those arrive through the handler
+    // above without any of this.
+    enableButton(ACPI_EVENT_POWER_BUTTON, "power");
+    enableButton(ACPI_EVENT_SLEEP_BUTTON, "sleep");
+  }
+
+  void enableButton(UINT32 event, const char *what) {
+    auto status = AcpiInstallFixedEventHandler(event, reportButton, const_cast<char *>(what));
+    if (status == AE_NOT_EXIST) {
+      // This machine's firmware does not have that button as a fixed event, which is ordinary.
+      return;
+    }
+
+    if (ACPI_FAILURE(status)) {
+      desktop::base::logError("The %s button cannot be handled: %s", what,
+                              AcpiFormatException(status));
+
+      return;
+    }
+
+    status = AcpiEnableEvent(event, 0);
+    if (ACPI_FAILURE(status)) {
+      desktop::base::logError("The %s button cannot be enabled: %s", what,
+                              AcpiFormatException(status));
+    }
+  }
+
+  // Runs on the interrupt thread, inside ACPICA's own dispatch. Says it was handled, because
+  // answering otherwise leaves ACPICA to disable the event as unclaimed.
+  static UINT32 reportButton(void *context) {
+    desktop::base::logInfo("ACPI event: the %s button was pressed.",
+                           static_cast<const char *>(context));
+
+    return ACPI_INTERRUPT_HANDLED;
+  }
+
+  // Every fixed and general purpose event, named. The handler ACPICA calls once it has decided what
+  // an interrupt was, and the only consumer of one there is.
+  static void reportEvent(UINT32 type, ACPI_HANDLE, UINT32 number, void *) {
+    desktop::base::logInfo("ACPI event: %s %u.",
+                           type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
   }
 
   desktop::base::Executor &executor_;

@@ -6,6 +6,7 @@
  *   Desktop ACPI Service
  **********************************************************/
 #pragma once
+#include <base/interrupt.h>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -69,7 +70,28 @@ uint64_t configurationWindow(uint16_t segment, uint8_t bus);
 // Read on the first call, so the tables have to be loaded before it.
 void interruptOverride(uint32_t source, uint32_t &number, uint32_t &flags);
 
-// Drains whatever AcpiOsExecute was handed. Called where it is known to be safe to run ACPICA
-// reentrantly, which is between operations rather than inside one.
+// AcpiOsExecute's queue, and what drains it.
+//
+// ACPICA hands over global event and notify work expecting it to happen later; what it does not
+// expect is for it to happen inside the call, where the caller holds the interpreter and the
+// callback wants it. So nothing runs where it was queued.
+void queueDeferred(void (*function)(void *), void *context);
+
+// Runs what is queued, on this thread. The bring-up path: the service is still single threaded and
+// there is nobody else to run it.
 void runDeferredWork();
+
+// AcpiOsWaitEventsComplete. Runs the queue inline before the workers exist and waits for it to be
+// empty and nothing in flight once they do.
+void waitForDeferredWork();
+
+// The handler ACPICA installs for the system control interrupt, and the line it named. Kept until
+// there is a thread to deliver to it.
+void recordInterruptHandler(uint32_t number, uint32_t (*handler)(void *), void *context);
+bool forgetInterruptHandler(uint32_t (*handler)(void *));
+
+// Starts the worker threads and, if ACPICA asked for an interrupt, the thread that waits on it.
+// Called once the service is otherwise idle: the bring-up runs ACPICA on one thread and this is
+// where that stops being true.
+void startEventDelivery(base::Interrupt &line);
 } // namespace desktop::acpi
