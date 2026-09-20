@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <kernel/memory.h>
 
@@ -18,6 +19,10 @@
 // Nothing here allocates or takes a lock, and a table that does not checksum is treated as a table
 // that is not there. Readable only after the memory manager can map I/O space.
 namespace desktop::kernel::boot::firmware {
+
+// How long the root pointer is, for a caller that has to say how much of it to hand over. The ACPI
+// 2.0 structure; the 1.0 one stops at twenty bytes and is covered by it.
+inline constexpr size_t kRootPointerSize = 36;
 
 // One address as ACPI writes them: a space, a width and a number that means different things in
 // each space. Only the reset register uses one here, which is either in system memory or in I/O

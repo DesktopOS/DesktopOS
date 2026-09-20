@@ -2825,6 +2825,12 @@ static int readBootArchive() {
       "/Desktop/Services/Xhci",
       "/Desktop/Services/UsbStorage",
       "/Desktop/Services/VirtioBlock",
+#ifdef __x86_64__
+      // The ACPI service, which is this architecture's alone and is in the archive rather than only
+      // on the volume because every device the namespace describes is behind it -- including the
+      // PCI host bridge the disk this volume is on hangs off.
+      "/Desktop/Services/Acpi",
+#endif
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
       "/Desktop/Manifests/Packages/compositor.json",
@@ -2837,6 +2843,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/ahci.json",
       "/Desktop/Manifests/Packages/atadisk.json",
 #ifdef __x86_64__
+      "/Desktop/Manifests/Packages/acpi.json",
       // The PS/2 trio, which is this architecture's alone: an 8042 is reached through the I/O
       // ports, and the virt board has no I/O space.
       "/Desktop/Manifests/Packages/i8042.json",

@@ -1067,6 +1067,14 @@ boot_service_manifests = files(
   'drivers/virtiopointer/virtiopointer.json',
 )
 
+# The ACPI service, on the one architecture that has an ACPI namespace. Its image is here and not
+# only on the volume, because every device the namespace describes is behind it: the PCI host bridge
+# PciBus is bound to is one of them, and the disk the volume is on is behind that.
+if arch == 'x86_64'
+  boot_service_programs += ['Acpi']
+  boot_service_manifests += files('services/acpi/acpi.json')
+endif
+
 # The PS/2 trio, on the one architecture that has an 8042 to drive. Their manifests are here
 # rather than only on the volume for the reason every driver manifest is: the Device Manager
 # matches against these, and only the images were deferred.

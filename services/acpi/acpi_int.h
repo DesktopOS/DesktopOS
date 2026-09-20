@@ -18,9 +18,12 @@ namespace desktop::acpi {
 // this service on a machine that publishes no root pointer.
 void setRootPointer(uint64_t address);
 
-// Brings ACPICA up to the point where the tables are loaded and readable, and no further: no
-// namespace objects have been initialized and no control method has run. Throws on failure.
-void loadTables();
+// Where a PCI function's configuration space is, physically, from the MCFG. The address of the
+// function at the start of `bus`, to which its own offset is added. Zero for a segment and bus no
+// window covers, which is AML naming configuration space this machine does not map.
+//
+// Read on the first call, so the tables have to be loaded before it.
+uint64_t configurationWindow(uint16_t segment, uint8_t bus);
 
 // Drains whatever AcpiOsExecute was handed. Called where it is known to be safe to run ACPICA
 // reentrantly, which is between operations rather than inside one.

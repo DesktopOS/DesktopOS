@@ -7,55 +7,256 @@
  **********************************************************/
 #include "acpi_int.h"
 #include "acpica.h"
+#include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
 #include <base/ioport.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <vector>
 
-namespace desktop::acpi {
 namespace {
 // What ACPICA answered, as something to put in a message. Its own strings are compiled in here --
 // unlike in the kernel, where ACPI_NO_ERROR_MESSAGES takes them out.
-[[noreturn]] void fail(const char *what, ACPI_STATUS status) {
-  base::logError("%s: %s", what, AcpiFormatException(status));
+bool failed(const char *what, ACPI_STATUS status) {
+  if (ACPI_SUCCESS(status)) {
+    return false;
+  }
 
-  throw InvalidOperationException();
+  desktop::base::logError("%s: %s", what, AcpiFormatException(status));
+  return true;
 }
+
+// One namespace object, as a line in the log.
+//
+// The whole walk is reported because this is what says the interpreter reached the same devices the
+// kernel's copy of it does. Nothing is published yet: the kernel still builds the device table off
+// its own walk, and two publishers of the same device would be two drivers bound to it.
+ACPI_STATUS describeDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
+  auto count = static_cast<size_t *>(context);
+  ++*count;
+
+  ACPI_DEVICE_INFO *info = nullptr;
+  if (ACPI_FAILURE(AcpiGetObjectInfo(object, &info))) {
+    return AE_OK;
+  }
+
+  char path[128];
+  ACPI_BUFFER name = {sizeof(path), path};
+  if (ACPI_FAILURE(AcpiGetName(object, ACPI_FULL_PATHNAME, &name))) {
+    path[0] = 0;
+  }
+
+  std::string identifiers;
+  if (info->Valid & ACPI_VALID_HID) {
+    identifiers = info->HardwareId.String;
+  }
+
+  if (info->Valid & ACPI_VALID_CID) {
+    for (UINT32 i = 0; i < info->CompatibleIdList.Count; ++i) {
+      identifiers += identifiers.empty() ? "" : " ";
+      identifiers += info->CompatibleIdList.Ids[i].String;
+    }
+  }
+
+  desktop::base::logInfo("%s: %s", path,
+                         identifiers.empty() ? "(no identifier)" : identifiers.c_str());
+  ACPI_FREE(info);
+
+  return AE_OK;
+}
+
+// The service has nothing to say to a caller, and still has to take one: every bound device is
+// reachable by the name the manager gave it. What is worth talking to in an ACPI namespace is the
+// devices in it, and each of those is a device of its own.
+class Callers : public desktop::rpc::DeviceProvider::Service {
+public:
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    held_.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
+    context.reply();
+    co_return;
+  }
+
+private:
+  std::vector<desktop::base::Channel> held_;
+};
+
+// The service, bound to the firmware:acpi node the kernel publishes.
+class Acpi : public desktop::rpc::DriverProvider::Service {
+public:
+  explicit Acpi(desktop::base::Executor &executor) : executor_(executor) {}
+
+  desktop::base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+
+    // The mapping the manager minted over the root pointer's page is closed rather than used.
+    // ACPICA maps by physical address through AcpiOsMapMemory and will ask for this page along with
+    // every other, so what is wanted from the device is the address the register names and not a
+    // second way to reach it. The handle is taken so that declining closes it.
+    desktop::base::Pageset rootPointerPage{desktop::base::PagesetRef(
+        context.paramHandles.registers, static_cast<size_t>(description.getRegisterSize()))};
+    desktop::base::Pageset dma{desktop::base::PagesetRef(context.paramHandles.dma, 0)};
+    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+
+    auto rootPointer = description.getRegisterAddress();
+    if (!rootPointer || !told.valid()) {
+      desktop::base::logError(
+          "Declining the ACPI device: it carries no root pointer, or no way to publish.");
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    sci_ = desktop::base::Interrupt(desktop::base::InterruptRef(context.paramHandles.interrupt));
+    desktop::acpi::setRootPointer(rootPointer);
+
+    if (!start()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    manager_ = std::make_unique<desktop::base::rpc::Client>(
+        executor_, told.handle(), desktop::rpc::DeviceManager::kInterfaceId);
+    devices_ = std::make_unique<desktop::rpc::DeviceManager::Client>(*manager_);
+    manager_->start();
+    told_ = std::move(told);
+    node_ = description.getNode();
+
+    // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
+    // the name the manager gave it.
+    auto pair = desktop::base::Channel::create();
+    provider_ = std::move(pair.first);
+    providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
+        executor_, provider_.handle(), callers_);
+    providerServer_->start();
+    context.handles.provider = pair.second.release();
+
+    // Answered before anything is enumerated, for the reason every bus answers first: the manager
+    // is inside this bind and cannot take a published device until it comes back.
+    context.reply();
+
+    executor_.spawn(enumerate());
+    co_return;
+  }
+
+private:
+  // Everything from the root pointer to a namespace with its objects initialized.
+  //
+  // The order is the kernel's, and for the kernel's reasons. \_PIC(1) tells the firmware that the
+  // APIC interrupt model is the one in use, which is only true once the IO APICs have been
+  // programmed -- and they were, by the kernel, before user space existed, so this cannot now come
+  // too early. The namespace walk has to follow AcpiInitializeObjects, because _STA has not run
+  // until then and a walk before it reports devices the firmware would have said were not there.
+  bool start() {
+    if (failed("ACPICA will not start", AcpiInitializeSubsystem()) ||
+        failed("The ACPI tables cannot be read", AcpiInitializeTables(nullptr, 0, true)) ||
+        failed("The ACPI tables cannot be loaded", AcpiLoadTables()) ||
+        failed("ACPI cannot be enabled", AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION)) ||
+        failed("The ACPI namespace cannot be initialized",
+               AcpiInitializeObjects(ACPI_FULL_INITIALIZATION))) {
+      return false;
+    }
+
+    ACPI_OBJECT argument = {};
+    argument.Integer.Type = ACPI_TYPE_INTEGER;
+    argument.Integer.Value = 1;
+    ACPI_OBJECT_LIST arguments = {.Count = 1, .Pointer = &argument};
+
+    // Absent on a machine whose firmware never had an interrupt model to be told about, which is
+    // not a failure: it means there was never anything to say.
+    auto status = AcpiEvaluateObject(nullptr, ACPI_STRING("\\_PIC"), &arguments, nullptr);
+    if ((status != AE_NOT_FOUND) && failed("Selecting the APIC interrupt model", status)) {
+      return false;
+    }
+
+    desktop::acpi::runDeferredWork();
+    return true;
+  }
+
+  desktop::base::Task enumerate() {
+    size_t found = 0;
+    AcpiGetDevices(nullptr, describeDevice, &found, nullptr);
+    desktop::base::logInfo("The ACPI namespace describes %llu device(s), none of them published "
+                           "yet; the kernel still builds the device table.",
+                           static_cast<unsigned long long>(found));
+
+    // Said with nothing published. The manager counts buses rather than devices, so a bus that
+    // publishes none still has to say it is finished or the boot pass waits for it forever.
+    auto finished = co_await devices_->enumeratedRequest().send();
+    if (!finished.ok()) {
+      desktop::base::logError("Saying the ACPI namespace is enumerated failed with %ld.",
+                              static_cast<long>(finished.status()));
+    }
+
+    co_return;
+  }
+
+  desktop::base::Executor &executor_;
+  desktop::base::Interrupt sci_;
+  desktop::base::Channel told_;
+  std::unique_ptr<desktop::base::rpc::Client> manager_;
+  std::unique_ptr<desktop::rpc::DeviceManager::Client> devices_;
+  desktop::base::Channel provider_;
+  std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
+  Callers callers_;
+  uint32_t node_ = 0;
+};
+
+// What the Loader says to this process when the Device Manager opened the name it declared.
+class ProviderImplementation : public desktop::rpc::Provider::Service {
+public:
+  ProviderImplementation(desktop::base::Executor &executor, Acpi &service)
+      : executor_(executor), service_(service) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, service_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  Acpi &service_;
+  std::vector<std::unique_ptr<desktop::rpc::DriverProvider::Server>> callers_;
+};
 } // namespace
 
-void loadTables() {
-  auto status = AcpiInitializeSubsystem();
-  if (ACPI_FAILURE(status)) {
-    fail("ACPICA will not start", status);
-  }
-
-  status = AcpiInitializeTables(nullptr, 0, true);
-  if (ACPI_FAILURE(status)) {
-    fail("The ACPI tables cannot be read", status);
-  }
-
-  status = AcpiLoadTables();
-  if (ACPI_FAILURE(status)) {
-    fail("The ACPI tables cannot be loaded", status);
-  }
-}
-} // namespace desktop::acpi
-
 int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    return 1;
+  }
+
   // The whole of the I/O space, in one grant.
   //
-  // Not the ranges this machine's devices decode, which is what a driver asks for: AML reaches an
-  // I/O port through an OperationRegion that is not known about until the method holding it runs,
-  // and ACPICA has no callback that says which ports a method is about to touch. There is no set of
+  // Not the ranges this machine's devices decode, which is what a driver asks for: AML reaches a
+  // port through an OperationRegion that is not known about until the method holding it runs, and
+  // ACPICA has no callback that says which ports a method is about to touch. There is no set of
   // ranges to ask for ahead of time, so there is nothing narrower to ask for. See drivers/README.md
   // on what the right already costs to hold.
   desktop::base::grantIoPorts(desktop::base::systemHandle(), 0, 0x10000);
 
-  desktop::acpi::loadTables();
-  desktop::base::logInfo("The ACPI tables are loaded.");
-
   desktop::base::Executor executor;
+  Acpi service(executor);
+  ProviderImplementation answering(executor, service);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
   executor.run();
 
   return 0;

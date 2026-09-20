@@ -8,6 +8,7 @@
 #include "boot_int.h"
 #include <kernel/interrupt.h>
 #include <kernel/random.h>
+#include <machine/firmware_tables.h>
 
 char **__environ;
 
@@ -150,6 +151,30 @@ static void describeMemory() {
 void buildDeviceTable() {
   DeviceTableBuilder builder;
   auto found = acpiDevices(builder);
+
+  // What the Acpi service is bound to. It is a device in the sense that matters here: it is
+  // matched, bound and handed its authority the way every other device is, and what it carries is
+  // the two things the service cannot find out for itself. The register is the page the root
+  // pointer is on, so that the Device Manager mints the mapping rather than the service going
+  // looking; the interrupt is the line the firmware raises its own events on, so that the Device
+  // Manager mints that too and the service needs no right to claim one.
+  //
+  // Absent on a machine that publishes no root pointer, which is then a machine with no devices at
+  // all -- everything else in the table comes out of the namespace this reaches.
+  const auto &tables = firmware::readTables();
+  if (Boot.acpiRsdp && tables.valid) {
+    DeviceTableEntry acpi;
+    acpi.name = "firmware-acpi";
+    acpi.identifier("firmware:acpi");
+    acpi.reg(Boot.acpiRsdp, firmware::kRootPointerSize);
+    if (tables.hasSciInterrupt) {
+      acpi.interrupt(tables.sciInterrupt, kInterruptLevel | kInterruptActiveLow);
+    }
+
+    builder.add(acpi);
+  } else {
+    DbgPrintf("No ACPI root pointer, so nothing will own the namespace");
+  }
   if (Boot.framebufferBase && Boot.framebuffer.valid(Boot.framebufferSize)) {
     DeviceTableEntry display;
     display.name = "firmware-framebuffer";

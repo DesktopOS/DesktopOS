@@ -325,16 +325,92 @@ AcpiOsWritePort(ACPI_IO_ADDRESS Address, UINT32 Value, UINT32 Width) {
   return AE_OK;
 }
 
+// Configuration space, memory mapped, from the window the MCFG describes for the segment.
+//
+// Not the 0xcf8/0xcfc pair the kernel's layer used. That is an address register and a data register
+// written one after the other, and this process is not the only one reaching configuration space --
+// PciBus is, through the same window this uses. Two processes interleaving a pair of port writes
+// would each read the other's register; ECAM is one access with the whole address in it.
+//
+// Null for a function on a segment the MCFG did not describe, which answers AE_NOT_IMPLEMENTED. An
+// AML region that cannot be reached is better than one reached through a racing pair of ports.
+volatile uint8_t *configurationSpace(const ACPI_PCI_ID *id) {
+  auto window = desktop::acpi::configurationWindow(id->Segment, static_cast<uint8_t>(id->Bus));
+  if (!window) {
+    return nullptr;
+  }
+
+  // Four kilobytes per function, eight functions per device, thirty-two devices per bus.
+  auto offset =
+      (uint64_t{id->Bus} << 20) | (uint64_t{id->Device} << 15) | (uint64_t{id->Function} << 12);
+
+  return mapPhysical(window + offset, kPageSize);
+}
+
 ACPI_STATUS
 AcpiOsReadPciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 *Value, UINT32 Width) {
   *Value = 0;
 
-  return AE_NOT_IMPLEMENTED;
+  auto space = configurationSpace(PciId);
+  if (!space) {
+    return AE_NOT_IMPLEMENTED;
+  }
+
+  switch (Width) {
+  case 64:
+    *Value = *reinterpret_cast<volatile uint32_t *>(space + Reg) |
+             (uint64_t{*reinterpret_cast<volatile uint32_t *>(space + Reg + 4)} << 32);
+    break;
+
+  case 32:
+    *Value = *reinterpret_cast<volatile uint32_t *>(space + Reg);
+    break;
+
+  case 16:
+    *Value = *reinterpret_cast<volatile uint16_t *>(space + Reg);
+    break;
+
+  case 8:
+    *Value = *(space + Reg);
+    break;
+
+  default:
+    return AE_BAD_PARAMETER;
+  }
+
+  return AE_OK;
 }
 
 ACPI_STATUS
 AcpiOsWritePciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 Value, UINT32 Width) {
-  return AE_NOT_IMPLEMENTED;
+  auto space = configurationSpace(PciId);
+  if (!space) {
+    return AE_NOT_IMPLEMENTED;
+  }
+
+  switch (Width) {
+  case 64:
+    *reinterpret_cast<volatile uint32_t *>(space + Reg) = static_cast<uint32_t>(Value);
+    *reinterpret_cast<volatile uint32_t *>(space + Reg + 4) = static_cast<uint32_t>(Value >> 32);
+    break;
+
+  case 32:
+    *reinterpret_cast<volatile uint32_t *>(space + Reg) = static_cast<uint32_t>(Value);
+    break;
+
+  case 16:
+    *reinterpret_cast<volatile uint16_t *>(space + Reg) = static_cast<uint16_t>(Value);
+    break;
+
+  case 8:
+    *(space + Reg) = static_cast<uint8_t>(Value);
+    break;
+
+  default:
+    return AE_BAD_PARAMETER;
+  }
+
+  return AE_OK;
 }
 
 // A pthread mutex rather than anything that raises a protection level: there is no such thing here,
