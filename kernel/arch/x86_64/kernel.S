@@ -155,28 +155,39 @@
 .endm
 
 
-#define define_exception(num, handler) \
+# An entry stub for an exception: build the frame and report it. The list is arch/traps.inc, which
+# init.cpp reads too, so a vector named there gets a stub here without being spelled again.
+#
+# gate and ist are the IDT's business and are unused here.
+#define TRAP(vector, handler, gate, ist, error) \
 .extern handler; \
-start_function _ZN7desktop6kernel11exception ## num ## Ev; \
-    start_exception ((0x ## num == 8) || ((0x ## num >= 0xa) && (0x ## num <= 0xe)) || (0x ## num == 0x11)); \
+start_function handler ## Entry; \
+    start_exception error; \
     call handler; \
     end_exception
 
+#include <arch/traps.inc>
+#undef TRAP
 
-#define define_interrupt(num, handler) \
+
+# An entry stub for a vector the local controller delivers. The vector's own upper nibble is the
+# level it is serviced at, so the stub raises to it, runs the handler with interrupts on, drops back
+# and tells the controller it is finished. The vector is passed in rsi as well, for the handlers
+# that take one.
+#define define_interrupt(name, vector, handler) \
 .extern handler; \
-start_function _ZN7desktop6kernel11interrupt ## num ## Ev; \
+start_function name; \
     start_exception; \
     mov rax, cr8; \
     mov qword ptr [rsp+TrPreviousIrql], rax; \
-    mov eax, 0x ## num ## ; \
+    mov eax, vector; \
     shr eax, 4; \
     mov cr8, rax; \
     sti; \
-    mov rsi, 0x ## num ## ; \
+    mov rsi, vector; \
     call handler; \
     cli; \
-    mov rax, qword ptr [rsp+TrPreviousIrql] ; \
+    mov rax, qword ptr [rsp+TrPreviousIrql]; \
     mov cr8, rax; \
     lea rax, _ZN7desktop6kernel8ApicBaseE; \
     mov rdx, qword ptr [rax]; \
@@ -184,109 +195,42 @@ start_function _ZN7desktop6kernel11interrupt ## num ## Ev; \
     end_exception
 
 
-define_exception(00, _ZN7desktop6kernel18divideErrorHandlerEPNS0_9TrapFrameE)
-define_exception(01, _ZN7desktop6kernel12debugHandlerEPNS0_9TrapFrameE)
-define_exception(03, _ZN7desktop6kernel17breakpointHandlerEPNS0_9TrapFrameE)
-define_exception(04, _ZN7desktop6kernel15overflowHandlerEPNS0_9TrapFrameE)
-define_exception(05, _ZN7desktop6kernel25boundRangeExceededHandlerEPNS0_9TrapFrameE)
-define_exception(06, _ZN7desktop6kernel20invalidOpcodeHandlerEPNS0_9TrapFrameE)
-define_exception(07, _ZN7desktop6kernel25deviceNotAvailableHandlerEPNS0_9TrapFrameE)
-define_exception(08, _ZN7desktop6kernel18doubleFaultHandlerEPNS0_9TrapFrameE)
-define_exception(0a, _ZN7desktop6kernel17invalidTssHandlerEPNS0_9TrapFrameE)
-define_exception(0b, _ZN7desktop6kernel24segmentNotPresentHandlerEPNS0_9TrapFrameE)
-define_exception(0c, _ZN7desktop6kernel17stackFaultHandlerEPNS0_9TrapFrameE)
-define_exception(0d, _ZN7desktop6kernel24generalProtectionHandlerEPNS0_9TrapFrameE)
-define_exception(0e, _ZN7desktop6kernel16pageFaultHandlerEPNS0_9TrapFrameE)
-define_exception(10, _ZN7desktop6kernel31x87FpuFloatingPointErrorHandlerEPNS0_9TrapFrameE)
-define_exception(11, _ZN7desktop6kernel21alignmentCheckHandlerEPNS0_9TrapFrameE)
-define_exception(12, _ZN7desktop6kernel19machineCheckHandlerEPNS0_9TrapFrameE)
-define_exception(13, _ZN7desktop6kernel33simdFloatingPointExceptionHandlerEPNS0_9TrapFrameE)
-define_exception(14, _ZN7desktop6kernel30virtualizationExceptionHandlerEPNS0_9TrapFrameE)
-define_interrupt(20, _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE)
-define_interrupt(30, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(31, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(32, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(33, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(34, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(35, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(36, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(37, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(38, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(39, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(_ZN7desktop6kernel12dpcInterruptEv, VecDpc, _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE)
+define_interrupt(_ZN7desktop6kernel14timerInterruptEv, VecTimer, _ZN7desktop6kernel12timerHandlerEPNS0_9TrapFrameE)
+define_interrupt(_ZN7desktop6kernel12ipiInterruptEv, VecIpi, _ZN7desktop6kernel10ipiHandlerEPNS0_9TrapFrameE)
 
-define_interrupt(40, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(41, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(42, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(43, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(44, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(45, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(46, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(47, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(48, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(49, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(4f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(50, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(51, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(52, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(53, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(54, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(55, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(56, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(57, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(58, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(59, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(5f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
 
-define_interrupt(60, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(61, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(62, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(63, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(64, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(65, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(66, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(67, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(68, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(69, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(6f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(70, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(71, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(72, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(73, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(74, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(75, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(76, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(77, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(78, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(79, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(7f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(d0, _ZN7desktop6kernel12timerHandlerEPNS0_9TrapFrameE)
-define_interrupt(e0, _ZN7desktop6kernel10ipiHandlerEPNS0_9TrapFrameE)
+# One stub per interrupt line, and the table of them init.cpp fills the IDT from. They differ only
+# in the vector they carry, so they are generated from the line count in arch/apic.h rather than
+# written out; a line added there needs nothing here.
+#
+# Each stub is a named function -- interruptLine0 for the first line, not for vector zero -- so that
+# a backtrace through one says which line it was, and each records its own address in the table as
+# it is emitted, so the table is in line order without the stubs having to be a fixed size. The
+# whole table is one input section in one object file, which is what keeps the linker from
+# reordering it.
+.pushsection .rodata.stubs, "a"
+.balign 8
+.global InterruptLineStubs
+InterruptLineStubs:
+.popsection
+
+.extern _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi
+
+.altmacro
+.macro interrupt_line_stub index
+    .pushsection .rodata.stubs, "a"
+    .quad interruptLine\index
+    .popsection
+define_interrupt(interruptLine\index\(), VecIrq0 + \index, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+.endm
+
+.set interrupt_line, 0
+.rept CountInterruptLines
+    interrupt_line_stub %interrupt_line
+    .set interrupt_line, interrupt_line + 1
+.endr
+.noaltmacro
 
 
 .extern _ZN7desktop6kernel10nmiHandlerEPNS0_9TrapFrameE

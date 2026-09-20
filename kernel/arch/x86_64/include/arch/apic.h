@@ -74,6 +74,7 @@ struct IoApic {
 constexpr uint8_t kDpcVector = 0x20;
 constexpr uint8_t kSchedulerVector = 0x21;
 constexpr uint8_t kIrq0Vector = 0x30;
+constexpr uint8_t kTimerVector = 0xd0;
 constexpr uint8_t kIpiVector = 0xe0;
 
 // How many lines this port has, which is how many stubs kernel.S carries and how many gates

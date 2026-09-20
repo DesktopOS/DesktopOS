@@ -704,7 +704,7 @@ static bool resolvable(uint64_t errorCode) {
   return !(errorCode & kFaultPresent) || (errorCode & kFaultWrite);
 }
 
-void pageFaultHandler(TrapFrame *frame) {
+extern "C" void pageFaultHandler(TrapFrame *frame) {
   // The faulting address has to come out of cr2 before anything else can fault and overwrite it.
   // Vector 14 is an interrupt gate for exactly this reason: a trap gate would leave interrupts on
   // through the register saves ahead of this, and a scheduler interrupt in that window would run

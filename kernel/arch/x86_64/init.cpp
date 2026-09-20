@@ -188,7 +188,7 @@ static void initializeProcessor() {
   }
 
   // Unmask the timer, set to one-shot mode, and specify vector d0.
-  writeApicRegister(ApicRegister::kLvtTimer, 0xd0);
+  writeApicRegister(ApicRegister::kLvtTimer, kTimerVector);
 
   // Set the timer divide register to divide by 16.
   writeApicRegister(ApicRegister::kDivideConfiguration, 3);
@@ -329,112 +329,25 @@ static void startProcessor(uint8_t apicId) {
 }
 
 void initializeExceptionHandling() {
-  new (&Idt[0]) IdtEntry(IdtEntry::Type::kTrap, exception00);
-  new (&Idt[1]) IdtEntry(IdtEntry::Type::kTrap, exception01);
+#define TRAP(vector, handler, gate, ist, error)                                                    \
+  new (&Idt[vector]) IdtEntry(IdtEntry::Type::gate, handler##Entry, 0, ist);
+#include <arch/traps.inc>
+#undef TRAP
+
+  // Its own stack, because it can arrive while the current one is unusable and because a panic
+  // raises it on the other processors to stop them wherever they are.
   new (&Idt[2]) IdtEntry(IdtEntry::Type::kInterrupt, nmiInterrupt, 0, 1);
-  new (&Idt[3]) IdtEntry(IdtEntry::Type::kTrap, exception03);
-  new (&Idt[4]) IdtEntry(IdtEntry::Type::kTrap, exception04);
-  new (&Idt[5]) IdtEntry(IdtEntry::Type::kTrap, exception05);
-  new (&Idt[6]) IdtEntry(IdtEntry::Type::kTrap, exception06);
-  new (&Idt[7]) IdtEntry(IdtEntry::Type::kTrap, exception07);
-  new (&Idt[8]) IdtEntry(IdtEntry::Type::kInterrupt, exception08, 0, 1);
-  new (&Idt[0xa]) IdtEntry(IdtEntry::Type::kTrap, exception0a);
-  new (&Idt[0xb]) IdtEntry(IdtEntry::Type::kTrap, exception0b);
-  new (&Idt[0xc]) IdtEntry(IdtEntry::Type::kTrap, exception0c);
-  new (&Idt[0xd]) IdtEntry(IdtEntry::Type::kTrap, exception0d);
-  // An interrupt gate, unlike its neighbours. The handler reads cr2, which the next fault on this
-  // processor overwrites, so nothing may run between the fault and that read.
-  new (&Idt[0xe]) IdtEntry(IdtEntry::Type::kInterrupt, exception0e);
-  new (&Idt[0x10]) IdtEntry(IdtEntry::Type::kTrap, exception10);
-  new (&Idt[0x11]) IdtEntry(IdtEntry::Type::kTrap, exception11);
-  new (&Idt[0x12]) IdtEntry(IdtEntry::Type::kInterrupt, exception12, 0, 1);
-  new (&Idt[0x13]) IdtEntry(IdtEntry::Type::kTrap, exception13);
-  new (&Idt[0x14]) IdtEntry(IdtEntry::Type::kTrap, exception14);
-  new (&Idt[kDpcVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt20);
+
+  new (&Idt[kDpcVector]) IdtEntry(IdtEntry::Type::kInterrupt, dpcInterrupt);
   new (&Idt[kSchedulerVector]) IdtEntry(IdtEntry::Type::kInterrupt, schedulerInterrupt);
-  new (&Idt[kIrq0Vector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt30);
-  new (&Idt[kIrq0Vector + 1]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt31);
-  new (&Idt[kIrq0Vector + 2]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt32);
-  new (&Idt[kIrq0Vector + 3]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt33);
-  new (&Idt[kIrq0Vector + 4]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt34);
-  new (&Idt[kIrq0Vector + 5]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt35);
-  new (&Idt[kIrq0Vector + 6]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt36);
-  new (&Idt[kIrq0Vector + 7]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt37);
-  new (&Idt[kIrq0Vector + 8]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt38);
-  new (&Idt[kIrq0Vector + 9]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt39);
-  new (&Idt[kIrq0Vector + 0xa]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3a);
-  new (&Idt[kIrq0Vector + 0xb]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3b);
-  new (&Idt[kIrq0Vector + 0xc]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3c);
-  new (&Idt[kIrq0Vector + 0xd]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3d);
-  new (&Idt[kIrq0Vector + 0xe]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3e);
-  new (&Idt[kIrq0Vector + 0xf]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3f);
-  new (&Idt[kIrq0Vector + 0x10]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt40);
-  new (&Idt[kIrq0Vector + 0x11]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt41);
-  new (&Idt[kIrq0Vector + 0x12]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt42);
-  new (&Idt[kIrq0Vector + 0x13]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt43);
-  new (&Idt[kIrq0Vector + 0x14]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt44);
-  new (&Idt[kIrq0Vector + 0x15]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt45);
-  new (&Idt[kIrq0Vector + 0x16]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt46);
-  new (&Idt[kIrq0Vector + 0x17]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt47);
-  new (&Idt[kIrq0Vector + 0x18]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt48);
-  new (&Idt[kIrq0Vector + 0x19]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt49);
-  new (&Idt[kIrq0Vector + 0x1a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4a);
-  new (&Idt[kIrq0Vector + 0x1b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4b);
-  new (&Idt[kIrq0Vector + 0x1c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4c);
-  new (&Idt[kIrq0Vector + 0x1d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4d);
-  new (&Idt[kIrq0Vector + 0x1e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4e);
-  new (&Idt[kIrq0Vector + 0x1f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4f);
-  new (&Idt[kIrq0Vector + 0x20]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt50);
-  new (&Idt[kIrq0Vector + 0x21]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt51);
-  new (&Idt[kIrq0Vector + 0x22]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt52);
-  new (&Idt[kIrq0Vector + 0x23]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt53);
-  new (&Idt[kIrq0Vector + 0x24]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt54);
-  new (&Idt[kIrq0Vector + 0x25]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt55);
-  new (&Idt[kIrq0Vector + 0x26]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt56);
-  new (&Idt[kIrq0Vector + 0x27]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt57);
-  new (&Idt[kIrq0Vector + 0x28]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt58);
-  new (&Idt[kIrq0Vector + 0x29]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt59);
-  new (&Idt[kIrq0Vector + 0x2a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5a);
-  new (&Idt[kIrq0Vector + 0x2b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5b);
-  new (&Idt[kIrq0Vector + 0x2c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5c);
-  new (&Idt[kIrq0Vector + 0x2d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5d);
-  new (&Idt[kIrq0Vector + 0x2e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5e);
-  new (&Idt[kIrq0Vector + 0x2f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5f);
-  new (&Idt[kIrq0Vector + 0x30]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt60);
-  new (&Idt[kIrq0Vector + 0x31]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt61);
-  new (&Idt[kIrq0Vector + 0x32]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt62);
-  new (&Idt[kIrq0Vector + 0x33]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt63);
-  new (&Idt[kIrq0Vector + 0x34]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt64);
-  new (&Idt[kIrq0Vector + 0x35]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt65);
-  new (&Idt[kIrq0Vector + 0x36]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt66);
-  new (&Idt[kIrq0Vector + 0x37]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt67);
-  new (&Idt[kIrq0Vector + 0x38]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt68);
-  new (&Idt[kIrq0Vector + 0x39]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt69);
-  new (&Idt[kIrq0Vector + 0x3a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6a);
-  new (&Idt[kIrq0Vector + 0x3b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6b);
-  new (&Idt[kIrq0Vector + 0x3c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6c);
-  new (&Idt[kIrq0Vector + 0x3d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6d);
-  new (&Idt[kIrq0Vector + 0x3e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6e);
-  new (&Idt[kIrq0Vector + 0x3f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt6f);
-  new (&Idt[kIrq0Vector + 0x40]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt70);
-  new (&Idt[kIrq0Vector + 0x41]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt71);
-  new (&Idt[kIrq0Vector + 0x42]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt72);
-  new (&Idt[kIrq0Vector + 0x43]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt73);
-  new (&Idt[kIrq0Vector + 0x44]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt74);
-  new (&Idt[kIrq0Vector + 0x45]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt75);
-  new (&Idt[kIrq0Vector + 0x46]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt76);
-  new (&Idt[kIrq0Vector + 0x47]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt77);
-  new (&Idt[kIrq0Vector + 0x48]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt78);
-  new (&Idt[kIrq0Vector + 0x49]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt79);
-  new (&Idt[kIrq0Vector + 0x4a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7a);
-  new (&Idt[kIrq0Vector + 0x4b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7b);
-  new (&Idt[kIrq0Vector + 0x4c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7c);
-  new (&Idt[kIrq0Vector + 0x4d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7d);
-  new (&Idt[kIrq0Vector + 0x4e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7e);
-  new (&Idt[kIrq0Vector + 0x4f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt7f);
-  new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::kInterrupt, interruptd0);
-  new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupte0);
-  new (&Idt[0xff]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);
+
+  for (unsigned line = 0; line < kInterruptLineCount; ++line) {
+    new (&Idt[kIrq0Vector + line]) IdtEntry(IdtEntry::Type::kInterrupt, InterruptLineStubs[line]);
+  }
+
+  new (&Idt[kTimerVector]) IdtEntry(IdtEntry::Type::kInterrupt, timerInterrupt);
+  new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, ipiInterrupt);
+  new (&Idt[kSpuriousVector]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);
   asm volatile("lidtq %0" ::"m"(IdtRegister));
 
   std::set_terminate(&terminateHandler);

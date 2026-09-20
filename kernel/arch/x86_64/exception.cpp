@@ -45,31 +45,41 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
   panic(what, frame);
 }
 
-void alignmentCheckHandler(TrapFrame *frame) {
+// The handlers named in arch/traps.inc have C linkage: the entry stubs in kernel.S are generated
+// from that same list, and assembly cannot spell a mangled name.
+extern "C" void alignmentCheckHandler(TrapFrame *frame) {
   terminateOrPanic("Alignment check exception", frame);
 }
 
-void boundRangeExceededHandler(TrapFrame *frame) { panic("Bound range exceeded exception", frame); }
+extern "C" void boundRangeExceededHandler(TrapFrame *frame) {
+  panic("Bound range exceeded exception", frame);
+}
 
-void breakpointHandler(TrapFrame *frame) { panic("Breakpoint exception", frame); }
+extern "C" void breakpointHandler(TrapFrame *frame) { panic("Breakpoint exception", frame); }
 
-void debugHandler(TrapFrame *frame) { panic("Debug exception", frame); }
+extern "C" void debugHandler(TrapFrame *frame) { panic("Debug exception", frame); }
 
-void deviceNotAvailableHandler(TrapFrame *frame) { panic("Device not available exception", frame); }
+extern "C" void deviceNotAvailableHandler(TrapFrame *frame) {
+  panic("Device not available exception", frame);
+}
 
-void divideErrorHandler(TrapFrame *frame) { terminateOrPanic("Divide error exception", frame); }
+extern "C" void divideErrorHandler(TrapFrame *frame) {
+  terminateOrPanic("Divide error exception", frame);
+}
 
-void doubleFaultHandler(TrapFrame *frame) { panic("Double fault exception", frame); }
+extern "C" void doubleFaultHandler(TrapFrame *frame) { panic("Double fault exception", frame); }
 
-void generalProtectionHandler(TrapFrame *frame) {
+extern "C" void generalProtectionHandler(TrapFrame *frame) {
   terminateOrPanic("General protection exception", frame);
 }
 
-void invalidOpcodeHandler(TrapFrame *frame) { terminateOrPanic("Invalid opcode exception", frame); }
+extern "C" void invalidOpcodeHandler(TrapFrame *frame) {
+  terminateOrPanic("Invalid opcode exception", frame);
+}
 
-void invalidTssHandler(TrapFrame *frame) { panic("Invalid TSS exception", frame); }
+extern "C" void invalidTssHandler(TrapFrame *frame) { panic("Invalid TSS exception", frame); }
 
-void machineCheckHandler(TrapFrame *frame) { panic("Machine check exception", frame); }
+extern "C" void machineCheckHandler(TrapFrame *frame) { panic("Machine check exception", frame); }
 
 void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {
@@ -84,15 +94,19 @@ void nmiHandler(TrapFrame *frame) {
   panic("Non-maskable interrupt", frame);
 }
 
-void overflowHandler(TrapFrame *frame) { terminateOrPanic("Overflow exception", frame); }
+extern "C" void overflowHandler(TrapFrame *frame) { terminateOrPanic("Overflow exception", frame); }
 
-void segmentNotPresentHandler(TrapFrame *frame) { terminateOrPanic("Segment not present", frame); }
+extern "C" void segmentNotPresentHandler(TrapFrame *frame) {
+  terminateOrPanic("Segment not present", frame);
+}
 
-void simdFloatingPointExceptionHandler(TrapFrame *frame) {
+extern "C" void simdFloatingPointExceptionHandler(TrapFrame *frame) {
   terminateOrPanic("SIMD floating point exception", frame);
 }
 
-void stackFaultHandler(TrapFrame *frame) { terminateOrPanic("Stack fault exception", frame); }
+extern "C" void stackFaultHandler(TrapFrame *frame) {
+  terminateOrPanic("Stack fault exception", frame);
+}
 
 void terminateHandler() {
   static int tried_throw = 0;
@@ -137,9 +151,11 @@ void unexpectedTrapHandler(TrapFrame *frame) {
   panic(message, frame);
 }
 
-void virtualizationExceptionHandler(TrapFrame *frame) { panic("Virtualization exception", frame); }
+extern "C" void virtualizationExceptionHandler(TrapFrame *frame) {
+  panic("Virtualization exception", frame);
+}
 
-void x87FpuFloatingPointErrorHandler(TrapFrame *frame) {
+extern "C" void x87FpuFloatingPointErrorHandler(TrapFrame *frame) {
   terminateOrPanic("X87 FPU floating point error", frame);
 }
 } // namespace desktop::kernel

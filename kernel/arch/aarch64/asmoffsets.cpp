@@ -13,7 +13,9 @@
 
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
-#define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(val))
+// Widened before it is printed, because the operand is emitted with the sign of the type it came
+// from: a uint8_t constant of 0xd0 would otherwise reach the assembly as -48.
+#define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(uint64_t{val}))
 
 #define BLANK() asm volatile("\n->" : :)
 

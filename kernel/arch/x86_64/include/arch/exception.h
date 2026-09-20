@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <arch/apic.h>
+#include <arch/descriptor.h>
 #include <boost/intrusive/slist.hpp>
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
@@ -24,123 +25,31 @@ struct Isr : public boost::intrusive::slist_base_hook<> {
   IsrFunction isr;
 };
 
-void exception00();
-void exception01();
-void exception03();
-void exception04();
-void exception05();
-void exception06();
-void exception07();
-void exception08();
-void exception0a();
-void exception0b();
-void exception0c();
-void exception0d();
-void exception0e();
-void exception10();
-void exception11();
-void exception12();
-void exception13();
-void exception14();
-void interrupt20();
-void interrupt30();
-void interrupt31();
-void interrupt32();
-void interrupt33();
-void interrupt34();
-void interrupt35();
-void interrupt36();
-void interrupt37();
-void interrupt38();
-void interrupt39();
-void interrupt3a();
-void interrupt3b();
-void interrupt3c();
-void interrupt3d();
-void interrupt3e();
-void interrupt3f();
+// One entry stub per exception in arch/traps.inc, each named after the handler it calls.
+#define TRAP(vector, handler, gate, ist, error) extern "C" void handler##Entry();
+#include <arch/traps.inc>
+#undef TRAP
 
-void interrupt40();
-void interrupt41();
-void interrupt42();
-void interrupt43();
-void interrupt44();
-void interrupt45();
-void interrupt46();
-void interrupt47();
-void interrupt48();
-void interrupt49();
-void interrupt4a();
-void interrupt4b();
-void interrupt4c();
-void interrupt4d();
-void interrupt4e();
-void interrupt4f();
-void interrupt50();
-void interrupt51();
-void interrupt52();
-void interrupt53();
-void interrupt54();
-void interrupt55();
-void interrupt56();
-void interrupt57();
-void interrupt58();
-void interrupt59();
-void interrupt5a();
-void interrupt5b();
-void interrupt5c();
-void interrupt5d();
-void interrupt5e();
-void interrupt5f();
-void interrupt60();
-void interrupt61();
-void interrupt62();
-void interrupt63();
-void interrupt64();
-void interrupt65();
-void interrupt66();
-void interrupt67();
-void interrupt68();
-void interrupt69();
-void interrupt6a();
-void interrupt6b();
-void interrupt6c();
-void interrupt6d();
-void interrupt6e();
-void interrupt6f();
-void interrupt70();
-void interrupt71();
-void interrupt72();
-void interrupt73();
-void interrupt74();
-void interrupt75();
-void interrupt76();
-void interrupt77();
-void interrupt78();
-void interrupt79();
-void interrupt7a();
-void interrupt7b();
-void interrupt7c();
-void interrupt7d();
-void interrupt7e();
-void interrupt7f();
-void interruptd0();
-void interrupte0();
-void invalidTssException();
-void machineCheckException();
+// One entry stub per interrupt line, in line order from kIrq0Vector. Both the stubs and this table
+// of them are generated in kernel.S, because they differ only in the vector they carry.
+extern "C" const InterruptHandler InterruptLineStubs[kInterruptLineCount];
+
+void dpcInterrupt();
+void ipiInterrupt();
 void nmiInterrupt();
+void schedulerInterrupt();
+void spuriousInterrupt();
+void systemCallEntry();
+void timerInterrupt();
+
 #ifdef DBG
 void capturePanicIpiState(TrapFrame *frame);
 #endif
-void schedulerInterrupt();
-void segmentNotPresent();
-void simdFloatingPointException();
-void spuriousInterrupt();
-void systemCallEntry();
 void systemCallHandler(TrapFrame *frame);
+
+// What std::terminate is set to, which is not an entry stub: it reports the exception that was not
+// caught and panics.
 void terminateHandler();
-void virtualizationException();
-void x87FpuFloatingPointError();
 
 extern Spinlock IsrListLock[kInterruptLineCount];
 } // namespace desktop::kernel

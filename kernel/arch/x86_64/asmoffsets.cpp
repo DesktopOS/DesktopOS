@@ -5,6 +5,7 @@
  *   Offset header generation
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/apic.h>
 #include <arch/boot.h>
 #include <arch/context.h>
 #include <arch/descriptor.h>
@@ -13,7 +14,9 @@
 
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
-#define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(val))
+// Widened before it is printed, because the operand is emitted with the sign of the type it came
+// from: a uint8_t vector of 0xd0 would otherwise reach the assembly as -48.
+#define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(uint64_t{val}))
 
 #define BLANK() asm volatile("\n->" : :)
 
@@ -101,4 +104,15 @@ void desktop::kernel::asmoffsets() {
   // second spelling in the assembly.
   DEFINE(SelUserCode, desktop::kernel::kUserCodeSelector);
   DEFINE(SelUserData, desktop::kernel::kUserDataSelector);
+
+  // The vectors the entry stubs in kernel.S are built for. Each stub raises the interrupt level to
+  // its own vector's and hands the vector to the handler, so the numbers have to be the ones
+  // arch/apic.h programs the controllers with rather than a second spelling beside them.
+  DEFINE(VecDpc, desktop::kernel::kDpcVector);
+  DEFINE(VecIrq0, desktop::kernel::kIrq0Vector);
+  DEFINE(VecTimer, desktop::kernel::kTimerVector);
+  DEFINE(VecIpi, desktop::kernel::kIpiVector);
+
+  // How many interrupt line stubs kernel.S generates.
+  DEFINE(CountInterruptLines, desktop::kernel::kInterruptLineCount);
 }
