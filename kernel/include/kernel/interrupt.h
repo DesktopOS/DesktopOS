@@ -33,7 +33,8 @@ public:
   // kInterruptLevel and kInterruptActiveLow.
   //
   // AlreadyExistsException when something already holds this line, InvalidParameterException when
-  // the number is not one this machine's controller has.
+  // the number is not one of this machine's wired lines -- a message vector is not claimable by
+  // number, because the allocator is free to hand the same one to a device that asks for one.
   static InterruptRef create(unsigned number, uint32_t flags);
 
   // Takes one of the lines nothing is wired to, for a device that raises its interrupt by writing a
@@ -56,6 +57,10 @@ public:
 
 private:
   explicit Interrupt(unsigned number);
+
+  // What both of the above are: everything from taking the line to enabling it, for a number that
+  // has already been found to be one this holder may have.
+  static InterruptRef claim(unsigned number, uint32_t flags);
 
   // What the controller calls, at kDevice. Masks the line, counts the arrival and queues the
   // deferred call, and touches nothing that belongs to this object.

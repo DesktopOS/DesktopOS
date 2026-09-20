@@ -76,6 +76,18 @@ constexpr uint8_t kSchedulerVector = 0x21;
 constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kIpiVector = 0xe0;
 
+// How many lines this port has, which is how many stubs kernel.S carries and how many gates
+// init.cpp installs: vectors 0x30 through 0x7f, in step. The first kWiredLineCount of them are
+// redirection entries in an IO APIC, numbered by global system interrupt so that a line the
+// firmware described as GSI 20 is line 20 here; the rest are the vectors a PCI function writes a
+// message to, which are not wired to anything and are handed out rather than named.
+//
+// Forty-eight wired lines is two IO APICs with twenty-four inputs each, which is as many as the
+// machines this runs on have. A line past that cannot be represented, and asking for one fails
+// rather than quietly landing on a message vector somebody else was given.
+constexpr unsigned kWiredLineCount = 48;
+constexpr unsigned kInterruptLineCount = 80;
+
 // Where the controller reports an interrupt it accepted but could no longer name a source for.
 // Handled, and separate from the vectors above, so that one says nothing about a device.
 constexpr uint8_t kSpuriousVector = 0xff;

@@ -5,6 +5,7 @@
  *   Interrupt object self test
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <desktop/device_table.h>
 #include <kernel/debug.h>
 #include <kernel/interrupt.h>
 #include <kernel/observer.h>
@@ -33,6 +34,10 @@ constexpr unsigned kSpareLine = 95;
 // One of the sixteen legacy lines that nothing on a PC target claims: not the timer, not the
 // keyboard, not the cascade, and not either of the two the PCI links are routed to.
 constexpr unsigned kSpareLine = 5;
+
+// And one past the legacy sixteen, which is where a global system interrupt out of an ACPI _CRS
+// lands. The IO APIC on this target has twenty-four inputs and nothing is wired to this one.
+constexpr unsigned kSpareHighLine = 20;
 #endif
 
 // How long to wait for one to arrive. It travels through the controller, a handler and a deferred
@@ -198,6 +203,40 @@ void interruptSelfTest() {
   }
 
   message->acknowledge();
+
+  // A wired line past the legacy sixteen, described the way firmware describes one it shares: level
+  // triggered and active low. Every global system interrupt an ACPI resource list names above
+  // fifteen arrives here, and each has a redirection entry of its own to be programmed.
+  auto high = Interrupt::create(kSpareHighLine, kInterruptLevel | kInterruptActiveLow);
+
+  constexpr uint32_t kLevel = 1u << 15;
+  constexpr uint32_t kActiveLow = 1u << 13;
+  auto entry = readIoApicIrq(kSpareHighLine);
+  if (!(entry & kLevel) || !(entry & kActiveLow)) {
+    panic("A wired line past the legacy sixteen was not programmed as it was described");
+  }
+
+  raise(kSpareHighLine);
+  if (!high->wait(kArrivalTimeout)) {
+    panic("A wired line past the legacy sixteen never arrived");
+  }
+
+  high->acknowledge();
+  DbgPrintf("Wired line %u carries what its description asked for", kSpareHighLine);
+
+  // And a number past the wired half, which names a message vector. Claiming one by number has to
+  // be refused: the allocator above is free to hand the same vector to a device that asks for one,
+  // and both holders would then believe the line was theirs.
+  auto refusedMessageLine = false;
+  try {
+    Interrupt::create(wiredInterruptLineCount(), 0);
+  } catch (const std::exception &) {
+    refusedMessageLine = true;
+  }
+
+  if (!refusedMessageLine) {
+    panic("A message vector was claimed as though it were a wired line");
+  }
 #endif
 
   testAsyncAcknowledge(interrupt);

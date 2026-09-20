@@ -108,10 +108,11 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
 
     break;
 
-  // The number here is an ISA interrupt, which is what installInterruptHandler takes and what the
-  // MADT's overrides are applied to when the IO APIC entry is programmed. Reconciling those with
-  // the global system interrupts an extended descriptor names is the work that comes with growing
-  // the controller past the legacy sixteen lines.
+  // The number here is an ISA interrupt and the one an extended descriptor carries is a global
+  // system interrupt, which are the same numbering only for a line the MADT published no override
+  // for. Nothing applies those overrides here, so a device the firmware moved is described by the
+  // number it used to have. The controller itself reaches past the legacy sixteen lines; this is
+  // the half of it that is still outstanding.
   case ACPI_RESOURCE_TYPE_IRQ:
     for (UINT8 i = 0; i < resource->Data.Irq.InterruptCount; ++i) {
       interrupt(resource->Data.Irq.Interrupts[i], resource->Data.Irq.Triggering,

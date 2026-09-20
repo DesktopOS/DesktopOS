@@ -92,7 +92,7 @@ InterruptRef Interrupt::createMessage(uint32_t requester, uint64_t &address, uin
   }
 
   try {
-    auto object = create(number, 0);
+    auto object = claim(number, 0);
     static_cast<Interrupt *>(object.get())->message_ = true;
     static_cast<Interrupt *>(object.get())->messageRequester_ = requester;
     return object;
@@ -103,6 +103,18 @@ InterruptRef Interrupt::createMessage(uint32_t requester, uint64_t &address, uin
 }
 
 InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
+  // The wired half only. A number past it names a message vector, which has no redirection entry to
+  // configure and no mask to lift, and which allocateMessageInterrupt is free to hand to a device
+  // that asks for one -- so claiming it by number would take a line two holders both believe is
+  // theirs, silently, with the firmware description saying the first of them was right.
+  if (number >= wiredInterruptLineCount()) {
+    throw InvalidParameterException();
+  }
+
+  return claim(number, flags);
+}
+
+InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
   if ((number >= interruptLineCount()) || (number >= kMaxLines)) {
     throw InvalidParameterException();
   }

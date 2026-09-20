@@ -16,19 +16,18 @@
 
 namespace desktop::kernel {
 
-// How many lines this port has, which is how many stubs kernel.S carries: sixteen legacy lines at
-// vectors 0x30 through 0x3f, and thirty-two more at 0x40 through 0x5f for the messages a PCI
-// function sends. Growing it is adding stubs there, declarations in <arch/exception.h> and gates in
-// init.cpp, in step.
+// Where the wired half of the line space ends and the message half begins; the two counts are in
+// <arch/apic.h>, beside the vectors they are the length of.
 //
 // A message line is not wired to anything. Nothing routes it, nothing shares it, and there is no
 // redirection entry to mask -- which is why the two halves of this file's line space behave
 // differently below.
-constexpr int kMessageLineBase = 16;
+constexpr int kMessageLineBase = kWiredLineCount;
 
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
-static boost::intrusive::slist<Isr> IsrList[48]; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock IsrListLock[48];
+static boost::intrusive::slist<Isr>
+    IsrList[kInterruptLineCount]; // NOLINT(bugprone-throwing-static-initialization)
+Spinlock IsrListLock[kInterruptLineCount];
 static_assert(countof(IsrList) == countof(IsrListLock));
 
 // Which message lines are taken. A legacy line is claimed by whoever asks for that number, but a
@@ -164,6 +163,8 @@ bool messageInterruptTarget(uint32_t, unsigned line, uint64_t &address, uint32_t
 
 // Number of wired and message interrupt slots supported by the vector table.
 unsigned interruptLineCount() { return countof(IsrList); }
+
+unsigned wiredInterruptLineCount() { return kMessageLineBase; }
 
 void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
   if ((irq < 0) || (irq >= countof(IsrList))) {

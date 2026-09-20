@@ -26,9 +26,12 @@ enum class Irql : uint64_t {
   // by the deferred work it queues, and below everything the kernel reserves for itself.
   //
   // Three because x86-64 has no choice: its protection level is the task priority register's upper
-  // nibble, and a device vector is 0x30 through 0x3f, so a device interrupt raises to three
-  // whatever anyone would prefer. aarch64 is free to use any level and uses this one, so that a
-  // driver is serviced at the same level on both.
+  // nibble, and device vectors begin at 0x30, so the first of them raises to three whatever anyone
+  // would prefer. The later ones raise higher -- a device given vector 0x51 is serviced at five --
+  // so this is the level a device interrupt is at least at rather than the one it is at. Which
+  // device lands where follows from its line number and means nothing about its priority. aarch64
+  // is free to use any level and uses this one, so that a driver is serviced at the same level on
+  // both.
   kDevice = 3,
   kSync = 0xc,
   kTimer = 0xd,
@@ -66,6 +69,12 @@ void unmaskInterrupt(int irq);
 
 // How many lines this machine's controller has, which bounds every irq above.
 unsigned interruptLineCount();
+
+// How many of those are wired: lines a device holds up, numbered the way the firmware description
+// numbers them, with a redirection entry to program and a mask to lift. The lines past this one are
+// the message vectors allocateMessageInterrupt hands out, and are nobody's to name -- which is why
+// a wired line is claimed by number and a message line is not.
+unsigned wiredInterruptLineCount();
 
 // Takes one of the lines nothing is wired to, for a device that raises its interrupt by writing a
 // message rather than by holding a wire up, and says what it has to write and where.

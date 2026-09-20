@@ -355,6 +355,8 @@ void unmaskInterrupt(int irq) {
 
 unsigned interruptLineCount() { return kLogicalInterruptCount; }
 
+unsigned wiredInterruptLineCount() { return kMessageInterruptBase; }
+
 // Raises a shared interrupt from software, which is the only way to deliver one on a board where
 // nothing is wired to that line. For the self test in kernel/object/interrupt_test.cpp and for
 // nothing else.

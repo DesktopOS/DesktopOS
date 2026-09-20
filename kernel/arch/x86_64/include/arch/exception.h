@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <arch/apic.h>
 #include <boost/intrusive/slist.hpp>
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
@@ -91,6 +92,38 @@ void interrupt5c();
 void interrupt5d();
 void interrupt5e();
 void interrupt5f();
+void interrupt60();
+void interrupt61();
+void interrupt62();
+void interrupt63();
+void interrupt64();
+void interrupt65();
+void interrupt66();
+void interrupt67();
+void interrupt68();
+void interrupt69();
+void interrupt6a();
+void interrupt6b();
+void interrupt6c();
+void interrupt6d();
+void interrupt6e();
+void interrupt6f();
+void interrupt70();
+void interrupt71();
+void interrupt72();
+void interrupt73();
+void interrupt74();
+void interrupt75();
+void interrupt76();
+void interrupt77();
+void interrupt78();
+void interrupt79();
+void interrupt7a();
+void interrupt7b();
+void interrupt7c();
+void interrupt7d();
+void interrupt7e();
+void interrupt7f();
 void interruptd0();
 void interrupte0();
 void invalidTssException();
@@ -109,5 +142,5 @@ void terminateHandler();
 void virtualizationException();
 void x87FpuFloatingPointError();
 
-extern Spinlock IsrListLock[48];
+extern Spinlock IsrListLock[kInterruptLineCount];
 } // namespace desktop::kernel
