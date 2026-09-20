@@ -642,14 +642,14 @@ class Volume:
         seen: set[int] = set(range(FIRST_FREE_BLOCK))
         self.walk(self.table, seen)
 
-        # A block a snapshot still reaches is not a leak. Once a volume keeps a root, the free map
-        # is what the sweep settled on rather than what the newest checkpoint alone can reach.
-        for name, generation, table in self.snapshots():
-            del name, generation
-            self.reachable(table, seen)
-
         if self.snapshot_table:
             self.walk(self.header(self.snapshot_table), seen)
+
+        # Every object a name reaches, so that one no name reaches can be told apart below. The
+        # three at the bottom belong to the volume rather than to a directory in it.
+        named: set[int] = {OBJECT_FREE_MAP, OBJECT_ROOT}
+        if self.snapshot_table:
+            named.add(self.snapshot_table)
 
         def descend(number: int, path: str, depth: int) -> None:
             if depth > 64:
@@ -662,6 +662,7 @@ class Volume:
             spelled: dict[str, str] = {}
 
             for name, obj, kind, _ in self.entries(number, seen):
+                named.add(obj)
                 already = spelled.setdefault(fold(name), name)
                 if already != name:
                     self.complain(f"{path}/{name} and {path}/{already} differ only in case")
@@ -681,6 +682,25 @@ class Volume:
 
         descend(OBJECT_ROOT, "", 0)
         self.walk(self.header(OBJECT_FREE_MAP), seen)
+
+        # An object with a type that no name reaches. Its blocks stay allocated and its number
+        # stays out of the free list, so it holds the object table at its length for ever. The
+        # shape an interrupted write leaves behind.
+        for number in range(len(self.table_data) // OBJECT_HEADER_SIZE):
+            at = number * OBJECT_HEADER_SIZE
+            (kind, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.table_data[at : at + OBJECT_HEADER_SIZE])
+            if (kind != TYPE_NONE) and (number not in named):
+                self.complain(f"object {number} is type {kind} and no name reaches it")
+
+        # What only a kept root reaches, counted apart from what the newest checkpoint reaches.
+        # The two are both marked used and are not the same thing: one is what a snapshot is
+        # holding on to, and the rest is what no root reaches and a sweep has yet to take back.
+        current = set(seen)
+        for name, generation, table in self.snapshots():
+            del name, generation
+            self.reachable(table, seen)
+
+        retained = seen - current
 
         recorded = self.read(self.header(OBJECT_FREE_MAP))
 
@@ -707,9 +727,11 @@ class Volume:
                 for block in spare[:8]:
                     self.complain(f"block {block} is marked in use and nothing refers to it")
             elif spare:
+                # Said apart from `retained` above, because a reader who sees one number for both
+                # cannot tell a volume keeping a root from one whose frees are all still waiting.
                 self.notes.append(
-                    f"{len(spare)} block(s) are held and unreachable, which is what a snapshot "
-                    f"costs until it is forgotten"
+                    f"{len(retained)} block(s) are reached only by a kept root, and {len(spare)} "
+                    f"more are reached by nothing and wait for a sweep"
                 )
 
         if self.blocks_used != len(seen):
