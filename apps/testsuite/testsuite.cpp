@@ -574,8 +574,8 @@ static int offersVolatileMemory() {
 // because it faulted in every page the machine had one at a time.
 //
 // What is given up: nothing here proves that an allocation which genuinely cannot be answered
-// reclaims a page. That path is endsTheLargest's, which reaches it with a bounded process rather
-// than a bounded machine.
+// reclaims a page. That path is endsAProcessOverItsLimit's, which reaches it with a bounded process
+// rather than a bounded machine.
 static int purgesVolatileUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -13296,20 +13296,47 @@ static void startShell() {
   desktop::base::handleClose(channel);
 }
 
-// A program that asks for memory and never gives any back, which is what the killer is for.
+// A program that asks for memory and never gives any back, inside a bound it puts on itself.
 //
-// Reaching the end of this is the failure: it runs until the system ends it, and a return means the
-// machine let one program take everything it had.
+// Reaching the end of this is the failure: it runs until the system ends it, and a return means
+// something let it out of the loop.
+//
+// The bound is what makes this a test rather than a stress. Without one the child takes every page
+// the machine has, and while it does, every other process -- DesktopFs, Volumes, the Compositor --
+// is being refused allocations across paths that are not all hardened for them, so a run that
+// failed was as likely to be a service dying as anything about the kill path. With one, the pages
+// it is ended over are its own, the machine keeps its memory throughout, and the fault that ends it
+// arrives after a known number of them.
+//
+// It bounds itself rather than being bounded by the test, because a limit set from outside races
+// this loop: the child would be free to take whatever it could until the call landed.
 static int exhaustMemoryChild() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kChunkPages = 512;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
 
+  // Enough to be well past what the image and stacks cost, so the pages it is ended over are the
+  // ones it asked for; small enough to be reached in a fraction of a second and to be nothing
+  // beside what the machine has.
+  constexpr uint64_t kLimitPages = 8192;
+
+  uint64_t previous = 0;
+  if (auto bounded =
+          desktop::base::processSetPageLimit(desktop::kCurrentProcess, kLimitPages, &previous);
+      bounded != desktop::SystemCallError::kSuccess) {
+    return 4;
+  }
+
+  // Every process starts unbounded, so anything else here means the limit is not this one's.
+  if (previous) {
+    return 5;
+  }
+
   for (;;) {
     auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
     if (chunk == MAP_FAILED) {
       // Address space is not what runs out here, and a refusal means the mapping call itself failed
-      // for some other reason.
+      // for some other reason. The limit is not answered this way: it ends the process at a fault.
       return 3;
     }
 
@@ -13321,11 +13348,15 @@ static int exhaustMemoryChild() {
   }
 }
 
-// What happens when reclaim and pressure were not enough.
+// What happens when a process asks for more than it may have.
 //
-// The child takes everything, so it is the process holding the most of its own, so it is the one
-// that goes. What this asserts is that it went and that everything else did not: before this, the
-// process destroyed by running out of memory was whichever one faulted next.
+// The child bounds itself and runs past the bound, so the fault path ends it -- the same teardown
+// an out-of-memory kill runs, under the same reserve, reached from the same place. What this
+// asserts is that it went, that nothing else did, and that the machine still works afterwards.
+//
+// What it no longer covers is Process::largest() choosing between processes, which needed the
+// machine itself to be empty to reach. That is a kernel function and is tested as one; see
+// kernel/process/largest_test.cpp.
 static desktop::base::Task killerClient(desktop::base::Executor &executor,
                                         desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.launchRequest();
@@ -13336,7 +13367,7 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
 
   auto response = co_await request.send();
   if (!response.ok()) {
-    desktop::base::logError("Launching the runaway child failed with %ld.",
+    desktop::base::logError("Launching the bounded child failed with %ld.",
                             static_cast<long>(response.status()));
     ++failures;
     executor.stop();
@@ -13346,7 +13377,7 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
   auto started = response.handles.process;
   if (auto status = co_await desktop::base::Awaitable(executor, started);
       status != desktop::SystemCallError::kSuccess) {
-    desktop::base::logError("Waiting for the runaway child failed with %ld.",
+    desktop::base::logError("Waiting for the bounded child failed with %ld.",
                             static_cast<long>(status));
     ++failures;
     desktop::base::handleClose(started);
@@ -13354,12 +13385,14 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
     co_return;
   }
 
-  // Ended rather than finished. The loop it runs has no way out, so any exit code at all means
-  // something stopped it, and zero would mean it returned from a function that cannot return.
+  // Ended, and ended by the limit. The small codes above are the child's own way of saying the
+  // limit would not be set or was already set, and a zero would mean it returned from a loop that
+  // has no way out; -1 is what the kernel ends a process over its limit with.
   long code = 0;
   desktop::base::processGetExitCode(started, &code);
-  if (!code) {
-    desktop::base::logError("The runaway child exited cleanly, which its loop cannot do.");
+  if (code != -1) {
+    desktop::base::logError("The bounded child ended with %ld rather than being ended at -1.",
+                            code);
     ++failures;
   }
 
@@ -13375,19 +13408,21 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
   constexpr size_t kProof = 64 * 0x1000;
   auto proof = mmap(nullptr, kProof, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (proof == MAP_FAILED) {
-    desktop::base::logError("Nothing could be allocated after the runaway child was ended.");
+    desktop::base::logError("Nothing could be allocated after the bounded child was ended.");
     ++failures;
   } else {
     static_cast<volatile char *>(proof)[0] = 1;
     munmap(proof, kProof);
   }
 
-  desktop::base::logInfo("The runaway child was ended with %ld; %llu page(s) free afterwards.",
+  // Nothing else was ended to feed it. Every service this suite has spoken to is still there to be
+  // spoken to, which the tests after this one would find out the hard way.
+  desktop::base::logInfo("The bounded child was ended with %ld; %llu page(s) free afterwards.",
                          code, static_cast<unsigned long long>(after.freePages));
   executor.stop();
 }
 
-static int endsTheLargest() {
+static int endsAProcessOverItsLimit() {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
@@ -14479,13 +14514,14 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Last, because these are the only tests that deliberately take the machine's memory away from
-  // everything else running on it, and nothing after them should have to allow for that.
+  // Last, because these two are what drop the file cache and end a process, and nothing after them
+  // should have to allow for either. Neither takes the machine's memory away from anything else:
+  // one pretends the memory is gone and the other bounds a process of its own.
   if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
     return result;
   }
 
-  if (auto result = runTest("endsTheLargest", endsTheLargest)) {
+  if (auto result = runTest("endsAProcessOverItsLimit", endsAProcessOverItsLimit)) {
     return result;
   }
 

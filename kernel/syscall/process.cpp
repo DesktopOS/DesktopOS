@@ -254,6 +254,34 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint64_t *previous) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, previous)) {
+    return SystemCallError::kAccess;
+  }
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // What this can cause is the process ending, so it is gated on the right that ends one rather
+  // than on the one that watches it.
+  if (!hasRights(rights, ProcessRights::kTerminate)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto &targetSpace = target->addressSpace();
+  auto was = targetSpace.pageLimit();
+  targetSpace.setPageLimit(pages);
+
+  space.copyIn(previous, &was, sizeof(was));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, size_t count,
                             size_t *reported) {
   if (!count || (count > desktop::kMaxProcessListBatch)) {

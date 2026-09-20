@@ -173,6 +173,10 @@ void evaluatePressure() {
 int reclaimThread(void *) {
 #ifdef DBG
   memoryReserveSelfTest();
+
+  // Here because this is the thread that would use the answer, and early because it wants to be the
+  // largest thing on the machine while it asks.
+  processLargestSelfTest();
 #endif
 
   for (;;) {
@@ -233,6 +237,33 @@ uint64_t setSimulatedShortage(uint64_t pages) {
 }
 
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
+
+void endOverLimitProcess() {
+  // The same reserve killLargestProcess opens, and for the same reason: this is reached from a
+  // fault, the teardown below allocates, and an allocation that fails inside a destructor has
+  // nothing between it and std::terminate. See the reserve in memory.md.
+  MemoryReserve::Region reserve;
+
+  auto process = currentProcess();
+
+  // Already ending, and the fault it is taking on the way to its trap return is not a reason to end
+  // it again. exit() on a process in that state is harmless but the line below is not: it would say
+  // the same thing once per fault for as long as the unwind took.
+  if (process->getState() != Process::State::kRunning) {
+    return;
+  }
+
+  auto &space = process->addressSpace();
+  DbgPrintf("Over its limit: ending process %u (%s), which holds %llu page(s) of its own against a "
+            "limit of %llu",
+            process->getId(), process->getImageName().c_str(),
+            static_cast<unsigned long long>(space.privatePages() + space.compressedPages()),
+            static_cast<unsigned long long>(space.pageLimit()));
+
+  // Nothing waits for this one. It is the faulting process itself, which cannot wait for itself to
+  // finish dying: the fault fails, the handler ends the thread, and the reaper does the rest.
+  process->exit(-1);
+}
 
 bool killLargestProcess() {
   // Ending a process needs memory: the snapshot Process::exit takes, the blocks of the wait below,

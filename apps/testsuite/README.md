@@ -47,8 +47,17 @@ retain their distinct cases, or move them into explicit checks before removing
 the probes. Allocator and process churn also exercise repeated reclamation and
 contention, which one successful allocation or launch cannot establish.
 
-The volatile-memory pressure test stops after observing pressure and cache purging,
-with a free-page reserve and a bounded wait for background reclamation. It checks
-retention, page contents, notifications, and recovery after releasing allocations.
-`endsTheLargest` separately drives a child process to exhaustion and verifies that
-the parent can still allocate after the child is killed.
+Neither memory test empties the machine. `purgesVolatileUnderPressure` tells the
+kernel to believe its memory is gone rather than taking it, and checks retention, page
+contents, notifications and recovery once the belief is withdrawn.
+`endsAProcessOverItsLimit` launches a child that bounds itself with
+`processSetPageLimit` and then runs past the bound, and verifies that the parent can
+still allocate after the child is ended. Both are described in
+[memory.md](../../kernel/memory/memory.md).
+
+Taking the memory for real is what these used to do, and it made them the least
+reliable tests in the suite: every other process is refused allocations at the same
+time, across paths that are not all hardened for it, so a failure was as likely to be
+a service dying as anything about reclamation. What that gives up is coverage of an
+allocation that genuinely cannot be answered. `Process::largest()` is covered instead
+by [largest_test.cpp](../../kernel/process/largest_test.cpp).

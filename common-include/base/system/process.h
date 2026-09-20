@@ -195,6 +195,23 @@ SystemCall SystemCallError processGetIds(ProcessHandle process, uint64_t *id, ui
 SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
                                              desktop::ProcessMemoryInfo *info);
 
+// Bounds how much memory of its own a process may hold, and says through `previous` what the bound
+// was. Zero pages means no bound, which is what every process starts with.
+//
+// The count is private plus compressed pages -- what ending the process would give the machine back
+// -- so compressing does not buy a process room under its cap. A process that reaches the bound is
+// ended at its next page fault, rather than having an allocation refused: a limit enforced by
+// refusal is enforced by whatever the program does about a refusal, and a program worth bounding is
+// one that does not check.
+//
+// Nothing is reclaimed to bring a process back under, and a limit set below what is already held
+// frees nothing -- it ends the process at its next fault.
+//
+// Needs kTerminate on the handle, because ending the process is what this can cause. The reserved
+// handle a process names itself with carries every right, so a program may bound itself.
+SystemCall SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages,
+                                               uint64_t *previous);
+
 // Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
 // returned identities do not grant handles or control over processes.
 //

@@ -78,6 +78,22 @@ public:
   // The number the killer ranks by, because it is what ending this would actually return.
   uint64_t compressedBytes() const;
 
+  // The most memory of its own this address space may hold, or zero for no limit.
+  //
+  // Counted as private plus compressed pages, which is what ending the process would give back and
+  // so the same figure Process::largest() ranks by -- a process that compressed its way under a cap
+  // it is over would otherwise have found a way to hide from it.
+  //
+  // Enforced at fault time and only against a thread running in this address space: a fault is
+  // where memory of one's own comes from, and a process over its limit is ended on the next one it
+  // takes. Nothing reclaims to bring a process back under, and lowering a limit below what is
+  // already held does not free anything -- it ends the process at its next fault.
+  void setPageLimit(uint64_t pages);
+  uint64_t pageLimit() const;
+
+  // Whether it is over that limit now. False when there is no limit.
+  bool overPageLimit() const;
+
   // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
   // outside the reservation system; a process built through processCreate gets the whole of the
   // lower half, because a loader in user mode places everything as reservations and so leaves
@@ -188,6 +204,10 @@ public:
 private:
   friend class Vmar;
 
+  // Writes the counters directly, so that what Process::largest() ranks is the test's and not
+  // whatever the machine was doing. Declared in process/largest_test.cpp.
+  friend void processLargestSelfTest();
+
   AddressSpace(physaddr_t root, bool owned);
 
   // Applied by whatever changed the tables, which is always this class or a reservation of it --
@@ -229,6 +249,7 @@ private:
 
   physaddr_t root_;
 
+  std::atomic<uint64_t> pageLimit_ = 0;
   std::atomic<uint64_t> resident_ = 0;
   std::atomic<uint64_t> private_ = 0;
   std::atomic<uint64_t> tables_ = 0;

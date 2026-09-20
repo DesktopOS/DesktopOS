@@ -33,13 +33,38 @@ the region lock because it can acquire locks in other address spaces.
 the storage occupied by its compressed pages. The faulting thread waits for victim
 teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
-policy or per-process memory cap.
+policy. The ranking is tested by
+[largest_test.cpp](../process/largest_test.cpp) rather than from user space, which
+would mean emptying the machine to reach it.
 
 A fault taken by a process that is already ending does not kill. Such a process is
 running to its trap return and will not spend what a kill would recover, and
 `Process::largest()` skips the process itself, so without this a victim's own dying
 fault ends a second, unrelated process -- in practice a service, those being what is
 left once the runaway is exiting.
+
+## Per-process limits
+
+`AddressSpace::setPageLimit` bounds how much memory of its own an address space may
+hold, counted as private plus compressed pages -- what ending the process would give
+back, and so the same figure `Process::largest()` ranks by. Zero, the default, is no
+bound.
+
+It is enforced at fault time and only against a thread running in that address space:
+a fault is where memory of one's own comes from, and a process at or over its limit is
+ended on the next one it takes. The end runs `endOverLimitProcess` in
+[reclaim.cpp](reclaim.cpp), which opens the same reserve region an out-of-memory kill
+does and for the same reason.
+
+Nothing reclaims to bring a process back under, and lowering a limit below what is
+already held frees nothing -- it ends the process at its next fault. A process is ended
+rather than having an allocation refused, because a limit enforced by refusal is
+enforced by whatever the program does about a refusal.
+
+`processSetPageLimit` is the system call, gated on `ProcessRights::kTerminate`, since
+ending the process is what it can cause. `endsAProcessOverItsLimit` in the test suite
+uses it: the child bounds itself and runs past the bound, which reaches the same
+teardown an out-of-memory kill runs without the machine having to be emptied first.
 
 ## Simulating a shortage
 
@@ -54,8 +79,8 @@ It exists for the tests. Reaching these paths by actually emptying the machine r
 allocations in every process at once, across code that is not all hardened for it, so a
 failure is as likely to be a service dying as anything about reclamation.
 `purgesVolatileUnderPressure` uses it; the out-of-memory kill path cannot, because it is
-reached only from an allocation that genuinely failed, and `endsTheLargest` bounds one
-process instead.
+reached only from an allocation that genuinely failed, and `endsAProcessOverItsLimit`
+bounds one process instead.
 
 `systemSimulateShortage` is the system call. It is answered only by a test build; a
 production kernel returns `kNoCall`. The call is declared in both so that the numbers of

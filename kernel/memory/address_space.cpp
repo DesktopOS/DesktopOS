@@ -92,6 +92,17 @@ uint64_t AddressSpace::compressedBytes() const {
   return compressedBytes_.load(std::memory_order_relaxed);
 }
 
+void AddressSpace::setPageLimit(uint64_t pages) {
+  pageLimit_.store(pages, std::memory_order_relaxed);
+}
+
+uint64_t AddressSpace::pageLimit() const { return pageLimit_.load(std::memory_order_relaxed); }
+
+bool AddressSpace::overPageLimit() const {
+  auto limit = pageLimit_.load(std::memory_order_relaxed);
+  return limit && ((privatePages() + compressedPages()) >= limit);
+}
+
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
   // Every page of these is produced here and belongs to this address space, which is what the
   // kernel's own loader places an image and a stack with.
@@ -202,6 +213,17 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   // placed outside it, so this is a refusal rather than a check.
   if (page >= kUserAddressLimit) {
     return {false, SystemCallError::kAccess};
+  }
+
+  // A process that has reached its own limit is ended here rather than being told no, because a
+  // limit that produced a failed allocation would be enforced by whatever the program does about
+  // one -- and the program this bounds is a program that does not check.
+  //
+  // Only against a thread of the process itself. A loader building another process's memory faults
+  // its pages in through a handle, and the limit is not the loader's to be ended by.
+  if (overPageLimit() && (&currentProcess()->addressSpace() == this)) {
+    endOverLimitProcess();
+    return {false, SystemCallError::kNoMemory};
   }
 
   // What one shortage gives back. Long enough to cover this fault's run and the ones immediately

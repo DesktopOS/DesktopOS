@@ -203,6 +203,10 @@ private:
   // The reaper, which is where a process is taken apart. Declared in private/process.h.
   friend int reaperThread(void *context);
 
+  // Writes state_ and the address-space counters directly, so that what largest() ranks is the
+  // test's and not whatever the machine was doing. Declared in process/largest_test.cpp.
+  friend void processLargestSelfTest();
+
   // The address space and the handle table are built by the caller and moved in, so that a process
   // that cannot be given either is one that was never created rather than one that has to be taken
   // apart again.
@@ -436,4 +440,11 @@ private:
   void *waitCommitTestContext_ = nullptr;
 #endif
 };
+
+#ifdef DBG
+// Which process an out-of-memory kill would end. Reaching Process::largest() from user space means
+// emptying the machine, so the ranking is checked here instead. Defined in
+// process/largest_test.cpp.
+void processLargestSelfTest();
+#endif
 } // namespace desktop::kernel
