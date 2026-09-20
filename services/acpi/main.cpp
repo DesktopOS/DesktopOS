@@ -66,6 +66,61 @@ void resumeCaller(const desktop::PortPacket &packet) {
   std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
 }
 
+// Bounds on what evaluate will carry back. The lengths are the firmware's to choose and a message
+// has to fit in a channel, so a value larger than this is refused rather than truncated: half a
+// buffer read as though it were the whole one is worse than an error.
+constexpr size_t kMaxBuffer = 0x10000;
+constexpr size_t kMaxElements = 512;
+constexpr unsigned kMaxDepth = 8;
+
+// One ACPI_OBJECT into the message, recursively. False for something too large or too deeply
+// nested, which fails the whole call.
+bool encodeValue(const ACPI_OBJECT &object, ::Value::Builder value, unsigned depth) {
+  switch (object.Type) {
+  case ACPI_TYPE_INTEGER:
+    value.setInteger(object.Integer.Value);
+    return true;
+
+  case ACPI_TYPE_STRING:
+    if (object.String.Length > kMaxBuffer) {
+      return false;
+    }
+
+    value.setString(capnp::Text::Reader(object.String.Pointer, object.String.Length));
+    return true;
+
+  case ACPI_TYPE_BUFFER:
+    if (object.Buffer.Length > kMaxBuffer) {
+      return false;
+    }
+
+    value.setBuffer(capnp::Data::Reader(object.Buffer.Pointer, object.Buffer.Length));
+    return true;
+
+  case ACPI_TYPE_PACKAGE: {
+    if ((depth >= kMaxDepth) || (object.Package.Count > kMaxElements)) {
+      return false;
+    }
+
+    auto elements = value.initPackage(object.Package.Count);
+    for (UINT32 i = 0; i < object.Package.Count; ++i) {
+      if (!encodeValue(object.Package.Elements[i], elements[i], depth + 1)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  default:
+    // A reference, a processor, a power resource: something that names an object rather than
+    // holding a value. Reported as what it was, so that one odd element does not cost the package
+    // it is in.
+    value.setOther(object.Type);
+    return true;
+  }
+}
+
 // What ACPICA answered, as something to put in a message. Its own strings are compiled in here --
 // unlike in the kernel, where ACPI_NO_ERROR_MESSAGES takes them out.
 bool failed(const char *what, ACPI_STATUS status) {
@@ -153,7 +208,18 @@ public:
       co_return;
     }
 
-    context.results().setValue(work.value);
+    // Encoded here rather than on the thread that evaluated it: the message being built belongs to
+    // this executor, and the buffer ACPICA allocated is plain memory that outlives the call.
+    auto encoded = encodeValue(*static_cast<const ACPI_OBJECT *>(work.answer.Pointer),
+                               context.results().getResult(), 0);
+    ACPI_FREE(work.answer.Pointer);
+
+    if (!encoded) {
+      desktop::base::logDebug("%s answers with something too large to carry.", work.path.c_str());
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
     context.reply();
     co_return;
   }
@@ -194,7 +260,10 @@ public:
 private:
   struct Evaluation {
     std::string path;
-    uint64_t value = 0;
+
+    // ACPICA's own allocation, freed by the caller once it has been read. The length is the
+    // firmware's to choose, so the buffer cannot be one on the stack.
+    ACPI_BUFFER answer = {ACPI_ALLOCATE_BUFFER, nullptr};
     ACPI_STATUS status = AE_OK;
   };
 
@@ -208,12 +277,13 @@ private:
   static void runEvaluate(void *state) {
     auto &work = *static_cast<Evaluation *>(state);
 
-    ACPI_OBJECT answer = {};
-    ACPI_BUFFER buffer = {sizeof(answer), &answer};
-    work.status = AcpiEvaluateObjectTyped(nullptr, ACPI_STRING(work.path.c_str()), nullptr, &buffer,
-                                          ACPI_TYPE_INTEGER);
-    if (ACPI_SUCCESS(work.status)) {
-      work.value = answer.Integer.Value;
+    work.status =
+        AcpiEvaluateObject(nullptr, ACPI_STRING(work.path.c_str()), nullptr, &work.answer);
+
+    // An object that produced nothing at all -- a method with no return value -- succeeds and
+    // leaves nothing to read, which is not something this can answer with.
+    if (ACPI_SUCCESS(work.status) && !work.answer.Pointer) {
+      work.status = AE_NULL_OBJECT;
     }
   }
 

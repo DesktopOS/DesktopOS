@@ -13,13 +13,15 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # Embedded Controller, and is in any case not something to hold an RPC loop for. See
 # services/acpi/acpi.md.
 interface Acpi {
-  # Evaluates a namespace object and answers the integer it produced, given an absolute path such
-  # as "\\_SB.PCI0._STA".
+  # Evaluates a namespace object and answers what it produced, given an absolute path such as
+  # "\\_SB.PCI0._CRS". kInvalid is an object that is not there, or one that would not fit.
   #
-  # Integers alone. Most of what is worth asking for -- a status, a state, a count -- is one, and a
-  # method that answers with a package or a buffer needs a way to say what shape it is that this
-  # does not have yet. kInvalid is an object that is not there or produced something else.
-  evaluate @0 (path :Text) -> (value :UInt64);
+  # A diagnostic, and meant to read as one. It hands back what the firmware said in the shape the
+  # firmware said it, so a caller has to know that the third element of _BST is the remaining
+  # capacity -- and a caller that knows that is a caller this service should have spared the
+  # trouble. What a device class is worth asking for belongs in a method of its own here, where the
+  # decoding is written once. This is for looking, and for the things nothing has a method for yet.
+  evaluate @0 (path :Text) -> (result :Value);
 
   # Turns the machine off, by way of \_S5. Does not answer: the caller is gone before a reply could
   # be written.
@@ -40,6 +42,23 @@ interface Acpi {
   #
   # The call does not answer until there has been one, so a caller asks again as soon as it is told.
   watch @3 (seen :UInt64) -> (count :UInt64, event :Event);
+}
+
+# One value out of the namespace: an integer, a string, a buffer, or a package of those. What AML
+# can produce and this cannot is a reference to another object, a processor, a power resource and
+# the other kinds that name something rather than hold it; each of those comes back as `other`
+# carrying the ACPI type number, so one odd element does not cost the package it is in.
+#
+# Packages nest, so this does. Both the nesting and the sizes are bounded by the service -- the
+# lengths are the firmware's to choose and a message has to fit in a channel.
+struct Value {
+  union {
+    integer @0 :UInt64;
+    string @1 :Text;
+    buffer @2 :Data;
+    package @3 :List(Value);
+    other @4 :UInt32;
+  }
 }
 
 # What happened. Only the buttons today; a lid, a battery and a thermal trip are the obvious next

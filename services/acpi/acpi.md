@@ -130,9 +130,22 @@ device is -- the service registers under the class `firmware`, so a caller opens
 `firmware.acpi`, is the Device Manager's, and what it answers there is
 `DriverProvider`.
 
-`evaluate` answers with the integer a namespace object produced. Integers alone:
-most of what is worth asking for is one, and a method answering with a package or
-a buffer needs a way to say what shape it is that the schema does not have yet.
+`evaluate` answers with what a namespace object produced -- an integer, a string,
+a buffer, or a package of those, nested. It is a diagnostic and reads as one: it
+hands back what the firmware said in the shape the firmware said it, so a caller
+would have to know that the third element of `_BST` is the remaining capacity.
+A caller that knows that is one this service should have spared the trouble, so
+what a device class is worth asking for belongs in a method of its own, where the
+decoding is written once. This is for looking, and for the things nothing has a
+method for yet.
+
+The lengths are the firmware's to choose and a message has to fit in a channel,
+so buffers, element counts and nesting depth are each bounded; something past a
+bound is refused rather than truncated, because half a buffer read as though it
+were the whole one is worse than an error. A value that names an object rather
+than holding one -- a reference, a processor, a power resource -- comes back as
+`other` carrying its type, so one odd element does not cost the package it is in.
+
 `powerOff` and `reset` do not answer, because the caller is gone before a reply
 could be written. `watch` answers when there has been an event the caller has not
 been told about, and carries a count so that a slow caller learns it missed some.
@@ -178,9 +191,18 @@ read either.
 ## Not implemented
 
 No caller acts on an event. The buttons are reported through `watch` and the
-service does nothing about them itself, so there is no battery, lid or thermal
-support. Sleep states past S5 need a device quiesce and restore protocol that
-does not exist.
+service does nothing about them itself.
+
+There are no device-class methods yet -- no `batteryStatus`, no lid, no thermal
+zone. That is where `_BST`, `_BIF` and `_BIX` should be decoded, once rather than
+in every caller. Neither machine this builds for has a battery, a lid or a
+populated thermal zone, so writing those methods now would mean writing them
+against nothing and leaving them uncalled; the [Embedded
+Controller](#the-embedded-controller) is already one piece of unexercised code
+and a second is not worth having. `evaluate` reaches all of it in the meantime.
+
+Sleep states past S5 need a device quiesce and restore protocol that does not
+exist.
 
 `_PRT` is not read. PciBus uses message interrupts, and a routed line frequently
 could not be represented anyway.

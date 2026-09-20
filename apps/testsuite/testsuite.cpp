@@ -13893,23 +13893,82 @@ static int evaluateAcpiObject() {
   transport.start();
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
                     int &failures) -> desktop::base::Task {
-    // The PCI host bridge's unique identifier. Every machine with an ACPI namespace has the bridge,
-    // and _UID is a plain integer rather than a method -- which is the point: what is being checked
-    // is the path to the interpreter, not what any particular firmware chose to put behind it.
-    auto request = firmware.evaluateRequest();
-    request.setPath("\\_SB.PCI0._UID");
+    // Three shapes out of one namespace, which is the whole of what evaluate has to carry: an
+    // integer, a buffer, and a package with packages in it. All three are on any machine that has
+    // an ACPI namespace at all, so what is checked is the encoding rather than what a particular
+    // firmware chose to put behind a name.
+    struct Expectation {
+      const char *path;
+      ::Value::Which shape;
+      const char *what;
+    };
 
-    auto answered = co_await request.send();
-    if (!answered.ok()) {
-      desktop::base::logError("ACPI: evaluating the host bridge's _UID failed with %ld.",
-                              static_cast<long>(answered.status()));
-      ++failures;
-    } else {
-      desktop::base::logInfo("ACPI: the PCI host bridge is _UID %llu.",
-                             static_cast<unsigned long long>(answered.results().getValue()));
+    const Expectation kExpected[] = {
+        {"\\_SB.PCI0._UID", ::Value::Which::INTEGER, "an integer"},
+        {"\\_SB.PCI0._CRS", ::Value::Which::BUFFER, "a buffer"},
+        {"\\_SB.PCI0._PRT", ::Value::Which::PACKAGE, "a package"},
+    };
+
+    for (const auto &expected : kExpected) {
+      auto request = firmware.evaluateRequest();
+      request.setPath(expected.path);
+
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        desktop::base::logError("ACPI: evaluating %s failed with %ld.", expected.path,
+                                static_cast<long>(answered.status()));
+        ++failures;
+        continue;
+      }
+
+      auto result = answered.results().getResult();
+      if (result.which() != expected.shape) {
+        desktop::base::logError("ACPI: %s is not %s.", expected.path, expected.what);
+        ++failures;
+        continue;
+      }
+
+      switch (result.which()) {
+      case ::Value::Which::INTEGER:
+        desktop::base::logInfo("ACPI: the PCI host bridge is _UID %llu.",
+                               static_cast<unsigned long long>(result.getInteger()));
+        break;
+
+      case ::Value::Which::BUFFER:
+        if (result.getBuffer().size() == 0) {
+          desktop::base::logError("ACPI: %s is an empty buffer.", expected.path);
+          ++failures;
+        } else {
+          desktop::base::logInfo("ACPI: the PCI host bridge describes itself in %llu byte(s).",
+                                 static_cast<unsigned long long>(result.getBuffer().size()));
+        }
+
+        break;
+
+      case ::Value::Which::PACKAGE: {
+        // Every entry of a routing table is itself a package of four, which is what says the
+        // nesting survived the encoding rather than being flattened.
+        auto entries = result.getPackage();
+        auto nested = entries.size() && (entries[0].which() == ::Value::Which::PACKAGE);
+        if (!nested) {
+          desktop::base::logError("ACPI: %s did not come back with packages inside it.",
+                                  expected.path);
+          ++failures;
+        } else {
+          desktop::base::logInfo("ACPI: the routing table has %llu entry(s) of %llu element(s).",
+                                 static_cast<unsigned long long>(entries.size()),
+                                 static_cast<unsigned long long>(entries[0].getPackage().size()));
+        }
+
+        break;
+      }
+
+      default:
+        break;
+      }
     }
 
-    // And one that is not there, which has to be refused rather than answered with a zero somebody
+    // An object that is not there has to be refused rather than answered with something somebody
     // could mistake for a reading.
     auto missing = firmware.evaluateRequest();
     missing.setPath("\\_SB.NOPE._STA");
