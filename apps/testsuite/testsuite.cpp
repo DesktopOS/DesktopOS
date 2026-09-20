@@ -1122,8 +1122,10 @@ static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures
     desktop::ProcessListEntry entries[kBatch];
     size_t reported = 0;
 
-    if (desktop::base::processList(after, entries, kBatch, &reported) !=
-        desktop::SystemCallError::kSuccess) {
+    if (auto error = desktop::base::processList(after, entries, kBatch, &reported);
+        error != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("useProcessorTime: listing processes failed with %ld.",
+                              static_cast<long>(error));
       ++failures;
       return 0;
     }
@@ -1142,12 +1144,19 @@ static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures
     after = entries[reported - 1].id + 1;
   }
 
-  failures += !found;
+  if (!found) {
+    desktop::base::logError("useProcessorTime: process %llu was not in the process list.",
+                            static_cast<unsigned long long>(id));
+    ++failures;
+  }
 
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   size_t count = 0;
-  if (desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount, &uptime,
-                                         &count) != desktop::SystemCallError::kSuccess) {
+  if (auto error = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
+                                                      &uptime, &count);
+      error != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("useProcessorTime: reading the processors failed with %ld.",
+                            static_cast<long>(error));
     ++failures;
     return charged;
   }
@@ -1165,6 +1174,19 @@ static int useProcessorTime() {
   constexpr uint64_t kSpin = 200000;
   int failures = 0;
 
+  // Every check below says what it was when it fails. There are a dozen of them sharing one
+  // counter, and the one line this used to print carried neither the check nor its numbers, so an
+  // intermittent failure here said only that something in a page of assertions had gone wrong. See
+  // README.md on what a failing suite owes its reader.
+  auto check = [&failures](bool held, const char *what, unsigned long long left,
+                           unsigned long long right) {
+    if (!held) {
+      ++failures;
+      desktop::base::logError("useProcessorTime: %s (%llu against %llu).", what, left, right);
+    }
+    return held;
+  };
+
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   uint64_t uptime = 0;
   size_t count = 0;
@@ -1176,17 +1198,21 @@ static int useProcessorTime() {
     return 1;
   }
 
-  failures += !count;
-  failures += !uptime;
+  check(count, "no processors were reported", count, 0);
+  check(uptime, "the machine reported no uptime", uptime, 0);
 
   for (size_t index = 0; index < count; ++index) {
-    failures += processors[index].number != index;
+    check(processors[index].number == index, "a processor is numbered out of order",
+          processors[index].number, index);
 
     // Nothing can have spent more time than the machine has been running, and no quantum can have
-    // begun after the moment the uptime was read -- both read in the one call, so a violation is
-    // the accounting being wrong rather than the two answers being from different moments.
-    failures += processors[index].idleMicroseconds > uptime;
-    failures += processors[index].quantumStart > uptime;
+    // begun after the moment the uptime was read. The uptime is read after the processors are, and
+    // a start later than it is clamped to it, so both are guarantees rather than near-certainties;
+    // see systemProcessorInfo.
+    check(processors[index].idleMicroseconds <= uptime, "a processor idled longer than the uptime",
+          processors[index].idleMicroseconds, uptime);
+    check(processors[index].quantumStart <= uptime, "a quantum began after the uptime was read",
+          processors[index].quantumStart, uptime);
   }
 
   // Time moves, and no counter goes backwards.
@@ -1195,10 +1221,12 @@ static int useProcessorTime() {
   size_t againCount = 0;
   desktop::base::systemProcessorInfo(again, desktop::kMaxProcessorInfoCount, &later, &againCount);
 
-  failures += later <= uptime;
-  failures += againCount != count;
+  check(later > uptime, "the uptime did not move between two calls", later, uptime);
+  check(againCount == count, "the processor count changed between two calls", againCount, count);
   for (size_t index = 0; (index < count) && (index < againCount); ++index) {
-    failures += again[index].idleMicroseconds < processors[index].idleMicroseconds;
+    check(again[index].idleMicroseconds >= processors[index].idleMicroseconds,
+          "a processor's idle time went backwards", again[index].idleMicroseconds,
+          processors[index].idleMicroseconds);
   }
 
   uint64_t id = 0;
@@ -1233,11 +1261,12 @@ static int useProcessorTime() {
 
   // Most of the wall time, because the loop above asks for a processor and nothing else here is
   // asking. Half is a wide margin against a machine that was busy with something of its own.
-  failures += spent < (wall / 2);
+  check(spent >= (wall / 2), "the spin was charged less than half its wall time", spent, wall);
 
   // And not more than the machine had to give. One processor's worth of slack, because the two
   // readings that bracket this are taken a little outside the loop.
-  failures += spent > ((wall * count) + kSpin);
+  check(spent <= ((wall * count) + kSpin), "the spin was charged more than the machine had to give",
+        spent, (wall * count) + kSpin);
 
   if (failures) {
     desktop::base::logError(
@@ -1248,15 +1277,19 @@ static int useProcessorTime() {
 
   // What the call refuses.
   size_t reported = 1;
-  failures += desktop::base::systemProcessorInfo(processors, 0, &uptime, &reported) !=
-              desktop::SystemCallError::kInvalid;
-  failures +=
-      desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount + 1, &uptime,
-                                         &reported) != desktop::SystemCallError::kInvalid;
-  failures += desktop::base::systemProcessorInfo(nullptr, 1, &uptime, &reported) !=
-              desktop::SystemCallError::kAccess;
-  failures += desktop::base::systemProcessorInfo(processors, 1, nullptr, &reported) !=
-              desktop::SystemCallError::kAccess;
+  check(desktop::base::systemProcessorInfo(processors, 0, &uptime, &reported) ==
+            desktop::SystemCallError::kInvalid,
+        "asking about no processors was not refused", 0, 0);
+  check(desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount + 1, &uptime,
+                                           &reported) == desktop::SystemCallError::kInvalid,
+        "asking about more processors than the limit was not refused",
+        desktop::kMaxProcessorInfoCount + 1, desktop::kMaxProcessorInfoCount);
+  check(desktop::base::systemProcessorInfo(nullptr, 1, &uptime, &reported) ==
+            desktop::SystemCallError::kAccess,
+        "a null entry buffer was not refused", 0, 0);
+  check(desktop::base::systemProcessorInfo(processors, 1, nullptr, &reported) ==
+            desktop::SystemCallError::kAccess,
+        "a null uptime was not refused", 0, 0);
 
   return failures;
 }
