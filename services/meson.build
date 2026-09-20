@@ -220,7 +220,14 @@ service_manifests += files(
 # program_upstream_sources is for.
 if host_machine.cpu_family() == 'x86_64'
   program_sources += {
-    'Acpi': files('acpi/main.cpp', 'acpi/acpi_os.cpp', 'acpi/tables.cpp', 'acpi/devices.cpp', 'acpi/worker.cpp'),
+    'Acpi': files(
+      'acpi/main.cpp',
+      'acpi/acpi_os.cpp',
+      'acpi/tables.cpp',
+      'acpi/devices.cpp',
+      'acpi/worker.cpp',
+      'acpi/ec.cpp',
+    ),
   }
   program_upstream_sources += {'Acpi': acpica_sources}
   program_extra_c_flags += {'Acpi': acpica_include}

@@ -114,12 +114,13 @@ against a namespace that is still being built is evaluating it against the wrong
 thing. The power and sleep buttons are asked for by name, because a fixed event
 is not a GPE and ACPICA disables one that arrives with no handler installed.
 
-Delivery is exercised from the test suite, which logs `ACPI-EVENT power-button`;
-`tools/run.py` sees that and has QEMU raise the event. Nothing in the suite can
-see what this service logged, so the arrival is not asserted -- look for
-`ACPI event:` in the console. A deadlock between the interrupt thread and the
-interpreter would hang that boot rather than fail a test, which is the better
-failure: it says exactly where it stopped.
+Delivery is exercised from the test suite, which parks in `watch`, logs
+`ACPI-EVENT power-button` for `tools/run.py` to see, and has QEMU raise the
+event. What is asserted is the whole path: the line, the interrupt thread, the
+interpreter, the handler that counts the press, and the wake back through the
+executor's port. It gives up after ten seconds rather than waiting for the
+harness to time the boot out, because a failure naming the step it reached beats
+one saying the boot stopped.
 
 ## The interface
 
@@ -144,12 +145,42 @@ or wait on an Embedded Controller, and an RPC loop is not somewhere to do either
 
 `powerOff` and `reset` are not exercised by anything, for the obvious reason.
 
+## The Embedded Controller
+
+[ec.cpp](ec.cpp) is the one device ACPICA does not drive itself. An Embedded
+Controller is a microcontroller behind two I/O ports, and AML reaches it through
+an operation region in the `EmbeddedControl` address space; ACPICA parses such a
+region and knows nothing about how to satisfy one. That is why this is inside the
+service rather than a driver bound to `acpi:PNP0C09` -- such a driver would be on
+the wrong side of the interpreter that needs it.
+
+It is installed between `AcpiEnableSubsystem` and `AcpiInitializeObjects`,
+because an `_INI` method may read the controller and one that runs before the
+regions work reads nothing. The controller is found by hardware identifier rather
+than by the enumeration walk, which happens much later.
+
+One transaction at a time, under a mutex: the handler is reached from whichever
+thread is running the interpreter, and two interleaved transactions would each
+read the other's byte. A transaction that has not finished in a second gives up,
+leaving the method that asked with an error rather than taking the thread that
+asked with it. A general purpose event from the controller is queued rather than
+served where it arrives, and the query byte is read under the lock while the
+`_Qxx` method it names runs after the lock is dropped -- that method will very
+likely want a transaction of its own.
+
+**None of this has ever run.** Neither QEMU machine this builds for has an
+Embedded Controller, so the search finds nothing and the handler is never
+installed. It is the specification's transaction, written from the specification,
+and the first laptop it meets is where it will be found out. The ECDT, which
+exists so that a controller can be used before the namespace is ready, is not
+read either.
+
 ## Not implemented
 
 No caller acts on an event. The buttons are reported through `watch` and the
-service does nothing about them itself, so there is no Embedded Controller,
-battery, lid or thermal support. Sleep states past S5 need a device quiesce and
-restore protocol that does not exist.
+service does nothing about them itself, so there is no battery, lid or thermal
+support. Sleep states past S5 need a device quiesce and restore protocol that
+does not exist.
 
 `_PRT` is not read. PciBus uses message interrupts, and a routed line frequently
 could not be represented anyway.

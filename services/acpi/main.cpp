@@ -336,8 +336,15 @@ private:
     if (failed("ACPICA will not start", AcpiInitializeSubsystem()) ||
         failed("The ACPI tables cannot be read", AcpiInitializeTables(nullptr, 0, true)) ||
         failed("The ACPI tables cannot be loaded", AcpiLoadTables()) ||
-        failed("ACPI cannot be enabled", AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION)) ||
-        failed("The ACPI namespace cannot be initialized",
+        failed("ACPI cannot be enabled", AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION))) {
+      return false;
+    }
+
+    // Between the two, because an _INI method may read the controller and one that runs before the
+    // regions work reads nothing.
+    desktop::acpi::installEmbeddedController();
+
+    if (failed("The ACPI namespace cannot be initialized",
                AcpiInitializeObjects(ACPI_FULL_INITIALIZATION))) {
       return false;
     }

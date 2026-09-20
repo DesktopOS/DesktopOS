@@ -159,12 +159,24 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
 ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   auto &found = *static_cast<std::vector<Device> *>(context);
 
-  ACPI_DEVICE_INFO *info = nullptr;
-  if (ACPI_FAILURE(AcpiGetObjectInfo(object, &info))) {
+  auto device = describeDevice(object);
+  if (device.identifiers.empty()) {
     return AE_OK;
   }
 
+  found.push_back(std::move(device));
+  return AE_OK;
+}
+} // namespace
+
+Device describeDevice(void *handle) {
+  auto object = static_cast<ACPI_HANDLE>(handle);
   Device device;
+
+  ACPI_DEVICE_INFO *info = nullptr;
+  if (ACPI_FAILURE(AcpiGetObjectInfo(object, &info))) {
+    return device;
+  }
 
   if (info->Valid & ACPI_VALID_HID) {
     device.identifiers.push_back(std::string("acpi:") + info->HardwareId.String);
@@ -179,7 +191,7 @@ ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   ACPI_FREE(info);
 
   if (device.identifiers.empty()) {
-    return AE_OK;
+    return device;
   }
 
   // The full path, which is what a person reading the log recognises a device by. Truncated rather
@@ -215,10 +227,8 @@ ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
     }
   }
 
-  found.push_back(std::move(device));
-  return AE_OK;
+  return device;
 }
-} // namespace
 
 std::vector<Device> namespaceDevices() {
   std::vector<Device> found;

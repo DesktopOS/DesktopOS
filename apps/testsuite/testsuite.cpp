@@ -13928,33 +13928,113 @@ static int evaluateAcpiObject() {
 #endif
 }
 
-// Asks the emulator to press the power button, which is the one ACPI event a q35 guest can be made
-// to raise without attaching hardware to it.
+// Asks the emulator to press the power button, and waits for the ACPI service to say it happened.
 //
-// What it proves is that the firmware's own interrupt reaches the ACPI service at all: the line is
-// delivered to a thread rather than to an interrupt handler, that thread calls into the interpreter
-// while the rest of the service is running, and what the interpreter queues is run by somebody. A
-// deadlock between those would hang this boot rather than fail this test, which is the failure
-// worth having -- a hang says exactly where it stopped.
+// This is the whole event path, end to end and asserted rather than logged: QEMU raises the fixed
+// event, the kernel delivers the line to the interrupt object the Device Manager minted, the
+// service's interrupt thread wakes and calls into the interpreter, ACPICA dispatches to the handler
+// that counts the press, and a caller parked in watch() is woken through the executor's own port.
 //
-// Nothing here can see what the service logged, so this does not check the event arrived. The
-// service reports it, and services/acpi/acpi.md says where to look. There is no way to ask the
-// service anything until it has an interface to ask.
-static int pressPowerButton() {
+// A deadlock anywhere in that would hang the service rather than answer, so this gives up after a
+// while and fails instead of waiting for the harness to time the boot out. A failure that says
+// which step is reached beats one that says the boot stopped.
+static int watchAcpiPowerButton() {
 #ifndef __x86_64__
   return 0;
 #else
-  struct stat manifest = {};
-  if (stat("/Desktop/Manifests/Packages/acpi.json", &manifest)) {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  desktop::ChannelHandle devices;
+  if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("ACPI: opening \"devices\" failed with %ld.",
+                            static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::ChannelHandle device;
+  {
+    desktop::base::rpc::Client transport(executor, devices,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, registry, "firmware/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(devices);
+
+  if (!device.isValid()) {
+    // A machine with no ACPI has no firmware/0 and no events to wait for.
     return 0;
   }
 
-  desktop::base::logInfo("ACPI-EVENT power-button");
+  desktop::TimerHandle timer;
+  if (desktop::base::timerCreate(&timer) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("ACPI: there is no timer to give up with.");
+    return 1;
+  }
 
-  // Long enough for the emulator to be told, to raise the line, and for the service to walk from
-  // its interrupt thread through the interpreter to the handler that reports it.
-  usleep(500000);
-  return 0;
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::rpc::Acpi::Client firmware(transport);
+  transport.start();
+
+  bool answered = false;
+
+  // Parked before the button is pressed, which is not required -- watch answers straight away for
+  // an event that has already happened -- but is the order a caller would use and so the one worth
+  // exercising.
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
+                    bool &answered, int &failures) -> desktop::base::Task {
+    auto request = firmware.watchRequest();
+    request.setSeen(0);
+
+    // Only now, because the harness presses the button when it reads this and there is no reason to
+    // have it do so before there is anybody listening.
+    desktop::base::logInfo("ACPI-EVENT power-button");
+
+    auto told = co_await request.send();
+    answered = true;
+
+    if (!told.ok()) {
+      desktop::base::logError("ACPI: watching for an event failed with %ld.",
+                              static_cast<long>(told.status()));
+      ++failures;
+    } else if (told.results().getEvent() != ::Event::POWER_BUTTON) {
+      desktop::base::logError("ACPI: the event was %u rather than the power button.",
+                              static_cast<unsigned>(told.results().getEvent()));
+      ++failures;
+    } else {
+      desktop::base::logInfo("ACPI: the power button arrived, %llu event(s) in.",
+                             static_cast<unsigned long long>(told.results().getCount()));
+    }
+
+    executor.stop();
+  }(executor, firmware, answered, failures));
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::TimerHandle timer, bool &answered,
+                    int &failures) -> desktop::base::Task {
+    co_await desktop::base::Awaitable(executor, timer);
+    if (!answered) {
+      desktop::base::logError("ACPI: no event arrived, so something between the line and the "
+                              "interpreter is stuck.");
+      ++failures;
+      executor.stop();
+    }
+  }(executor, timer, answered, failures));
+
+  // Generous, because what is being waited for crosses a process, three threads and an emulator.
+  desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 10000000, 0);
+
+  executor.run();
+  transport.stop();
+  desktop::base::handleClose(timer);
+
+  return failures ? 1 : 0;
 #endif
 }
 
@@ -14348,7 +14428,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("pressPowerButton", pressPowerButton)) {
+  if (auto result = runTest("watchAcpiPowerButton", watchAcpiPowerButton)) {
     return result;
   }
 

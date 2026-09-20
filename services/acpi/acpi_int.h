@@ -51,6 +51,18 @@ struct Device {
 // this service on a machine that publishes no root pointer.
 void setRootPointer(uint64_t address);
 
+// One namespace object, described the way namespaceDevices() describes them. `handle` is an
+// ACPI_HANDLE; spelled void * so that a caller does not need ACPICA's headers to hold one. A device
+// with no identifier comes back with none, which is what says the object was not one.
+Device describeDevice(void *handle);
+
+// Finds the Embedded Controller and makes the regions AML reaches it through work.
+//
+// Belongs after AcpiEnableSubsystem and before AcpiInitializeObjects: an _INI method may read the
+// controller, and one that runs before this does reads nothing. Nothing this builds for has a
+// controller, so nothing here runs -- see acpi.md.
+void installEmbeddedController();
+
 // Every device the namespace describes that carries an identifier. Belongs after
 // AcpiInitializeObjects: _STA has not run until then, and a walk before it reports devices the
 // firmware would have said were not there.
