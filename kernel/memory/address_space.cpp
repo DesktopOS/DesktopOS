@@ -221,8 +221,12 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   //
   // Only against a thread of the process itself. A loader building another process's memory faults
   // its pages in through a handle, and the limit is not the loader's to be ended by.
-  if (overPageLimit() && (&currentProcess()->addressSpace() == this)) {
-    endOverLimitProcess();
+  //
+  // The fault is refused only when this call is what ended the process. A process that is already
+  // unwinding is over its limit at every fault it takes on the way to its trap return, and
+  // refusing those would fail an unwind the machine has the memory to answer -- which is how a
+  // victim's own dying fault used to take something else down with it.
+  if (overPageLimit() && (&currentProcess()->addressSpace() == this) && endOverLimitProcess()) {
     return {false, SystemCallError::kNoMemory};
   }
 

@@ -238,7 +238,7 @@ uint64_t setSimulatedShortage(uint64_t pages) {
 
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
 
-void endOverLimitProcess() {
+bool endOverLimitProcess() {
   // The same reserve killLargestProcess opens, and for the same reason: this is reached from a
   // fault, the teardown below allocates, and an allocation that fails inside a destructor has
   // nothing between it and std::terminate. See the reserve in memory.md.
@@ -247,10 +247,11 @@ void endOverLimitProcess() {
   auto process = currentProcess();
 
   // Already ending, and the fault it is taking on the way to its trap return is not a reason to end
-  // it again. exit() on a process in that state is harmless but the line below is not: it would say
-  // the same thing once per fault for as long as the unwind took.
+  // it again -- nor to refuse, which is what a false here spares it. exit() on a process in that
+  // state is harmless but the line below is not: it would say the same thing once per fault for as
+  // long as the unwind took.
   if (process->getState() != Process::State::kRunning) {
-    return;
+    return false;
   }
 
   auto &space = process->addressSpace();
@@ -263,6 +264,7 @@ void endOverLimitProcess() {
   // Nothing waits for this one. It is the faulting process itself, which cannot wait for itself to
   // finish dying: the fault fails, the handler ends the thread, and the reaper does the rest.
   process->exit(-1);
+  return true;
 }
 
 bool killLargestProcess() {

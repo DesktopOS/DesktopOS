@@ -47,13 +47,14 @@ size_t compressPages(size_t wanted, size_t &fromPagesets);
 // process that faulted next, which is to say whichever one happened to touch memory first.
 bool killLargestProcess();
 
-// Ends the calling process because it has reached the limit set on its address space, and says so.
-// Called from the fault path, which is where memory of one's own comes from. Does nothing for a
-// process that is already on its way out.
+// Ends the calling process because it has reached the limit set on its address space. True when
+// this call is what ended it, which is what tells the fault path to refuse the fault; false for a
+// process already on its way out, whose remaining faults are answered normally.
 //
-// See AddressSpace::setPageLimit for what the limit counts and why a fault ends the process rather
-// than being refused.
-void endOverLimitProcess();
+// Called from the fault path, which is where memory of one's own comes from. See
+// AddressSpace::setPageLimit for what the limit counts and why a fault ends the process rather than
+// being refused.
+bool endOverLimitProcess();
 
 // Starts the thread that watches how much memory is left. Called once, where the reaper is.
 void createReclaimer();
