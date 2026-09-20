@@ -1,0 +1,9 @@
+{
+  "program": "Acpi",
+  "services": ["firmware.acpi"],
+  "devices": ["firmware:acpi"],
+  "class": "bus",
+  "bus": true,
+  "system": ["physical-memory", "io-ports"],
+  "dma": 0
+}

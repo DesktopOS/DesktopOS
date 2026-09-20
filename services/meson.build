@@ -211,6 +211,29 @@ service_manifests += files(
   'stats/stats.json',
 )
 
+# The ACPI service, which is x86-64 alone: the aarch64 boards this runs on describe themselves with
+# a devicetree the kernel reads and publish no ACPI tables at all.
+#
+# ACPICA is compiled here the way the kernel compiles it, from the same submodule and against the
+# same generated acenv.h -- acdesktop.h takes its other branch, because KERNEL is not defined for a
+# program. It is upstream's, so it is compiled without first_party_warning_flags, which is what
+# program_upstream_sources is for.
+if host_machine.cpu_family() == 'x86_64'
+  program_sources += {'Acpi': files('acpi/main.cpp', 'acpi/acpi_os.cpp')}
+  program_upstream_sources += {'Acpi': acpica_sources}
+  program_extra_c_flags += {'Acpi': acpica_include}
+  program_extra_flags += {'Acpi': acpica_include}
+
+  # acpi.h is included by both halves of the service, and it reaches the generated acenv.h, so that
+  # target has to have run before either compiles.
+  program_generated_headers += {'Acpi': [acpica_acenv]}
+
+  program_schemas += {'Acpi': ['device', 'service_registry', 'logger']}
+
+  service_programs += ['Acpi']
+  service_manifests += files('acpi/acpi.json')
+endif
+
 # Manifest policy is ordinary JSON and can be exercised on the build machine without booting an
 # image. Compile Boost.JSON's one implementation unit beside it, exactly as Loader does.
 manifest_test = executable(
