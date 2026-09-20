@@ -7,6 +7,7 @@
  **********************************************************/
 #include "desktopformat.h"
 
+#include <algorithm>
 #include <base/log.h>
 #include <base/trace.h>
 #include <desktop/lz4.h>
@@ -142,6 +143,13 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   }
 
   snapshots_ = kept.size();
+
+  // Which numbers earlier mounts gave back, so that this one hands those out before it grows the
+  // table. A volume that has had files made and removed for years mounts with the holes they left.
+  if (!superblock_.sealed() && !co_await readFreeObjects(reader)) {
+    desktop::base::logError("The volume's object table could not be read.");
+    co_return false;
+  }
 
   // And the seal, which is the last thing before this says it can read the volume: a volume that
   // does not match what it was built as is not one to mount and then wonder about.
@@ -386,6 +394,90 @@ uint64_t DesktopFormat::take() {
   }
 
   return 0;
+}
+
+Inode DesktopFormat::takeObject() {
+  if (!freeObjects_.empty()) {
+    // Sorted largest first, so the back is the lowest free number. Taking the lowest keeps the
+    // table dense, which is what makes the trim at commit able to reach the end of it.
+    auto number = freeObjects_.back();
+    freeObjects_.pop_back();
+    return number;
+  }
+
+  return nextObject_++;
+}
+
+void DesktopFormat::install(Inode number, std::unique_ptr<Object> made) {
+  auto known = std::find_if(objects_.begin(), objects_.end(),
+                            [number](const auto &entry) { return entry.first == number; });
+  if (known != objects_.end()) {
+    known->second = std::move(made);
+    return;
+  }
+
+  objects_.emplace_back(number, std::move(made));
+}
+
+void DesktopFormat::giveObject(Inode number) {
+  if (number < desktopfs::kFirstObject) {
+    return;
+  }
+
+  auto at = std::lower_bound(freeObjects_.begin(), freeObjects_.end(), number, std::greater<>());
+  if ((at != freeObjects_.end()) && (*at == number)) {
+    return;
+  }
+
+  freeObjects_.insert(at, number);
+}
+
+base::Async<bool> DesktopFormat::readFreeObjects(Reader &reader) {
+  freeObjects_.clear();
+
+  auto count = checkpoint_.table.size / desktopfs::kObjectHeaderSize;
+  if (count > nextObject_) {
+    count = nextObject_;
+  }
+
+  // A block at a time, because sixty-four slots share one and reading the table per slot is the
+  // cost this exists to stop paying.
+  constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kObjectHeaderSize;
+  uint8_t block[desktopfs::kBlockSize];
+
+  for (uint64_t index = 0; index * kPerBlock < count; ++index) {
+    desktopfs::Pointer pointer;
+    if (!co_await pointerAt(reader, checkpoint_.table, index, pointer) || !pointer.block ||
+        !co_await readBlock(reader, pointer, block)) {
+      // A block of the table that cannot be read is damage, and a volume with damage is still one
+      // to mount: what it costs is the numbers in that block, which stay unavailable rather than
+      // being handed out over whatever they describe.
+      continue;
+    }
+
+    auto first = index * kPerBlock;
+    auto last = first + kPerBlock;
+    if (last > count) {
+      last = count;
+    }
+
+    for (auto number = (first < desktopfs::kFirstObject) ? desktopfs::kFirstObject : first;
+         number < last; ++number) {
+      // Free means cleared and nothing else. readObjectHeader also refuses a header whose depth
+      // cannot hold its length, and that is damage rather than a spare number: handing it out
+      // would write over whatever it describes.
+      desktopfs::ObjectHeader header;
+      desktopfs::readObjectHeader(
+          block + (number * desktopfs::kObjectHeaderSize) % desktopfs::kBlockSize, header);
+      if (header.type == desktopfs::kTypeNone) {
+        freeObjects_.push_back(number);
+      }
+    }
+  }
+
+  // Largest first, which is the order takeObject and the trim at commit both want.
+  std::reverse(freeObjects_.begin(), freeObjects_.end());
+  co_return true;
 }
 
 void DesktopFormat::give(uint64_t block) {
@@ -1175,14 +1267,15 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
     co_return false;
   }
 
-  auto number = nextObject_++;
+  auto number = takeObject();
   auto made = std::make_unique<Object>();
   made->header.type = isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile;
   made->header.modified = modified;
   made->header.created = modified;
   made->loaded = true;
   made->dirty = true;
-  objects_.emplace_back(number, std::move(made));
+
+  install(number, std::move(made));
   dirty_ = true;
 
   // An empty directory is one block of no records rather than nothing, so that reading it is the
@@ -1264,6 +1357,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   object->header = desktopfs::ObjectHeader{};
   object->loaded = true;
   object->dirty = true;
+  giveObject(number);
   dirty_ = true;
   co_return true;
 }
@@ -1377,11 +1471,11 @@ base::Async<bool> DesktopFormat::writeSnapshots(Reader &reader,
   // The table is an object like any other, made the first time anything is kept.
   auto number = checkpoint_.snapshotTable;
   if (!number) {
-    number = nextObject_++;
+    number = takeObject();
     auto made = std::make_unique<Object>();
     made->header.type = desktopfs::kTypeFile;
     made->loaded = true;
-    objects_.emplace_back(number, std::move(made));
+    install(number, std::move(made));
     checkpoint_.snapshotTable = number;
   }
 
@@ -1714,6 +1808,18 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
     }
   }
 
+  // Free numbers at the end of the table come off it, so that a volume whose files have been
+  // removed writes a shorter table from here on rather than carrying their cleared slots for ever.
+  // Only the end: the table is indexed by number, so a hole in the middle has to stay a hole.
+  while (!freeObjects_.empty() && (freeObjects_.front() == nextObject_ - 1)) {
+    freeObjects_.erase(freeObjects_.begin());
+    --nextObject_;
+  }
+
+  // Nothing may be left here describing a number the table no longer reaches: objectAt refuses one
+  // past the end, and a later create that grew the table back would find this stale entry first.
+  std::erase_if(objects_, [this](const auto &entry) { return entry.first >= nextObject_; });
+
   // The two objects whose contents describe the allocation they are part of. Their sizes do not
   // depend on it -- the table is one header per object and the map is one bit per block -- so their
   // blocks are taken here, before either is serialised, and nothing has to be repeated. See
@@ -1809,44 +1915,42 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
     map->dirty = false;
   }
 
-  // And the table, which is every object's header including the one just written.
+  // And the table, which is every object's header including the one just written. What the previous
+  // checkpoint had is carried across a block at a time rather than a slot at a time: sixty-four
+  // slots share a block, and a commit that read one block per number read the whole table for every
+  // change, which cost more the more objects the volume had ever held.
   std::vector<uint8_t> tableImage(static_cast<size_t>(tableBlocks) * desktopfs::kBlockSize, 0);
-  for (uint64_t number = 0; number < nextObject_; ++number) {
-    desktopfs::ObjectHeader header;
-    auto known = false;
-
-    for (const auto &entry : objects_) {
-      if (entry.first == number) {
-        header = entry.second->header;
-        known = true;
-        break;
-      }
-    }
-
-    if (number == desktopfs::kObjectFreeMap) {
-      header = mapHeader;
-      known = true;
-    }
-
-    if (!known) {
-      // Untouched, so it is carried across exactly as the previous checkpoint had it.
-      desktopfs::Pointer pointer;
-      auto at = number * desktopfs::kObjectHeaderSize;
-      if (co_await pointerAt(reader, checkpoint_.table, at / desktopfs::kBlockSize, pointer) &&
-          pointer.block) {
-        uint8_t block[desktopfs::kBlockSize];
-        if (!co_await readBlock(reader, pointer, block)) {
-          co_return false;
-        }
-
-        memcpy(tableImage.data() + at, block + (at % desktopfs::kBlockSize),
-               desktopfs::kObjectHeaderSize);
-        continue;
-      }
-    }
-
-    desktopfs::writeObjectHeader(tableImage.data() + number * desktopfs::kObjectHeaderSize, header);
+  auto carried = (checkpoint_.table.size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+  if (carried > tableBlocks) {
+    carried = tableBlocks;
   }
+
+  for (uint64_t index = 0; index < carried; ++index) {
+    desktopfs::Pointer pointer;
+    if (!co_await pointerAt(reader, checkpoint_.table, index, pointer) || !pointer.block) {
+      // A hole in the table is a table that has lost an object. The slots it covered are written
+      // below from what this holds, and any it does not hold read as cleared.
+      continue;
+    }
+
+    if (!co_await readBlock(reader, pointer, tableImage.data() + index * desktopfs::kBlockSize)) {
+      co_return false;
+    }
+  }
+
+  // Then the ones this session knows better than the volume does. A removed object is here with a
+  // cleared header, which is what writes its slot back to zeroes.
+  for (const auto &entry : objects_) {
+    desktopfs::writeObjectHeader(tableImage.data() + entry.first * desktopfs::kObjectHeaderSize,
+                                 entry.second->header);
+  }
+
+  desktopfs::writeObjectHeader(
+      tableImage.data() + desktopfs::kObjectFreeMap * desktopfs::kObjectHeaderSize, mapHeader);
+
+  // Past the last slot is not part of the table. A previous table that was longer left its own
+  // slots there when its blocks were carried across, and nothing should be able to read them back.
+  memset(tableImage.data() + tableBytes, 0, tableImage.size() - tableBytes);
 
   std::vector<desktopfs::Pointer> tablePointers;
   for (uint64_t index = 0; index < tableBlocks; ++index) {

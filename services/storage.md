@@ -24,6 +24,14 @@ A pointer contains a block number and its xxHash64 checksum. A pointer block hol
 the object table's own header inline. Object n's header is at byte offset n × 64
 within that table.
 
+The table is a dense array indexed by object number, and every commit writes all of
+it. Its cost is therefore the highest number in use, not the number of live objects,
+so removal frees the number as well as the blocks: `create` takes the lowest free
+number, and commit drops any run of free numbers off the end of the table. Mount
+reads the table once to find the numbers earlier mounts left free. A number may be
+reused by the transaction that freed it, and reused numbers mean an inode identifies
+a file only while that file exists.
+
 With zero pointer-node levels, the root names one data block. Each additional level
 multiplies capacity by 256: 4 KiB, 1 MiB, 256 MiB, 64 GiB and 16 TiB. Zero block
 pointers represent holes. A hole has a length and reads as zeroes; it is distinct
@@ -86,9 +94,15 @@ reporting full. The sweep must also preserve allocations made while it yielded a
 blocks deferred by the current transaction.
 
 A reachable block marked free is corruption. An unreachable block marked used is
-wasted space and can be expected before snapshot reclamation; the host checker
-reports the distinction. Retained snapshots increase storage and write costs, so
-performance comparisons need equivalent volume state.
+wasted space and can be expected before snapshot reclamation. The host checker
+separates blocks that only a kept root reaches from blocks that nothing reaches; the
+first is what a snapshot retains, the second is what a sweep has yet to take back.
+Retained snapshots increase storage and write costs, so performance comparisons need
+equivalent volume state.
+
+Because `give` returns nothing while a snapshot is held, a volume that keeps one
+across a whole workload reclaims nothing until that snapshot is forgotten or the
+allocator runs out and sweeps.
 
 `df` reports the free map's available blocks. It does not promise that the same
 number of bytes can be written: copy-on-write metadata needs space, deferred frees

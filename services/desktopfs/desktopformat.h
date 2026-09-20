@@ -186,6 +186,25 @@ private:
   base::Async<bool> markFrom(Reader &reader, const desktopfs::ObjectHeader &table,
                              std::vector<uint8_t> &marks);
 
+  // Reads the object table once and records every cleared slot in it, which is what lets a number
+  // freed by an earlier mount be given out again. Done here rather than by scanning on demand
+  // because the table is one run of blocks and a slot is sixty-four bytes of it.
+  base::Async<bool> readFreeObjects(Reader &reader);
+
+  // An object number nothing is using: the lowest that was given back, or a new one past the end
+  // of the table.
+  Inode takeObject();
+
+  // Puts a newly made object at a number. A number that was given back earlier in this session
+  // still has its cleared entry here, and objectAt answers with the first entry it finds for a
+  // number -- so the entry is replaced rather than added beside.
+  void install(Inode number, std::unique_ptr<Object> made);
+
+  // Gives one back. The number may be handed out again in this same transaction: the checkpoint
+  // being replaced describes it through its own copy of the table, and the blocks it named are
+  // withheld by give() until the commit that stops that checkpoint being the one a mount takes.
+  void giveObject(Inode number);
+
   // What the directory entry for a name says, filled the way the library expects it.
   base::Async<bool> describe(Reader &reader, Inode object, const std::string &name, Entry &into);
 
@@ -219,8 +238,16 @@ private:
   std::vector<uint64_t> pendingFree_;
 
   // Whether there is anything to commit, and what the next object number is.
+  //
+  // The table is a dense array indexed by number and is rewritten whole by every commit, so a
+  // number that is never given back is a block every later commit pays for. Removal frees the
+  // number as well as the blocks, and commit trims any run of free numbers off the end.
   bool dirty_ = false;
   uint64_t nextObject_ = 0;
+
+  // Numbers below nextObject_ whose slots are cleared, largest first -- so the back is the lowest
+  // and the front is what a trim at commit can take off the end.
+  std::vector<Inode> freeObjects_;
 
   // How many snapshots the volume holds. While there is one, nothing is given back: a block this
   // transaction stopped using may be the snapshot's, and telling the two apart is the sweep's job

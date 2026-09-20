@@ -47,6 +47,10 @@ constexpr uint64_t kObjectNone = 0;
 constexpr uint64_t kObjectFreeMap = 1;
 constexpr uint64_t kObjectRoot = 2;
 
+// The lowest number an ordinary file, directory or symlink may be given. The three below it
+// describe the volume rather than live in it, so nothing allocates or frees them.
+constexpr uint64_t kFirstObject = 3;
+
 constexpr uint16_t kTypeNone = 0;
 constexpr uint16_t kTypeFile = 1;
 constexpr uint16_t kTypeDirectory = 2;
