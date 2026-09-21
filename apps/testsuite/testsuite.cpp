@@ -14383,6 +14383,14 @@ static int watchAcpiPowerButton() {
 #ifndef __x86_64__
   return 0;
 #else
+  // run.py attaches this fixture only for a headless test run, where it also watches the console
+  // through QMP and can act on the marker below. A physical machine has nobody outside the guest
+  // to synthesize a button press, so there is no event-path test to perform there.
+  struct stat harness = {};
+  if (stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
+    return 0;
+  }
+
   desktop::base::Executor executor;
   if (!executor.valid()) {
     return 1;

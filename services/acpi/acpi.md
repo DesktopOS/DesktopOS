@@ -119,13 +119,15 @@ are fixed events, because a fixed event is not a GPE and ACPICA disables one tha
 arrives with no handler installed. A button the FADT marks as a control-method
 device arrives through the namespace and GPE path instead.
 
-Delivery is exercised from the test suite, which parks in `watch`, logs
-`ACPI-EVENT power-button` for `tools/run.py` to see, and has QEMU raise the
-event. What is asserted is the whole path: the line, the interrupt thread, the
+Delivery is exercised by the headless test harness. Its attached `USBTEST`
+fixture tells the suite that `tools/run.py` is watching; the suite then parks in
+`watch`, logs `ACPI-EVENT power-button`, and has QEMU raise the event through
+QMP. What is asserted is the whole path: the line, the interrupt thread, the
 interpreter, the handler that counts the press, and the wake back through the
 executor's port. It gives up after ten seconds rather than waiting for the
 harness to time the boot out, because a failure naming the step it reached beats
-one saying the boot stopped.
+one saying the boot stopped. A physical test run skips this case because it has
+no external agent that can synthesize the press.
 
 ## The interface
 
