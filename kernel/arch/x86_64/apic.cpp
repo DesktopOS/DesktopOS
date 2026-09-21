@@ -62,9 +62,20 @@ void sendNmi() {
                         (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | 0x4000);
 }
 
-void setApicTimer(unsigned timeMs) {
-  writeApicRegister(ApicRegister::kInitialCount,
-                    std::max(static_cast<unsigned>(1), timeMs * ApicCyclesInOneMillisecond));
+// The count is in APIC cycles, so the microseconds asked for are scaled by the calibrated cycles
+// per millisecond rather than by a cycles-per-microsecond figure of their own: the divisor is a few
+// thousand, and truncating it to a per-microsecond integer would lose several percent of it.
+//
+// Zero is not a deadline the hardware can express -- an initial count of zero stops the timer
+// rather than firing it -- so the floor is one cycle, which is as close to immediately as the timer
+// gets. The ceiling is the register's own: a deadline further out than a 32-bit count can hold
+// fires early, and the caller arms it again for what is left.
+void setApicTimer(uint64_t microseconds) {
+  auto cycles = (microseconds * ApicCyclesInOneMillisecond) / 1000;
+
+  cycles = std::max(cycles, uint64_t{1});
+  cycles = std::min(cycles, uint64_t{UINT32_MAX});
+  writeApicRegister(ApicRegister::kInitialCount, static_cast<uint32_t>(cycles));
 }
 
 void writeApicRegister(ApicRegister reg, uint32_t value) {

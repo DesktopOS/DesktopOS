@@ -80,13 +80,8 @@ static void setTimer(void *context) {
   auto next = NextDueTime.load();
   auto now = getMonotonicTicks();
 
-  if (next < now) {
-    // If the timer is due in the past, set the APIC timer to fire immediately.
-    setApicTimer(0);
-  } else {
-    // SetApicTimer operates on a millisecond granularity.
-    setApicTimer((next - now + 999) / 1000);
-  }
+  // A deadline in the past asks for the soonest the timer can manage rather than none at all.
+  setApicTimer((next < now) ? 0 : (next - now));
 }
 
 static Dpc ProcessTimersDpc(processTimers);

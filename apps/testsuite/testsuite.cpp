@@ -12497,10 +12497,64 @@ static int useTimers() {
   // finished. There is no second packet, and that is the difference between a deadline and a queue.
   debugf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
 
-  debugf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+  // A deadline shorter than a millisecond, which is the granularity the interface has always
+  // promised and the x86-64 timer used to round away. What is checked is that it is not answered
+  // early: the hardware count is scaled from a calibrated cycles-per-millisecond figure, so it can
+  // be a fraction of a percent short, and the timer interrupt firing before the deadline must
+  // re-arm rather than signal. How long it actually took is logged rather than bounded above,
+  // because everything after the interrupt -- the deferred call, the wake, the switch -- is
+  // scheduling latency that varies with the machine and would make a ceiling flake.
+  // A timer of its own rather than the one above, which has already fired and is still signalled:
+  // binding a signalled object queues a packet there and then, and the later arming that unsignals
+  // it does not take that packet back out of the port. The wait would be answered immediately by
+  // the previous deadline's packet.
+  constexpr int64_t kShortDeadline = 500;
+  int failures = 0;
+
+  desktop::TimerHandle shortTimer;
+  if (auto made = desktop::base::timerCreate(&shortTimer);
+      made != desktop::SystemCallError::kSuccess) {
+    debugf("Creating a timer for a short deadline failed with %ld.\n", static_cast<long>(made));
+    return 1;
+  }
+
+  if (auto bound = desktop::base::objectWaitAsync(shortTimer, port, 0x78, 0);
+      bound != desktop::SystemCallError::kSuccess) {
+    debugf("Binding a short deadline failed with %ld.\n", static_cast<long>(bound));
+    return 1;
+  }
+
+  clock_gettime(CLOCK_MONOTONIC, &before);
+  error = desktop::base::timerSet(shortTimer, desktop::kSystemCallTimerRelative, kShortDeadline, 0);
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("Arming a short deadline failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  took = waitOne(port, fired, -1);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+
+  elapsed =
+      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
+
+  // Both clocks count whole microseconds, so a deadline met exactly can read as one short.
+  constexpr int64_t kRounding = 2;
+  if ((took != desktop::SystemCallError::kSuccess) || (elapsed < (kShortDeadline - kRounding))) {
+    desktop::base::logError(
+        "A %lld microsecond deadline reported %ld key %llu after %lld microsecond(s).",
+        static_cast<long long>(kShortDeadline), static_cast<long>(took),
+        static_cast<unsigned long long>(fired.key), static_cast<long long>(elapsed));
+    ++failures;
+  } else {
+    desktop::base::logInfo("A %lld microsecond deadline was met in %lld microsecond(s).",
+                           static_cast<long long>(kShortDeadline), static_cast<long long>(elapsed));
+  }
+
+  debugf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+         static_cast<long>(desktop::base::handleClose(shortTimer)),
          static_cast<long>(desktop::base::handleClose(port)));
 
-  return 0;
+  return failures;
 }
 
 // Exercises bindings: a source reporting on a port instead of being asked, the difference between
