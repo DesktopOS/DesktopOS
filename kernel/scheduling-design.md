@@ -1,8 +1,9 @@
 # Scheduler design
 
-**This is a proposal, not implemented behavior.** For what the scheduler does today
-see [thread.cpp](process/thread.cpp), and for the wait handoff protocol every change
-here has to preserve see [scheduling.md](scheduling.md).
+**Mostly a proposal.** Sections marked **Done** describe the tree; everything else is
+a design not yet built. For what the scheduler does today see
+[thread.cpp](process/thread.cpp), and for the wait handoff protocol every change here
+has to preserve see [scheduling.md](scheduling.md).
 
 The goal is low interactive latency and low idle power on desktop and laptop
 machines, without giving foreground work disproportionate CPU bandwidth.
@@ -17,8 +18,15 @@ Each level has one FIFO queue, all of them global and covered by one
 `selectThread` takes the front of the highest non-empty queue. There is no aging and
 no decay, so a busy thread starves everything below it indefinitely. `schedule()`
 makes a global decision: it prefers idle processors, then finds the lowest priority
-thread running anywhere and preempts it once it has held its processor for
-`kMinQuantum`.
+thread running anywhere and preempts it.
+
+The minimum quantum that decision weighs applies between equals only. Two threads of
+the same priority have no claim over each other, so the one holding a processor keeps
+it for `kMinQuantum` and they take turns; a thread that outranks what is running has a
+claim and takes the processor at once. Same-priority wake latency is therefore bounded
+by `kMinQuantum`, which is 10 ms, and that bound is what the fair class exists to
+replace -- nearly everything in the system runs at `kNormal`, so it is the common case
+rather than the corner.
 
 Relevant properties, because the design below either keeps or replaces each one:
 
@@ -70,6 +78,14 @@ A starting latency mapping, as policy rather than ABI:
 
 These numbers are why the [prerequisites](#prerequisites) came first: none of them
 can be expressed by a timer that arms in milliseconds.
+
+A requested slice only buys latency in a scheduler that selects by deadline. Selection
+today is priority then FIFO — `selectThread` takes the front of the highest non-empty
+queue — so a slice length changes nothing about *who* runs next, only how long the
+thread that is running keeps its processor. Shortening one thread's slice would raise
+the switch rate and help that thread not at all. This is why requested slices belong
+with the EEVDF work rather than ahead of it: there, the slice is what sets the virtual
+deadline that selection reads.
 
 ## Work contexts
 
@@ -333,6 +349,29 @@ the earlier.
 Confirmed by instrumenting the handler: all four processors now take their own timer
 interrupts, where previously only processor 0 did.
 
+## Wakeup preemption
+
+**Done.** The minimum quantum was applied whatever the priorities were, so a thread
+that outranked everything running still waited out the remainder of a lower priority
+thread's quantum -- up to 10 ms, on every wakeup. The guard now applies between equals
+only, which is the case it was for.
+
+The delay needed the *lowest* priority running anywhere to be on a processor it had
+only just been given, because that is the thread `schedule()` selects and the quantum it
+weighs. A machine with sustained low priority load on every processor is already past
+the minimum quantum and was preempted either way, so the defect showed up on a lightly
+loaded or bursty machine rather than a busy one -- and always on a uniprocessor, where
+the thread that takes the processor as an interactive thread sleeps is by definition
+fresh.
+
+[wakeup_test.cpp](process/wakeup_test.cpp) builds that arrangement, which needs a
+priority nothing in user space can set: one spinner below everything else, one fewer
+than the processor count above it, and the sleeping thread at the top. Against the
+unconditional guard it measured 9504 µs of lateness on a 2 ms deadline -- the remainder
+of the quantum, as arithmetic predicts. It now measures 576-1125 µs across both
+architectures, both device sets and `smp=1`, which is the wake path itself and not the
+scheduler.
+
 ## Sequencing
 
 The dependency order below differs from the obvious one. Per-CPU queues, work
@@ -341,14 +380,13 @@ This system has around eighteen services and drivers, each a single thread with 
 single executor, and only ACPI has threads at all, so the runnable thread count is
 routinely in single digits. Those changes would measure as close to nothing here
 while costing the riskiest rework in the plan. The near-term wins for interactive
-latency and battery life are microsecond timers, wakeup preemption with short slices
-on the input path, and idle states.
+latency and battery life are microsecond timers, wakeup preemption, and idle states.
 
 | Phase | Work | Why here |
 |---|---|---|
 | 0 | Microsecond arming, then per-CPU preemption deadlines | **Done.** Prerequisite for slices and deadlines both |
-| 1 | Wakeup preemption and requested slices on the existing priority scheduler | Most of the interactive gain without touching the wait handoff |
-| 2 | EEVDF fair class, still one global queue | Fixes starvation; one lock while the algorithm earns trust |
+| 1 | Wakeup preemption on the existing priority scheduler | **Done.** Strict priority made strict, without touching the wait handoff |
+| 2 | EEVDF fair class and requested slices, still one global queue | Fixes starvation, and is the first point a requested slice means anything |
 | 3 | Per-CPU queues and migration | Riskiest change, worth least at this scale; do it once EEVDF is trusted |
 | 4 | Job object and hierarchical groups | Includes the capability-system work, not just scheduler state |
 | 5 | Work contexts, latency only, ports first | Defers the channel question until port-carried context proves itself |

@@ -446,5 +446,10 @@ private:
 // emptying the machine, so the ranking is checked here instead. Defined in
 // process/largest_test.cpp.
 void processLargestSelfTest();
+
+// That a thread outranking everything running reaches a processor without waiting out the minimum
+// quantum. No system call sets a priority, so the arrangement this needs cannot be built from user
+// space. Defined in process/wakeup_test.cpp.
+void wakeupPreemptionSelfTest();
 #endif
 } // namespace desktop::kernel

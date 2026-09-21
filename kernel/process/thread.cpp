@@ -25,8 +25,9 @@ static uint_fast64_t quantumOf(ProcessorControlBlock *pcb) {
 }
 
 // Whether anything is queued that could take a processor away from a thread of this priority.
-// Anything at or above it can: schedule() preempts the lowest priority thread running anywhere once
-// its quantum is up, and a queue below it is never a reason to interrupt it.
+// Anything at or above it can: schedule() preempts the lowest priority thread running anywhere,
+// waiting out its quantum only against an equal, and a queue below it is never a reason to
+// interrupt it.
 //
 // The scheduler lock must be held.
 static bool preemptionPending(int priority) {
@@ -135,16 +136,24 @@ static void schedule() {
     return;
   }
 
-  // Something is waiting, but no thread has held its processor long enough to be the one to give it
-  // up. Ask to be brought back when the longest running of them has, rather than dropping the
-  // request: the only other thing that would look again is another thread becoming ready, and the
-  // threads already queued here are waiting on exactly this decision.
+  // The minimum quantum applies between equals and nowhere else.
   //
-  // On this processor, which is not the one that has to give a thread up. This asks for the
-  // decision above to be made again, and it is made here: the processor that reaches the deadline
-  // runs this function, which then interrupts whichever processor it picks. Arming the victim's
-  // comparator instead would mean reaching another processor's registers, which nothing can do.
-  if (highestQuantum < kMinQuantum) {
+  // What it is for is two threads of the same priority trading a processor back and forth faster
+  // than either of them gets anything done: neither has a claim over the other, so the one holding
+  // the processor keeps it for a while and they take turns. A thread that outranks what is running
+  // has a claim, and there is no turn to take -- making it wait out the lower priority thread's
+  // quantum is strict priority not being strict, by up to kMinQuantum on every single wakeup, which
+  // is exactly the delay an interactive thread notices.
+  if ((waiting == lowestPriority) && (highestQuantum < kMinQuantum)) {
+    // Something is waiting, but no thread has held its processor long enough to be the one to give
+    // it up. Ask to be brought back when the longest running of them has, rather than dropping the
+    // request: the only other thing that would look again is another thread becoming ready, and the
+    // threads already queued here are waiting on exactly this decision.
+    //
+    // On this processor, which is not the one that has to give a thread up. This asks for the
+    // decision above to be made again, and it is made here: the processor that reaches the deadline
+    // runs this function, which then interrupts whichever processor it picks. Arming the victim's
+    // comparator instead would mean reaching another processor's registers, which nothing can do.
     requestPreemption(getMonotonicTicks() + (kMinQuantum - highestQuantum));
     return;
   }

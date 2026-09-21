@@ -212,6 +212,7 @@ int initializationThread(void *context) {
 #ifdef DBG
   interruptSelfTest();
   randomSelfTest();
+  wakeupPreemptionSelfTest();
 #endif
 
   DbgPrintf("Desktop has booted");

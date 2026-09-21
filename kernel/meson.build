@@ -100,6 +100,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'process/reaper.cpp',
   'process/thread.cpp',
   'process/wait_test.cpp',
+  'process/wakeup_test.cpp',
   'runtime/boot_archive.cpp',
   'runtime/device_table.cpp',
   'runtime/elf_executable.cpp',
