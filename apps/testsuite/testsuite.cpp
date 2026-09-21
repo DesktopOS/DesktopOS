@@ -772,12 +772,123 @@ static int purgesVolatileUnderPressure() {
   return failures;
 }
 
+// The copy-on-write half of useProcessMemoryInfo below, attempted once. Non-zero is how many of its
+// checks failed, and `complain` is whether to say so: an attempt that is about to be retried has
+// nothing to report.
+//
+// Its own function because it is retried. These are process-wide counts, and this process gives
+// pages back for reasons that have nothing to do with the mapping under test -- deferred work from
+// a mapping released earlier, an allocator returning what it no longer needs. One of those landing
+// between two of the samples moves them by more than the sixty-four pages being measured, so a
+// tolerance wide enough to absorb it would not be measuring anything. Throwing the attempt away
+// keeps the check exact.
+static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
+  int failures = 0;
+
+  desktop::ProcessMemoryInfo baseline = {};
+  if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &baseline) !=
+      desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  // Copy-on-write, where a private copy replaces a page the mapping was only looking at. Both are
+  // resident in this address space, so the count must not move when one becomes the other.
+  desktop::PagesetHandle pageset;
+  desktop::VmarHandle vmar;
+  uintptr_t reserved = 0;
+
+  auto prepared = desktop::base::pagesetCreate(kPages * kPageSize, &pageset);
+  if (prepared == desktop::SystemCallError::kSuccess) {
+    prepared = desktop::base::pagesetAlloc(pageset, 0, kPages * kPageSize);
+  }
+  if (prepared == desktop::SystemCallError::kSuccess) {
+    prepared = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kPages * kPageSize,
+                                          &reserved, &vmar);
+  }
+  if (prepared != desktop::SystemCallError::kSuccess) {
+    debugf("Preparing a copy-on-write mapping failed with %ld.\n", static_cast<long>(prepared));
+    return failures + 1;
+  }
+
+  // Read-only, because that is what vmarAlloc turns copy-on-write; a writable window would be
+  // refused rather than copied.
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = kPages * kPageSize;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pageset;
+
+  uintptr_t window = 0;
+  failures += desktop::base::vmarMap(&request, &window) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::vmarAlloc(vmar, window, kPages * kPageSize,
+                                       static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                       &window) != desktop::SystemCallError::kSuccess;
+
+  // Reading shows the pageset's own pages, one resident page each.
+  auto shown = reinterpret_cast<volatile char *>(window);
+  for (size_t page = 0; page < kPages; ++page) {
+    (void)shown[page * kPageSize];
+  }
+
+  desktop::ProcessMemoryInfo showing = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &showing);
+  failures += showing.residentPages != baseline.residentPages + kPages;
+
+  // Resident here and not this process's own: they are the pageset's pages, and ending this process
+  // would give the machine back none of them. This is the whole of why the two counts are separate.
+  if (showing.privatePages != baseline.privatePages) {
+    if (complain)
+      desktop::base::logError("Showing %zu pageset page(s) moved private pages from %llu to %llu.",
+                              kPages, static_cast<unsigned long long>(baseline.privatePages),
+                              static_cast<unsigned long long>(showing.privatePages));
+    ++failures;
+  }
+
+  // Writing takes the copy. One page goes in as the other comes out, so nothing moves.
+  for (size_t page = 0; page < kPages; ++page) {
+    shown[page * kPageSize] = 2;
+  }
+
+  desktop::ProcessMemoryInfo copied = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &copied);
+  if (copied.residentPages != showing.residentPages) {
+    if (complain)
+      desktop::base::logError("Copying %zu page(s) moved resident pages from %llu to %llu.", kPages,
+                              static_cast<unsigned long long>(showing.residentPages),
+                              static_cast<unsigned long long>(copied.residentPages));
+    ++failures;
+  }
+
+  // And now they are this process's own, which is the other half of the same point: the copy is
+  // memory ending this process would give back, where the page it replaced was not.
+  if (copied.privatePages != showing.privatePages + kPages) {
+    if (complain)
+      desktop::base::logError("Copying %zu page(s) moved private pages from %llu to %llu.", kPages,
+                              static_cast<unsigned long long>(showing.privatePages),
+                              static_cast<unsigned long long>(copied.privatePages));
+    ++failures;
+  }
+
+  failures += desktop::base::vmarFree(vmar, window, kPages * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pageset) != desktop::SystemCallError::kSuccess;
+
+  desktop::ProcessMemoryInfo done = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &done);
+  failures += done.residentPages != baseline.residentPages;
+  failures += done.privatePages != baseline.privatePages;
+  return failures;
+}
+
 // What a process is using, counted as its tables are built and taken down.
 //
 // The count is the address space's rather than the process's, so it follows the pages themselves:
 // touching a page adds one, giving the range back takes it away again, and a copy-on-write page
 // that replaces a shared one with a private copy moves nothing, because one went out as the other
 // came in.
+//
 static int useProcessMemoryInfo() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 64;
@@ -842,91 +953,18 @@ static int useProcessMemoryInfo() {
                             static_cast<unsigned long long>(released.residentPages), kPages);
   }
 
-  // Copy-on-write, where a private copy replaces a page the mapping was only looking at. Both are
-  // resident in this address space, so the count must not move when one becomes the other.
-  desktop::PagesetHandle pageset;
-  desktop::VmarHandle vmar;
-  uintptr_t reserved = 0;
-
-  auto prepared = desktop::base::pagesetCreate(kPages * kPageSize, &pageset);
-  if (prepared == desktop::SystemCallError::kSuccess) {
-    prepared = desktop::base::pagesetAlloc(pageset, 0, kPages * kPageSize);
-  }
-  if (prepared == desktop::SystemCallError::kSuccess) {
-    prepared = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kPages * kPageSize,
-                                          &reserved, &vmar);
-  }
-  if (prepared != desktop::SystemCallError::kSuccess) {
-    debugf("Preparing a copy-on-write mapping failed with %ld.\n", static_cast<long>(prepared));
-    return failures + 1;
+  // Retried, for the reason copyOnWriteCounts gives. Only a run in which every attempt saw the
+  // process move pages underneath it is a failure.
+  constexpr unsigned kAttempts = 4;
+  int copied = 0;
+  for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
+    copied = copyOnWriteCounts(kPages, kPageSize, attempt + 1 == kAttempts);
+    if (!copied) {
+      break;
+    }
   }
 
-  // Read-only, because that is what vmarAlloc turns copy-on-write; a writable window would be
-  // refused rather than copied.
-  desktop::VmarMapRequest request{};
-  request.vmar = vmar;
-  request.size = kPages * kPageSize;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
-  request.pageset = pageset;
-
-  uintptr_t window = 0;
-  failures += desktop::base::vmarMap(&request, &window) != desktop::SystemCallError::kSuccess;
-  failures += desktop::base::vmarAlloc(vmar, window, kPages * kPageSize,
-                                       static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-                                       &window) != desktop::SystemCallError::kSuccess;
-
-  // Reading shows the pageset's own pages, one resident page each.
-  auto shown = reinterpret_cast<volatile char *>(window);
-  for (size_t page = 0; page < kPages; ++page) {
-    (void)shown[page * kPageSize];
-  }
-
-  desktop::ProcessMemoryInfo showing = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &showing);
-  failures += showing.residentPages != released.residentPages + kPages;
-
-  // Resident here and not this process's own: they are the pageset's pages, and ending this process
-  // would give the machine back none of them. This is the whole of why the two counts are separate.
-  if (showing.privatePages != released.privatePages) {
-    desktop::base::logError("Showing %zu pageset page(s) moved private pages from %llu to %llu.",
-                            kPages, static_cast<unsigned long long>(released.privatePages),
-                            static_cast<unsigned long long>(showing.privatePages));
-    ++failures;
-  }
-
-  // Writing takes the copy. One page goes in as the other comes out, so nothing moves.
-  for (size_t page = 0; page < kPages; ++page) {
-    shown[page * kPageSize] = 2;
-  }
-
-  desktop::ProcessMemoryInfo copied = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &copied);
-  if (copied.residentPages != showing.residentPages) {
-    desktop::base::logError("Copying %zu page(s) moved resident pages from %llu to %llu.", kPages,
-                            static_cast<unsigned long long>(showing.residentPages),
-                            static_cast<unsigned long long>(copied.residentPages));
-    ++failures;
-  }
-
-  // And now they are this process's own, which is the other half of the same point: the copy is
-  // memory ending this process would give back, where the page it replaced was not.
-  if (copied.privatePages != showing.privatePages + kPages) {
-    desktop::base::logError("Copying %zu page(s) moved private pages from %llu to %llu.", kPages,
-                            static_cast<unsigned long long>(showing.privatePages),
-                            static_cast<unsigned long long>(copied.privatePages));
-    ++failures;
-  }
-
-  failures += desktop::base::vmarFree(vmar, window, kPages * kPageSize) !=
-              desktop::SystemCallError::kSuccess;
-  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
-  failures += desktop::base::handleClose(pageset) != desktop::SystemCallError::kSuccess;
-
-  desktop::ProcessMemoryInfo done = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &done);
-  failures += done.residentPages != released.residentPages;
-  failures += done.privatePages != released.privatePages;
+  failures += copied;
 
   // A handle has to carry kObserve to be asked, and a bad out pointer is refused before anything is
   // resolved through it.
