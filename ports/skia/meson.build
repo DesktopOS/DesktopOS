@@ -8,6 +8,8 @@ skia_source_lists = files(
   '../../external/skia/gn/ports.gni',
   '../../external/skia/gn/pathops.gni',
   '../../external/skia/gn/codec.gni',
+  '../../external/skia/gn/gpu.gni',
+  '../../external/skia/gn/graphite.gni',
 )
 skia_sources = files(
   run_command(
@@ -30,7 +32,10 @@ skia_public_flags = [
   '-DSKCMS_DISABLE_SKX',
   '-DSK_CODEC_DECODES_BMP',
   '-DSK_CODEC_DECODES_WBMP',
+  '-DSK_GRAPHITE',
+  '-DSK_VULKAN',
   '-I' + skia_root,
+  '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
 skia_flags = ['-std=c++20', '-O3'] + skia_public_flags
 skia_native_sources = []

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the literal CPU source lists exported by the pinned Skia checkout."""
+"""Read the literal source lists exported by the pinned Skia checkout."""
 
 import pathlib
 import re
@@ -17,7 +17,15 @@ groups = {
     "effects": ["skia_effects_sources", "skia_colorfilters_sources"],
     "effects_imagefilters": ["skia_effects_imagefilter_sources"],
     "utils": ["skia_utils_private"],
-    "sksl": ["skia_sksl_core_sources", "skia_sksl_core_module_sources"],
+    "sksl": [
+        "skia_sksl_core_sources",
+        "skia_sksl_core_module_sources",
+        "skia_sksl_graphite_modules_sources",
+        "skia_sksl_pipeline_sources",
+        "skia_sksl_codegen_sources",
+    ],
+    "gpu": ["skia_shared_gpu_sources", "skia_shared_vk_sources"],
+    "graphite": ["skia_graphite_sources", "skia_graphite_vk_sources"],
     "ports": ["skia_ports_sources"],
     "pathops": ["skia_pathops_sources"],
     "codec": ["skia_codec_shared", "skia_codec_decode_bmp"],
