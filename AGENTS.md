@@ -26,6 +26,8 @@
 - `tools/run.py test aarch64 --headless` is how to validate a change: it builds the test build, boots it with no window, prints the debug console, and exits non-zero if a suite fails or the kernel panics. `x86_64` for the other architecture.
 - Without `--headless` the same command opens a window and never exits, so only a person can run it.
 - `tools/run.py production aarch64` builds and boots the product instead: no DBG, and the shell rather than the test suite.
+- A headless test run now ends by stopping the machine through the Power service, and the run only passes if it does. `--power restart` runs the same suite ending in a restart instead, and is the second invocation a change to anything under services/power.md has to pass; `--power none` keeps the old ending, where the suite starts a shell.
+- A headless test run now ends by stopping the machine through the Power service, and the run only passes if it does. `--power restart` runs the same suite ending in a restart instead, and is the second invocation a change to anything under services/power.md has to pass; `--power none` keeps the old ending, where the suite starts a shell.
 - `--hardware` boots the same build with the emulated real devices in place of the virtio ones -- so far a USB keyboard and tablet rather than the virtio input pair. Both device sets have to pass.
 - Test builds live in `build-<arch>`, production builds in `build-<arch>-production`. Inside either, `ninja run` boots the boot disk and the two volumes, and a plain ninja rebuilds all three.
 - Only `logError`/`logInfo` and the kernel's own output reach the captured console. `debugf` goes to the logger, which boots at `info` and drops it.

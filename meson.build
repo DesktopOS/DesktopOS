@@ -740,6 +740,7 @@ base_cpp_schemas = [
   'filesystem',
   'console',
   'stats',
+  'power',
   # spawn.cpp starts a program, which is the Loader's, and serves the started
   # program its streams, which is console's Stream.
   'loader',

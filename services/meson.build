@@ -210,7 +210,27 @@ service_manifests += files(
   'archivefs/archivefs.json',
   'vfs/vfs.json',
   'stats/stats.json',
+  'power/power.json',
 )
+
+# What stops the machine, and the one interface anything else asks for a stop through. It reaches
+# the firmware where there is one and the kernel where there is not, which is why it is built for
+# both architectures although the Acpi service is not.
+program_sources += {'Power': files('power/power.cpp')}
+program_schemas += {
+  'Power': [
+    'power',
+    'acpi',
+    'window',
+    'loader',
+    'vfs',
+    'filesystem',
+    'device',
+    'service_registry',
+    'logger',
+  ],
+}
+service_programs += ['Power']
 
 # Both schemas are compiled on every architecture even though the service below is not. An interface
 # has no architecture: Power describes a battery on both machines and names the shape the Acpi

@@ -84,6 +84,8 @@
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
 #include <poll.h>
+#include <power.capnp.h>
+#include <power.rpc.h>
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -6091,6 +6093,12 @@ static int useStatsUtilities() {
 
     return output;
   };
+
+  // The command that stops the machine, asked what it does rather than to do it. Running it for
+  // real is the end of the run and is asserted from outside; see services/power.md. What this
+  // checks is that the program is installed, starts, and reads its arguments -- which is the part
+  // a person gets wrong and the part the real ending cannot report.
+  expect({"shutdown", "--help"}, 0, {"usage: shutdown", "--reboot", "--halt"});
 
   expect({"free"}, 0, {"total", "used", "free", "cached", "memory:", "pressure:"});
   expect({"uptime"}, 0, {"up ", "processor", "cpu "});
@@ -13768,6 +13776,83 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// What the boot command line asked this run to end with: "off", "restart" or "none".
+//
+// Read here rather than through a library because nothing else wants it: tools/run.py writes it on
+// every run, and what it decides is whether the machine stops itself or starts a shell.
+static std::string endingRequested() {
+  size_t length = 0;
+  if (desktop::base::systemCommandLine(nullptr, 0, &length) != desktop::SystemCallError::kSuccess) {
+    return "none";
+  }
+
+  std::string line(length + 1, '\0');
+  size_t reported = 0;
+  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
+      desktop::SystemCallError::kSuccess) {
+    return "none";
+  }
+
+  line.resize(reported);
+
+  // The last one wins, which is the rule the whole line is read under.
+  std::string answer = "none";
+  size_t at = 0;
+  while ((at = line.find("power=", at)) != std::string::npos) {
+    at += 6;
+    auto end = line.find(' ', at);
+    answer = line.substr(at, (end == std::string::npos) ? std::string::npos : (end - at));
+  }
+
+  return answer;
+}
+
+// Stops the machine through the power service, which is the last thing a headless run does.
+//
+// **This is the only end-to-end check of the stop there is**, and it cannot be an ordinary test
+// case: what it asserts is that this process and everything beside it stop existing, which nothing
+// inside them can report. tools/run.py watches for the QMP event instead, and the marker above is
+// what tells it to. See services/power.md.
+static desktop::base::Task stopCaller(desktop::base::Executor &executor,
+                                      desktop::rpc::Power::Client &power, bool restarting) {
+  if (restarting) {
+    auto request = power.restartRequest();
+    request.setReason("the test suite is finished");
+    auto answered = co_await request.send();
+    desktop::base::logError("The machine will not restart (%ld).",
+                            static_cast<long>(answered.status()));
+  } else {
+    auto request = power.shutdownRequest();
+    request.setReason("the test suite is finished");
+    auto answered = co_await request.send();
+    desktop::base::logError("The machine will not stop (%ld).",
+                            static_cast<long>(answered.status()));
+  }
+
+  executor.stop();
+}
+
+static void stopMachine(bool restarting) {
+  desktop::ChannelHandle channel;
+  if (openService("power", channel) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The power service could not be reached, so nothing can stop.");
+    return;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::handleClose(channel);
+    return;
+  }
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Power::kInterfaceId);
+  desktop::rpc::Power::Client power(transport);
+  transport.start();
+  executor.spawn(stopCaller(executor, power, restarting));
+  executor.run();
+  desktop::base::handleClose(channel);
+}
+
 static void startShell() {
   printf("Starting a shell.\n");
 
@@ -15131,8 +15216,23 @@ int main(int argc, char *argv[], char *[]) {
   desktop::base::traceFlush();
   desktop::base::traceFlushKernel();
 
+  auto ending = endingRequested();
+
+  // Said before the success line, so that the harness has set its expectation before that line can
+  // match. A run that ends in a stop is not over when the suite passes; it is over when the machine
+  // is gone, and only the harness can see that.
+  if (ending != "none") {
+    desktop::base::logInfo("POWER-STOP requested");
+  }
+
   desktop::base::logInfo("All system tests passed.");
   printf("All system tests passed.\n");
+
+  if (ending != "none") {
+    // Does not come back when it works, which is what the harness asserts.
+    stopMachine(ending == "restart");
+    return 1;
+  }
 
   // What the tests were for: everything above is proof that the shell has a system to run on, and
   // this is somebody sitting down in front of it.

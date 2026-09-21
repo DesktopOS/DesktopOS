@@ -168,6 +168,9 @@ public:
   // the client closing its channel, which reap() sweeps.
   void closeWindow(uint32_t identifier);
 
+  // Asks every window to close and answers how many were asked. See Compositor.closeAll.
+  uint32_t closeAllWindows();
+
   Scene &scene() { return scene_; }
   Layout &layout() { return layout_; }
 
@@ -313,6 +316,18 @@ void Screen::reap() {
   }
 
   arrange();
+}
+
+uint32_t Screen::closeAllWindows() {
+  uint32_t asked = 0;
+  for (auto &entry : windows_) {
+    // The panel too. It is the desktop and it is a client like any other; a stop that left it
+    // drawing would be a stop with a launcher still on the screen.
+    entry.service->close();
+    ++asked;
+  }
+
+  return asked;
 }
 
 void Screen::closeWindow(uint32_t identifier) {
@@ -617,6 +632,16 @@ public:
     }
 
     context.handles.window = window;
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled closeAll(CloseAllContext context) override {
+    screen_.reap();
+
+    auto asked = screen_.closeAllWindows();
+    desktop::base::logInfo("Asked %u window(s) to close.", asked);
+    context.results().setWindows(asked);
     context.reply();
     co_return;
   }

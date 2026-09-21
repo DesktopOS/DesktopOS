@@ -80,6 +80,24 @@ MARKERS = (
     "ACPI-EVENT power-button",
 )
 
+# And the line that says the guest is about to stop itself. Not one of the markers above: those are
+# matched in order, because each is provoked once and the one before it has to have happened first.
+# This one needs no provoking and its predecessors do not all occur on every machine -- the ACPI
+# button is x86-64 alone -- so it is looked for on its own.
+STOP_MARKER = "POWER-STOP requested"
+
+# What the guest says as it stops, per --power, as the `reason` QEMU puts on the event.
+#
+# QEMU is started with -no-reboot -no-shutdown, so a guest that stops does not take QEMU with it: it
+# raises an event and the VM is paused. Watching for that is a stronger assertion than QEMU exiting
+# would be, because the reason says the guest did it and says which of the two it did -- and with
+# -no-reboot a guest reset arrives as SHUTDOWN rather than RESET, so the event name alone would not.
+GUEST_STOP_REASONS = {"off": "guest-shutdown", "restart": "guest-reset", "none": ""}
+
+# How long to wait for that event after the suite says everything passed. The sequence ends every
+# program and flushes every volume first, so it is not instant.
+GUEST_STOP_SECONDS = 30.0
+
 
 class Qmp:
     def __init__(self, path: str, deadline: float):
@@ -153,6 +171,37 @@ class Qmp:
             response = self.receive()
             if "event" in response:
                 self.events.append(response)
+
+
+def guest_stopped(qmp: Qmp, reason: str) -> bool:
+    """Whether the guest has said it stopped itself, without waiting for it to.
+
+    `data.guest` is what separates a guest that reached \\_S5 or PSCI SYSTEM_OFF from a stop
+    anything else asked for, and `data.reason` says which of the two it did. Events already
+    collected are searched too: QMP events arrive while any command is waiting for its reply, so
+    the one being looked for may have been read already.
+
+    Does not block, because the caller is also reading the guest's console and a wait here would
+    stop it -- which would lose exactly the lines that say why a stop did not happen.
+    """
+    qmp.socket.settimeout(0.0)
+    try:
+        while True:
+            try:
+                response = qmp.receive()
+            except (BlockingIOError, TimeoutError, OSError):
+                break
+            if "event" in response:
+                qmp.events.append(response)
+    finally:
+        qmp.socket.settimeout(None)
+
+    return any(
+        held.get("event") in ("SHUTDOWN", "RESET")
+        and held.get("data", {}).get("guest")
+        and held.get("data", {}).get("reason") == reason
+        for held in qmp.events
+    )
 
 
 def provoke(qmp: Qmp, marker: str) -> None:
@@ -411,6 +460,7 @@ def watch(
     screenshot: str = "",
     environment: dict[str, str] | None = None,
     require_vulkan: bool = False,
+    stop_reason: str = "",
 ) -> int:
     """Run QEMU with nothing to look at, and say whether the system came up.
 
@@ -435,6 +485,12 @@ def watch(
     next_marker = 0
     failed_at = None
 
+    # Set when the guest says it is about to stop itself, which it prints before it says the suite
+    # passed -- so this is always decided before the success line can match. `stopping_at` is when
+    # that wait began, and its presence is what says everything else has already passed.
+    expect_stop = False
+    stopping_at = None
+
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
 
@@ -445,21 +501,63 @@ def watch(
                 remaining = failed_at + FAILURE_DRAIN_SECONDS - time.monotonic()
                 if remaining <= 0:
                     break
+            elif stopping_at is not None:
+                # Still reading the console, because the lines that say why a stop is taking its
+                # time are printed while it is taken.
+                if guest_stopped(qmp, stop_reason):
+                    sys.stdout.flush()
+                    print("\nThe system came up and stopped itself.", file=sys.stderr)
+                    outcome = 0
+                    break
+
+                remaining = stopping_at + GUEST_STOP_SECONDS - time.monotonic()
+                if remaining <= 0:
+                    seen = sorted({held.get("event", "?") for held in qmp.events})
+                    sys.stdout.flush()
+                    print(
+                        '\nThe guest did not stop itself with "'
+                        + stop_reason
+                        + '" within '
+                        + str(int(GUEST_STOP_SECONDS))
+                        + " seconds. QEMU reported: "
+                        + (", ".join(seen) if seen else "nothing")
+                        + ".",
+                        file=sys.stderr,
+                    )
+                    break
             elif remaining <= 0:
                 print("\nNothing said the system came up within " + str(int(timeout)) + " seconds.", file=sys.stderr)
                 break
 
             if not selector.select(min(remaining, 1.0)):
                 if process.poll() is not None:
-                    if failed_at is None:
+                    if failed_at is None and stopping_at is None:
                         print("\nQEMU exited before the system came up.", file=sys.stderr)
+                    if stopping_at is not None:
+                        continue
                     break
                 continue
 
             data = os.read(process.stdout.fileno(), 65536)
             if not data:
-                if failed_at is None:
+                if failed_at is None and stopping_at is None:
                     print("\nThe debug console ended before the system came up.", file=sys.stderr)
+                if stopping_at is not None:
+                    # The console going is what a machine that stopped looks like from here. The
+                    # event is still what decides it, so wait the rest of the time out for one.
+                    selector.unregister(process.stdout)
+                    while not guest_stopped(qmp, stop_reason) and (time.monotonic() < stopping_at + GUEST_STOP_SECONDS):
+                        time.sleep(0.05)
+
+                    if guest_stopped(qmp, stop_reason):
+                        print("\nThe system came up and stopped itself.", file=sys.stderr)
+                        outcome = 0
+                    else:
+                        print(
+                            "\nThe console ended without the guest stopping itself.",
+                            file=sys.stderr,
+                        )
+
                 break
 
             text = data.decode("utf-8", "replace")
@@ -474,6 +572,8 @@ def watch(
                 provoke(qmp, marker)
                 next_marker += 1
 
+            expect_stop = expect_stop or (STOP_MARKER in transcript)
+
             if failed_at is not None:
                 continue
 
@@ -486,6 +586,16 @@ def watch(
                     print("\nThe guest did not verify Vulkan presentation.", file=sys.stderr)
                     break
                 sys.stdout.flush()
+
+                # A run that asked for a stop is not over until the machine stopped. Everything
+                # the suite checks has passed by here; what is left to assert is the last step,
+                # which nothing in the guest can report because the guest is gone.
+                if stop_reason and expect_stop:
+                    if qmp is None:
+                        qmp = Qmp(qmp_path, deadline)
+                    stopping_at = time.monotonic()
+                    continue
+
                 print("\nThe system came up.", file=sys.stderr)
                 outcome = 0
                 break
@@ -573,6 +683,15 @@ def main() -> int:
         help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
     )
     parser.add_argument(
+        "--power",
+        default="off",
+        choices=("off", "restart", "none"),
+        help="how a headless test run ends: off stops the machine through the power service and"
+        " restart restarts it, both asserted through the QMP event the guest raises. none leaves"
+        " the suite starting the shell the way it always did, which is what a person wants when"
+        " they mean to look at the machine afterwards. Ignored outside a headless test run.",
+    )
+    parser.add_argument(
         "--command-line",
         default="",
         metavar="WORDS",
@@ -641,6 +760,11 @@ def main() -> int:
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
     line = (line + " graphics=" + arguments.graphics).strip()
+
+    # How the suite ends, which only it reads. Passed on every run so that a value left over from an
+    # earlier one cannot decide this one -- the same rule the whole line is written under.
+    if arguments.mode == "test":
+        line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
 
     if arguments.memory:
         set_memory(command, arguments.memory)
@@ -774,6 +898,7 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
                 arguments.screenshot or "",
                 environment,
                 arguments.graphics == "vulkan",
+                GUEST_STOP_REASONS[arguments.power],
             )
 
     return watch(

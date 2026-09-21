@@ -1,5 +1,79 @@
 @0xafd6734dd590b1fa;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# Stopping the machine, and what it says about its power while it is running. See services/power.md.
+#
+# The one interface for this. The shell, the `shutdown` command and anything else ask here rather
+# than reaching the firmware, the Loader and the file systems themselves -- partly because the order
+# those are asked in is the whole of a clean stop, and partly because half of what is underneath
+# exists on one architecture and a caller should not have to know which.
+interface Power {
+  # Ends every program, puts every volume onto its device, and stops the machine.
+  #
+  # **Answers only when it did not work.** A caller that asked for this and is still running is one
+  # whose machine refused, and the error names the step that refused: kNotReady for a stop already
+  # under way that is not this one, kNoCall for a machine with no way to stop at all, and
+  # kUnexpected for firmware that took the request and left the machine running. A caller that never
+  # hears back is one whose machine stopped.
+  #
+  # `reason` is written to the log before anything is ended, so that the next boot's log says why
+  # the last one ended.
+  shutdown @0 (reason :Text) -> ();
+
+  # The same sequence, ending in a restart rather than a stop.
+  restart @1 (reason :Text) -> ();
+
+  # The next power event after `seen`, which is how many the caller has already been told about.
+  #
+  # The shape Acpi.watch has and for the same reasons: the count says how many there have been, so a
+  # slow caller learns it missed some rather than being told nothing, and the call does not answer
+  # until there has been one -- so a caller asks again as soon as it is told.
+  #
+  # What arrives is that something moved and not what it moved to. A caller reads `status` when it
+  # is told, so that a watcher woken late sees what is true when it looks rather than a queue of
+  # what used to be.
+  watch @2 (seen :UInt64) -> (count :UInt64, event :Event, stage :Stage);
+
+  # What the machine says about its power now, and how far along a stop is.
+  #
+  # `batteries` is empty on a machine with none, which is the answer and not a failure -- and what a
+  # caller draws nothing for. `acPresent` is false on a machine that cannot say whether it is
+  # plugged in, which is not the same as one that is unplugged.
+  status @3 () -> (batteries :List(Battery), acPresent :Bool, acOnline :Bool, stage :Stage);
+
+  # What moved.
+  enum Event {
+    none @0;
+
+    # The power button was pressed. Nothing has been ended and nothing will be: what to do about a
+    # press is a question for whoever is in front of the machine, and this service does not presume
+    # to answer it.
+    powerButton @1;
+    sleepButton @2;
+
+    # A battery or the AC adapter changed. Which one is not carried, because what a caller does about
+    # it is read them all again.
+    batteryChanged @3;
+
+    # A stop or a restart began, moved on, or gave up. `stage` says where it is.
+    stageChanged @4;
+  }
+
+  # How far a stop has got. The order is the order they happen in, and a stop that gave up is back at
+  # `idle` once the caller that asked has been told why.
+  enum Stage {
+    idle @0;
+    closingWindows @1;
+    endingPrograms @2;
+    flushing @3;
+    stopping @4;
+
+    # It did not work and the machine is still here.
+    refused @5;
+  }
+}
+
 # What a battery says about itself, decoded once rather than by every caller.
 #
 # Here rather than beside the firmware that reads it, because a battery is a property of the machine

@@ -102,6 +102,16 @@ interface Compositor {
   # panel claims the singleton undecorated desktop surface above tiled apps.
   # Its height starts at 36 logical units. See apps/shell/README.md.
   createWindow @0 (title :Text, panel :Bool = false) -> (window :UInt32 $Rpc.handle(channel));
+
+  # Asks every window to close, and says how many were asked.
+  #
+  # The same advisory close the frame's own button sends, sent to all of them at once: a request and
+  # not an order, so a client that refuses keeps its window and the count says nothing about what
+  # happened afterwards. What acts on the refusal is whoever asked; see services/power.md.
+  #
+  # Here rather than a caller opening every window, because a window channel is its client's and
+  # nothing else ever holds one.
+  closeAll @1 () -> (windows :UInt32);
 }
 
 interface Window {

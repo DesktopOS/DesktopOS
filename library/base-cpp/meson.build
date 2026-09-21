@@ -27,6 +27,7 @@ base_cpp_library = static_library(
     'objects.cpp',
     'spawn.cpp',
     'stats.cpp',
+    'power.cpp',
     'vfs.cpp',
   ),
   # The interface headers end with the generated calls.h, so it has to be

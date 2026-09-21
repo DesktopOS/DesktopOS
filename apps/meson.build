@@ -228,6 +228,7 @@ program_schemas += {
     'pointer',
     'window',
     'stats',
+    'power',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
@@ -274,6 +275,13 @@ app_programs += ['TestSuite', 'Hello', 'zsh']
 stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
 stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'console', 'logger']
+
+# Stopping the machine. Not a statistic, so it is declared on its own and shares nothing with the
+# group below but the naming rule: lowercase, because what the shell resolves is
+# /Desktop/Apps/shutdown.
+program_sources += {'shutdown': files('power/shutdown.cpp')}
+program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
+app_programs += ['shutdown']
 
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
