@@ -51,8 +51,11 @@ and the disk the volume is on is behind that. The boot pass waits for its
 
 A PCI host bridge's `registers[0]` is its configuration space, from the MCFG
 rather than from `_CRS` -- `_CRS` describes what the bridge forwards, not how it
-is programmed. That makes one rule on both machines: a driver that claims a host
-bridge maps `registers[0]` and is looking at configuration space.
+is programmed. Its size is the part of the MCFG allocation from the bridge's
+`_BBN` through the allocation's last bus; mappings must not extend past that
+range. The bridge's `_SEG` and `_BBN` accompany it so PciBus indexes the window
+from its actual first bus. That makes one rule on both machines: a driver that
+claims a host bridge maps `registers[0]` and is looking at configuration space.
 
 An `IRQ` resource descriptor names an ISA interrupt and an `ExtendedIrq` one
 names a global system interrupt. They are the same number only where the MADT
@@ -111,8 +114,10 @@ semaphores it asks for are real pthread ones.
 General purpose events are enabled with `AcpiUpdateAllGpes` after the walk: a
 `_PRW` method says which event belongs to which device, and evaluating one
 against a namespace that is still being built is evaluating it against the wrong
-thing. The power and sleep buttons are asked for by name, because a fixed event
-is not a GPE and ACPICA disables one that arrives with no handler installed.
+thing. The power and sleep buttons are asked for by name when the FADT says they
+are fixed events, because a fixed event is not a GPE and ACPICA disables one that
+arrives with no handler installed. A button the FADT marks as a control-method
+device arrives through the namespace and GPE path instead.
 
 Delivery is exercised from the test suite, which parks in `watch`, logs
 `ACPI-EVENT power-button` for `tools/run.py` to see, and has QEMU raise the

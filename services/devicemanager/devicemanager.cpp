@@ -127,6 +127,8 @@ struct Pending {
   uint32_t interruptFlags = 0;
   bool hasInterrupt = false;
   uint32_t messageRequester = 0xffffffffu;
+  uint16_t pciSegment = 0;
+  uint8_t pciStartBus = 0;
   std::shared_ptr<desktop::base::Channel> childTransport;
 
   // Which drivers this device has already been offered to, and whether one took it. A pass runs
@@ -493,6 +495,8 @@ public:
             description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
             description.setDmaAddress(dmaAddress);
             description.setDmaSize(driver.dmaSize);
+            description.setPciSegment(device.pciSegment);
+            description.setPciStartBus(device.pciStartBus);
 
             request.handles.registers = registers.handle();
             request.handles.interrupt = line.handle();
@@ -1042,6 +1046,8 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   }
 
   published.messageRequester = context.params().getMessageRequester();
+  published.pciSegment = context.params().getPciSegment();
+  published.pciStartBus = context.params().getPciStartBus();
   if (context.paramHandles.transport.isValid()) {
     published.childTransport = std::make_shared<desktop::base::Channel>(
         desktop::base::ChannelRef(context.paramHandles.transport));

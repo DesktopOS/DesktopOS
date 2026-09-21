@@ -8,6 +8,7 @@
 #include "acpi_int.h"
 #include "acpica.h"
 #include <base/log.h>
+#include <limits>
 #include <string>
 
 namespace desktop::acpi {
@@ -167,6 +168,14 @@ ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   found.push_back(std::move(device));
   return AE_OK;
 }
+
+uint64_t evaluateInteger(ACPI_HANDLE object, const char *name) {
+  ACPI_OBJECT value = {};
+  ACPI_BUFFER buffer = {sizeof(value), &value};
+  auto status = AcpiEvaluateObjectTyped(object, const_cast<char *>(name), nullptr, &buffer,
+                                        ACPI_TYPE_INTEGER);
+  return ACPI_SUCCESS(status) ? value.Integer.Value : 0;
+}
 } // namespace
 
 Device describeDevice(void *handle) {
@@ -217,11 +226,22 @@ Device describeDevice(void *handle) {
   // at configuration space.
   if ((device.identifiers.front() == "acpi:PNP0A03") ||
       (device.identifiers.front() == "acpi:PNP0A08")) {
-    auto window = configurationWindow(0, 0);
+    auto segment = evaluateInteger(object, METHOD_NAME__SEG);
+    auto bus = evaluateInteger(object, METHOD_NAME__BBN);
+    if ((segment > std::numeric_limits<uint16_t>::max()) ||
+        (bus > std::numeric_limits<uint8_t>::max())) {
+      base::logError("%s names PCI segment %llu bus %llu, which cannot be represented.",
+                     device.name.c_str(), static_cast<unsigned long long>(segment),
+                     static_cast<unsigned long long>(bus));
+      return device;
+    }
+
+    device.pciSegment = static_cast<uint16_t>(segment);
+    device.pciStartBus = static_cast<uint8_t>(bus);
+    auto window = configurationWindow(device.pciSegment, device.pciStartBus);
     if (window) {
-      // Two hundred and fifty-six buses of two hundred and fifty-six functions of four kilobytes.
       device.registers.insert(device.registers.begin(),
-                              {.address = window, .size = uint64_t{0x100} << 20});
+                              {.address = window.address, .size = window.size});
     } else {
       base::logError("%s has no MCFG entry, so nothing can enumerate it.", device.name.c_str());
     }

@@ -124,20 +124,18 @@ void interruptOverride(uint32_t source, uint32_t &number, uint32_t &flags) {
   }
 }
 
-uint64_t configurationWindow(uint16_t segment, uint8_t bus) {
+ConfigurationWindow configurationWindow(uint16_t segment, uint8_t bus) {
   if (!Read) {
     readMcfg();
   }
 
   for (const auto &window : Windows) {
     if ((window.segment == segment) && (bus >= window.firstBus) && (bus <= window.lastBus)) {
-      // The window's base addresses bus zero of the range it covers, so a bus partway through it is
-      // that many bus-sized steps in. Subtracting the first bus is what a window that does not
-      // start at zero needs and what one that does is unaffected by.
-      return window.address + (static_cast<uint64_t>(bus - window.firstBus) << 20);
+      return {.address = window.address + (static_cast<uint64_t>(bus) << 20),
+              .size = static_cast<uint64_t>(window.lastBus - bus + 1) << 20};
     }
   }
 
-  return 0;
+  return {};
 }
 } // namespace desktop::acpi

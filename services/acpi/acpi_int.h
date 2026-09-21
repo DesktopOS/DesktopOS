@@ -42,6 +42,8 @@ struct Device {
   std::vector<Register> registers;
   Interrupt interrupt = {};
   std::vector<Port> ports;
+  uint16_t pciSegment = 0;
+  uint8_t pciStartBus = 0;
 };
 
 // Where AcpiOsGetRootPointer answers from. The service does not go looking for the root pointer:
@@ -68,12 +70,19 @@ void installEmbeddedController();
 // firmware would have said were not there.
 std::vector<Device> namespaceDevices();
 
-// Where a PCI function's configuration space is, physically, from the MCFG. The address of the
-// function at the start of `bus`, to which its own offset is added. Zero for a segment and bus no
-// window covers, which is AML naming configuration space this machine does not map.
+struct ConfigurationWindow {
+  uint64_t address = 0;
+  uint64_t size = 0;
+
+  explicit operator bool() const { return size != 0; }
+};
+
+// Where a PCI bus's configuration space is, physically, from the MCFG, and how much of the table's
+// window remains from that bus onward. Empty for a segment and bus no window covers, which is AML
+// naming configuration space this machine does not map.
 //
 // Read on the first call, so the tables have to be loaded before it.
-uint64_t configurationWindow(uint16_t segment, uint8_t bus);
+ConfigurationWindow configurationWindow(uint16_t segment, uint8_t bus);
 
 // Applies the MADT's interrupt source overrides to an ISA interrupt number, which is what an IRQ
 // resource descriptor carries. `number` and `flags` are updated where the firmware moved the line

@@ -87,15 +87,18 @@ struct ResourceWindow {
 // and none of them may be merged or reordered with another.
 class Configuration {
 public:
-  void attach(volatile uint8_t *base, size_t extent) {
+  void attach(volatile uint8_t *base, size_t extent, uint8_t firstBus) {
     base_ = base;
     extent_ = extent;
+    firstBus_ = firstBus;
   }
 
-  bool covers(unsigned bus) const { return (size_t{bus + 1} << kBusShift) <= extent_; }
+  bool covers(unsigned bus) const {
+    return (bus >= firstBus_) && (size_t{bus - firstBus_ + 1} << kBusShift) <= extent_;
+  }
 
   volatile uint8_t *of(unsigned bus, unsigned device, unsigned function) const {
-    return base_ + (size_t{bus} << kBusShift) + (size_t{device} << kDeviceShift) +
+    return base_ + (size_t{bus - firstBus_} << kBusShift) + (size_t{device} << kDeviceShift) +
            (size_t{function} << kFunctionShift);
   }
 
@@ -120,6 +123,7 @@ public:
 private:
   volatile uint8_t *base_ = nullptr;
   size_t extent_ = 0;
+  uint8_t firstBus_ = 0;
 };
 
 // Two digits of hexadecimal, and four, without pulling a formatting library into a driver.
@@ -192,8 +196,11 @@ public:
       auto base = mapping_.map(registers_, rounded, desktop::MemoryPermissions::kReadWrite,
                                desktop::MemoryCache::kStrongUncacheable, 0, mapping_.start());
 
-      configuration_.attach(
-          reinterpret_cast<volatile uint8_t *>(base) + description.getRegisterOffset(), extent);
+      firstBus_ = description.getPciStartBus();
+      segment_ = description.getPciSegment();
+      configuration_.attach(reinterpret_cast<volatile uint8_t *>(base) +
+                                description.getRegisterOffset(),
+                            extent, firstBus_);
     } catch (const std::exception &thrown) {
       desktop::base::logError("Could not map %s's configuration space: %s.", name.c_str(),
                               thrown.what());
@@ -243,9 +250,9 @@ public:
   }
 
 private:
-  // Bus zero, and every bus a bridge on it leads to.
+  // The root bus, and every bus a bridge on it leads to.
   desktop::base::Task enumerate() {
-    std::vector<uint8_t> buses{0};
+    std::vector<uint8_t> buses{firstBus_};
 
     for (size_t at = 0; at < buses.size(); ++at) {
       auto bus = buses[at];
@@ -362,7 +369,7 @@ private:
     std::vector<uint64_t> busAddresses;
     std::vector<uint64_t> sizes;
 
-    addresses.push_back(base_ + (uint64_t{found.bus} << kBusShift) +
+    addresses.push_back(base_ + (static_cast<uint64_t>(found.bus - firstBus_) << kBusShift) +
                         (uint64_t{found.device} << kDeviceShift) +
                         (uint64_t{found.function} << kFunctionShift));
     busAddresses.push_back(addresses.back());
@@ -466,8 +473,8 @@ private:
     // worse than publishing none.
     request.setInterruptNumber(0);
     request.setInterruptFlags(0);
-    request.setMessageRequester((uint32_t{found.bus} << 8) | (uint32_t{found.device} << 3) |
-                                found.function);
+    request.setMessageRequester((uint32_t{segment_} << 16) | (uint32_t{found.bus} << 8) |
+                                (uint32_t{found.device} << 3) | found.function);
     return name;
   }
 
@@ -483,6 +490,8 @@ private:
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
   uint64_t base_ = 0;
+  uint16_t segment_ = 0;
+  uint8_t firstBus_ = 0;
   std::vector<ResourceWindow> windows_;
   uint32_t node_ = 0;
   size_t published_ = 0;

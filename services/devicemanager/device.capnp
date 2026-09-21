@@ -53,6 +53,11 @@ struct Device {
   # has nothing to mint on its behalf. Empty on aarch64, which has no I/O space, and for a device
   # published by a bus whose children decode no ports.
   ports @11 :List(PortRange);
+
+  # Which part of PCI configuration space registers[0] represents. Zero for a non-PCI bus and for
+  # the ordinary single-segment, bus-zero case.
+  pciSegment @12 :UInt16;
+  pciStartBus @13 :UInt8;
 }
 
 struct FramebufferLayout {
@@ -148,8 +153,12 @@ interface DeviceManager {
               registers       :List(Region),
               interruptNumber :UInt32,
               interruptFlags  :UInt32,
-              # PCI segment/requester, or 0xffffffff when this is not a PCI function.
+              # PCI requester, or 0xffffffff when this is not a PCI function.
               messageRequester :UInt32,
+              # The host bridge's PCI segment and first bus. Zero for devices that are not PCI
+              # host bridges and for the ordinary single-segment, bus-zero case.
+              pciSegment       :UInt16,
+              pciStartBus      :UInt8,
               # The I/O ports this device decodes, for a bus whose children have any. A PCI bus
               # publishes none -- a function's I/O base address registers are not something a
               # program can be handed -- but an ACPI namespace describes them, and the legacy

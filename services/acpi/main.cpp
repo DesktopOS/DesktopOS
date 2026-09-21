@@ -464,6 +464,8 @@ private:
 
       request.setInterruptNumber(device.interrupt.present ? device.interrupt.number : 0);
       request.setInterruptFlags(device.interrupt.flags);
+      request.setPciSegment(device.pciSegment);
+      request.setPciStartBus(device.pciStartBus);
 
       // Not a PCI function. The bridge this publishes is where PCI begins, and what is behind it is
       // PciBus's to publish and to say the requester of.
@@ -527,8 +529,12 @@ private:
     // above without any of this.
     static const Button kPower = {"power", ::Event::POWER_BUTTON};
     static const Button kSleep = {"sleep", ::Event::SLEEP_BUTTON};
-    enableButton(ACPI_EVENT_POWER_BUTTON, kPower);
-    enableButton(ACPI_EVENT_SLEEP_BUTTON, kSleep);
+    if (!(AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON)) {
+      enableButton(ACPI_EVENT_POWER_BUTTON, kPower);
+    }
+    if (!(AcpiGbl_FADT.Flags & ACPI_FADT_SLEEP_BUTTON)) {
+      enableButton(ACPI_EVENT_SLEEP_BUTTON, kSleep);
+    }
   }
 
   struct Button {
@@ -548,12 +554,6 @@ private:
                               AcpiFormatException(status));
 
       return;
-    }
-
-    status = AcpiEnableEvent(event, 0);
-    if (ACPI_FAILURE(status)) {
-      desktop::base::logError("The %s button cannot be enabled: %s", which.name,
-                              AcpiFormatException(status));
     }
   }
 

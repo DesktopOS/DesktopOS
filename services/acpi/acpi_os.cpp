@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <pthread.h>
 #include <time.h>
 #include <vector>
@@ -294,16 +295,19 @@ AcpiOsWritePort(ACPI_IO_ADDRESS Address, UINT32 Value, UINT32 Width) {
 // Null for a function on a segment the MCFG did not describe, which answers AE_NOT_IMPLEMENTED. An
 // AML region that cannot be reached is better than one reached through a racing pair of ports.
 volatile uint8_t *configurationSpace(const ACPI_PCI_ID *id) {
+  if (id->Bus > std::numeric_limits<uint8_t>::max()) {
+    return nullptr;
+  }
+
   auto window = desktop::acpi::configurationWindow(id->Segment, static_cast<uint8_t>(id->Bus));
   if (!window) {
     return nullptr;
   }
 
   // Four kilobytes per function, eight functions per device, thirty-two devices per bus.
-  auto offset =
-      (uint64_t{id->Bus} << 20) | (uint64_t{id->Device} << 15) | (uint64_t{id->Function} << 12);
+  auto offset = (uint64_t{id->Device} << 15) | (uint64_t{id->Function} << 12);
 
-  return mapPhysical(window + offset, kPageSize);
+  return mapPhysical(window.address + offset, kPageSize);
 }
 
 ACPI_STATUS
