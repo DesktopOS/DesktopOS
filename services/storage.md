@@ -73,8 +73,10 @@ At a flush point, the filesystem:
 5. Flushes the device again.
 
 The first flush ensures a durable checkpoint cannot point at unwritten data. A
-failed barrier must prevent commit. Explicit file flushes, the writeback timer and
-clean teardown drive this process.
+failed barrier must prevent commit. Explicit file flushes, a volume-wide
+`FileSystem.flush`, the writeback timer and clean teardown drive this process. The
+volume-wide flush is what `Vfs.flush` reaches on every mount, and the Power service
+is its caller; see [power.md](power.md).
 
 Mount reads the checkpoint slots and selects the highest generation with a valid
 checksum. Torn checkpoint writes can fall back to the preceding committed state.

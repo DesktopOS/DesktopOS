@@ -120,6 +120,18 @@ The kernel does not initiate writeback. Dirty pages are skipped during reclamati
 the filesystem flushes on explicit requests and its timer. Device flushes provide
 the ordering required by a format's commit protocol.
 
+Three explicit requests exist, at three scopes. `File.flush` is one file, which is
+what `fsync` reaches. `FileSystem.flush` is one volume: every open file's dirty
+pages, the format's commit, then one device barrier rather than one per file. A
+read-only mount succeeds with nothing to do. `Vfs.flush` is every volume in the
+namespace, which only the namespace can ask because only it holds the mount table;
+it counts the mounts that would not go rather than stopping at the first, and is
+what the shutdown sequence in [power.md](power.md) uses.
+
+`FileSystem.unmount` is not a flush. It is a surprise removal: cached pages are
+revoked rather than written back, because a device that has already gone cannot
+take them. A volume being stopped rather than pulled is flushed first.
+
 `File.setSize` controls byte length independently of page-sized write grants.
 `pagesetResize` grows backing capacity but does not enlarge existing mappings.
 Truncation discards obsolete cached data and clears tail bytes so regrowth does not

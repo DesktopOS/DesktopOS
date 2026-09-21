@@ -10637,6 +10637,77 @@ static int useWritableFiles() {
   return failures;
 }
 
+// Putting every volume onto its device, which is the middle of a clean stop.
+//
+// What is checked is that the namespace asks every format it mounted and that each one answers:
+// the counts have to add up to the mounts the same service reports, and nothing may fail. It
+// writes first so that at least one volume has something to flush, and flushes twice because a
+// second flush with nothing dirty must still succeed rather than finding nothing to do and saying
+// so as an error. See services/power.md.
+static desktop::base::Task flushCaller(desktop::base::Executor &executor,
+                                       desktop::rpc::Vfs::Client &vfs, int &failures) {
+  {
+    std::ofstream dirty("/Home/flush-test.txt");
+    dirty << "Something for the flush to carry.\n";
+  }
+
+  auto listed = co_await vfs.mountsRequest().send();
+  if (!listed.ok()) {
+    debugf("  asking for the mounts failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto expected = listed.results().getMounts().size();
+
+  for (unsigned round = 0; round < 2; ++round) {
+    auto flushed = co_await vfs.flushRequest().send();
+    if (!flushed.ok()) {
+      debugf("  flushing failed with %ld.\n", static_cast<long>(flushed.status()));
+      ++failures;
+      break;
+    }
+
+    debugf("  flush %u put %u volume(s) down and failed on %u of %u mount(s).\n", round,
+           flushed.results().getFlushed(), flushed.results().getFailed(), expected);
+
+    if ((flushed.results().getFailed() != 0) || (flushed.results().getFlushed() != expected)) {
+      ++failures;
+      break;
+    }
+  }
+
+  std::remove("/Home/flush-test.txt");
+  executor.stop();
+}
+
+static int flushesEveryVolume() {
+  debugf("Flushing every volume:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(transport);
+
+  transport.start();
+  executor.spawn(flushCaller(executor, vfs, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int useFileSystem() {
   debugf("Reading a file off the volume:\n");
 
@@ -14852,6 +14923,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useFileSystem", useFileSystem)) {
+    return result;
+  }
+
+  if (auto result = runTest("flushesEveryVolume", flushesEveryVolume)) {
     return result;
   }
 

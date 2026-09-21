@@ -34,6 +34,19 @@ interface Vfs {
   # services/storage.md.
   space @2 (target :Text) ->
       (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64);
+
+  # Puts every mounted volume onto its device, and says how many would not go.
+  #
+  # Here rather than asked of each file system for the reason `space` is here: the mount table is
+  # this service's and nothing else has ever seen it, so nothing else can ask every format in turn.
+  #
+  # Each mount is asked, and one that fails is counted while the rest are still asked -- a volume
+  # that cannot be written is not a reason to leave the others dirty. The two counts are what
+  # happened rather than an error, so a caller that must stop the machine anyway learns what it is
+  # stopping on. kNotFound is a namespace that has not been assembled yet.
+  #
+  # What a clean stop is made of; see services/power.md.
+  flush @3 () -> (flushed :UInt32, failed :UInt32);
 }
 
 # One mount, as the namespace made it.

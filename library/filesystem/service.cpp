@@ -177,6 +177,23 @@ public:
     co_return;
   }
 
+  base::rpc::Handled flush(FlushContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!co_await known->volume->flush()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled space(SpaceContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

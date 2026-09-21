@@ -1298,6 +1298,16 @@ ChannelHandle Volume::serveRoot() {
   return ChannelHandle();
 }
 
+base::Async<bool> Volume::flush() {
+  // Nothing a read-only volume holds can be dirty, and asking its device for a barrier it does not
+  // need would turn a stop into a wait.
+  if (state_->readOnly) {
+    co_return true;
+  }
+
+  co_return co_await state_->flushEverything();
+}
+
 base::Async<bool> Volume::snapshot(const std::string &name) {
   if (state_->readOnly) {
     co_return false;

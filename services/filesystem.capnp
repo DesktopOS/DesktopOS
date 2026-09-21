@@ -81,6 +81,19 @@ interface FileSystem {
   # Surprise-removes a nonessential source. Cached pages are revoked rather than written back and
   # existing handles fail with kCanceled. kNotFound means this format never mounted the source.
   unmount @5 (source :Text) -> ();
+
+  # Puts everything this volume has been written through onto its device, and does not answer until
+  # the device says it is there.
+  #
+  # The clean stop, which `unmount` is not: that one revokes dirty pages rather than writing them,
+  # because a device that has already gone cannot take them. This is for a device that is still
+  # here.
+  #
+  # What it reaches is the path the five-second writeback timer and a snapshot already take: every
+  # open file's dirty pages, then the format's commit, then one barrier for the volume rather than
+  # one per file. kNotFound is a source this format never mounted; a read-only mount succeeds with
+  # nothing to do, and kUnexpected is a write that did not land.
+  flush @7 (source :Text) -> ();
 }
 
 # Directory operations resolve one component relative to the supplied channel.

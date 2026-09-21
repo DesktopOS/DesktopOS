@@ -316,6 +316,19 @@ public:
     co_return;
   }
 
+  base::rpc::Handled flush(FlushContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    if ((wanted != kArchiveSource) || !mountArchive()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Nothing to put anywhere. The archive is a read-only pageset the boot loader left in memory,
+    // so there is no device under it and never anything dirty above it.
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled space(SpaceContext context) override {
     std::string wanted = context.params().getSource().cStr();
     if ((wanted != kArchiveSource) || !mountArchive()) {

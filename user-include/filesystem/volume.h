@@ -65,6 +65,13 @@ public:
   base::Async<bool> listSnapshots(std::vector<std::string> &into);
   base::Async<bool> forgetSnapshot(const std::string &name);
 
+  // Puts every dirty page and the format's own accounting onto the device, and waits for the
+  // device's barrier. What fsync() reaches for one file, for the whole volume at once.
+  //
+  // True with nothing done for a read-only volume. False is a write that did not land, which is
+  // reported rather than retried: the caller is deciding whether it is safe to stop.
+  base::Async<bool> flush();
+
   // Immediately takes a removable volume offline. Dirty cache is discarded, mapped pages are
   // revoked and existing directory and file channels remain only to answer kCanceled.
   void detach();

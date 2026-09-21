@@ -471,6 +471,48 @@ public:
     co_return;
   }
 
+  base::rpc::Handled flush(FlushContext context) override {
+    if (!root_ || !volumes_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // The sources are collected before any of them is asked, because asking suspends and a mount
+    // can be removed while this waits: a pointer into either list would not survive the first
+    // await. A source that has gone by the time its turn comes answers kNotFound and is counted as
+    // a failure, which is the truth -- it was not flushed.
+    std::vector<std::pair<std::string, size_t>> wanted;
+    for (const auto *list : {root_.get(), volumes_.get()}) {
+      for (const auto &point : list->points()) {
+        if (point.active && !point.source.empty() && (point.format < formats_.size())) {
+          wanted.emplace_back(point.source, point.format);
+        }
+      }
+    }
+
+    uint32_t flushed = 0;
+    uint32_t failed = 0;
+    for (const auto &[source, format] : wanted) {
+      auto request = formats_[format]->client->flushRequest();
+      request.setSource(source.c_str());
+
+      auto answer = co_await request.send();
+      if (answer.ok()) {
+        ++flushed;
+        continue;
+      }
+
+      ++failed;
+      desktop::base::logError("%s was not flushed (%ld).", source.c_str(),
+                              static_cast<long>(answer.status()));
+    }
+
+    context.results().setFlushed(flushed);
+    context.results().setFailed(failed);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled space(SpaceContext context) override {
     std::string wanted = context.params().getTarget().cStr();
     if (!root_ || !volumes_) {
