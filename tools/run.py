@@ -8,7 +8,8 @@ build boots at log=info so that the line saying it came up is kept.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
---usb-image boots everything off one USB stick, the way a physical machine does."""
+--usb-image boots everything off one USB stick, the way a physical machine does.
+--graphics chooses the CPU QEMU path or the UTM-backed Vulkan path on macOS."""
 
 from __future__ import annotations
 
@@ -19,11 +20,15 @@ import json
 import os
 import re
 import selectors
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
+
+from utm_runtime import Runtime, Unavailable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -404,6 +409,8 @@ def watch(
     log: str,
     qmp_path: str = "",
     screenshot: str = "",
+    environment: dict[str, str] | None = None,
+    require_vulkan: bool = False,
 ) -> int:
     """Run QEMU with nothing to look at, and say whether the system came up.
 
@@ -413,7 +420,14 @@ def watch(
     process holding them is gone.
     """
     success = SUCCESS[mode]
-    process = subprocess.Popen(command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    process = subprocess.Popen(
+        command,
+        cwd=directory,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=environment,
+        start_new_session=True,
+    )
     deadline = time.monotonic() + timeout
     transcript = ""
     outcome = 1
@@ -468,6 +482,9 @@ def watch(
                 continue
 
             if success.search(transcript):
+                if require_vulkan and "Vulkan presentation is ready." not in transcript:
+                    print("\nThe guest did not verify Vulkan presentation.", file=sys.stderr)
+                    break
                 sys.stdout.flush()
                 print("\nThe system came up.", file=sys.stderr)
                 outcome = 0
@@ -499,14 +516,22 @@ def watch(
 
 
 def stop(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
-
-    process.terminate()
+    # QEMU's render server and its workers inherit this private process group.
+    # Retire them even when QEMU itself has already exited.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if process.poll() is None:
+            process.terminate()
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        process.kill()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except PermissionError:
+            process.kill()
         process.wait()
 
 
@@ -520,6 +545,18 @@ def main() -> int:
         help="no window: capture the debug console, and exit non-zero unless the system comes up",
     )
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
+    parser.add_argument(
+        "--graphics",
+        choices=("auto", "cpu", "vulkan"),
+        default="auto",
+        help="select rendering at startup; vulkan requires verified hardware acceleration",
+    )
+    parser.add_argument(
+        "--utm",
+        default="/Applications/UTM.app",
+        metavar="APP",
+        help="UTM 5.0.5 bundle supplying the Mac Vulkan host runtime",
+    )
     parser.add_argument(
         "--hardware",
         action="store_true",
@@ -603,14 +640,8 @@ def main() -> int:
     # Loader takes the last word of a kind, and --trace is the more specific request.
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
+    line = (line + " graphics=" + arguments.graphics).strip()
 
-    set_command_line(
-        directory,
-        arguments.architecture,
-        command,
-        line,
-        "Desktop.usb" if arguments.usb_image else "Boot.disk",
-    )
     if arguments.memory:
         set_memory(command, arguments.memory)
     if arguments.headless:
@@ -624,7 +655,20 @@ def main() -> int:
 
     lock = claim(directory)
     try:
-        result = run_qemu(command, directory, arguments)
+        set_command_line(
+            directory, arguments.architecture, command, line, "Desktop.usb" if arguments.usb_image else "Boot.disk"
+        )
+        runtime = select_runtime(directory, arguments)
+        temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
+        with temporary as private:
+            environment = None
+            if runtime:
+                command = runtime.command(command, os.path.join(private, "spice.sock"))
+                environment = runtime.environment()
+            if runtime and not arguments.headless:
+                result = interactive_utm(command, directory, runtime, private, environment)
+            else:
+                result = run_qemu(command, directory, arguments, environment)
     finally:
         lock.close()
 
@@ -655,9 +699,52 @@ def report(directory: str) -> None:
     print("The trace is in " + os.path.join(directory, "trace.json") + ".")
 
 
-def run_qemu(command: list[str], directory: str, arguments) -> int:
+def select_runtime(directory: str, arguments) -> Runtime | None:
+    if arguments.graphics == "cpu":
+        return None
+    from pathlib import Path
+
+    runtime = Runtime(directory, arguments.architecture, Path(arguments.utm))
+    try:
+        runtime.build(viewer=not arguments.headless)
+        print(runtime.probe(), flush=True)
+        return runtime
+    except (Unavailable, OSError, subprocess.SubprocessError) as error:
+        if arguments.graphics == "vulkan":
+            raise SystemExit(f"Vulkan host unavailable: {error}") from error
+        print(f"Using CPU graphics: {error}", file=sys.stderr)
+        return None
+
+
+def interactive_utm(
+    command: list[str], directory: str, runtime: Runtime, private: str, environment: dict[str, str]
+) -> int:
+    process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True)
+    viewer = None
+    try:
+        deadline = time.monotonic() + 20
+        socket_path = os.path.join(private, "spice.sock")
+        while not os.path.exists(socket_path):
+            if process.poll() is not None:
+                return process.returncode or 1
+            if time.monotonic() >= deadline:
+                raise RuntimeError("QEMU did not create its SPICE socket")
+            time.sleep(0.05)
+        viewer = subprocess.Popen(
+            [str(runtime.viewer / "Contents/MacOS/DesktopViewer"), socket_path], env=environment, start_new_session=True
+        )
+        while viewer.poll() is None and process.poll() is None:
+            time.sleep(0.05)
+        return process.returncode if process.returncode is not None else viewer.returncode
+    finally:
+        if viewer:
+            stop(viewer)
+        stop(process)
+
+
+def run_qemu(command: list[str], directory: str, arguments, environment=None) -> int:
     if not arguments.headless:
-        return subprocess.run(command, cwd=directory, check=False).returncode
+        return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
 
     log = os.path.join(directory, "run.log")
 
@@ -685,9 +772,19 @@ def run_qemu(command: list[str], directory: str, arguments) -> int:
                 log,
                 qmp_path,
                 arguments.screenshot or "",
+                environment,
+                arguments.graphics == "vulkan",
             )
 
-    return watch(command, directory, arguments.mode, arguments.timeout, log)
+    return watch(
+        command,
+        directory,
+        arguments.mode,
+        arguments.timeout,
+        log,
+        environment=environment,
+        require_vulkan=arguments.graphics == "vulkan",
+    )
 
 
 if __name__ == "__main__":

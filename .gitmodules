@@ -43,3 +43,12 @@
 [submodule "external/toml11"]
 	path = external/toml11
 	url = https://github.com/ToruNiina/toml11.git
+[submodule "external/cocoaspice"]
+	path = external/cocoaspice
+	url = https://github.com/utmapp/CocoaSpice.git
+[submodule "external/virglrenderer"]
+	path = external/virglrenderer
+	url = https://github.com/utmapp/virglrenderer.git
+[submodule "external/mesa"]
+	path = external/mesa
+	url = https://gitlab.freedesktop.org/mesa/mesa.git

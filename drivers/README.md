@@ -165,6 +165,11 @@ and [ATA](ata.capnp) are bus transports rather than classes: each is what one co
 gives one device driver. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
+On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
+Venus-capable virtio-gpu PCI function on both guest architectures. The existing 2D
+display interface continues to work on that function and remains the fallback
+until the complete guest accelerated path passes its startup checks.
+
 RPC handles are fixed named fields, transferred separately from payload bytes.
 The schema field indicates presence; generated code verifies the transferred kind.
 Lists of handles are not supported, so variable resource collections use repeated
