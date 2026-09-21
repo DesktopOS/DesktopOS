@@ -173,8 +173,10 @@ and the `stray` handler turns it back into the handle. A control method may slee
 or wait on an Embedded Controller, and an RPC loop is not somewhere to do either.
 
 `powerOff` and `reset` are the Power service's, which is the only caller either
-has and is what decides the order a machine stops in. Neither is exercised by the
-suite, for the obvious reason. See [services/power.md](../power.md).
+has and is what decides the order a machine stops in. Both are exercised on this
+machine: a headless test run ends by stopping it, and what the harness asserts is
+the QMP event QEMU raises when the register write lands. See
+[services/power.md](../power.md).
 
 ## The Embedded Controller
 

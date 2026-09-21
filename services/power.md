@@ -65,6 +65,16 @@ Two paths, and the firmware's comes first where there is one.
   triple fault) for a machine whose interpreter is gone, and it cannot turn one
   off.
 
+**The PC ladder has never run.** The `Acpi` service's reset answers first on every
+x86-64 machine this boots, so the kernel path is reached only in the case it exists
+for, which is the case nothing here can produce. It is written from the registers
+and is unexercised, in the same position as the Embedded Controller in
+[acpi/acpi.md](acpi/acpi.md). The aarch64 path is exercised by every headless run.
+
+**The battery decoding has never run either**, for the reason that section gives:
+neither machine has a battery. What is tested is the absence, which is the path the
+shell takes here.
+
 ## Batteries and the AC adapter
 
 `status` relays what the `Acpi` service decoded, and `watch` relays its
