@@ -67,7 +67,23 @@ struct Action {
   }
 };
 
-enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox };
+enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon };
+
+// Which picture an Icon draws. One role with a glyph rather than a role per picture: what the
+// pictures share is a fixed square that is hit-tested, hovers and activates on a press, and writing
+// that once is worth more than each of them having its own case in two files.
+enum class Icon : uint8_t {
+  None,
+
+  // A battery, filled in proportion to `value` and with a bolt across it when `checked` is set.
+  // A negative `value` draws an empty outline, which is a reading the firmware would not give
+  // rather than a battery that is flat.
+  Battery,
+
+  // A ring with a gap at the top and a stem through it.
+  Power,
+};
+
 using Id = std::string;
 struct Element {
   Id id;
@@ -77,6 +93,12 @@ struct Element {
   bool compact = false; // Text fields use the label as a hint instead of a caption.
   float height = 0;
   float width = 0; // Rows share remaining width among children whose width is zero.
+
+  // Which picture an Icon draws, and how full it is: 0 to 1, or negative for no reading. Ignored by
+  // every other role.
+  Icon icon = Icon::None;
+  float value = 0;
+
   Binding<std::string> text;
   Binding<bool> checked;
   Action action;
@@ -89,6 +111,18 @@ Export Element label(Id id, std::string text);
 Export Element field(Id id, std::string name, Binding<std::string> value, bool compact = false);
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
+
+// A picture that can be pressed. `name` is what it is, and is not drawn -- an icon is a picture
+// precisely because there is no room for the words. An Icon with no action is drawn and not
+// pressed, which is what a reading rather than a control is.
+Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0);
+
+// Nothing, taking whatever width is left over.
+//
+// A row shares its remaining width among the children whose width is zero, so one of these between
+// two groups is what puts the second group against the right edge. There is no alignment property
+// and this is why there does not need to be one.
+Export Element spacer(Id id);
 
 struct Export Rect {
   float x = 0, y = 0, width = 0, height = 0;

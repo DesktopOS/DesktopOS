@@ -38,6 +38,53 @@ void edge(SkCanvas &canvas, Rect r, bool raised) {
 void well(SkCanvas &canvas, Rect r, bool pointed) {
   bevel(canvas, r, pointed ? theme::text : theme::outline, pointed ? theme::text : theme::outline);
 }
+// A battery lying on its side, with a terminal on the right and a fill proportional to `level`.
+// A negative level draws the body empty: the firmware would not say how full it is, which is a
+// different machine from one that is flat and must not look like it.
+void battery(SkCanvas &canvas, Rect r, float level, bool charging, uint32_t color) {
+  Rect body{r.x + 4, r.y + 10, 20, 12};
+  Rect terminal{body.x + body.width, body.y + 4, 2, 4};
+
+  box(canvas, body, theme::background);
+  box(canvas, body, color, true);
+  box(canvas, terminal, color);
+
+  if (level > 0) {
+    auto filled = std::min(level, 1.0f) * (body.width - 4);
+    box(canvas, {body.x + 2, body.y + 2, filled, body.height - 4}, color);
+  }
+
+  if (!charging) {
+    return;
+  }
+
+  // A bolt across the body, in the accent colour so that it reads over both the filled part and the
+  // empty one. Three strokes, drawn the way the checkbox's tick is: there are no icon assets here.
+  SkPaint p;
+  p.setColor(drawing::opaque(theme::accent));
+  p.setStrokeWidth(2);
+  p.setAntiAlias(true);
+  canvas.drawLine(body.x + 12, body.y + 1, body.x + 8, body.y + 6, p);
+  canvas.drawLine(body.x + 8, body.y + 6, body.x + 12, body.y + 6, p);
+  canvas.drawLine(body.x + 12, body.y + 6, body.x + 8, body.y + 11, p);
+}
+
+// The power sign: a ring with a gap at the top and a stem standing in it.
+void power(SkCanvas &canvas, Rect r, uint32_t color) {
+  SkPaint p;
+  p.setAntiAlias(true);
+  p.setStyle(SkPaint::kStroke_Style);
+  p.setStrokeWidth(2);
+  p.setColor(drawing::opaque(color));
+
+  // Degrees from three o'clock, clockwise, so the gap is centred on twelve: a ring that began at
+  // the top would have its ends where the stem is.
+  auto ring = SkRect::MakeXYWH(r.x + 8, r.y + 8, 16, 16);
+  canvas.drawArc(ring, -60, 300, false, p);
+
+  canvas.drawLine(r.x + 16, r.y + 6, r.x + 16, r.y + 15, p);
+}
+
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Text &text,
               float scale) {
   SkAutoCanvasRestore restore(&canvas, true);
@@ -93,6 +140,24 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     if (focused) {
       box(canvas, {field.x + 6 + caret - offset, field.y + 6, 1, 20}, theme::text);
     }
+    break;
+  }
+  case Role::Icon: {
+    // The same raised ring a button wears, so a picture neither moves nor changes size under the
+    // pointer. An icon with no action is a reading rather than a control: it wears nothing, and it
+    // is drawn in the ordinary colour rather than the greyed one, because a reading nobody can
+    // press is not a reading nobody can trust.
+    if (e.action.valid()) {
+      edge(canvas, b, raised);
+    }
+
+    auto tint = (e.action.valid() && !e.enabled) ? theme::shadow : theme::text;
+    if (e.icon == Icon::Battery) {
+      battery(canvas, b, e.value, e.checked.get(), tint);
+    } else if (e.icon == Icon::Power) {
+      power(canvas, b, tint);
+    }
+
     break;
   }
   case Role::Row:

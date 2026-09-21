@@ -58,6 +58,28 @@ text fields cannot be raised -- their own fill is the highlight colour, so the l
 half of a bevel would be invisible against it -- and darken their rule instead. There
 is no pressed appearance, because a press activates immediately.
 
+## Icons and alignment
+
+`Icon` is one role with a glyph rather than a role per picture, because what the
+pictures share is a fixed 32-unit square that is hit-tested, raises under the
+pointer and activates on a press. Two of them exist: a battery, filled in
+proportion to `Element::value` with a bolt across it when `checked` is set, and a
+power sign. Both are Skia paths beside the checkbox's tick; there are no icon
+assets in this tree.
+
+An icon with an action is a control and wears a button's raised ring; one without
+is a reading, wears nothing and is drawn in the ordinary colour rather than the
+greyed one. A negative `value` draws the battery's body and nothing in it, which
+is a reading the firmware would not give and **not** a battery that is flat.
+
+`Element::label` on an icon is what it is rather than what is drawn: a picture is
+a picture because there is no room for the words. Nothing shows it yet.
+
+A row shares its remaining width among the children whose width is zero, so
+`spacer` -- an empty label -- is the whole of right alignment. There is no
+alignment property and this is why there does not need to be one: the desktop bar
+puts its launcher on the left and its clock and icons on the right with one.
+
 Compact fields use their label as an empty-field hint and omit the separate caption.
 The initial field accepts printable ASCII input up to 64 bytes, with insertion,
 Backspace/Delete and Left/Right/Home/End. Applications must bind printable ASCII

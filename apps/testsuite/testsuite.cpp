@@ -8578,6 +8578,80 @@ static desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
   co_return;
 }
 
+// Runs the desktop shell far enough to draw its bar and the power menu under it.
+//
+// `--smoke` opens the panel, paints the bar, opens the menu as though the power icon had been
+// pressed, paints that, and exits. What it proves is the one path nothing else covers: the shell
+// asking for an overlay, placing it under the icon, and drawing into it. The bar's own layout and
+// the icon's hit testing are checked on the build machine, and the overlay protocol is checked by
+// useWindows; this is the two of them joined up.
+static desktop::base::Task shellSmoke(desktop::base::Executor &executor,
+                                      desktop::rpc::Loader::Client &loader, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("Shell");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "Shell");
+  arguments.set(1, "--smoke");
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching the shell failed with %ld.\n", static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process shell{desktop::base::ProcessRef(launched.handles.process)};
+  auto ended = co_await desktop::base::Awaitable(executor, shell.handle());
+  if (ended != desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for the shell failed with %ld.\n", static_cast<long>(ended));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  long code = -1;
+  try {
+    code = shell.exitCode();
+  } catch (const std::exception &thrown) {
+    debugf("  reading the shell's exit code failed: %s\n", thrown.what());
+  }
+
+  if (code != 0) {
+    desktop::base::logError("The shell's smoke run exited with %ld.", code);
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+static int useShell() {
+  debugf("Drawing the desktop bar and the power menu:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  executor.spawn(shellSmoke(executor, loader, failures));
+  executor.run();
+  transport.stop();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // An overlay is a window whose place is its own, and whose presence changes nothing else.
 //
 // What is checked is the whole of what the role adds: the rectangle is granted, one larger than the
@@ -15321,6 +15395,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("readAcpiBatteries", readAcpiBatteries)) {
+    return result;
+  }
+
+  if (auto result = runTest("useShell", useShell)) {
     return result;
   }
 

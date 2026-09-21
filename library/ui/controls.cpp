@@ -49,6 +49,16 @@ Element checkbox(Id id, std::string name, Binding<bool> value) {
   result.checked = std::move(value);
   return result;
 }
+Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Icon;
+  result.icon = glyph;
+  result.action = std::move(action);
+  result.value = value;
+  result.width = 32;
+  return result;
+}
+Element spacer(Id id) { return label(std::move(id), {}); }
 bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
@@ -62,6 +72,7 @@ bool enabled(const Element &e) {
   case Role::Checkbox:
     return e.checked.valid();
   case Role::Button:
+  case Role::Icon:
     return e.action.valid();
   default:
     return false;
@@ -88,6 +99,7 @@ float measure(const Node &node) {
     return node.element.compact ? 32 : 60;
   case Role::Button:
   case Role::Checkbox:
+  case Role::Icon:
     return 32;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;

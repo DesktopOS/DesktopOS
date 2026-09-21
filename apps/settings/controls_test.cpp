@@ -9,6 +9,7 @@
 #include <iterator>
 #include <sys/stat.h>
 #include <ui/paint.h>
+#include <ui/theme.h>
 #include <unistd.h>
 
 namespace desktop::settings {
@@ -250,6 +251,73 @@ void controls() {
   }
   check(!*pending, "owner destruction cancels a token retained by asynchronous work");
 }
+// The two icon glyphs, drawn into a raster and counted by colour.
+//
+// There are no icon assets here and no reference image to compare against, so what is asserted is
+// what the drawing has to be true of. Counting one colour rather than every pixel that is not the
+// background is the whole trick: the battery's body is opaque either way, so a count of marked
+// pixels cannot tell a full battery from an empty one, while a count of the fill's own colour can.
+void icons(const std::vector<unsigned char> &bytes) {
+  constexpr uint32_t kExtent = 32;
+
+  auto face = font::Face::open({bytes.data(), bytes.size()}, window::pixelsFor(14, 120));
+  check(bool(face), "font loaded for the icons");
+  if (!face) {
+    return;
+  }
+
+  drawing::Text text(*face);
+  ui::Lifetime owner;
+
+  auto painted = [&](ui::Element element, uint32_t colour) {
+    std::vector<uint32_t> pixels(size_t(kExtent) * kExtent, 0);
+    auto target = drawing::wrapRaster({pixels.data(), kExtent, kExtent, kExtent * 4});
+    if (!target) {
+      check(false, "icon raster created");
+      return size_t(0);
+    }
+
+    ui::Tree tree;
+    tree.update(ui::row("bar", {std::move(element)}));
+    tree.layout(kExtent, kExtent, 0);
+    check(ui::paint(*target->getCanvas(), tree, text, 1.0f), "icon painted");
+
+    size_t drawn = 0;
+    for (auto pixel : pixels) {
+      drawn += (pixel == drawing::opaque(colour)) ? 1 : 0;
+    }
+
+    return drawn;
+  };
+
+  auto battery = [&](float level, bool charging, uint32_t colour) {
+    auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level);
+    ui::State<bool> state(charging);
+    element.checked = state.bind();
+    return painted(std::move(element), colour);
+  };
+
+  check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
+                ui::theme::text) > 0,
+        "the power glyph marks the square it was given");
+
+  auto empty = battery(0.0f, false, ui::theme::text);
+  auto half = battery(0.5f, false, ui::theme::text);
+  auto full = battery(1.0f, false, ui::theme::text);
+  check(empty > 0, "an empty battery still has an outline");
+  check(half > empty, "a half-full battery is more filled in than an empty one");
+  check(full > half, "and a full one more than a half-full one");
+
+  // Negative is no reading, which draws the body and leaves it alone: the same as empty, and
+  // deliberately not less, because an outline nobody can see is not a reading either.
+  check(battery(-1.0f, false, ui::theme::text) == empty,
+        "no reading draws the body and nothing in it");
+
+  // The bolt is the accent colour, so that it reads over the filled part and the empty one alike.
+  check(battery(0.5f, false, ui::theme::accent) == 0, "a battery that is not charging has no bolt");
+  check(battery(0.5f, true, ui::theme::accent) > 0, "charging adds the bolt");
+}
+
 void raster(const std::vector<unsigned char> &bytes, const char *output) {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -351,14 +419,83 @@ int tests(const char *output) {
     model.name.set("Settings");
     ui::Tree tree;
     tree.update(model.view());
-    tree.layout(400, 36, 4);
+
+    // The whole bar, which is the whole screen: the launcher on the left and the clock and the
+    // icons against the right edge, with the spacer between them taking what is left.
+    constexpr float kBarWidth = 1280;
+    tree.layout(kBarWidth, 36, 4);
+
     auto button = tree.find("launch");
     check(button && button->bounds.width == 80 && button->bounds.height == 28,
           "launch button fits beside the field");
-    check(tree.pointer(350, 15), "launch button receives clicks");
+    check(tree.pointer(button->bounds.x + 2, 15), "launch button receives clicks");
     model.submit();
     check(launched == std::vector<std::string>{"Console", "Settings"},
           "button and Enter share submission; empty submits do nothing");
+
+    // The right-hand group is against the right edge, which is the spacer's doing and not an
+    // alignment property: a row shares what is left among the children whose width is zero.
+    auto power = tree.find("power");
+    check(power && (power->bounds.x + power->bounds.width >= kBarWidth - 5),
+          "the power icon sits against the right edge");
+    check(tree.find("clock") && tree.find("clock")->bounds.x < power->bounds.x,
+          "the clock is left of the icons");
+    check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
+
+    // A machine with no battery draws none. Both the machines this builds for are such a machine,
+    // so this is the case the target runs check. See services/power.md.
+    check(tree.find("battery") == nullptr, "no battery means no battery icon");
+
+    model.battery = true;
+    model.reading.percent = 62;
+    tree.update(model.view());
+    tree.layout(kBarWidth, 36, 4);
+    check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
+
+    // Pressing the power icon is what opens the menu, so it has to be hit-testable -- which is the
+    // whole reason an icon is an element rather than something painted beside the tree.
+    bool asked = false;
+    model.menu = [&] { asked = true; };
+    tree.update(model.view());
+    tree.layout(kBarWidth, 36, 4);
+    auto icon = tree.find("power")->bounds;
+    check(tree.hover(icon.x + 2, icon.y + 2) && tree.hovered() == "power",
+          "the pointer raises the power icon");
+    check(tree.pointer(icon.x + 2, icon.y + 2) && asked, "pressing the power icon opens the menu");
+
+    // And a reading the firmware would not give is drawn as no reading rather than as empty.
+    model.reading.percent = 255;
+    tree.update(model.view());
+    check(model.charge() < 0, "255 percent is no reading, not an empty battery");
+  }
+  {
+    // The two power surfaces, which are the same two actions with and without a way out.
+    shell::Model model;
+    int stopped = 0;
+    int restarted = 0;
+    int dismissed = 0;
+    model.shutdown = [&] { ++stopped; };
+    model.restart = [&] { ++restarted; };
+    model.dismiss = [&] { ++dismissed; };
+
+    ui::Tree menu;
+    menu.update(model.menuView());
+    menu.layout(shell::Model::kMenuWidth, shell::Model::kMenuHeight, 8);
+    check(menu.find("shutdown") && menu.find("restart"), "the menu offers both actions");
+    check(menu.find("cancel") == nullptr, "and no way out, because clicking away is the way out");
+    check(menu.pointer(menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
+              (restarted == 1),
+          "a menu item does what it says");
+
+    ui::Tree dialog;
+    dialog.update(model.dialogView());
+    dialog.layout(shell::Model::kDialogWidth, shell::Model::kDialogHeight, 8);
+    check(dialog.find("cancel") != nullptr, "the power-button dialog can be refused");
+    check(
+        dialog.pointer(dialog.find("cancel")->bounds.x + 2, dialog.find("cancel")->bounds.y + 2) &&
+            (dismissed == 1),
+        "and refusing it stops nothing");
+    check((stopped == 0) && (restarted == 1), "nothing was stopped by drawing either of them");
   }
   {
     ui::Lifetime owner;
@@ -389,6 +526,7 @@ int tests(const char *output) {
   std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};
   check(!bytes.empty(), "font fixture opened");
   if (!bytes.empty()) {
+    icons(bytes);
     raster(bytes, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);
