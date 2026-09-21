@@ -90,6 +90,28 @@ struct InputEvent {
   scrollHorizontal @8 :Int32;
 }
 
+# What kind of window this is, which decides where it goes and what is drawn around it.
+#
+# Not a property a window changes afterwards. Where a window is placed and whether it is inside the
+# tiled layout are decided when it is made, and a window that moved between the three would have to
+# be taken out of one arrangement and put into another while a client was drawing into it.
+enum WindowRole {
+  # One of the tiled application windows, with a compositor frame around it. The screen is a tree of
+  # splits with one of these at every leaf; see services/windows.md.
+  tiled @0;
+
+  # The singleton undecorated desktop surface above the tiled area, which the first client to ask
+  # for one claims. Its height starts at 36 logical units. See apps/shell/README.md.
+  panel @1;
+
+  # A client-positioned surface above everything else, with no frame around it: a menu, a dialog.
+  #
+  # Outside the layout, so it takes room from nothing and moves nothing. It is drawn last and
+  # pointed at first, and where it goes is setGeometry's to say -- which is the whole difference
+  # from the other two, whose place is the compositor's.
+  overlay @2;
+}
+
 # What owns the display and decides what the screen is made of. See services/windows.md.
 interface Compositor {
   # A window, which is one program's rectangle of the screen. It exists from here and is visible
@@ -99,9 +121,10 @@ interface Compositor {
   # A channel of its own, so that closing it destroys the window and so that a program may hold
   # more than one. The title is what the compositor writes in the caption of the frame it draws
   # around the window; the client never sees that frame and is never told there is one.
-  # panel claims the singleton undecorated desktop surface above tiled apps.
-  # Its height starts at 36 logical units. See apps/shell/README.md.
-  createWindow @0 (title :Text, panel :Bool = false) -> (window :UInt32 $Rpc.handle(channel));
+  #
+  # `role` says which of the three kinds of window this is. kNoMemory is a second panel, or an
+  # overlay past the bound on them.
+  createWindow @0 (title :Text, role :WindowRole = tiled) -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close, and says how many were asked.
   #
@@ -161,4 +184,20 @@ interface Window {
   # keyboard would still have to know when it lost the focus, and a subscription that carried that
   # much is the whole of this anyway.
   input @4 (count :UInt32) -> (events :List(InputEvent));
+
+  # Where this overlay goes, in logical units, and where the compositor put it.
+  #
+  # A method rather than an argument to createWindow, because an overlay's size is what its content
+  # measures to and a client cannot measure anything before `configure` has told it the scale.
+  #
+  # The answer is what was granted rather than what was asked for: the rectangle is held inside the
+  # output, and one larger than the screen is shrunk rather than refused -- a menu that would not
+  # fit is still a menu, and a client that had to do the arithmetic would be doing it against a
+  # screen size it learned a moment ago. A granted rectangle changes the configuration generation,
+  # so the client learns its new content size through `configure` like any other change.
+  #
+  # kNoCall for a window that is not an overlay: a tiled window's place is the layout's and the
+  # panel's is the reservation's, and neither is a client's to choose.
+  setGeometry @5 (x :Int32, y :Int32, width :UInt32, height :UInt32)
+      -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
 }

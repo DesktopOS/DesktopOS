@@ -83,7 +83,22 @@ void Window::close() {
   configuration_ = {};
 }
 
-base::Async<bool> Window::open(const char *title, bool panel) {
+namespace {
+::WindowRole roleOf(Role role) {
+  switch (role) {
+  case Role::kPanel:
+    return ::WindowRole::PANEL;
+  case Role::kOverlay:
+    return ::WindowRole::OVERLAY;
+  case Role::kTiled:
+    break;
+  }
+
+  return ::WindowRole::TILED;
+}
+} // namespace
+
+base::Async<bool> Window::open(const char *title, Role role) {
   if (state_ || acquiring_) {
     co_return false;
   }
@@ -127,7 +142,7 @@ base::Async<bool> Window::open(const char *title, bool panel) {
 
     auto request = client.createWindowRequest();
     request.setTitle(title);
-    request.setPanel(panel);
+    request.setRole(roleOf(role));
 
     auto made = co_await request.send();
     if (made.ok()) {
@@ -270,6 +285,32 @@ base::Async<bool> Window::configure(uint32_t since) {
     configuration_ = {answered.results().getWidth(), answered.results().getHeight(),
                       answered.results().getScale(), generation};
   }
+  co_return true;
+}
+
+base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
+                                      Rectangle *granted) {
+  if (!state_) {
+    co_return false;
+  }
+
+  auto request = state_->window.setGeometryRequest();
+  request.setX(x);
+  request.setY(y);
+  request.setWidth(width);
+  request.setHeight(height);
+
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return false;
+  }
+
+  if (granted) {
+    *granted = {static_cast<uint32_t>(std::max(answer.results().getX(), 0)),
+                static_cast<uint32_t>(std::max(answer.results().getY(), 0)),
+                answer.results().getWidth(), answer.results().getHeight()};
+  }
+
   co_return true;
 }
 

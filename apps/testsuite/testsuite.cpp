@@ -8578,6 +8578,121 @@ static desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
   co_return;
 }
 
+// An overlay is a window whose place is its own, and whose presence changes nothing else.
+//
+// What is checked is the whole of what the role adds: the rectangle is granted, one larger than the
+// screen is held inside it rather than refused, a tiled window beside it is configured as though
+// the overlay were not there, and setGeometry is refused on a window that is not one. Where it is
+// drawn and what it is pointed at are the scene's and the seat's, and are checked on the build
+// machine. See services/windows.md.
+static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
+                                         desktop::rpc::Compositor::Client &compositor,
+                                         uint32_t displayWidth, uint32_t displayHeight,
+                                         int &failures) {
+  auto make = [&compositor](const char *title,
+                            ::WindowRole role) -> desktop::base::Async<desktop::ChannelHandle> {
+    auto request = compositor.createWindowRequest();
+    request.setTitle(title);
+    request.setRole(role);
+
+    auto made = co_await request.send();
+    co_return made.ok() ? made.handles.window : desktop::ChannelHandle();
+  };
+
+  auto tiledChannel = co_await make("Overlay neighbour", ::WindowRole::TILED);
+  auto overlayChannel = co_await make("Overlay", ::WindowRole::OVERLAY);
+  if (!tiledChannel.isValid() || !overlayChannel.isValid()) {
+    debugf("  the compositor would not make a tiled window and an overlay.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel tiled{desktop::base::ChannelRef(tiledChannel)};
+  desktop::base::Channel overlay{desktop::base::ChannelRef(overlayChannel)};
+  desktop::base::rpc::Client tiledTransport(executor, tiled.handle(),
+                                            desktop::rpc::Window::kInterfaceId);
+  desktop::base::rpc::Client overlayTransport(executor, overlay.handle(),
+                                              desktop::rpc::Window::kInterfaceId);
+  desktop::rpc::Window::Client tiledClient(tiledTransport);
+  desktop::rpc::Window::Client overlayClient(overlayTransport);
+  tiledTransport.start();
+  overlayTransport.start();
+
+  auto configuration = [](desktop::rpc::Window::Client &client)
+      -> desktop::base::Async<std::pair<uint32_t, uint32_t>> {
+    auto request = client.configureRequest();
+    request.setSince(0);
+
+    auto answered = co_await request.send();
+    co_return answered.ok()
+        ? std::pair{answered.results().getWidth(), answered.results().getHeight()}
+        : std::pair{0u, 0u};
+  };
+
+  // The tiled window alone on the screen, which is what it has to still be afterwards.
+  auto before = co_await configuration(tiledClient);
+
+  auto place =
+      [&overlayClient](int32_t x, int32_t y, uint32_t width,
+                       uint32_t height) -> desktop::base::Async<desktop::window::Rectangle> {
+    auto request = overlayClient.setGeometryRequest();
+    request.setX(x);
+    request.setY(y);
+    request.setWidth(width);
+    request.setHeight(height);
+
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      co_return desktop::window::Rectangle{};
+    }
+
+    co_return desktop::window::Rectangle{static_cast<uint32_t>(answered.results().getX()),
+                                         static_cast<uint32_t>(answered.results().getY()),
+                                         answered.results().getWidth(),
+                                         answered.results().getHeight()};
+  };
+
+  auto granted = co_await place(20, 20, 120, 80);
+  if ((granted.x != 20) || (granted.y != 20) || (granted.width != 120) || (granted.height != 80)) {
+    debugf("  an overlay that fits was placed at %u,%u %ux%u.\n", granted.x, granted.y,
+           granted.width, granted.height);
+    ++failures;
+  }
+
+  // The tiled window is laid out as though the overlay were not there, because it is not in the
+  // layout at all. That is the difference between an overlay and a second tile.
+  auto after = co_await configuration(tiledClient);
+  if (after != before) {
+    debugf("  the tiled window changed from %ux%u to %ux%u when an overlay was placed.\n",
+           before.first, before.second, after.first, after.second);
+    ++failures;
+  }
+
+  // Held inside the screen rather than refused: a menu that would not fit is still a menu.
+  auto oversized = co_await place(0, 0, displayWidth * 2, displayHeight * 2);
+  if (oversized.empty() || (oversized.width > displayWidth) || (oversized.height > displayHeight)) {
+    debugf("  an overlay larger than the screen came back as %ux%u on a %ux%u screen.\n",
+           oversized.width, oversized.height, displayWidth, displayHeight);
+    ++failures;
+  }
+
+  // And a tiled window's place is not its own to choose.
+  auto refused = tiledClient.setGeometryRequest();
+  refused.setX(0);
+  refused.setY(0);
+  refused.setWidth(10);
+  refused.setHeight(10);
+  if ((co_await refused.send()).ok()) {
+    debugf("  a tiled window was allowed to place itself.\n");
+    ++failures;
+  }
+
+  tiledTransport.stop();
+  overlayTransport.stop();
+  executor.stop();
+}
+
 static int useWindows() {
   if (auto failures = desktop::testWindowPresentation()) {
     return failures;
@@ -8660,6 +8775,25 @@ static int useWindows() {
   }
 
   desktop::base::handleClose(channel);
+
+  {
+    desktop::ChannelHandle overlays;
+    if (auto status = openService("windows", overlays);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  opening \"windows\" for the overlay case failed with %ld.\n",
+             static_cast<long>(status));
+      return failures + 1;
+    }
+
+    desktop::base::rpc::Client transport(executor, overlays,
+                                         desktop::rpc::Compositor::kInterfaceId);
+    desktop::rpc::Compositor::Client compositor(transport);
+    transport.start();
+    executor.spawn(overlayCaller(executor, compositor, displayWidth, displayHeight, failures));
+    executor.run();
+    transport.stop();
+    desktop::base::handleClose(overlays);
+  }
 
   // A configure for the generation a window is already on stays pending, which is what makes a
   // client unable to miss a change that happened while it was drawing.

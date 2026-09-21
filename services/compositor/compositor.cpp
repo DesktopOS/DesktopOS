@@ -157,7 +157,7 @@ public:
 
   // A window and its channel, or an invalid handle when one could not be made. The title is what
   // the frame around it says; nothing else reads it.
-  desktop::ChannelHandle createWindow(std::string title, bool panel);
+  desktop::ChannelHandle createWindow(std::string title, ::WindowRole role);
 
   // Drops the windows whose channels have closed. Swept rather than notified, exactly as the
   // console sweeps its callers -- but a window's server says when its loop has ended, because a
@@ -173,6 +173,17 @@ public:
 
   Scene &scene() { return scene_; }
   Layout &layout() { return layout_; }
+
+  Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
+
+  // Takes an overlay's requested rectangle in logical units, holds it inside the screen, records it
+  // and lays everything out again. False for a window that is not an overlay, which is what makes
+  // setGeometry kNoCall for the other two kinds.
+  bool reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width, uint32_t &height);
+
+  // The most overlays one screen will hold, and how large one is before its client has said.
+  static constexpr size_t kMaximumOverlays = 8;
+  static constexpr uint32_t kOverlayStartExtent = 1;
 
   // Says the frame around each window has changed, whether or not the layout did.
   void redecorate();
@@ -234,10 +245,21 @@ private:
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> title_;
 
+  // One overlay and where its client put it, in logical units. A vector rather than a map because
+  // there are a handful at most and the order is the order they are drawn in.
+  struct Overlay {
+    uint32_t window = 0;
+    Rectangle area;
+  };
+
+  // Where an overlay is, or nothing for a window that is not one.
+  const Overlay *overlayFor(uint32_t identifier) const;
+
   Scene scene_;
   Layout layout_;
   Seat seat_;
   std::vector<Entry> windows_;
+  std::vector<Overlay> overlays_;
   uint32_t panel_ = 0;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
@@ -249,12 +271,60 @@ private:
 
 Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
 
+// Holds a client's rectangle inside the screen, in logical units: moved first and shrunk only if it
+// still will not fit. Moving keeps a menu the size its content measured to, which is what a client
+// laid out against; shrinking is the answer only when the screen is smaller than the menu.
+Rectangle Screen::hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const {
+  auto screenWidth = desktop::compositor::logicalFor(scene_.output().width, scale_);
+  auto screenHeight = desktop::compositor::logicalFor(scene_.output().height, scale_);
+
+  width = std::min(width, screenWidth);
+  height = std::min(height, screenHeight);
+
+  auto left = std::max(x, 0);
+  auto top = std::max(y, 0);
+  left = std::min(left, static_cast<int32_t>(screenWidth - width));
+  top = std::min(top, static_cast<int32_t>(screenHeight - height));
+
+  return {static_cast<uint32_t>(std::max(left, 0)), static_cast<uint32_t>(std::max(top, 0)), width,
+          height};
+}
+
+bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width,
+                        uint32_t &height) {
+  auto found =
+      std::find_if(overlays_.begin(), overlays_.end(),
+                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
+  if (found == overlays_.end()) {
+    return false;
+  }
+
+  found->area = hold(x, y, width, height);
+  x = static_cast<int32_t>(found->area.x);
+  y = static_cast<int32_t>(found->area.y);
+  width = found->area.width;
+  height = found->area.height;
+
+  arrange();
+  return true;
+}
+
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow(std::string title, bool panel) {
+desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role) {
+  auto panel = role == ::WindowRole::PANEL;
+  auto overlay = role == ::WindowRole::OVERLAY;
+
   if (panel && panel_) {
     return {};
   }
+
+  // Bounded so that a client cannot paper the screen with them. Nothing needs more than a menu and
+  // the dialog it came from at once, and the number is generous against that.
+  if (overlay && (overlays_.size() >= kMaximumOverlays)) {
+    return {};
+  }
+
   desktop::base::ChannelPair pair;
 
   try {
@@ -265,8 +335,15 @@ desktop::ChannelHandle Screen::createWindow(std::string title, bool panel) {
   }
 
   auto identifier = nextWindow_++;
-  auto service =
-      std::make_unique<WindowService>(scene_, [this] { wake(); }, identifier, std::move(title));
+  WindowService::Reposition placer;
+  if (overlay) {
+    placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
+      return reposition(identifier, x, y, width, height);
+    };
+  }
+
+  auto service = std::make_unique<WindowService>(
+      scene_, [this] { wake(); }, identifier, std::move(title), std::move(placer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
@@ -283,6 +360,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, bool panel) {
   windows_.push_back(Entry{std::move(service), std::move(server)});
   if (panel) {
     panel_ = identifier;
+  } else if (overlay) {
+    // Outside the layout, so it takes room from nothing. Until setGeometry says otherwise it is a
+    // small rectangle at the top left: a client that has not asked yet has not measured yet, and a
+    // window with no place at all would have nowhere for its first frame to go.
+    overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
     layout_.add(identifier);
   }
@@ -310,6 +392,12 @@ void Screen::reap() {
     if (panel_ == identifier) {
       panel_ = 0;
     }
+
+    std::erase_if(overlays_,
+                  [identifier](const Overlay &overlay) { return overlay.window == identifier; });
+
+    // Harmless for an overlay or the panel, neither of which the layout ever held: removing one it
+    // does not have is what holds() answers false for.
     layout_.remove(identifier);
     scene_.forget(identifier);
     entry = windows_.erase(entry);
@@ -341,6 +429,16 @@ void Screen::closeWindow(uint32_t identifier) {
   // channel going, which the server says as its loop ends and reap() sweeps.
   desktop::base::logInfo("Asking window %u to close.", identifier);
   service->close();
+}
+
+const Screen::Overlay *Screen::overlayFor(uint32_t identifier) const {
+  for (const auto &overlay : overlays_) {
+    if (overlay.window == identifier) {
+      return &overlay;
+    }
+  }
+
+  return nullptr;
 }
 
 WindowService *Screen::windowFor(uint32_t identifier) {
@@ -408,12 +506,21 @@ void Screen::arrange() {
   auto reserved = panel_ ? std::min(36u, height) : 0u;
   layout_.resize(width, height - reserved);
 
+  // An overlay whose screen shrank under it. Held again rather than left where it was, so that a
+  // menu does not end up half off the edge of a display somebody resized.
+  for (auto &overlay : overlays_) {
+    overlay.area = hold(static_cast<int32_t>(overlay.area.x), static_cast<int32_t>(overlay.area.y),
+                        overlay.area.width, overlay.area.height);
+  }
+
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
     auto area = layout_.areaOf(identifier);
     area.y += reserved;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
+    } else if (const auto *overlay = overlayFor(identifier)) {
+      area = overlay->area;
     }
 
     // Logical on the way in and the output's pixels from here on. The frame is inset in pixels
@@ -424,7 +531,10 @@ void Screen::arrange() {
                     desktop::compositor::pixelsFor(area.y, scale_),
                     desktop::compositor::pixelsFor(area.width, scale_),
                     desktop::compositor::pixelsFor(area.height, scale_)};
-    auto content = identifier == panel_ ? frame : scene_.frame().content(frame);
+    // The same rectangle twice is a window with no chrome around it, which the panel and an overlay
+    // both are: a menu draws its own edge and a frame around one would be a second border.
+    auto content =
+        (identifier == panel_) || overlayFor(identifier) ? frame : scene_.frame().content(frame);
 
     scene_.place(identifier, frame, content);
 
@@ -433,6 +543,21 @@ void Screen::arrange() {
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_);
     placements.push_back({identifier, frame, content, scale_});
+  }
+
+  // Last in both orders, which is the whole of what makes one an overlay. Drawing follows the
+  // scene's order and pointing follows the seat's, and both take the last of them -- so without
+  // this a window made after an overlay would be over it, since place() puts a new window last.
+  for (const auto &overlay : overlays_) {
+    scene_.raise(overlay.window);
+
+    auto found =
+        std::find_if(placements.begin(), placements.end(), [&overlay](const Placement &placement) {
+          return placement.window == overlay.window;
+        });
+    if (found != placements.end()) {
+      std::rotate(found, found + 1, placements.end());
+    }
   }
 
   // The seat is told last, because which window is being pointed at is a question about where the
@@ -625,7 +750,7 @@ public:
     screen_.reap();
 
     auto window =
-        screen_.createWindow(context.params().getTitle().cStr(), context.params().getPanel());
+        screen_.createWindow(context.params().getTitle().cStr(), context.params().getRole());
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

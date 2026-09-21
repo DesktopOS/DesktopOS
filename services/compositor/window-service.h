@@ -62,8 +62,17 @@ class WindowService : public desktop::rpc::Window::Service {
   }
 
 public:
-  WindowService(Scene &scene, std::function<void()> wake, uint32_t identifier, std::string title)
-      : scene_(scene), wake_(std::move(wake)), identifier_(identifier), title_(std::move(title)) {}
+  // Where an overlay may put itself, or nothing for a window whose place is not its own. It takes
+  // the rectangle the client asked for and answers with the one it was granted, in logical units.
+  //
+  // A callback rather than a pointer back to the Screen: what this needs is one question answered,
+  // and the Screen is a type this header does not see.
+  using Reposition = std::function<bool(int32_t &, int32_t &, uint32_t &, uint32_t &)>;
+
+  WindowService(Scene &scene, std::function<void()> wake, uint32_t identifier, std::string title,
+                Reposition reposition = {})
+      : scene_(scene), wake_(std::move(wake)), reposition_(std::move(reposition)),
+        identifier_(identifier), title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -200,6 +209,37 @@ public:
     }
 
     configuring_.push_back(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setGeometry(SetGeometryContext context) override {
+    if (!reposition_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto x = context.params().getX();
+    auto y = context.params().getY();
+    auto width = context.params().getWidth();
+    auto height = context.params().getHeight();
+
+    if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (!reposition_(x, y, width, height)) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    // What was granted, which the caller compares against what it asked for. The size it will
+    // draw into arrives separately, through configure, because the reposition may have changed it.
+    context.results().setX(x);
+    context.results().setY(y);
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
     co_return;
   }
 
@@ -399,6 +439,7 @@ private:
 
   Scene &scene_;
   std::function<void()> wake_;
+  Reposition reposition_;
   uint32_t identifier_;
   std::string title_;
 

@@ -173,8 +173,8 @@ supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
 Current limits include one output, opaque window buffers, CPU rendering, no direct
-scanout, no hardware cursor, no client-selected cursors, no popups or subsurfaces
-and no minimize action. Windows cannot be moved between tiles, and there is no way
+scanout, no hardware cursor, no client-selected cursors, no subsurfaces and no
+minimize action. Windows cannot be moved between tiles, and there is no way
 to choose where a new one lands. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
@@ -194,7 +194,41 @@ Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.
 See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
 
-## Desktop panel
+## Window roles
 
-The [desktop shell](../apps/shell/README.md#compositor-integration) owns the single
-undecorated panel above the tiled application area. Panel input is client input even along its top edge.
+`createWindow` takes one of three roles, decided when the window is made and never
+afterwards: where a window is placed and whether it is in the tiled layout are not
+things a client changes under its own drawing.
+
+**tiled** is an application window. The screen is a tree of splits with one of
+these at every leaf, and the compositor draws a frame around it.
+
+**panel** is the single undecorated surface above the tiled area, which the
+[desktop shell](../apps/shell/README.md#compositor-integration) owns. Panel input
+is client input even along its top edge. A second request for one is refused.
+
+**overlay** is a client-positioned surface with no frame: a menu, a dialog.
+
+An overlay is outside the layout, so it takes room from nothing and moves nothing
+-- a tiled window beside one is configured as though it were not there. It is
+drawn last and pointed at first, in the order the overlays were created, which the
+compositor re-establishes on every arrangement: a window made after an overlay
+would otherwise be on top of it.
+
+`Window.setGeometry` says where one goes, in logical units, and answers with what
+was granted. A rectangle is held inside the output -- moved first, and shrunk only
+if it still will not fit -- rather than refused, because a menu that would not fit
+is still a menu and a client doing that arithmetic would be doing it against a
+screen size it learned a moment ago. A screen that changes size holds every overlay
+again. The granted rectangle changes the configuration generation, so the client
+learns its content size through `configure` like any other change. `setGeometry` is
+`kNoCall` on the other two roles.
+
+**Dismissal is the focus rules and nothing new.** A press elsewhere makes that
+window the focus, so an overlay is told it was unfocused and its client closes the
+channel. The dismissing click also reaches whatever is under it; swallowing it
+would need a pointer grab, which does not exist here.
+
+At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. Any
+client may ask for one, which is the stance the panel already has -- restricting
+either to a desktop capability is the same future access-control work.

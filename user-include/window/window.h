@@ -23,6 +23,14 @@
 // a client needs the generated schema only if it means to speak it directly.
 namespace desktop::window {
 
+// Which kind of window to open. The same three services/compositor/window.capnp names, spelled here
+// so that a client need not include the schema to ask for one.
+enum class Role : uint8_t {
+  kTiled,
+  kPanel,
+  kOverlay,
+};
+
 // What a window is told about the keyboard and the pointer. The same set
 // services/compositor/window.capnp carries, named again so that a program drawing into a window
 // does not have to have the generated schema -- the arrangement every other library here has.
@@ -131,8 +139,20 @@ public:
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;
 
-  // panel claims the singleton undecorated top bar, outside the tiled app area.
-  base::Async<bool> open(const char *title, bool panel = false);
+  // Opens a window of one of the three kinds services/compositor/window.capnp describes: a tiled
+  // application window, the singleton undecorated desktop panel, or an overlay a client places
+  // itself. An overlay starts a single logical unit across at the top left and goes where
+  // setGeometry says; nothing else may call that.
+  base::Async<bool> open(const char *title, Role role = Role::kTiled);
+
+  // Where this overlay goes, in logical units, and where the compositor put it -- which may be
+  // smaller or further in, because the rectangle is held inside the screen. False for a window that
+  // is not an overlay, and for one the compositor refused.
+  //
+  // The size to draw into arrives through the ordinary configuration path afterwards, so a caller
+  // that moved a window waits on reconfigured() before acquiring a frame for the new size.
+  base::Async<bool> setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
+                                Rectangle *granted = nullptr);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   bool valid() const;

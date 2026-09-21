@@ -81,6 +81,26 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
   damage(frame);
 }
 
+void Scene::raise(uint32_t window) {
+  for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
+    if (entry->identifier != window) {
+      continue;
+    }
+
+    if (entry + 1 == windows_.end()) {
+      return;
+    }
+
+    // Rotated rather than erased and pushed, so the windows it passes keep their order relative to
+    // each other. What it covers has to be drawn again, because it was not drawn over before.
+    auto moved = std::move(*entry);
+    windows_.erase(entry);
+    damage(moved.frame);
+    windows_.push_back(std::move(moved));
+    return;
+  }
+}
+
 void Scene::decorate(uint32_t window, const Chrome &chrome) {
   auto *existing = find(window);
   if (existing == nullptr || existing->chrome == chrome) {

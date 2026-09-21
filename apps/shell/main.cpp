@@ -54,7 +54,7 @@ public:
   int result = 0;
   base::Task start() {
     Work held(*this);
-    if (!co_await window_.open("Desktop", true)) {
+    if (!co_await window_.open("Desktop", window::Role::kPanel)) {
       fail("Could not open desktop panel");
       co_return;
     }

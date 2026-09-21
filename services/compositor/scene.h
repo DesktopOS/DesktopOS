@@ -51,6 +51,13 @@ public:
   void place(uint32_t window, const Rectangle &frame, const Rectangle &content);
   void forget(uint32_t window);
 
+  // Moves a window to the top of the pile, where the last one placed already is.
+  //
+  // Order here is the order things are drawn in, and place() puts a new window last -- so without
+  // this, a window made after an overlay would be drawn over it. Nothing for a window that is
+  // already on top, and nothing for one this does not hold.
+  void raise(uint32_t window);
+
   // What the chrome around a window says. Only the caption is marked, because the border does not
   // change with the focus, the hover or the title.
   void decorate(uint32_t window, const Chrome &chrome);

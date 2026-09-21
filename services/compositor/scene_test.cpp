@@ -531,6 +531,35 @@ int main() {
     checkValue("twice as wide", large.width, single.cursor().width * 2);
   }
 
+  // An overlay is drawn over a window made after it, which is what raise() is for: place() puts a
+  // new window last, and last is what is drawn on top.
+  {
+    Picture screen(100, 100, kNothing);
+    Picture red(100, 100, kRed);
+    Picture green(100, 100, kGreen);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+
+    // The overlay first, then a tiled window over the same pixels.
+    scene.place(1, Rectangle{0, 0, 50, 50}, Rectangle{0, 0, 50, 50});
+    scene.show(1, red.asBuffer(kUnitScale));
+    scene.place(2, Rectangle{0, 0, 100, 100}, Rectangle{0, 0, 100, 100});
+    scene.show(2, green.asBuffer(kUnitScale));
+    (void)scene.composite();
+    checkValue("without raising, the newer window covers it", count(screen, kRed), 0u);
+
+    scene.raise(1);
+    (void)scene.composite();
+    checkValue("raised, the overlay is on top", count(screen, kRed), 50u * 50);
+    checkValue("and the rest is still the window under it", count(screen, kGreen),
+               100u * 100 - 50u * 50);
+
+    // Raising what is already on top changes nothing and damages nothing.
+    scene.raise(1);
+    check("raising the top window is not a change", !scene.dirty());
+  }
+
   if (failures) {
     printf("%d composition(s) were wrong.\n", failures);
     return 1;
