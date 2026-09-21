@@ -72,6 +72,8 @@
 #endif
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
@@ -10429,6 +10431,174 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+// <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on for it --
+// see the comment on that switch in external/libcxx-user/meson.build. Nothing above reaches libc++
+// this way: useWritableFiles checks the filesystem RPC and useToybox checks the POSIX calls, and
+// this checks the third contract over them, which is the standard library's own.
+//
+// The two gaps are checked as gaps rather than skipped. A link is ENOSYS because Directory in
+// services/filesystem.capnp has no operation that makes one, so the day that changes this test
+// fails and says so rather than quietly continuing to describe a system that no longer exists.
+static int useStandardFilesystem() {
+  namespace fs = std::filesystem;
+  debugf("Using the standard library's filesystem:\n");
+
+  int failures = 0;
+  auto check = [&](bool ok, const char *what, const std::error_code &code) {
+    if (!ok) {
+      desktop::base::logError("std::filesystem %s failed with \"%s\" (%d).", what,
+                              code.message().c_str(), code.value());
+      ++failures;
+    }
+    return ok;
+  };
+
+  // On the data volume, which is the writable one. Removed first: Data.img keeps guest writes
+  // across runs, so a previous run's leftovers would otherwise be this run's starting state.
+  const fs::path root = "/Volumes/Data/stdfs";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+
+  if (!check(fs::create_directory(root, ec) && !ec, "create_directory", ec)) {
+    return failures;
+  }
+
+  // The streams, which are the larger half of what this switch controls: with it off <fstream> is
+  // an empty header and a program has no std::ofstream at all.
+  constexpr const char *kText = "hello filesystem";
+  {
+    std::ofstream out(root / "a.txt");
+    out << kText << '\n';
+    out.close();
+    if (!out) {
+      desktop::base::logError("std::ofstream did not write to %s.", (root / "a.txt").c_str());
+      ++failures;
+    }
+  }
+  {
+    std::ifstream in(root / "a.txt");
+    std::string line;
+    std::getline(in, line);
+    if (line != kText) {
+      desktop::base::logError("std::ifstream read \"%s\" rather than \"%s\".", line.c_str(), kText);
+      ++failures;
+    }
+  }
+
+  ec.clear();
+  auto size = fs::file_size(root / "a.txt", ec);
+  check(!ec, "file_size", ec);
+  if (size != strlen(kText) + 1) {
+    desktop::base::logError("std::filesystem::file_size said %llu rather than %zu.",
+                            static_cast<unsigned long long>(size), strlen(kText) + 1);
+    ++failures;
+  }
+
+  ec.clear();
+  auto status = fs::status(root / "a.txt", ec);
+  check(!ec && (status.type() == fs::file_type::regular), "status", ec);
+
+  // Both directions. The stored time is seconds, so a value written is read back truncated to one
+  // -- which is what this compares, rather than the exact duration handed in.
+  ec.clear();
+  auto written = fs::last_write_time(root / "a.txt", ec);
+  check(!ec, "last_write_time", ec);
+  ec.clear();
+  fs::last_write_time(root / "a.txt", written - std::chrono::seconds(60), ec);
+  check(!ec, "last_write_time(set)", ec);
+  ec.clear();
+  auto again = fs::last_write_time(root / "a.txt", ec);
+  if (!ec && (std::chrono::duration_cast<std::chrono::seconds>(written - again).count() != 60)) {
+    desktop::base::logError("std::filesystem::last_write_time did not keep what it was given.");
+    ++failures;
+  }
+
+  // current_path, which is pathconf's doing: mlibc answers _PC_PATH_MAX only because
+  // tools/mlibc-overlay.py teaches it to, and libc++ reports the EINVAL rather than falling back
+  // on PATH_MAX itself. absolute() fails with it, so both are checked here.
+  ec.clear();
+  auto previous = fs::current_path(ec);
+  check(!ec && !previous.empty(), "current_path", ec);
+  ec.clear();
+  fs::current_path(root, ec);
+  check(!ec, "current_path(set)", ec);
+  ec.clear();
+  auto absolute = fs::absolute("a.txt", ec);
+  check(!ec && (absolute == root / "a.txt"), "absolute", ec);
+  ec.clear();
+  fs::current_path(previous, ec);
+  check(!ec, "current_path(restore)", ec);
+
+  ec.clear();
+  fs::copy_file(root / "a.txt", root / "b.txt", ec);
+  check(!ec, "copy_file", ec);
+  ec.clear();
+  fs::rename(root / "b.txt", root / "c.txt", ec);
+  check(!ec, "rename", ec);
+  ec.clear();
+  fs::resize_file(root / "c.txt", 4, ec);
+  if (check(!ec, "resize_file", ec) && (fs::file_size(root / "c.txt", ec) != 4)) {
+    desktop::base::logError("std::filesystem::resize_file did not shorten the file to 4 bytes.");
+    ++failures;
+  }
+
+  ec.clear();
+  fs::create_directories(root / "x" / "y", ec);
+  check(!ec, "create_directories", ec);
+  ec.clear();
+  fs::copy(root / "x", root / "z", fs::copy_options::recursive, ec);
+  check(!ec && fs::is_directory(root / "z" / "y", ec), "copy(recursive)", ec);
+
+  ec.clear();
+  check(fs::equivalent(root / "a.txt", root / "a.txt", ec) && !ec, "equivalent", ec);
+  ec.clear();
+  check(fs::canonical(root / "a.txt", ec) == root / "a.txt", "canonical", ec);
+  ec.clear();
+  auto space = fs::space(root, ec);
+  check(!ec && space.capacity && (space.free <= space.capacity), "space", ec);
+
+  // Four names at the top: a.txt, c.txt, x and z. Six with the two y directories underneath.
+  ec.clear();
+  int entries = 0;
+  for (fs::directory_iterator it(root, ec), end; !ec && (it != end); it.increment(ec)) {
+    ++entries;
+  }
+  check(!ec && (entries == 4), "directory_iterator", ec);
+
+  ec.clear();
+  int nested = 0;
+  for (fs::recursive_directory_iterator it(root, ec), end; !ec && (it != end); it.increment(ec)) {
+    ++nested;
+  }
+  check(!ec && (nested == 6), "recursive_directory_iterator", ec);
+
+  // The gaps. Both are ENOSYS from the missing Symlink and Link sysdeps, which are missing because
+  // there is no RPC beneath them to call. Reading a link works and is covered by toybox's readlink.
+  ec.clear();
+  fs::create_symlink("a.txt", root / "link", ec);
+  if (ec != std::errc::function_not_supported) {
+    desktop::base::logError("std::filesystem::create_symlink answered \"%s\" (%d) rather than "
+                            "ENOSYS; the sysdep may now exist.",
+                            ec.message().c_str(), ec.value());
+    ++failures;
+  }
+
+  ec.clear();
+  fs::create_hard_link(root / "a.txt", root / "hard", ec);
+  if (ec != std::errc::function_not_supported) {
+    desktop::base::logError("std::filesystem::create_hard_link answered \"%s\" (%d) rather than "
+                            "ENOSYS; the sysdep may now exist.",
+                            ec.message().c_str(), ec.value());
+    ++failures;
+  }
+
+  ec.clear();
+  auto removed = fs::remove_all(root, ec);
+  check(!ec && (removed == 7), "remove_all", ec);
+
+  return failures;
+}
+
 // Writing to the one volume on this machine that allows it.
 static int useWritableFiles() {
   debugf("Writing to a volume:\n");
@@ -14548,6 +14718,10 @@ int main(int argc, char *argv[], char *[]) {
   // And writing through it, which is the same namespace and the one volume on this machine that
   // allows it.
   if (auto result = runTest("useWritableFiles", useWritableFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStandardFilesystem", useStandardFilesystem)) {
     return result;
   }
 

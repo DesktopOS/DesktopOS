@@ -56,13 +56,30 @@ libcxx_user_config.set('_LIBCPP_LIBC_PICOLIBC', 0)
 libcxx_user_config.set('_LIBCPP_LIBC_NEWLIB', 0)
 libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 
-# There is nothing behind a filesystem yet: the Open, Read, Seek and Close
-# sysdeps in library/base/mlibc/sysdeps.cpp are stubs, so <filesystem> would
-# compile into calls that fail at run time rather than at the link. Off until
-# there is a file server to answer them.
+# On. This switch is misleadingly named: besides <filesystem> it gates the whole
+# body of <fstream>, so with it off a program has no std::ifstream or
+# std::ofstream either, which is why library/settings/settings.cpp used to
+# redefine it around its toml11 include.
 #
+# What stands behind it is library/base/mlibc/sysdeps.cpp over the file
+# operations table in user-include/base/files.h, which reaches VFS. Measured
+# rather than assumed, on aarch64 as of 2026-09-21: create_directory, exists,
+# file_size, status, last_write_time both ways, copy_file, recursive copy,
+# rename, resize_file, canonical, absolute, current_path, equivalent, space,
+# both directory iterators and remove_all all work, as do the file streams.
+#
+# Two do not, and both fail loudly rather than silently. create_symlink and
+# create_hard_link are ENOSYS: the Symlink and Link sysdeps are unimplemented
+# because Directory in services/filesystem.capnp has no operation that makes
+# either, though desktopfs stores and reads a symlink already.
+# temp_directory_path is ENOTDIR, because the namespace has no /tmp and TMPDIR
+# is set per launch rather than for the system.
+#
+# permissions() is the one that lies: Chmod ignores its mode and Stat invents
+# st_mode from the read-only bit, so a change reports success and does nothing.
+libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 1)
+
 # std::random_device has no entropy source, and there is no time zone database.
-libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 0)
 libcxx_user_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
 libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
 

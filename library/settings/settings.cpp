@@ -9,21 +9,11 @@
 #include <limits>
 #include <sys/stat.h>
 
-// toml11 declares file-stream overloads alongside its string parser. The target libc++ build
-// disables filesystem support globally, so expose the stream definitions only while including
-// toml11; the settings implementation performs file I/O through the OS syscalls below.
-#if defined(_LIBCPP_HAS_FILESYSTEM) && !_LIBCPP_HAS_FILESYSTEM
-#undef _LIBCPP_HAS_FILESYSTEM
-#define _LIBCPP_HAS_FILESYSTEM 1
-#define DESKTOP_SETTINGS_RESTORE_LIBCPP_FILESYSTEM 1
-#endif
+// toml11 declares file-stream overloads alongside its string parser, so <fstream> has to be
+// declared before it. The settings implementation itself performs file I/O through the OS
+// syscalls below rather than through a stream.
 #include <fstream>
 #include <toml.hpp>
-#if defined(DESKTOP_SETTINGS_RESTORE_LIBCPP_FILESYSTEM)
-#undef _LIBCPP_HAS_FILESYSTEM
-#define _LIBCPP_HAS_FILESYSTEM 0
-#undef DESKTOP_SETTINGS_RESTORE_LIBCPP_FILESYSTEM
-#endif
 #include <tuple>
 #include <unistd.h>
 #include <utility>

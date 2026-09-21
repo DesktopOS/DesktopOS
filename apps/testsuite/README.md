@@ -33,9 +33,12 @@ through their respective launch paths. Repeated timed launches belong to the
 
 Higher-level calls do not replace tests of rejected rights, invalid handles,
 protection changes, cancellation, or resource ownership. Likewise, POSIX file
-operations and raw filesystem RPCs exercise different public contracts. The
-runtime [plugin](plugin.cpp) and [object tests](objects.cpp) cover dynamic loading
-and cross-library symbols and exceptions beyond normal executable startup.
+operations and raw filesystem RPCs exercise different public contracts, and
+`useStandardFilesystem` covers the third over them: `std::filesystem` and the
+file streams. It asserts that `create_symlink` and `create_hard_link` return
+ENOSYS, so adding either operation to `Directory` fails that test deliberately.
+The runtime [plugin](plugin.cpp) and [object tests](objects.cpp) cover dynamic
+loading and cross-library symbols and exceptions beyond normal executable startup.
 
 Host compositor and UI tests cover local calculations. [Window integration
 tests](window.cpp) additionally exercise protocol ordering, buffer leases, and

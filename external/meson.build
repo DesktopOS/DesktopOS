@@ -215,11 +215,13 @@ toml_include = ['-isystem' + toml11 / 'include']
 #############################################################
 # Source lists
 #
-# Deliberately a subset. Upstream builds 45 libc++ translation units; the ones
-# left out below either need a filesystem, a random_device, or the global
-# iostream objects, none of which exist here. The kernel is linked with
-# --whole-archive, so an unused translation unit is not free: every undefined
-# symbol it names has to resolve.
+# Deliberately a subset, and the subset both configurations share. Upstream
+# builds 45 libc++ translation units; the ones left out here either need a
+# filesystem, a random_device, or the global iostream objects, none of which the
+# kernel has. User mode has two of the three and adds them back in
+# libcxx_user_sources below. The kernel is linked with --whole-archive, so an
+# unused translation unit is not free: every undefined symbol it names has to
+# resolve.
 #
 # Paths are relative to this directory because Meson's files() refuses to
 # escape upward with '..', which is the whole reason this file exists rather
@@ -280,10 +282,24 @@ libcxx_sources = files(
 # libc++ at all, and they need a C library with stdio behind them -- which mlibc
 # is and the kernel's freestanding llvm-libc build is not asked to be.
 #
-# fstream.cpp, random.cpp and print.cpp stay out: the first two need the
-# filesystem and random_device that both configurations have off, and the third
-# needs a terminal to size.
-libcxx_user_sources = files('llvm-project/libcxx/src/iostream.cpp')
+# The filesystem sources go with them because user mode has _LIBCPP_HAS_FILESYSTEM
+# on and the kernel does not; see the comment on that switch in
+# libcxx-user/meson.build for what is and is not behind it. int128_builtins.cpp
+# is left out of the directory: it is a compiler-rt builtin that lives here for
+# historical reasons, and library/compiler-rt already supplies it.
+#
+# random.cpp and print.cpp stay out: random_device has no entropy source, and
+# print needs a terminal to size. fstream.cpp is absent because it holds nothing
+# outside _LIBCPP_WIN32API -- <fstream> itself is entirely inline.
+libcxx_user_sources = files(
+  'llvm-project/libcxx/src/filesystem/directory_entry.cpp',
+  'llvm-project/libcxx/src/filesystem/directory_iterator.cpp',
+  'llvm-project/libcxx/src/filesystem/filesystem_clock.cpp',
+  'llvm-project/libcxx/src/filesystem/filesystem_error.cpp',
+  'llvm-project/libcxx/src/filesystem/operations.cpp',
+  'llvm-project/libcxx/src/filesystem/path.cpp',
+  'llvm-project/libcxx/src/iostream.cpp',
+)
 
 # cxa_noexception.cpp is the -fno-exceptions build of cxa_exception.cpp and is
 # mutually exclusive with it. cxa_unexpected.cpp, present in the 2018 copy, was
