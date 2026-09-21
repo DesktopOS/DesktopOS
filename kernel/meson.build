@@ -93,6 +93,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'object/port.cpp',
   'object/pressure.cpp',
   'object/system.cpp',
+  'process/fair_test.cpp',
   'process/init.cpp',
   'process/largest_test.cpp',
   'process/loader.cpp',

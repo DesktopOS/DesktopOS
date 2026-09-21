@@ -97,9 +97,9 @@ void wakeupPreemptionSelfTest() {
     }
   }
 
-  // Well above what the wake path costs and well below the quantum a broken answer waits out. The
-  // failure this separates from is arithmetic rather than close: the wait was the remainder of
-  // kMinQuantum after the sleep, so it lands near eight milliseconds every time.
+  // Well above what the wake path costs and well below what a broken answer waits out. The failure
+  // this separates from is arithmetic rather than close: the wait was the remainder of the fixed
+  // minimum quantum this replaced, so it landed near eight milliseconds every time.
   constexpr uint64_t kLimit = 6000;
   if (lowest > kLimit) {
     char message[128];

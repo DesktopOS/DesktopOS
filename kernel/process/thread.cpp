@@ -12,22 +12,113 @@
 
 namespace desktop::kernel {
 
-constexpr uint_fast64_t kMinQuantum = 10000;
-constexpr uint_fast64_t kMaxQuantum = 50000;
+// The slice each latency class asks for, in microseconds. Policy rather than interface: these are
+// the numbers kernel/scheduling-design.md starts from, and the wake path they have to be worth
+// paying for is eight microseconds, so even the shortest of them is two orders of magnitude clear
+// of what a switch costs.
+constexpr uint_fast64_t kInteractiveSlice = 1000;
+constexpr uint_fast64_t kNormalSlice = 3000;
+constexpr uint_fast64_t kBackgroundSlice = 9000;
+
 ThreadQueue *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock;
 
-// How long the thread running on a processor has had it.
+// One level's share of a processor, which the threads competing at that level divide between them.
+//
+// Strict priority still separates the levels: a level with anything in it is served before any
+// level below it, because the kernel's own threads depend on that. The reaper is above everything
+// that can make work for it so that memory comes back before whatever freed it runs again, and the
+// reclaim sweep is below everything that runs because somebody asked for something so that it
+// cannot take time from the fault it is trying to help. Fairness is what happens *within* a level,
+// which is where nearly every thread in the system is -- see kernel/scheduling-design.md.
+struct FairLevel {
+  // This level's virtual clock. It advances by the service delivered divided by the number of
+  // threads dividing it, so a thread that has had exactly its share sits exactly here.
+  uint64_t virtualTime;
+
+  // Service delivered that was too small to divide, kept so that it is not lost. Without it the
+  // clock falls behind by most of a microsecond per switch, and a clock that falls behind is one
+  // that eventually calls nothing eligible.
+  uint64_t undivided;
+
+  // Threads counted against this level: every thread that is ready or running here. The running one
+  // counts, because it is dividing the processor with the rest of them.
+  uint_fast32_t competitors;
+};
+
+static FairLevel Fair[kMaxPriority + 1];
+
+static uint_fast64_t sliceOf(Thread::Latency latency) {
+  switch (latency) {
+  case Thread::Latency::kInteractive:
+    return kInteractiveSlice;
+  case Thread::Latency::kBackground:
+    return kBackgroundSlice;
+  default:
+    return kNormalSlice;
+  }
+}
+
+// Whether this thread has had no more than its share of its level, which is what makes it a
+// candidate. A thread whose virtual runtime has not passed its level's virtual time is owed time.
+//
+// The scheduler lock must be held.
+bool Thread::eligible(const Thread &thread) {
+  return thread.virtualRuntime_ <= Fair[thread.fairLevel_].virtualTime;
+}
+
+// Which thread a level should run next: of those owed time, the one whose slice ends soonest.
+//
+// The fallback matters. Virtual time is divided and so is approximate, and a level whose clock has
+// fallen a little behind every thread in it would have nothing eligible and a queue full of threads
+// -- so when nothing is owed time, the earliest deadline is taken anyway. A processor never idles
+// with work queued because of arithmetic.
+//
+// A walk rather than a tree. The design calls for an augmented tree at O(log n), and that is the
+// right structure for hundreds of runnable threads; this system runs single digits, where the walk
+// is both faster and very much easier to be sure of. The tree is the change to make when a level
+// routinely holds more than a handful -- the policy above it does not change.
+//
+// The scheduler lock must be held.
+Thread *Thread::pickFair(int level) {
+  Thread *best = nullptr;
+  bool bestEligible = false;
+
+  for (auto &thread : *RunQueue[level]) {
+    auto owed = eligible(thread);
+
+    // Anything owed time beats anything that is not, and between two of a kind the nearer deadline
+    // wins.
+    if (!best || (owed && !bestEligible) ||
+        ((owed == bestEligible) && (thread.virtualDeadline_ < best->virtualDeadline_))) {
+      best = &thread;
+      bestEligible = owed;
+    }
+  }
+
+  return best;
+}
+
+// How long the thread running on a processor has had it since it was switched in.
 static uint_fast64_t quantumOf(ProcessorControlBlock *pcb) {
   auto start = pcb->quantumStart.load();
   auto now = getMonotonicTicks();
   return (now > start) ? (now - start) : 0;
 }
 
-// Whether anything is queued that could take a processor away from a thread of this priority.
-// Anything at or above it can: schedule() preempts the lowest priority thread running anywhere,
-// waiting out its quantum only against an equal, and a queue below it is never a reason to
-// interrupt it.
+// Which level a thread is queued at, which while it is competing is the level it joined rather than
+// whatever its priority says now. A priority changed underneath a competing thread must not move it
+// to a queue it was never counted against, or the count and the queue disagree and a level ends up
+// dividing a processor between threads that are not in it.
+//
+// The scheduler lock must be held.
+int Thread::levelOf(Thread &thread) {
+  return thread.competing_ ? thread.fairLevel_ : static_cast<int>(thread.getAbsolutePriority());
+}
+
+// Whether anything is queued that could take a processor away from a thread of this level. Anything
+// at or above it can: schedule() preempts the lowest level running anywhere, weighing slices only
+// against an equal, and a queue below it is never a reason to interrupt it.
 //
 // The scheduler lock must be held.
 static bool preemptionPending(int priority) {
@@ -47,9 +138,8 @@ static bool isIdle(ProcessorControlBlock *pcb) {
   return pcb->currentThread && (pcb->currentThread == pcb->idleThread.get());
 }
 
-static void schedule() {
+void Thread::schedule() {
   uint_fast8_t lowestPriority = UINT_FAST8_MAX;
-  uint_fast64_t highestQuantum = 0;
   size_t queued = 0;
   int selected = -1;
 
@@ -121,43 +211,82 @@ static void schedule() {
     return;
   }
 
-  // Of those, the one that has had its processor longest.
+  // Of those, the one with least claim to the processor it is on: a thread that has already used
+  // the slice it was given before one that still has slice left, and between two of a kind
+  // whichever has taken the most of the level so far.
+  //
+  // Service taken rather than the deadline. A thread that has overrun by a long way still carries
+  // the deadline it was given when its slice began, which is old and therefore early, so ranking
+  // victims by a late deadline picks the thread most recently given a turn and leaves alone the one
+  // that never gave one up -- which is how a processor ends up held by a single thread for as long
+  // as it cares to run.
+  bool victimSpent = false;
+  uint64_t victimService = 0;
+  uint64_t victimDeadline = 0;
+  uint64_t victimRemaining = 0;
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
-    if (pcb(i)->currentThread && (pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
-        (quantumOf(pcb(i)) >= highestQuantum)) {
-      highestQuantum = quantumOf(pcb(i));
+    auto *running = pcb(i)->currentThread;
+    if (!running || (running->getAbsolutePriority() != lowestPriority)) {
+      continue;
+    }
+
+    // The time it has had since it was switched in, which is not in its virtual runtime yet: that
+    // is brought up to date when a thread is switched *off* a processor, so a running thread's own
+    // figure is always as of the moment it started. Asking without this addition is asking whether
+    // the thread had used up its slice by the time it was given one, which it never had -- so
+    // nothing was ever spent, nothing was ever preempted for it, and a processor kept one thread
+    // for as long as it cared to run.
+    auto had = running->virtualRuntime_ + quantumOf(pcb(i));
+    auto spent = had >= running->virtualDeadline_;
+    if ((selected == -1) || (spent && !victimSpent) ||
+        ((spent == victimSpent) && (had >= victimService))) {
+      victimSpent = spent;
+      victimService = had;
+      victimDeadline = running->virtualDeadline_;
+      victimRemaining = spent ? 0 : (running->virtualDeadline_ - had);
       selected = i;
     }
   }
-
-  lock.release();
 
   if (selected == -1) {
     return;
   }
 
-  // The minimum quantum applies between equals and nowhere else.
+  // Whether the best thread waiting really should take that processor.
   //
-  // What it is for is two threads of the same priority trading a processor back and forth faster
-  // than either of them gets anything done: neither has a claim over the other, so the one holding
-  // the processor keeps it for a while and they take turns. A thread that outranks what is running
-  // has a claim, and there is no turn to take -- making it wait out the lower priority thread's
-  // quantum is strict priority not being strict, by up to kMinQuantum on every single wakeup, which
-  // is exactly the delay an interactive thread notices.
-  if ((waiting == lowestPriority) && (highestQuantum < kMinQuantum)) {
-    // Something is waiting, but no thread has held its processor long enough to be the one to give
-    // it up. Ask to be brought back when the longest running of them has, rather than dropping the
-    // request: the only other thing that would look again is another thread becoming ready, and the
-    // threads already queued here are waiting on exactly this decision.
-    //
-    // On this processor, which is not the one that has to give a thread up. This asks for the
-    // decision above to be made again, and it is made here: the processor that reaches the deadline
-    // runs this function, which then interrupts whichever processor it picks. Arming the victim's
-    // comparator instead would mean reaching another processor's registers, which nothing can do.
-    requestPreemption(getMonotonicTicks() + (kMinQuantum - highestQuantum));
-    return;
+  // Above the victim's level there is nothing to weigh: strict priority separates the levels, so it
+  // goes now. At the victim's own level the two are dividing one processor, and what settles it is
+  // whose slice ends sooner -- a thread that is owed time and would finish sooner than the one
+  // running takes over, and otherwise the running thread keeps the processor until its slice is up.
+  //
+  // That is what replaces a fixed minimum quantum. The old rule made every wakeup at a thread's own
+  // level wait out a tenth of the running thread's slice or more, whatever either of them was for.
+  // This one asks the question the slice was chosen to answer, so a thread that asked for a short
+  // slice is served promptly and one that asked for a long one is not interrupted for nothing.
+  //
+  // A victim that has already spent its slice is the case that has to go through whatever the
+  // deadlines say. Its turn is over, and the thread to run next is whichever selection picks --
+  // which is how a thread that asked for a long slice is served at all: its deadline is far off by
+  // construction, so a rule that only ever preempted for a nearer one would leave it queued behind
+  // threads that keep renewing theirs, for as long as they cared to keep running.
+  if ((waiting == lowestPriority) && !victimSpent) {
+    auto *candidate = pickFair(waiting);
+
+    if (!candidate || (candidate->virtualDeadline_ >= victimDeadline)) {
+      // Nothing worth interrupting for yet, so ask to be brought back when the victim's slice ends
+      // rather than dropping the request. The victim may have no timer of its own: completeSwitch
+      // arms one only when something was already queued, and a thread handed a processor at a
+      // moment when nothing was waiting is never timed at all. Left here, the threads in the queue
+      // would be waiting on a decision that nothing was going to make again.
+      //
+      // On this processor, for the reason the wakeup case gives: a comparator belongs to the
+      // processor that owns it, and the decision is made here before anything is interrupted.
+      requestPreemption(getMonotonicTicks() + victimRemaining);
+      return;
+    }
   }
 
+  lock.release();
   invokeScheduler(selected);
 }
 
@@ -180,11 +309,94 @@ static void enqueue(Thread &thread, uint_fast8_t priority) {
   RunQueue[priority]->push_back(thread);
 }
 
-// Quantum expiry, deferred out of the timer interrupt as internal/kernel.h describes.
-static void quantumExpired(void *context) { schedule(); }
-static Dpc QuantumExpiredDpc(quantumExpired);
+// A thread starting to compete for a level, which is every transition into ready from something
+// that was not already competing: being started, and being woken from a wait.
+//
+// The virtual runtime is carried forward but never moved back, so sleeping earns nothing. A thread
+// that is behind -- owed time it did not take -- gives that up here rather than banking it, because
+// a thread that could bank it could sleep in a loop and collect an arbitrary claim on a processor.
+// A thread that is ahead keeps the debt, which is what stops the same loop from clearing one.
+//
+// Low latency does not come from that credit. It comes from the slice, which sets how near the
+// deadline is and so how soon selection comes back -- entitlement and latency kept apart, which is
+// the whole point of doing it this way.
+//
+// The scheduler lock must be held.
+void Thread::joinFair(Thread &thread, int level) {
+  assert(!thread.competing_);
 
-void reschedule() { QuantumExpiredDpc.queue(); }
+  // Virtual runtime only means anything against the clock it was measured on. Every level runs its
+  // own, at a rate set by how many threads are dividing that level, so a thread arriving from
+  // somewhere else brings a number that says nothing here -- and a thread whose old level ran
+  // faster would arrive looking like it had taken far more than its share and be left ineligible
+  // for as long as it took this level's clock to catch up, which is to say starved.
+  if (thread.fairLevel_ == level) {
+    // The level it left, so it comes back where it was -- but no further behind the clock than one
+    // slice, and debt it ran up is kept.
+    //
+    // That bound is the whole of how a wakeup gets served promptly. Being a little behind the clock
+    // is what puts a thread's deadline in front of the deadline of whatever is running: a thread
+    // already on a processor was eligible when it was chosen, so its own deadline is at most a
+    // slice past the clock, and a waking thread pinned exactly *to* the clock can therefore never
+    // be preferred to it. Pinned there, nothing woken ever preempts anything, and every reply waits
+    // for the slice of whichever thread sent it -- which on one processor is every message in the
+    // system arriving a slice late.
+    //
+    // One slice and no more, because unbounded this is an entitlement machine: a thread that sleeps
+    // while the clock runs on would come back arbitrarily far behind it and hold a processor until
+    // the gap closed. A slice is what any thread gets in its turn, so a slice is the most that
+    // sleeping can be worth.
+    auto behind = std::min(Fair[level].virtualTime, thread.slice_);
+    thread.virtualRuntime_ = std::max(thread.virtualRuntime_, Fair[level].virtualTime - behind);
+  } else {
+    // A level it has no history at, so there is no lag to carry and nothing owed either way.
+    thread.virtualRuntime_ = Fair[level].virtualTime;
+  }
+
+  thread.fairLevel_ = level;
+  thread.competing_ = true;
+  ++Fair[level].competitors;
+
+  thread.virtualDeadline_ = thread.virtualRuntime_ + thread.slice_;
+}
+
+// And a thread giving up on one, which is blocking or dying. Its virtual runtime stays where it is,
+// to be carried to whatever it joins next.
+//
+// The scheduler lock must be held.
+void Thread::leaveFair(Thread &thread) {
+  if (!thread.competing_) {
+    return;
+  }
+
+  thread.competing_ = false;
+  assert(Fair[thread.fairLevel_].competitors);
+  --Fair[thread.fairLevel_].competitors;
+}
+
+// Charges a thread for the processor time it has just had, and moves its level's clock on by that
+// time divided between the threads sharing it.
+//
+// The scheduler lock must be held.
+void Thread::chargeFair(Thread &thread, uint64_t elapsed) {
+  if (!thread.competing_) {
+    return;
+  }
+
+  auto &level = Fair[thread.fairLevel_];
+  thread.virtualRuntime_ += elapsed;
+
+  // The running thread is one of the competitors, so there is always at least one.
+  assert(level.competitors);
+  level.undivided += elapsed;
+  level.virtualTime += level.undivided / level.competitors;
+  level.undivided %= level.competitors;
+}
+
+// Slice expiry, deferred out of the timer interrupt as internal/kernel.h describes.
+void sliceExpired(void *context) { Thread::schedule(); }
+
+void reschedule() { currentPcb()->sliceExpiredDpc.queue(); }
 
 size_t queuedThreadCount() {
   size_t queued = 0;
@@ -202,8 +414,9 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
     : Object(Kind::kBroadcast), context_(context), entryPoint_(entryPoint), function_(address),
       futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
-      process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
-      userStackTop_(stackTop), state_(State::kCreating), terminate_(false) {
+      process_(process), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
+      state_(State::kCreating), terminate_(false), slice_(kNormalSlice),
+      latency_(Latency::kNormal) {
   kernelStackBase_ =
       reinterpret_cast<uintptr_t *>(reserveMapping(size_t{kMKernelStackPages + 1} * kPageSize));
 
@@ -212,8 +425,6 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
 
   kernelStackPointer_ = addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize - 8);
   prepareKernelStack();
-
-  queuedPriority_ = getAbsolutePriority();
 
   if (address == idleThread) {
     // The idle thread is never explicitly started.
@@ -254,6 +465,10 @@ void Thread::addToRunQueue() {
 
   {
     Spinlock::Region lock(SchedulerLock);
+
+    // Joined before it is queued, because queueing is what makes it selectable and selection reads
+    // the deadline this sets.
+    joinFair(*this, priority);
     enqueue(*this, priority);
   }
 
@@ -317,6 +532,19 @@ void *Thread::kernelStackTop() const {
 }
 
 Thread::Priority Thread::getPriority() { return priority_; }
+
+Thread::Latency Thread::getLatency() { return latency_; }
+
+void Thread::setLatency(Latency latency) {
+  Spinlock::Region lock(SchedulerLock);
+
+  latency_ = latency;
+  slice_ = sliceOf(latency);
+
+  // The deadline in force belongs to the slice already running and is left alone. Moving it here
+  // would let a thread ask for a shorter slice over and over, each time pulling its deadline in
+  // front of everything else, and be selected for as long as it kept asking.
+}
 
 void Thread::charge(uint64_t microseconds) {
   processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
@@ -420,13 +648,15 @@ void Thread::selectThread() {
 
   Spinlock::Region lock(SchedulerLock);
 
+  // The highest level with anything in it, and within that level whichever thread the fair
+  // scheduler says is next. Strict priority between the levels, fairness inside one.
   for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
       continue;
     }
 
-    selected = &RunQueue[i]->front();
-    RunQueue[i]->pop_front();
+    selected = pickFair(i);
+    RunQueue[i]->erase(ThreadQueue::s_iterator_to(*selected));
     break;
   }
 
@@ -471,7 +701,18 @@ void Thread::selectThread() {
       currentPcb()->idleMicroseconds.fetch_add(elapsed, std::memory_order_relaxed);
     } else {
       current->charge(elapsed);
+      chargeFair(*current, elapsed);
     }
+  }
+
+  // The incoming thread's slice. A thread picked up with its slice already spent is starting a new
+  // one, which is where the deadline moves; a thread preempted part way through keeps the deadline
+  // it had, so the rest of its slice is still owed to it and it is still ahead of threads whose
+  // slices start later.
+  //
+  // The idle thread competes for nothing and has no deadline to renew.
+  if (selected->competing_ && (selected->virtualRuntime_ >= selected->virtualDeadline_)) {
+    selected->virtualDeadline_ = selected->virtualRuntime_ + selected->slice_;
   }
 
   // Do not transition special states (such as wait) to running.
@@ -551,6 +792,7 @@ void Thread::completeSwitch() {
 
   bool idleWithWork = false;
   bool timerNeeded = false;
+  uint64_t remainingSlice = 0;
   Thread *reapable = nullptr;
 
   {
@@ -565,7 +807,7 @@ void Thread::completeSwitch() {
       // block rather than through a queue. On a shared queue another processor could take it and
       // run it on the kernel stack this one idles on, and both would be standing on it.
       if (previous != currentPcb()->idleThread.get()) {
-        enqueue(*previous, previous->getAbsolutePriority());
+        enqueue(*previous, levelOf(*previous));
       }
       break;
 
@@ -573,7 +815,7 @@ void Thread::completeSwitch() {
     case State::kWaitProcessing:
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but their
       // state belongs to the wait and must not change.
-      enqueue(*previous, previous->getAbsolutePriority());
+      enqueue(*previous, levelOf(*previous));
       break;
 
     case State::kWaitCommitted: {
@@ -582,7 +824,10 @@ void Thread::completeSwitch() {
       uint32_t expected = State::kWaitCommitted;
       if (!previous->state_.compare_exchange_strong(expected, State::kWaiting)) {
         assert(expected == State::kWaitAborted);
-        enqueue(*previous, previous->getAbsolutePriority());
+        enqueue(*previous, levelOf(*previous));
+      } else {
+        // Blocked, so it is no longer dividing a processor with anything.
+        leaveFair(*previous);
       }
       break;
     }
@@ -594,6 +839,7 @@ void Thread::completeSwitch() {
       // it -- which on one processor is a thread at passive level waiting for another thread to be
       // scheduled, and it is the reaper's own priority that keeps it from being.
       previous->state_.store(State::kTerminated, std::memory_order_release);
+      leaveFair(*previous);
       reapable = previous;
       break;
 
@@ -602,10 +848,18 @@ void Thread::completeSwitch() {
     }
 
     // If anything is waiting that could take this processor back, ask for a timer so that the
-    // incoming thread is preempted when its quantum is up rather than holding on until something
-    // else happens to become ready. Asked after the outgoing thread is back on its queue, which is
-    // what makes a switch between two threads of the same priority count.
-    timerNeeded = preemptionPending(currentPcb()->currentThread->getAbsolutePriority());
+    // incoming thread is preempted when its slice is up rather than holding on until something else
+    // happens to become ready. Asked after the outgoing thread is back on its queue, which is what
+    // makes a switch between two threads of the same level count.
+    auto *incoming = currentPcb()->currentThread;
+    timerNeeded = preemptionPending(levelOf(*incoming));
+
+    // What is left of the incoming thread's slice, which selectThread has already renewed if the
+    // last one was spent. The idle thread has no slice; a processor that picked it up with work
+    // queued is sent back through the scheduler below instead of being timed.
+    if (incoming->competing_) {
+      remainingSlice = incoming->virtualDeadline_ - incoming->virtualRuntime_;
+    }
 
     // This processor is about to halt with work already on a queue. The incoming thread was chosen
     // before the outgoing one was put back, so the queue this processor found empty is not empty
@@ -621,8 +875,8 @@ void Thread::completeSwitch() {
 
   // This processor's own deadline for the thread it has just taken on, armed on this processor's
   // own comparator. Nothing else has to reach it and no other processor is interrupted for it.
-  if (timerNeeded) {
-    requestPreemption(getMonotonicTicks() + kMaxQuantum);
+  if (timerNeeded && remainingSlice) {
+    requestPreemption(getMonotonicTicks() + remainingSlice);
   }
 
   // Asked here rather than left to the timer above, which would halt the processor for a quantum

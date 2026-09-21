@@ -285,6 +285,12 @@ public:
 
   enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
+  // How soon a thread wants a processor back, which is a separate question from how much of one it
+  // is entitled to. It selects the length of the slice the fair scheduler hands out: a shorter
+  // slice puts the thread's virtual deadline nearer, so it is chosen sooner and more often without
+  // being given any more processor time overall. See kernel/scheduling-design.md.
+  enum class Latency { kInteractive, kNormal, kBackground };
+
   enum State {
     kWaitCommitted = 0,
     kWaiting = 1,
@@ -343,6 +349,7 @@ public:
   uint_fast8_t getAbsolutePriority();
   unsigned getId();
   Priority getPriority();
+  Latency getLatency();
   ProcessRef getProcess();
 
   // The same, without taking a reference. For callers that are the thread itself, or are holding it
@@ -352,6 +359,10 @@ public:
   Process *process() const { return process_.get(); }
   State getState();
   void setPriority(Priority priority);
+
+  // Sets how soon this thread wants a processor back. Takes effect at the start of its next slice,
+  // which is what keeps a thread from shortening its deadline over and over to stay selected.
+  void setLatency(Latency latency);
 
   // The base of fs while this thread is in ring three, which is where the C library keeps its
   // thread control block and everything reached through it -- errno, the stack guard, and every
@@ -392,6 +403,27 @@ private:
   // resuming it, or the reaper freeing it. Neither may happen while this processor is still on it.
   static void completeSwitch();
   static void selectThread();
+
+  // The fair scheduler, which reaches into the state below and so lives here rather than beside the
+  // queue helpers in process/thread.cpp.
+  //
+  // eligible() is whether a thread has had no more than its share; pickFair() is which thread a
+  // level runs next; levelOf() is the level a thread is counted against; joinFair(), leaveFair()
+  // and chargeFair() keep a level's competitor count and virtual clock straight as threads arrive,
+  // block and are charged. schedule() decides whether anything queued should take a processor away
+  // from what is running on it.
+  static bool eligible(const Thread &thread);
+  static Thread *pickFair(int level);
+  static int levelOf(Thread &thread);
+  static void joinFair(Thread &thread, int level);
+  static void leaveFair(Thread &thread);
+  static void chargeFair(Thread &thread, uint64_t elapsed);
+  static void schedule();
+
+  // Quantum expiry, deferred out of the timer interrupt. A friend rather than a member because a
+  // deferred call is named by a function pointer, and the queue that holds it is not the
+  // scheduler's to know about.
+  friend void sliceExpired(void *context);
   [[noreturn]] void terminateSelf();
 
   std::list<WaitBlockRef> awaiting_;
@@ -413,7 +445,7 @@ private:
   std::shared_ptr<NvContext> nvContext_;
   Priority priority_;
   ProcessRef process_;
-  int queuedPriority_;
+
   int returnCode_;
   void *threadPointer_;
   TimerRef timer_;
@@ -434,6 +466,28 @@ private:
   // different questions and the trap return has to be able to ask this one without a lock.
   std::atomic<bool> terminate_;
 
+  // The fair scheduler's state, all of it covered by the scheduler lock.
+  //
+  // Virtual runtime is the service this thread has had, measured on its level's virtual clock
+  // rather than on the wall: with every thread on a level weighted the same, a microsecond of a
+  // processor advances the thread by a microsecond and the level by a microsecond divided by how
+  // many threads are competing for it. A thread is eligible when it has had no more than its share,
+  // which is when its virtual runtime has not passed the level's virtual time.
+  //
+  // The deadline is where the current slice ends. It is set when the thread joins a level and
+  // renewed when a slice is used up, and it is what selection orders by.
+  uint64_t virtualRuntime_ = 0;
+  uint64_t virtualDeadline_ = 0;
+  uint64_t slice_;
+  Latency latency_;
+
+  // The level this thread is counted against, which is not always what its priority says now: a
+  // priority changed while the thread is competing must not take it out of a level it was never
+  // added to. It is kept after the thread stops competing, so that rejoining the same level can
+  // tell itself apart from arriving at a new one, and is -1 for a thread that has never competed.
+  int fairLevel_ = -1;
+  bool competing_ = false;
+
 #ifdef DBG
   // One-shot injection at wait commit, owned by this thread. False delays its scheduler IPI.
   bool (*waitCommitTestHook_)(void *) = nullptr;
@@ -451,5 +505,10 @@ void processLargestSelfTest();
 // quantum. No system call sets a priority, so the arrangement this needs cannot be built from user
 // space. Defined in process/wakeup_test.cpp.
 void wakeupPreemptionSelfTest();
+
+// That a level divides a processor evenly between threads that ask for the same thing, and serves a
+// thread that asked for a short slice promptly. Neither is reachable from user space, which has no
+// system call for a priority or a latency. Defined in process/fair_test.cpp.
+void fairSchedulingSelfTest();
 #endif
 } // namespace desktop::kernel

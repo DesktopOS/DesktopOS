@@ -105,6 +105,15 @@ struct ProcessorControlBlock {
   // one is the machine's rather than this processor's.
   std::atomic_uint_fast64_t schedulerDeadline;
 
+  // This processor's slice expiry, deferred out of its timer interrupt.
+  //
+  // One per processor rather than one for the machine. A deferred call can be queued to one
+  // processor at a time -- the object is the queue node -- so a single shared one has the second
+  // processor's request refused while the first still holds it. Every processor arms its own
+  // comparator now, so those requests collide constantly, and a processor whose slice expiry was
+  // refused keeps its thread until something else happens to ask the scheduler to look.
+  Dpc sliceExpiredDpc;
+
   // Microseconds this processor has spent in its idle thread. Charged where every other thread is
   // charged, in selectThread, and kept here rather than on the system process the idle thread
   // belongs to: an idle machine would otherwise report the kernel consuming all of it.
@@ -204,6 +213,10 @@ void requestTimer(uint64_t microseconds);
 // Only ever sooner. A deadline later than the one this processor already has is already covered by
 // it, and moving it out would drop whatever asked for the earlier one.
 void requestPreemption(uint64_t microseconds);
+
+// What a slice running out comes to, which is the scheduler looking again. Named here because each
+// processor's control block holds the deferred call that reaches it.
+void sliceExpired(void *context);
 
 // Records where a trap from user mode should land. The processor reads this out of the task state
 // segment on the privilege change, so it has to name the incoming thread's kernel stack before that

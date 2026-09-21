@@ -20,21 +20,17 @@ no decay, so a busy thread starves everything below it indefinitely. `schedule()
 makes a global decision: it prefers idle processors, then finds the lowest priority
 thread running anywhere and preempts it.
 
-The minimum quantum that decision weighs applies between equals only. Two threads of
-the same priority have no claim over each other, so the one holding a processor keeps
-it for `kMinQuantum` and they take turns; a thread that outranks what is running has a
-claim and takes the processor at once. Same-priority wake latency is therefore bounded
-by `kMinQuantum`, which is 10 ms, and that bound is what the fair class exists to
-replace -- nearly everything in the system runs at `kNormal`, so it is the common case
-rather than the corner.
+A thread that outranks what is running takes the processor at once. Between threads of
+one level it is the slices that decide, which is [the fair class](#fair-scheduling).
 
 Relevant properties, because the design below either keeps or replaces each one:
 
 | Property | Today |
 |---|---|
 | Run queues | Global, one per priority level, one lock |
-| Policy | Strict priority, FIFO within a level |
-| Quantum | Fixed 10 ms minimum, 50 ms maximum |
+| Within a level | EEVDF: eligibility and earliest virtual deadline |
+| Policy | Strict priority between levels, fair within one |
+| Slice | 1 ms interactive, 3 ms normal, 9 ms background |
 | Preemption timer | One per processor, armed by that processor |
 | Tick | None; the timer is one-shot |
 | Timer arming granularity | 1 µs on both |
@@ -192,14 +188,101 @@ sponsorship: boosting latency avoids the inversion without double-charging anyon
 
 ## Fair scheduling
 
-Normal work uses an EEVDF-style algorithm. Each entity tracks virtual runtime, a
-virtual deadline, lag, a weight, and a requested slice. Execution advances virtual
-runtime inversely to weight. An entity that has received less than its proportional
-share has positive lag and is eligible; among eligible entities the scheduler picks
-the earliest virtual deadline. The queue is an augmented tree, `O(log n)`.
+**Done, within a level.** Each thread tracks a virtual runtime, a virtual deadline and
+a requested slice. A thread that has had no more than its share of its level is
+eligible; among eligible threads the level runs the one whose slice ends soonest.
 
-Sleeping must not clear accumulated unfairness, or a sleep/wake cycle becomes a way
-to manufacture entitlement.
+### Inside a level, not across the machine
+
+The hierarchy this design started from -- deadline, then one fair class, then idle --
+cannot be applied here, because the kernel's own threads state strict priority as a
+requirement. The reaper is "above everything that can produce work for it, so that the
+memory a dead thread and a dead process are holding comes back before whatever asked
+for their death runs again"; the reclaim sweep is below everything that runs because
+somebody asked for something, because "a sweep that preempted a fault would be taking
+the time of the thread it is trying to help". One flat fair class breaks both.
+
+So strict priority still separates the nine levels, and the fair class is what happens
+inside one. That is not a compromise worth apologising for: nearly every thread in the
+system sits at `kNormal`, so the common case is entirely within a level, and it is the
+10 ms floor on a same-level wakeup that this was for.
+
+Each level keeps its own virtual clock, advanced by the service delivered divided by
+the threads dividing it. **Virtual runtime is meaningless across levels**: a thread
+arriving from a busier level brings a number measured on a faster clock, and would sit
+ineligible -- which is to say starved -- until this level's clock caught up. A thread
+joining a level it has no history at is placed at that level's clock.
+
+### Lag, and why it is bounded rather than erased
+
+A waking thread is placed at most one slice behind its level's clock.
+
+Being a little behind is what makes a wakeup worth acting on. A thread already on a
+processor was eligible when it was chosen, so its deadline is at most a slice past the
+clock; a waking thread pinned exactly *to* the clock can therefore never be preferred
+to it. Pinned there, nothing woken ever preempts anything and every reply waits for
+the slice of whichever thread sent it -- which on one processor is every message in the
+system arriving a slice late. Erasing lag looks like the safe choice and quietly
+removes the whole latency benefit.
+
+One slice and no more, because unbounded it is an entitlement machine: a thread that
+sleeps while the clock runs on would come back arbitrarily far behind it and hold a
+processor until the gap closed. A slice is what any thread gets in its turn, so a slice
+is the most sleeping can be worth. Debt is kept either way, so a sleep/wake cycle
+cannot clear one.
+
+### What is deliberately not there yet
+
+**Weights.** Every thread on a level divides it equally, which is the proportional-fair
+answer when nothing can express a different entitlement -- and nothing can, because
+entitlement belongs to the group work below. Adding a weight is two divisions once
+there is something to set it.
+
+**A tree.** Selection walks the level's list. The design calls for an augmented tree at
+`O(log n)`, which is right for hundreds of runnable threads; this system runs single
+digits, where the walk is faster and far easier to be sure of. The policy above it does
+not change when the structure does.
+
+### Traps it flushed out
+
+Four of these were found only by the test, and each one left some thread holding a
+processor while another had none of it.
+
+- A running thread's virtual runtime is only brought up to date when it is switched
+  *off* a processor. Asking whether it has spent its slice without adding the time
+  since it was switched in asks whether it had spent the slice before it was given one:
+  the answer is always no, so nothing is ever preempted.
+- Preempting only for a nearer deadline starves a long slice by construction. Its
+  deadline is far off, so threads that keep renewing theirs are always preferred. A
+  victim that has already spent its slice has to be preempted whatever the deadlines
+  say.
+- Ranking victims by the latest deadline picks the thread most recently given a turn. A
+  thread that has overrun still carries the deadline its slice began with, which is old
+  and therefore early. Rank by service taken.
+- `reschedule()` queued one deferred call for the whole machine, and a deferred call can
+  be queued to one processor at a time. Once every processor armed its own slice timer,
+  most expiries were refused and dropped. It is per processor now.
+- Adding fields to `Thread` moved `returnCode_` past the ±255 byte reach of an aarch64
+  load, which the assembly offsets use. The fair state sits at the end of the class.
+
+### Measured
+
+[fair_test.cpp](process/fair_test.cpp), which needs a priority and a latency nothing in
+user space can set. Eight threads sharing one level for 200 ms, and a thread wanting a
+1 ms slice waking behind threads holding 9 ms ones at the same level:
+
+| | Even division | Interactive wake |
+|---|---|---:|
+| aarch64 | 95357-104572 µs | 483 µs |
+| aarch64 `--hardware` | 92038-107367 µs | 1040 µs |
+| x86_64 | 86930-109795 µs | 1058 µs |
+| x86_64 `--hardware` | 96679-108718 µs | 671 µs |
+| either, `smp=1` | 100309-100924 µs | 982 µs |
+
+An even division would be 100 ms each. The wake figures are [the wake
+path](#the-wake-path) rather than the scheduler, against a 10 ms floor before.
+
+### Groups
 
 Fairness should hold between applications, not between all threads, so that spawning
 a hundred threads does not multiply an application's bandwidth. That needs a
@@ -351,26 +434,21 @@ interrupts, where previously only processor 0 did.
 
 ## Wakeup preemption
 
-**Done.** The minimum quantum was applied whatever the priorities were, so a thread
-that outranked everything running still waited out the remainder of a lower priority
-thread's quantum -- up to 10 ms, on every wakeup. The guard now applies between equals
-only, which is the case it was for.
+**Done.** A thread that outranks everything running is given a processor at once. It used
+to wait out a fixed minimum quantum first -- up to 10 ms, on every wakeup, whatever
+either thread's priority was -- which is strict priority not being strict.
 
-The delay needed the *lowest* priority running anywhere to be on a processor it had
-only just been given, because that is the thread `schedule()` selects and the quantum it
-weighs. A machine with sustained low priority load on every processor is already past
-the minimum quantum and was preempted either way, so the defect showed up on a lightly
-loaded or bursty machine rather than a busy one -- and always on a uniprocessor, where
-the thread that takes the processor as an interactive thread sleeps is by definition
-fresh.
+[wakeup_test.cpp](process/wakeup_test.cpp) measures it, and needs a priority nothing in
+user space can set: one spinner below everything else, one fewer than the processor count
+above it, and the sleeping thread at the top. That arrangement matters, because the delay
+needed the *lowest* priority running anywhere to be on a processor it had only just been
+given -- a machine with sustained low priority load everywhere is past the quantum and was
+preempted either way, so a test that filled every processor with equals proved nothing.
 
-[wakeup_test.cpp](process/wakeup_test.cpp) builds that arrangement, which needs a
-priority nothing in user space can set: one spinner below everything else, one fewer
-than the processor count above it, and the sleeping thread at the top. Against the
-unconditional guard it measured 9504 µs of lateness on a 2 ms deadline -- the remainder
-of the quantum, as arithmetic predicts. It now measures 576-1125 µs across both
-architectures, both device sets and `smp=1` under TCG, and 7-8 µs on hardware. What is
-left is not the scheduler; see [the wake path](#the-wake-path).
+Against the old rule it measured 9504 µs of lateness on a 2 ms deadline, which is the
+remainder of the quantum and what arithmetic predicts. It now measures 576-1125 µs under
+TCG and 7-8 µs on hardware; what is left is not the scheduler, but [the wake
+path](#the-wake-path).
 
 ## The wake path
 
@@ -436,7 +514,7 @@ latency and battery life are microsecond timers, wakeup preemption, and idle sta
 |---|---|---|
 | 0 | Microsecond arming, then per-CPU preemption deadlines | **Done.** Prerequisite for slices and deadlines both |
 | 1 | Wakeup preemption on the existing priority scheduler | **Done.** Strict priority made strict, without touching the wait handoff |
-| 2 | EEVDF fair class and requested slices, still one global queue | Fixes starvation, and is the first point a requested slice means anything |
+| 2 | EEVDF fair class and requested slices, still one global queue | **Done.** Fixes starvation, and is where a requested slice starts to mean something |
 | 3 | Per-CPU queues and migration | Riskiest change, worth least at this scale; do it once EEVDF is trusted |
 | 4 | Job object and hierarchical groups | Includes the capability-system work, not just scheduler state |
 | 5 | Work contexts, latency only, ports first | Defers the channel question until port-carried context proves itself |
