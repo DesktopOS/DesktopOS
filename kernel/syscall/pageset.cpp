@@ -75,6 +75,49 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address, size_t size,
+                                          long cacheAttributes, PagesetHandle *pageset) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
+  if (!authority) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
+    return SystemCallError::kAccess;
+  }
+  if (!size || (cacheAttributes < static_cast<long>(MemoryCache::kStrongUncacheable)) ||
+      (cacheAttributes > static_cast<long>(MemoryCache::kWriteBack))) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, pageset)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto created =
+      Pageset::createPhysicalView(address, size, static_cast<MemoryCache>(cacheAttributes));
+  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  space.copyIn(pageset, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetRevoke(PagesetHandle pageset) {
+  PagesetRights rights;
+  auto target = currentProcess()->handles().lookup<Pageset>(slotOf(pageset), rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, PagesetRights::kRevoke)) {
+    return SystemCallError::kAccess;
+  }
+
+  target->revokeAll();
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
                                         PagesetHandle *pageset, uintptr_t *address) {
   auto &caller = *currentProcess();

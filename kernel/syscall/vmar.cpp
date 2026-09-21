@@ -235,6 +235,12 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // A pageset over memory that is not RAM has no second view to contradict, which is where the
   // other attributes mean something -- and is the whole of how a device's registers get mapped.
   auto cache = static_cast<MemoryCache>(local.cacheAttributes);
+  if (!pageset->allowsCache(cache)) {
+    return SystemCallError::kInvalid;
+  }
+  if (pageset->revoked()) {
+    return SystemCallError::kCanceled;
+  }
   if ((cache != MemoryCache::kWriteBack) && pageset->directMapped()) {
     return SystemCallError::kInvalid;
   }

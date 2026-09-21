@@ -319,7 +319,12 @@ enum class PagesetRights : uint64_t {
   // is often meant to be allowed one and not the other.
   kAlloc = 1ull << 6,
 
-  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
+  // Permanently invalidates every mapping and future fault. Kept by an owner that lends bounded
+  // device memory to another process, so the physical range can be reused only after no mapping
+  // can still reach its previous contents.
+  kRevoke = 1ull << 7,
+
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc | kRevoke
 };
 
 template <> inline constexpr bool kIsRights<PagesetRights> = true;

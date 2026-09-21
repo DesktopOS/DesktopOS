@@ -303,6 +303,13 @@ PagesetRef Pageset::createPhysical(physaddr_t address, size_t size) {
       ->makeShared<Pageset>();
 }
 
+PagesetRef Pageset::createPhysicalView(physaddr_t address, size_t size, MemoryCache cache) {
+  auto created = createPhysical(address, size);
+  created->cacheFixed_ = true;
+  created->requiredCache_ = cache;
+  return created;
+}
+
 PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   auto rounded = roundSize(size);
   auto pages = rounded / kPageSize;
@@ -514,6 +521,10 @@ void Pageset::retire(PagerRequest &request) {
 }
 
 PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
+  if (revoked()) {
+    return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
+  }
+
   // A mapping cannot reach past the end of what it maps, so this is the check that says a bug
   // somewhere else produces no page rather than reading off the end of the pageset.
   if (offset >= size_) {
@@ -601,6 +612,18 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   }
 
   return produce(index, write);
+}
+
+void Pageset::revokeAll() {
+  if (revoked_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  std::vector<VmarRef> walking;
+  mappers(walking);
+  for (const auto &vmar : walking) {
+    vmar->space().revokeAllIn(*vmar, *this);
+  }
 }
 
 size_t Pageset::missingRun(size_t index) const {

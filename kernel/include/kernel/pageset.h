@@ -206,6 +206,10 @@ public:
   // handed out, which is why nothing reaches this from user mode without being checked first.
   static PagesetRef createPhysical(physaddr_t address, size_t size);
 
+  // The same physical memory with one permitted cache mode. Device-aperture views use this so a
+  // process cannot create architecturally conflicting aliases of a host mapping.
+  static PagesetRef createPhysicalView(physaddr_t address, size_t size, MemoryCache cache);
+
   // One block of the allocator's, which is what pagesetCreateContiguous makes.
   //
   // It exists for devices. A device reads and writes memory by physical address, and there is no
@@ -260,6 +264,13 @@ public:
   // reads user memory through it rather than through the mapping, and two views of one page with
   // two cache types is architecturally undefined on both ports.
   bool directMapped() const { return directMapped_; }
+
+  bool allowsCache(MemoryCache cache) const { return !cacheFixed_ || (cache == requiredCache_); }
+  bool revoked() const { return revoked_.load(std::memory_order_acquire); }
+
+  // Permanent. Existing page-table entries are removed before this returns; later faults and maps
+  // fail. The pageset object and its handles may survive as revoked capabilities.
+  void revokeAll();
 
   // Where a fixed pageset's pages begin, which is the whole reason a contiguous one exists. Zero
   // for a pageset whose pages were gathered rather than placed.
@@ -531,6 +542,9 @@ private:
   const Source source_;
   const Ownership ownership_;
   const bool directMapped_;
+  bool cacheFixed_ = false;
+  MemoryCache requiredCache_ = MemoryCache::kWriteBack;
+  std::atomic<bool> revoked_ = false;
 
   // Where the pages are, for a fixed pageset. Nothing to the others.
   const physaddr_t base_;

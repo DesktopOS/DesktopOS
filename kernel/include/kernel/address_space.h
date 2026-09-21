@@ -133,6 +133,10 @@ public:
 
   void revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
 
+  // Removes every present page of this pageset from one reservation. Mapping records stay so a
+  // later access reaches the pageset and observes its permanent revoked state.
+  void revokeAllIn(Vmar &vmar, const Pageset &pageset);
+
   // The same, leaving the page where it is and taking away the right to write to it, which is what
   // makes a page that has been written back fault again the next time anything writes to it.
   void writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);

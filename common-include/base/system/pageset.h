@@ -54,6 +54,17 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVola
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, PagesetHandle *pageset);
 
+// Wraps a physical range whose mappings must use exactly `cacheAttributes`. This is the bounded
+// view a driver lends for a device aperture: callers cannot create an alias with another cache
+// mode. Requires kCreatePhysicalPageset.
+SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address,
+                                                     size_t size, long cacheAttributes,
+                                                     PagesetHandle *pageset);
+
+// Permanently removes a pageset from every address space. Existing and future accesses fail, even
+// through duplicated handles. Requires kRevoke on the pageset.
+SystemCall SystemCallError pagesetRevoke(PagesetHandle pageset);
+
 // Allocates a resident, physically contiguous pageset and returns its base address.
 // Size rounds to an allocator block aligned to its extent; oversized requests return
 // kOutOfBounds. addressLimit restricts physical addresses, with zero meaning unbounded.

@@ -20,6 +20,7 @@ constexpr uint16_t kStatusHasCapabilities = 1 << 4;
 // next one, which is zero at the end of the chain.
 constexpr size_t kCapabilityId = 0x00;
 constexpr size_t kCapabilityNext = 0x01;
+constexpr size_t kCapabilityLength = 0x02;
 
 constexpr uint8_t kCapabilityVendor = 0x09;
 
@@ -27,9 +28,14 @@ constexpr uint8_t kCapabilityVendor = 0x09;
 // where in that register it begins.
 constexpr size_t kVirtioType = 0x03;
 constexpr size_t kVirtioBar = 0x04;
+constexpr size_t kVirtioId = 0x05;
 constexpr size_t kVirtioOffset = 0x08;
 constexpr size_t kVirtioLength = 0x0c;
 constexpr size_t kVirtioNotifyMultiplier = 0x10;
+constexpr size_t kVirtioOffsetHigh = 0x10;
+constexpr size_t kVirtioLengthHigh = 0x14;
+constexpr uint8_t kVirtioCapabilitySize = 16;
+constexpr uint8_t kVirtioCapability64Size = 24;
 
 // The common configuration structure, at the offsets the specification fixes.
 constexpr size_t kDeviceFeatureSelect = 0x00;
@@ -80,6 +86,13 @@ void write64(volatile uint8_t *base, size_t offset, uint64_t value) {
 bool PciTransport::probe(volatile void *configuration, const char *&reason) {
   configuration_ = static_cast<volatile uint8_t *>(configuration);
   reason = nullptr;
+  common_region_ = {};
+  notify_region_ = {};
+  interrupt_region_ = {};
+  device_region_ = {};
+  sharedMemory_.fill({});
+  notifyMultiplier_ = 0;
+  needed_ = 0;
   pci_.probe(configuration);
 
   if (!(read16(configuration_, kStatusRegister) & kStatusHasCapabilities)) {
@@ -95,11 +108,22 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
     auto identifier = read8(capability, kCapabilityId);
 
     if (identifier == kCapabilityVendor) {
+      auto capabilityLength = read8(capability, kCapabilityLength);
+      if (capabilityLength < kVirtioCapabilitySize) {
+        reason = "a virtio capability is shorter than its fixed header";
+        return false;
+      }
+
       Region region;
       region.present = true;
       region.bar = read8(capability, kVirtioBar);
       region.offset = read32(capability, kVirtioOffset);
       region.length = read32(capability, kVirtioLength);
+
+      if (region.bar >= 6) {
+        reason = "a virtio capability names an invalid base address register";
+        return false;
+      }
 
       switch (read8(capability, kVirtioType)) {
       case kCapabilityCommon:
@@ -115,6 +139,21 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
       case kCapabilityDevice:
         device_region_ = region;
         break;
+      case kCapabilitySharedMemory: {
+        if (capabilityLength < kVirtioCapability64Size) {
+          reason = "a virtio shared-memory capability is missing its 64-bit extent";
+          return false;
+        }
+        region.offset |= uint64_t{read32(capability, kVirtioOffsetHigh)} << 32;
+        region.length |= uint64_t{read32(capability, kVirtioLengthHigh)} << 32;
+        if (!region.length || region.offset + region.length < region.offset) {
+          reason = "a virtio shared-memory capability has an invalid extent";
+          return false;
+        }
+        sharedMemory_[read8(capability, kVirtioId)] = region;
+        region.present = false;
+        break;
+      }
       default:
         region.present = false;
         break;
@@ -157,7 +196,7 @@ bool PciTransport::attach(volatile uint8_t *const *bars, const char *&reason) {
       return nullptr;
     }
 
-    return bars[region.bar] + region.offset;
+    return bars[region.bar] + static_cast<size_t>(region.offset);
   };
 
   common_ = locate(common_region_);

@@ -56,3 +56,15 @@ virtio_shared_library = custom_target(
 
 user_libraries += {'virtio': virtio_shared_library[0]}
 user_library_schemas += {'virtio': []}
+
+virtio_pci_test = executable(
+  'virtio-pci-test',
+  files('pci_test.cpp', 'pci.cpp', '../pci/pci.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('virtio PCI shared memory', virtio_pci_test)

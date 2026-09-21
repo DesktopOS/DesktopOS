@@ -169,6 +169,17 @@ void pagesetSelfTest() {
   if (Pageset::createPhysical(kNotMemory, kPageSize)->directMapped()) {
     panic("A physical pageset over a hole says the direct map reaches it");
   }
+
+  auto view = Pageset::createPhysicalView(kNotMemory, kPageSize, MemoryCache::kWriteCombining);
+  if (!view->allowsCache(MemoryCache::kWriteCombining) ||
+      view->allowsCache(MemoryCache::kWriteBack)) {
+    panic("A physical view did not retain its cache mode");
+  }
+  view->revokeAll();
+  auto fault = view->fault(0, false);
+  if ((fault.kind != PagesetFault::Kind::kFailed) || (fault.error != SystemCallError::kCanceled)) {
+    panic("A revoked physical view remained accessible");
+  }
 }
 } // namespace desktop::kernel
 #endif

@@ -180,6 +180,8 @@ private:
   // more than one address, which is what an alias is.
   void revoke(const Pageset &pageset, size_t offset, physaddr_t frame);
 
+  void revokeAll(const Pageset &pageset);
+
   // The same walk, making every entry that names that frame read-only rather than removing it.
   void writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame);
 

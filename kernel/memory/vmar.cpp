@@ -513,6 +513,17 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
   }
 }
 
+void Vmar::revokeAll(const Pageset &pageset) {
+  for (const auto &span : mappings_) {
+    const auto &record = span.payload;
+    if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
+      continue;
+    }
+
+    unmap(record, span.start, span.limit - span.start);
+  }
+}
+
 void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame) {
   for (const auto &span : mappings_) {
     const auto &record = span.payload;

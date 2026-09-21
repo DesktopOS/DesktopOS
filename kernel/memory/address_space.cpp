@@ -398,6 +398,11 @@ void AddressSpace::revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, p
   vmar.revoke(pageset, offset, frame);
 }
 
+void AddressSpace::revokeAllIn(Vmar &vmar, const Pageset &pageset) {
+  Spinlock::Region lock(regionLock_);
+  vmar.revokeAll(pageset);
+}
+
 void AddressSpace::writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset,
                                   physaddr_t frame) {
   Spinlock::Region lock(regionLock_);

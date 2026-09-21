@@ -6,6 +6,7 @@
  *   Desktop Virtio Library
  **********************************************************/
 #pragma once
+#include <array>
 #include <desktop/export.h>
 #include <pci/pci.h>
 #include <virtio/transport.h>
@@ -40,13 +41,14 @@ public:
   static constexpr uint8_t kCapabilityNotify = 2;
   static constexpr uint8_t kCapabilityInterrupt = 3;
   static constexpr uint8_t kCapabilityDevice = 4;
+  static constexpr uint8_t kCapabilitySharedMemory = 8;
 
   // Where one structure lives: which base address register, and where in it.
   struct Region {
     bool present = false;
     uint8_t bar = 0;
-    uint32_t offset = 0;
-    uint32_t length = 0;
+    uint64_t offset = 0;
+    uint64_t length = 0;
   };
 
   // Reads the capability chain. False for a function with no virtio capabilities, which is a device
@@ -56,6 +58,13 @@ public:
   // Which base address registers the structures found by `probe` are in, as a bitmap. The driver
   // maps each and hands the mappings back.
   uint32_t neededRegisters() const { return needed_; }
+
+  // A device-owned aperture described by a shared-memory capability. The returned address is an
+  // offset in the named BAR, not a pointer. Shared memory is mapped according to the device
+  // protocol that assigns `id`; it is not part of attach()'s register mappings.
+  const Region *sharedMemory(uint8_t id) const {
+    return sharedMemory_[id].present ? &sharedMemory_[id] : nullptr;
+  }
 
   // Points the transport at the mapped registers. `bars` is indexed by base address register number
   // and holds null for the ones that were not needed.
@@ -95,6 +104,7 @@ private:
   Region notify_region_;
   Region interrupt_region_;
   Region device_region_;
+  std::array<Region, 256> sharedMemory_{};
 
   uint32_t notifyMultiplier_ = 0;
   uint32_t needed_ = 0;

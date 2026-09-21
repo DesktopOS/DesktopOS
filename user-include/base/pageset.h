@@ -56,6 +56,14 @@ public:
   // the start. `system` must carry kCreatePhysicalPageset.
   static Pageset createPhysical(SystemHandle system, uintptr_t address, size_t size);
 
+  // A physical view restricted to one cache mode. revoke() must be called before the underlying
+  // device range is reassigned.
+  static Pageset createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
+                                    MemoryCache cache);
+
+  // Permanently invalidates this pageset and every duplicate or mapping of it.
+  void revoke() const { check(pagesetRevoke(handle_)); }
+
   // A pageset over one contiguous block of memory, with `address` set to where that block is.
   // `addressLimit` bounds where the pages may come from, or zero for no bound. `system` must carry
   // kCreateContiguousPageset.
@@ -89,6 +97,14 @@ inline Pageset PagesetRef::create(size_t size) {
 inline Pageset PagesetRef::createPhysical(SystemHandle system, uintptr_t address, size_t size) {
   PagesetHandle pageset;
   check(pagesetCreatePhysical(system, address, size, &pageset));
+
+  return Pageset(PagesetRef(pageset, size));
+}
+
+inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
+                                              MemoryCache cache) {
+  PagesetHandle pageset;
+  check(pagesetCreatePhysicalView(system, address, size, static_cast<long>(cache), &pageset));
 
   return Pageset(PagesetRef(pageset, size));
 }
