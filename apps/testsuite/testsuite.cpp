@@ -2027,6 +2027,17 @@ static int mapPageset() {
     return 1;
   }
 
+  // Stopping the machine is authority for the same reason crediting the generator is, and this
+  // program was given none: an ordinary program holds no System handle at all, so the call cannot
+  // even reach the rights check. Running it here is safe precisely because it is refused -- see
+  // services/power.md for what is allowed to ask.
+  auto refusedPower =
+      desktop::base::systemPower(desktop::SystemHandle(), desktop::SystemPowerAction::kOff);
+  debugf("Asking the machine to stop: %ld.\n", static_cast<long>(refusedPower));
+  if (refusedPower != desktop::SystemCallError::kBadFile) {
+    return 1;
+  }
+
   // Contiguous memory is the one call that says where memory is, which is half of what pointing a
   // device at a buffer takes. An ordinary program receives no System handle and cannot ask.
   desktop::PagesetHandle contiguous;

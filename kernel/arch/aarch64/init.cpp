@@ -57,10 +57,16 @@ void adoptControlBlock(ProcessorControlBlock *block) {
   asm volatile("msr tpidr_el1, %0" ::"r"(block));
 }
 
-// PSCI, as the devicetree described it. Filled in before the first processor is started and read by
-// nothing else.
+// PSCI, as the devicetree described it. Both are filled in before the first processor is started:
+// the conduit is read by every psciCall from then on, and the function identifier by
+// startProcessors alone, because it is the one PSCI function whose number the tree names.
 uint32_t PsciCpuOn = 0xc4000003;
 bool PsciHypervisorCall = true;
+
+// The stack a secondary boots on, until the scheduler gives it its idle thread's. Four pages, which
+// is what a kernel stack is, and out of the pool because it has to be there for good.
+constexpr size_t kBootStackPages = 4;
+} // namespace
 
 int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t third) {
   register uint64_t x0 asm("x0") = function;
@@ -79,11 +85,6 @@ int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t th
 
   return static_cast<int64_t>(x0);
 }
-
-// The stack a secondary boots on, until the scheduler gives it its idle thread's. Four pages, which
-// is what a kernel stack is, and out of the pool because it has to be there for good.
-constexpr size_t kBootStackPages = 4;
-} // namespace
 
 void initializeKernel() {
   Processors = new std::vector<ProcessorControlBlock *>;

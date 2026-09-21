@@ -46,6 +46,13 @@ Secondary processors are started with PSCI `CPU_ON`. The devicetree supplies CPU
 affinities and the PSCI conduit. `ApStartupData` carries the stack and the active
 kernel root to secondary startup code, which skips primary-only initialization.
 
+Stopping the machine is PSCI as well: `SYSTEM_OFF` and `SYSTEM_RESET`, in
+[machine/qemuarm64/power.cpp](../../machine/qemuarm64/power.cpp), reached through
+`systemPower`. Their function identifiers are fixed by the specification rather
+than named by the devicetree, which is the difference from `CPU_ON`. The conduit
+is the one `startProcessors` established, so nothing may ask before the processors
+have been counted.
+
 ## Translation and interrupt ordering
 
 TLB invalidation uses the required store, invalidation and completion barriers.

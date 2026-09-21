@@ -413,8 +413,13 @@ enum class SystemRights : uint64_t {
   // source does. See randomAdd.
   kSeedRandom = 1ull << 8,
 
+  // Stopping or restarting the machine. Its own right rather than part of any other because it is
+  // the one operation that ends every other process's work, and nothing that merely drives hardware
+  // needs it. See systemPower.
+  kPowerOff = 1ull << 9,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom
+      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

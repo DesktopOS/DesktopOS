@@ -44,4 +44,12 @@ extern ApStartupData *StartApData;
 // the board rather than from this architecture -- how a processor is turned on is firmware, and
 // firmware is the machine's.
 void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCall, uint32_t cpuOn);
+
+// One call into whatever implements PSCI, through the conduit the devicetree named. Negative is the
+// interface's own error; a function that works does not always return at all.
+//
+// Exposed because stopping the machine is PSCI too and belongs to the board rather than here. The
+// conduit is established by startProcessors, so nothing may call this before the processors have
+// been counted.
+int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t third);
 } // namespace desktop::kernel::boot

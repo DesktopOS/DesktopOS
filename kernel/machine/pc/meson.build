@@ -11,4 +11,5 @@ kernel_cpp_sources += files(
   'firmware_tables.cpp',
   'init.cpp',
   'main.cpp',
+  'power.cpp',
 )

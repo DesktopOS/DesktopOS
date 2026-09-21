@@ -58,6 +58,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "power") {
+    right = desktop::SystemRights::kPowerOff;
+    return true;
+  }
+
   return false;
 }
 } // namespace

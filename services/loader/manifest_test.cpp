@@ -103,6 +103,8 @@ int main() {
       desktop::SystemRights::kCreatePhysicalPageset |
           desktop::SystemRights::kCreateContiguousPageset |
           desktop::SystemRights::kCreateScatterPageset);
+  failures += expectManifest(R"({"program":"Program","services":["service"],"system":["power"]})",
+                             desktop::SystemRights::kPowerOff);
 
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"system":true})", "array");

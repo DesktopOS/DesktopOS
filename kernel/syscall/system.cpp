@@ -13,8 +13,10 @@
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
+#include <kernel/power.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
+#include <kernel/system.h>
 
 // The kernel side of common-include/base/system/system.h.
 namespace desktop::kernel::syscall {
@@ -195,5 +197,33 @@ SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
   (void)previous;
   return SystemCallError::kNoCall;
 #endif
+}
+
+SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kPowerOff)) {
+    return SystemCallError::kAccess;
+  }
+
+  switch (action) {
+  case desktop::SystemPowerAction::kOff:
+    machinePowerOff();
+    break;
+  case desktop::SystemPowerAction::kReset:
+    machineReset();
+    break;
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  // Both return only when this machine has no such path. Nothing has been stopped and the caller is
+  // still running, which is what kNoCall says.
+  return SystemCallError::kNoCall;
 }
 } // namespace desktop::kernel::syscall

@@ -17,10 +17,17 @@ interpreter and no namespace:
   The machine cannot come up without this and it has to happen before user space
   exists.
 - The **FADT**, for the interrupt the firmware raises its own events on. Nothing
-  else: turning the machine off needs `\_S5_` out of the DSDT and restarting it
-  needs the FADT's reset register written, and both of those are the
-  interpreter's, so both are here. A panicked kernel stops with a message, which
-  is what it did before any of this.
+  else: turning the machine off needs `\_S5_` out of the DSDT, which is the
+  interpreter's and so is here. A panicked kernel stops with a message, which is
+  what it did before any of this.
+
+The kernel has a reset of its own, in
+[power.cpp](../../kernel/machine/pc/power.cpp), reached through `systemPower` and
+independent of the FADT's reset register: the 0xcf9 reset control port, the
+keyboard controller's reset pulse, then a triple fault, each falling through to
+the next. It exists for a machine with no working interpreter, and the Power
+service tries this service's `reset` first. It cannot turn the machine off, and
+`machinePowerOff` returning is how it says so.
 
 The RSDP comes from the EFI configuration table through `BootInfo`; see
 [kernel/boot.md](../../kernel/boot.md).

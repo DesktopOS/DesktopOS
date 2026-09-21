@@ -113,6 +113,12 @@ struct SystemPoolInfo {
   uint64_t magazinePages;
 };
 
+// What the machine is being asked to do with its power. See systemPower.
+enum class SystemPowerAction : uint32_t {
+  kOff = 0,
+  kReset = 1,
+};
+
 // What a processor running nothing reports as the process it is running. Every real identity is
 // below it, the kernel being zero, so this cannot be mistaken for one.
 inline constexpr uint64_t kIdleProcessor = ~uint64_t{0};
@@ -217,6 +223,19 @@ SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size
 // Test builds only. A production kernel answers kNoCall, which is what a caller should expect and
 // is why the call is declared either way rather than moving the numbers of the calls after it.
 SystemCall SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous);
+
+// Stops or restarts the machine, now, without asking anything else first.
+//
+// The whole of what a kernel can do about power: the registers and the firmware calls that need no
+// interpreter. It does not return when it works.
+//
+// kAccess is a handle without SystemRights::kPowerOff, kInvalid an action this does not define, and
+// kNoCall a machine this kernel has no way to ask -- turning a PC off needs \_S5_ out of the DSDT,
+// which means the AML interpreter, which is the Acpi service's. See services/acpi/acpi.md.
+//
+// Nothing here ends a program, flushes a volume or warns anybody. That ordering is the Power
+// service's and this is its last step; see services/power.md.
+SystemCall SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

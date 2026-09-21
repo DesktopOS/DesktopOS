@@ -13,5 +13,6 @@ kernel_cpp_sources += files(
   'devices.cpp',
   'devicetree.cpp',
   'main.cpp',
+  'power.cpp',
   'serial.cpp',
 )
