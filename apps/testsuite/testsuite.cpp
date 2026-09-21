@@ -974,6 +974,80 @@ static int useProcessMemoryInfo() {
   return failures;
 }
 
+// This process's counters through both processList and processMemoryInfo, compared once. Non-zero
+// is how many of the three comparisons failed, and `complain` whether to say so.
+//
+// Retried by its caller, for the reason copyOnWriteCounts is retried: the two calls read a moment
+// apart, and what moves in between is not only this thread. A pager collecting pages of a pageset
+// mapped into this address space takes them back whenever it is scheduled to, which shifts these
+// counters by far more than two reads a moment apart should have to allow for. The slack stays
+// small and the attempt is thrown away instead, because widening it is giving up the thing under
+// test -- that these are two ways of reaching one set of counters rather than two answers.
+static int processListCounters(uint64_t id, bool complain) {
+  constexpr size_t kBatch = desktop::kMaxProcessListBatch;
+
+  desktop::ProcessListEntry self = {};
+  auto found = false;
+  uint64_t after = 0;
+
+  for (;;) {
+    desktop::ProcessListEntry entries[kBatch];
+    size_t reported = 0;
+
+    if (desktop::base::processList(after, entries, kBatch, &reported) !=
+        desktop::SystemCallError::kSuccess) {
+      return 1;
+    }
+
+    for (size_t index = 0; index < reported; ++index) {
+      if (entries[index].id == id) {
+        self = entries[index];
+        found = true;
+      }
+    }
+
+    if (reported < kBatch) {
+      break;
+    }
+
+    after = entries[reported - 1].id + 1;
+  }
+
+  if (!found) {
+    if (complain) {
+      desktop::base::logError("This process, %llu, is not in its own process list.",
+                              static_cast<unsigned long long>(id));
+    }
+    return 1;
+  }
+
+  desktop::ProcessMemoryInfo mine = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine);
+
+  constexpr uint64_t kSlack = 16;
+  auto near = [](uint64_t left, uint64_t right, uint64_t slack) {
+    return (left > right) ? ((left - right) <= slack) : ((right - left) <= slack);
+  };
+
+  int failures = 0;
+  failures += !near(self.residentPages, mine.residentPages, kSlack);
+  failures += !near(self.privatePages, mine.privatePages, kSlack);
+  failures += !near(self.tablePages, mine.tablePages, kSlack);
+
+  if (failures && complain) {
+    desktop::base::logError(
+        "Listing said %llu resident, %llu private, %llu table; asking said %llu, %llu, %llu.",
+        static_cast<unsigned long long>(self.residentPages),
+        static_cast<unsigned long long>(self.privatePages),
+        static_cast<unsigned long long>(self.tablePages),
+        static_cast<unsigned long long>(mine.residentPages),
+        static_cast<unsigned long long>(mine.privatePages),
+        static_cast<unsigned long long>(mine.tablePages));
+  }
+
+  return failures;
+}
+
 // Reads every process on the machine, in batches, and cross-checks what it says about this one.
 //
 // The claim under test is that this and processMemoryInfo are two ways of reaching one set of
@@ -1048,31 +1122,17 @@ static int useProcessList() {
   failures += !self->nameLength;
   failures += named != 3;
 
-  // The same counters through the other call. They are read a moment apart and this process is
-  // running in between, so the comparison is loose in the one direction it has to be: the tables
-  // never shrink, and the resident set moves only by what this thread does between the two.
-  desktop::ProcessMemoryInfo mine = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine);
-
-  constexpr uint64_t kSlack = 16;
-  auto near = [](uint64_t left, uint64_t right, uint64_t slack) {
-    return (left > right) ? ((left - right) <= slack) : ((right - left) <= slack);
-  };
-
-  failures += !near(self->residentPages, mine.residentPages, kSlack);
-  failures += !near(self->privatePages, mine.privatePages, kSlack);
-  failures += !near(self->tablePages, mine.tablePages, kSlack);
-
-  if (failures) {
-    desktop::base::logError(
-        "Listing said %llu resident, %llu private, %llu table; asking said %llu, %llu, %llu.",
-        static_cast<unsigned long long>(self->residentPages),
-        static_cast<unsigned long long>(self->privatePages),
-        static_cast<unsigned long long>(self->tablePages),
-        static_cast<unsigned long long>(mine.residentPages),
-        static_cast<unsigned long long>(mine.privatePages),
-        static_cast<unsigned long long>(mine.tablePages));
+  // The same counters through the other call, retried for the reason processListCounters gives.
+  constexpr unsigned kCounterAttempts = 4;
+  int counters = 0;
+  for (unsigned attempt = 0; attempt < kCounterAttempts; ++attempt) {
+    counters = processListCounters(id, attempt + 1 == kCounterAttempts);
+    if (!counters) {
+      break;
+    }
   }
+
+  failures += counters;
 
   // One at a time reaches the same set. A process could start or end while this runs, so the
   // identities it finds are compared as a subset rather than for equality -- what is being tested
@@ -9390,24 +9450,32 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   failures += !listedThreads.size();
 
   // **None of them is running, and that is the right answer.** A process asking about its own
-  // threads over RPC is a process whose asking thread is blocked waiting for the reply -- so the
-  // one thread that could be running is exactly the one that cannot be. Anything asking this of
-  // itself sees the same, and a caller expecting to find itself running would be waiting for a
-  // state that is only ever true while nobody is looking.
+  // threads over RPC cannot have a thread on a processor: the server is using it to answer.
+  // Anything asking this of itself sees the same, and a caller expecting to find itself running
+  // would be waiting for a state that is only ever true while nobody is looking.
+  //
+  // Not blocked, though, which is a different claim and not one to make. Writing the request is
+  // what makes the server runnable, and the server can be given the processor before the asking
+  // thread has travelled the few instructions from there to the wait it is heading for -- so the
+  // asking thread is as likely to be queued as parked. Which of the two it is says nothing about
+  // this interface; that neither of them is running is the whole of the point.
   auto running = 0;
-  auto waiting = 0;
+  auto settled = 0;
   for (auto thread : listedThreads) {
     failures += !thread.getId();
 
     if (thread.getState() == ::ThreadState::RUNNING) {
       ++running;
-    } else if (thread.getState() == ::ThreadState::WAITING) {
-      ++waiting;
+    } else if ((thread.getState() == ::ThreadState::WAITING) ||
+               (thread.getState() == ::ThreadState::READY)) {
+      ++settled;
     }
   }
 
   failures += running != 0;
-  failures += !waiting;
+
+  // And every one of them is one of those two, rather than half started or part way out.
+  failures += settled != static_cast<int>(listedThreads.size());
 
   // Identities come off the counter processes draw from, so no thread shares one with its process.
   for (auto thread : listedThreads) {
