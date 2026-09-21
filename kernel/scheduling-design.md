@@ -264,7 +264,10 @@ either the kernel gains its own MADT, SRAT and CPPC parsing, or the ACPI service
 pushes topology in at boot. That decision should be made explicitly.
 
 **A platform power layer.** There is none. Idle is `sti; hlt` or `wfi`; there are no
-C-states, no MWAIT, no P-states, no CPPC or HWP, no governor. Utilisation-driven
+C-states, no MWAIT, no P-states, no CPPC or HWP, no governor. Coming back from a halted
+processor already costs about a millisecond of a wakeup on this host against 8 µs of
+scheduling, so idle exit is the term worth measuring first; see
+[the wake path](#the-wake-path). Utilisation-driven
 frequency selection, race-to-idle, deep idle state selection and power modes all rest
 on a layer that has to be built from nothing, and most of that is architecture and
 driver work rather than scheduler work.
@@ -308,13 +311,10 @@ not change.
 A boot asks for sub-millisecond deadlines constantly, and every one of them used to
 become a millisecond, so this is not only a scheduler concern.
 
-The gain is not visible in end-to-end wake latency under emulation. A 500 µs deadline
-measured from user space is answered in roughly 1.4 ms on both architectures, and
-restoring the old rounding moved that by less than the run-to-run spread: what
-dominates is the interrupt, the deferred call, the wake and the switch, not the
-deadline. The arming itself was confirmed directly, by logging the computed cycle
-counts. Reducing that wake path is separate work, and worth measuring before any
-slice shorter than about a millisecond is believed.
+The gain is not visible in end-to-end wake latency under emulation, where a 500 µs
+deadline measured from user space is answered in roughly 1.4 ms either way. That is
+emulation and not this code; see [the wake path](#the-wake-path). The arming itself was
+confirmed directly, by logging the computed cycle counts.
 
 ### Per-CPU preemption deadlines
 
@@ -369,8 +369,58 @@ priority nothing in user space can set: one spinner below everything else, one f
 than the processor count above it, and the sleeping thread at the top. Against the
 unconditional guard it measured 9504 µs of lateness on a 2 ms deadline -- the remainder
 of the quantum, as arithmetic predicts. It now measures 576-1125 µs across both
-architectures, both device sets and `smp=1`, which is the wake path itself and not the
-scheduler.
+architectures, both device sets and `smp=1` under TCG, and 7-8 µs on hardware. What is
+left is not the scheduler; see [the wake path](#the-wake-path).
+
+## The wake path
+
+Measured 2026-09-20 on a ten-core Apple silicon host: four processors, 1 GB, a 2 ms
+timer deadline taken sixteen times with the best round reported, three runs of each
+configuration. Under HVF the guest's instructions and its generic timer run on the
+hardware, so what it measures is this code; under TCG everything is interpreted and what
+it measures is mostly QEMU.
+
+    tools/run.py test aarch64 --headless
+    # and that build's QEMU line with -M virt,gic-version=3,msi=gicv2m,accel=hvf and
+    # -cpu host, which the qemu_hardware_acceleration option sets. The option changes
+    # only the QEMU command, so the same build serves both.
+
+Microseconds past the deadline, cumulative, as a temporary probe latched them at the
+timer interrupt, at the point the timer is signalled, at the selection of the thread, and
+on its return:
+
+| | interrupt | signal | selected | running |
+|---|---:|---:|---:|---:|
+| HVF, a thread on every processor | 0 | 4-5 | 7-8 | **7-8** |
+| HVF, machine idle | 878-1004 | 884-1009 | 888-1013 | **890-1014** |
+| TCG, both architectures, every processor busy | 65-541 | 115-554 | 130-572 | **197-594** |
+
+So the scheduler's share of a wakeup is **7-8 µs**: about 4 µs to get out of the timer
+interrupt and into the deferred call that signals the timer, 3 µs through the wake, the
+run queue and the inter-processor interrupt, and under 1 µs for the switch itself. The
+generic timer is exact -- the interrupt lands at the deadline, not after it.
+
+The TCG spread is the measurement to distrust. It varies by a factor of eight between
+runs of the same build, the variation is all in the interrupt term, and the software
+terms behind it stay near 40 µs throughout, which is what a host scheduling its own
+threads looks like rather than a guest doing work.
+
+Two conclusions follow.
+
+**Requested slices of 0.5-1 ms are not near any floor.** The earlier reading of roughly
+1 ms for a wakeup was TCG, and taking it for this code was wrong: it is over two orders
+of magnitude above what the path costs. Nothing about the software argues for longer
+slices than the latency classes ask for.
+
+**Idle exit, not scheduling, is what a wakeup waits for.** A processor executing
+anything takes the interrupt at the deadline; a halted one takes about a millisecond to
+come back. QEMU's own wake path is most of that number and it does not predict a real
+machine, where a C-state exit is tens to hundreds of microseconds rather than a
+thousand. The shape holds either way, and it is the shape
+[placement](#placement-and-power) is built around: the cost of waking a sleeping
+processor is the term that dominates, which is why an interactive wakeup can be worth
+sending to a processor that is already awake, and why measuring idle exit on real
+hardware comes before tuning any of it.
 
 ## Sequencing
 
