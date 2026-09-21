@@ -14,8 +14,14 @@
 // layout is one thing to get right and the sequence of operations is another.
 namespace desktop::virtiogpu {
 
-// Commands. Only the 2D ones are here: 3D needs a rendering context and a command stream, which is
-// a different device to drive and not one a console needs.
+constexpr unsigned kFeatureVirgl = 0;
+constexpr unsigned kFeatureResourceBlob = 3;
+constexpr unsigned kFeatureContextInit = 4;
+
+constexpr uint32_t kFlagFence = 1 << 0;
+constexpr uint32_t kFlagRingIndex = 1 << 1;
+
+// Commands.
 constexpr uint32_t kCmdGetDisplayInfo = 0x0100;
 constexpr uint32_t kCmdResourceCreate2d = 0x0101;
 constexpr uint32_t kCmdResourceUnref = 0x0102;
@@ -23,12 +29,42 @@ constexpr uint32_t kCmdSetScanout = 0x0103;
 constexpr uint32_t kCmdResourceFlush = 0x0104;
 constexpr uint32_t kCmdTransferToHost2d = 0x0105;
 constexpr uint32_t kCmdResourceAttachBacking = 0x0106;
+constexpr uint32_t kCmdGetCapsetInfo = 0x0108;
+constexpr uint32_t kCmdGetCapset = 0x0109;
+constexpr uint32_t kCmdResourceCreateBlob = 0x010c;
+constexpr uint32_t kCmdSetScanoutBlob = 0x010d;
+constexpr uint32_t kCmdContextCreate = 0x0200;
+constexpr uint32_t kCmdContextDestroy = 0x0201;
+constexpr uint32_t kCmdContextAttachResource = 0x0202;
+constexpr uint32_t kCmdContextDetachResource = 0x0203;
+constexpr uint32_t kCmdSubmit3d = 0x0207;
+constexpr uint32_t kCmdResourceMapBlob = 0x0208;
+constexpr uint32_t kCmdResourceUnmapBlob = 0x0209;
 
 // Answers. Everything below kRespErrorUnspecified is a success, which is how a driver tells the two
 // apart without knowing every code either kind can be.
 constexpr uint32_t kRespOkNoData = 0x1100;
 constexpr uint32_t kRespOkDisplayInfo = 0x1101;
+constexpr uint32_t kRespOkCapsetInfo = 0x1102;
+constexpr uint32_t kRespOkCapset = 0x1103;
+constexpr uint32_t kRespOkMapInfo = 0x1106;
 constexpr uint32_t kRespErrorUnspecified = 0x1200;
+
+constexpr uint32_t kCapsetVenus = 4;
+constexpr uint32_t kSharedMemoryHostVisible = 1;
+
+constexpr uint32_t kBlobMemoryGuest = 1;
+constexpr uint32_t kBlobMemoryHost3d = 2;
+constexpr uint32_t kBlobMemoryHost3dGuest = 3;
+constexpr uint32_t kBlobFlagMappable = 1 << 0;
+constexpr uint32_t kBlobFlagShareable = 1 << 1;
+constexpr uint32_t kBlobFlagCrossDevice = 1 << 2;
+
+constexpr uint32_t kMapCacheMask = 0xf;
+constexpr uint32_t kMapCacheNone = 0;
+constexpr uint32_t kMapCacheCached = 1;
+constexpr uint32_t kMapCacheUncached = 2;
+constexpr uint32_t kMapCacheWriteCombining = 3;
 
 // Little-endian 0xXXRRGGBB, which is what <drivers/display.capnp> promises and what QEMU's own
 // surface is: blue in the lowest byte, and a top byte the device ignores.
@@ -118,12 +154,103 @@ struct ResourceFlush {
   uint32_t padding;
 } __attribute__((packed));
 
+struct GetCapsetInfo {
+  Header header;
+  uint32_t index;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct CapsetInfo {
+  Header header;
+  uint32_t id;
+  uint32_t maximumVersion;
+  uint32_t maximumSize;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct GetCapset {
+  Header header;
+  uint32_t id;
+  uint32_t version;
+} __attribute__((packed));
+
+struct Capset {
+  Header header;
+  uint8_t data[];
+} __attribute__((packed));
+
+struct ContextCreate {
+  Header header;
+  uint32_t nameLength;
+  uint32_t initialization;
+  char name[64];
+} __attribute__((packed));
+
+struct ContextDestroy {
+  Header header;
+} __attribute__((packed));
+
+struct ContextResource {
+  Header header;
+  uint32_t resourceId;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct ResourceCreateBlob {
+  Header header;
+  uint32_t resourceId;
+  uint32_t memory;
+  uint32_t flags;
+  uint32_t entryCount;
+  uint64_t blobId;
+  uint64_t size;
+} __attribute__((packed));
+
+struct Submit3d {
+  Header header;
+  uint32_t size;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct ResourceMapBlob {
+  Header header;
+  uint32_t resourceId;
+  uint32_t padding;
+  uint64_t offset;
+} __attribute__((packed));
+
+struct MapInfo {
+  Header header;
+  uint32_t mapInfo;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct ResourceUnmapBlob {
+  Header header;
+  uint32_t resourceId;
+  uint32_t padding;
+} __attribute__((packed));
+
+struct SetScanoutBlob {
+  Header header;
+  Rect rect;
+  uint32_t scanoutId;
+  uint32_t resourceId;
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t padding;
+  uint32_t strides[4];
+  uint32_t offsets[4];
+} __attribute__((packed));
+
 // The device's own configuration space, which begins after the transport's registers.
 struct Configuration {
   uint32_t eventsRead;
   uint32_t eventsClear;
   uint32_t scanoutCount;
-  uint32_t reserved;
+  uint32_t capsetCount;
+  uint32_t blobAlignment;
 } __attribute__((packed));
 
 inline bool succeeded(uint32_t type) { return type < kRespErrorUnspecified; }

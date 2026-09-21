@@ -134,6 +134,7 @@ program_schemas += {
   'Compositor': [
     'window',
     'display',
+    'gpu',
     'keyboard',
     'pointer',
     'device',

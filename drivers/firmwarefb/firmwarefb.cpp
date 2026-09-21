@@ -83,6 +83,11 @@ public:
     co_return;
   }
 
+  base::rpc::Handled accelerator(AcceleratorContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   void start(base::Channel provider) {
     provider_ = std::move(provider);
     server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *this);

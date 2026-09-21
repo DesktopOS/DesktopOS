@@ -30,6 +30,8 @@
 #include <display.rpc.h>
 #include <exception>
 #include <font/font.h>
+#include <gpu.capnp.h>
+#include <gpu.rpc.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -60,6 +62,8 @@ namespace {
 // about how large they are. 240 is two pixels to the logical unit, which is what the schema
 // defaults to as well; this constant is only what a broken install falls back on.
 constexpr uint32_t kFallbackScale = 240;
+constexpr uint32_t kGpuMemoryHost3d = 2;
+constexpr uint32_t kGpuBlobMappable = 1;
 
 // The screen's density from system.display.scale.
 //
@@ -685,6 +689,114 @@ desktop::base::Task attachDevice(desktop::base::Executor &executor,
   executor.stop();
 }
 
+desktop::base::Task probeGpu(desktop::base::Executor &executor,
+                             desktop::rpc::Display::Client &display) {
+  auto accelerated = co_await display.acceleratorRequest().send();
+  if (!accelerated.ok()) {
+    if (accelerated.status() != desktop::SystemCallError::kNoCall) {
+      desktop::base::logWarning(
+          "The display's accelerator probe failed with %ld; using CPU drawing.",
+          static_cast<long>(accelerated.status()));
+    }
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel gpuChannel{desktop::base::ChannelRef(accelerated.handles.gpu)};
+  desktop::base::rpc::Client gpuTransport(executor, gpuChannel.handle(),
+                                          desktop::rpc::Gpu::kInterfaceId);
+  desktop::rpc::Gpu::Client gpu(gpuTransport);
+  gpuTransport.start();
+
+  auto capabilities = co_await gpu.capabilitiesRequest().send();
+  if (!capabilities.ok()) {
+    desktop::base::logWarning("Reading GPU capabilities failed with %ld; using CPU drawing.",
+                              static_cast<long>(capabilities.status()));
+    gpuTransport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  auto create = gpu.createContextRequest();
+  create.setName("compositor-probe");
+  create.setTimelines(1);
+  auto created = co_await create.send();
+  if (!created.ok()) {
+    desktop::base::logWarning("Creating the GPU probe context failed with %ld; using CPU drawing.",
+                              static_cast<long>(created.status()));
+    gpuTransport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel contextChannel{desktop::base::ChannelRef(created.handles.context)};
+  desktop::base::rpc::Client contextTransport(executor, contextChannel.handle(),
+                                              desktop::rpc::GpuContext::kInterfaceId);
+  desktop::rpc::GpuContext::Client gpuContext(contextTransport);
+  contextTransport.start();
+
+  auto blob = gpuContext.createBlobRequest();
+  blob.setMemory(kGpuMemoryHost3d);
+  blob.setFlags(kGpuBlobMappable);
+  blob.setBlobId(0);
+  blob.setSize(4096);
+  auto made = co_await blob.send();
+  if (!made.ok()) {
+    desktop::base::logWarning("Creating a GPU probe blob failed with %ld; using CPU drawing.",
+                              static_cast<long>(made.status()));
+    contextTransport.stop();
+    gpuTransport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel resourceChannel{desktop::base::ChannelRef(made.handles.resource)};
+  desktop::base::rpc::Client resourceTransport(executor, resourceChannel.handle(),
+                                               desktop::rpc::GpuResource::kInterfaceId);
+  desktop::rpc::GpuResource::Client resource(resourceTransport);
+  resourceTransport.start();
+
+  auto mapped = co_await resource.mapRequest().send();
+  auto mappingSucceeded = mapped.ok();
+  if (mappingSucceeded) {
+    try {
+      desktop::base::Pageset pages{
+          desktop::base::PagesetRef(mapped.handles.pages, mapped.results().getSize())};
+      auto mapping =
+          desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, mapped.results().getSize());
+      auto address = mapping.map(
+          pages, mapped.results().getSize(), desktop::MemoryPermissions::kReadWrite,
+          static_cast<desktop::MemoryCache>(mapped.results().getCache()), 0, mapping.start());
+      __builtin_memset(reinterpret_cast<void *>(address), 0, mapped.results().getSize());
+      auto unmapped = co_await resource.unmapRequest().send();
+      if (!unmapped.ok()) {
+        desktop::base::logWarning("Unmapping the GPU probe blob failed with %ld.",
+                                  static_cast<long>(unmapped.status()));
+        mappingSucceeded = false;
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Mapping the GPU probe blob failed: %s.", thrown.what());
+      mappingSucceeded = false;
+    }
+  }
+
+  if (mappingSucceeded) {
+    desktop::base::logInfo(
+        "GPU transport: %s, Venus capset %u, %llu MB aperture; CPU drawing remains active.",
+        capabilities.results().getDevice().cStr(), capabilities.results().getCapsetVersion(),
+        static_cast<unsigned long long>(capabilities.results().getApertureSize() / (1024 * 1024)));
+  } else {
+    desktop::base::logWarning("The GPU blob mapping probe failed; using CPU drawing.");
+  }
+
+  (void)co_await resource.destroyRequest().send();
+  (void)co_await gpuContext.destroyRequest().send();
+  resourceTransport.stop();
+  contextTransport.stop();
+  gpuTransport.stop();
+  executor.stop();
+}
+
 // Follows the pointer for as long as this runs, and moves the cursor.
 desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &screen) {
   auto axes = co_await pointer.axesRequest().send();
@@ -833,6 +945,9 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Display::Client display(displayTransport);
   displayTransport.start();
   screen.serve(display);
+
+  executor.spawn(probeGpu(executor, display));
+  executor.run();
 
   desktop::base::logInfo("%s is composing a %u by %u logical screen at a scale of %u/120.", argv[0],
                          screen.layout().width(), screen.layout().height(), screen.scale());

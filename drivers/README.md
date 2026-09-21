@@ -160,15 +160,17 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp)
+[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp)
 and [ATA](ata.capnp) are bus transports rather than classes: each is what one controller driver
 gives one device driver. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
 Venus-capable virtio-gpu PCI function on both guest architectures. The existing 2D
-display interface continues to work on that function and remains the fallback
-until the complete guest accelerated path passes its startup checks.
+display interface continues to work on that function. A negotiated function also exposes
+native Venus contexts, blob resources, fenced submission and direct blob scanout through
+`Display.accelerator`; the compositor probes allocation and mapping but continues to use the
+2D CPU path until the Vulkan drawing backend is connected.
 
 RPC handles are fixed named fields, transferred separately from payload bytes.
 The schema field indicates presence; generated code verifies the transferred kind.

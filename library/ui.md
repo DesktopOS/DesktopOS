@@ -125,7 +125,10 @@ configuration may differ. Keep Skia-specific objects out of public service
 protocols. Sharing pixel/buffer contracts and font resources remains useful even
 when clients ship different rendering libraries.
 
-GPU rendering is an eventual goal, including compositor acceleration. Keep scene
+GPU rendering remains incomplete. The virtio-gpu driver now exposes the
+[native GPU service](../drivers/gpu.md), including Venus capabilities, fenced submission,
+host-visible blob mappings and direct blob scanout. The compositor validates allocation and
+mapping at startup but still draws and presents through the CPU framebuffer. Keep scene
 commands independent of CPU pixel mappings and window transport. Scene
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See
@@ -133,14 +136,14 @@ wrap pixels and complete drawing synchronously before presentation. See
 verify playback after destroying the scene's glyph cache and FreeType faces.
 This validates retained image ownership, not GPU synchronization.
 
-A future GPU backend must own its device/context and render resources, record
+The Vulkan drawing backend must own its device/context and render resources, record
 commands without requiring CPU pixel access, and transfer a render-completion
 fence with the submitted buffer. The compositor must wait before sampling it and
 return a release fence before reuse or retirement. Buffer import/export must
 specify format, planes, stride/modifiers and access rights; configuration
-generations and damage still apply. Device loss and shutdown must drain or cancel
-GPU work before freeing resources. These are proposals, not current protocol
-facilities. Keep GPU details out of layout and control state; avoid a synchronous
+generations and damage still apply. Native contexts terminate their resources when their
+channels close, and mapped aperture views are revoked before reuse. Window image sharing and
+release synchronization are not implemented. Keep GPU details out of layout and control state; avoid a synchronous
 readback or full-frame CPU copy as the default accelerated presentation path.
 
 The current text adapter keeps owned immutable copies of FreeType masks.

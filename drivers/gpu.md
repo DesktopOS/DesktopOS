@@ -1,0 +1,24 @@
+# Native GPU service
+
+[`Display.accelerator`](display.capnp) returns a channel speaking [`Gpu`](gpu.capnp)
+only when virtio-gpu negotiated VIRGL, blob resources and context initialization,
+published a valid host-visible shared-memory aperture, and supplied a Venus capset.
+Firmware displays and incomplete virtio devices answer `kNoCall`. `Display.frame` and
+`Display.flush` remain available independently.
+
+The service exposes context and resource capabilities. Virtio context and resource
+identifiers stay inside `VirtioGpu`; clients transfer channels, metadata and completion
+tokens. A fenced `submit` reply means host command processing and GPU work on the selected
+timeline have completed. `present` returns after the fenced `SET_SCANOUT_BLOB` response.
+Submission dependencies must be completed tokens from the same context.
+
+Mappable host blobs receive ranges from the host-visible aperture when `map` is called.
+The returned pageset covers only that range and enforces the cache mode returned by
+`RESOURCE_MAP_BLOB`. Before `UNMAP_BLOB`, resource destruction or client teardown can make
+the range reusable, the driver permanently revokes every mapping of the pageset. A failed
+unmap leaves the range quarantined.
+
+The compositor currently runs an allocation, mapping and revocation probe when this service
+is present, then continues with CPU drawing and 2D presentation. Venus userspace, Vulkan
+rendering, shared application images and accelerated compositor scanout are the remaining
+steps before `--graphics=vulkan` can pass its guest presentation check.

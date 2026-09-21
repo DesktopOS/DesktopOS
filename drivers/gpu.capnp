@@ -1,0 +1,56 @@
+@0xb98516f32530af7e;
+
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# Native GPU resources. Protocol values describe memory and synchronization; Vulkan objects and
+# virtio resource identifiers stay in the rendering library and driver that own them.
+interface Gpu {
+  # The negotiated Venus protocol and the host-visible aperture available for blob mappings.
+  capabilities @0 () -> (device :Text,
+                         capsetVersion :UInt32,
+                         capset :Data,
+                         apertureSize :UInt64,
+                         blobAlignment :UInt32,
+                         maxTimelines :UInt32);
+
+  # One host rendering context. `timelines` includes timeline zero, which Venus reserves for host
+  # command processing. Context and resource channels are capabilities, not numeric device ids.
+  createContext @1 (name :Text, timelines :UInt32)
+                   -> (context :UInt32 $Rpc.handle(channel));
+}
+
+interface GpuContext {
+  # Values are the virtio-gpu blob memory and usage flag fields. Unsupported combinations fail
+  # before a resource is created. Host-only blobs have no guest backing entries.
+  createBlob @0 (memory :UInt32, flags :UInt32, blobId :UInt64, size :UInt64)
+                -> (resource :UInt32 $Rpc.handle(channel));
+
+  # The returned token completes after the fenced host response, including GPU execution on the
+  # selected timeline. Dependencies name earlier tokens from this context.
+  submit @1 (command :Data, timeline :UInt8, dependencies :List(UInt64))
+             -> (completion :UInt64);
+
+  # Permanently closes the context and every resource made through it. Closing the channel has the
+  # same effect.
+  destroy @2 () -> ();
+}
+
+interface GpuResource {
+  info @0 () -> (size :UInt64, blobId :UInt64, flags :UInt32);
+
+  # Maps only this resource's part of the device aperture. `cache` is a desktop::MemoryCache value;
+  # the pageset enforces it and can be revoked by the driver before the range is returned to the
+  # device. A resource without the mappable flag returns kAccess.
+  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64, cache :UInt32);
+
+  # Revokes every mapping before the device is allowed to reuse the aperture range.
+  unmap @2 () -> ();
+
+  # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB; the first version
+  # accepts one packed plane and a full-resource rectangle.
+  present @3 (width :UInt32, height :UInt32, format :UInt32,
+              stride :UInt32, offset :UInt32) -> (completion :UInt64);
+
+  # Permanently closes the resource. Closing the channel has the same effect.
+  destroy @4 () -> ();
+}

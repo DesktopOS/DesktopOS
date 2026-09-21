@@ -86,6 +86,7 @@ capnp_schemas += {
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
+  'gpu': 'drivers/gpu.capnp',
   'keyboard': 'drivers/keyboard.capnp',
   'pointer': 'drivers/pointer.capnp',
   'ps2': 'drivers/ps2.capnp',
@@ -103,7 +104,7 @@ program_schemas += {
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
-  'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
+  'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
 }

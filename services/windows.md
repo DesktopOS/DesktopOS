@@ -17,6 +17,11 @@ Scene, layout, frame and seat logic can be tested on the host without a display
 service. Pixel data remains in shared memory; RPC carries configuration, buffer
 identifiers and damage rectangles.
 
+The display may also expose the [native GPU service](../drivers/gpu.md). The compositor
+currently probes that transport and continues to allocate CPU window buffers, compose with a
+raster `SkCanvas`, and flush the CPU display frame. GPU window leases and imported compositor
+images are not part of the Window interface yet.
+
 ## Coordinates and scaling
 
 Window dimensions and input coordinates use logical units. Scale is an integer in

@@ -47,4 +47,9 @@ interface Display {
   # The generation rather than a subscription, because one display serves every caller through one
   # service: there is nowhere to keep "what this caller has seen" that is not the caller itself.
   watch @3 (since :UInt32) -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
+
+  # A channel speaking Gpu when the complete native accelerated path is available. CPU displays
+  # and virtio devices without Venus, blob, context-init and host-visible-memory support answer
+  # kNoCall. Callers retain frame() and flush() as an independent fallback.
+  accelerator @4 () -> (gpu :UInt32 $Rpc.handle(channel));
 }

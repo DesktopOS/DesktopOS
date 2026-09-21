@@ -25,6 +25,9 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <gpu.capnp.h>
+#include <gpu.rpc.h>
+#include <limits>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -34,11 +37,8 @@
 
 // A display, which on both machines is the same virtio device on a different bus -- virtio-gpu-pci
 // on the PC and virtio-gpu-device on the virt board, exactly as the block and entropy drivers span
-// the two. What it serves is <drivers/display.capnp>: a pageset of pixels and a way to say which
-// part of them changed.
-//
-// Only the 2D commands. A 3D context is a command stream and a different device to drive, and what
-// a console needs is somewhere to put pixels.
+// the two. It always serves <drivers/display.capnp>'s CPU framebuffer. A PCI function with the
+// complete Venus feature set also serves <drivers/gpu.capnp> without changing that fallback.
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
@@ -70,6 +70,7 @@ constexpr uint32_t kFallbackHeight = 768;
 // window dragged down to nothing would otherwise become a screen of no rows.
 constexpr uint32_t kMinWidth = 320;
 constexpr uint32_t kMinHeight = 200;
+constexpr unsigned kFeatureBlobAlignment = 5;
 
 // A virtio-gpu 2D resource has no stride: it is tightly packed, and a transfer's offset is an
 // offset into that packing. So the mode is a prefix of the framebuffer rather than a sub-rectangle
@@ -84,7 +85,7 @@ constexpr size_t kAttachCommandSize = sizeof(desktop::virtiogpu::ResourceAttachB
 constexpr size_t kRequestOffset = kPageSize;
 constexpr size_t kRequestExtent = (kAttachCommandSize + kPageSize - 1) & ~(kPageSize - 1);
 constexpr size_t kResponseOffset = kRequestOffset + kRequestExtent;
-constexpr size_t kResponseExtent = kPageSize;
+constexpr size_t kResponseExtent = 16 * kPageSize;
 
 static_assert(kFrameSize % kPageSize == 0);
 
@@ -144,6 +145,24 @@ struct BoundDevice {
   uint32_t generation = 0;
   uint32_t resourceId = kNoResource;
 
+  // Present only when the PCI function negotiated the complete Venus transport. The aperture is
+  // never mapped wholesale: each blob receives a bounded pageset for its allocated subrange.
+  bool accelerated = false;
+  uint64_t negotiatedFeatures = 0;
+  uintptr_t apertureAddress = 0;
+  uint64_t apertureSize = 0;
+  uint32_t blobAlignment = kPageSize;
+  uint32_t capsetVersion = 0;
+  std::vector<uint8_t> venusCapset;
+  uint32_t nextContextId = 1;
+  uint32_t nextResourceId = 3;
+
+  struct ApertureRange {
+    uint64_t offset;
+    uint64_t size;
+  };
+  std::vector<ApertureRange> apertureFree;
+
   // The one request buffer, and whoever has it. Every command in this driver is built in the same
   // memory, so a flush and a resize take turns; idleWrite says it has been let go.
   bool busy = false;
@@ -154,6 +173,7 @@ struct BoundDevice {
   // -- a flag for what happened and a channel to wake whoever is waiting for it, which is what this
   // tree uses in place of a condition variable. See drivers/virtiokeyboard/virtiokeyboard.cpp.
   bool completed = false;
+  uint32_t completedBytes = 0;
   desktop::base::Channel doneRead;
   desktop::base::Channel doneWrite;
   bool changed = false;
@@ -235,6 +255,7 @@ public:
     // Both before the descriptor is offered, which is the one moment nothing is outstanding: any
     // flag or signal found here is the last command's and cannot be this one's.
     device_.completed = false;
+    device_.completedBytes = 0;
     drain(device_.doneRead);
 
     uint16_t head = 0;
@@ -257,6 +278,13 @@ public:
     }
 
     device_.completed = false;
+
+    if (device_.completedBytes < expected) {
+      desktop::base::logError("%s returned a %u-byte answer where %llu were required.",
+                              device_.name.c_str(), device_.completedBytes,
+                              static_cast<unsigned long long>(expected));
+      co_return false;
+    }
 
     auto type = reinterpret_cast<const desktop::virtiogpu::Header *>(device_.response)->type;
     if (!desktop::virtiogpu::succeeded(type)) {
@@ -324,6 +352,7 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
     auto finished = false;
     while (device.queue.take(descriptor, written)) {
       finished = true;
+      device.completedBytes = written;
     }
 
     if (finished) {
@@ -376,6 +405,81 @@ desktop::base::Async<bool> acquire(desktop::base::Executor &executor, BoundDevic
 void release(BoundDevice &device) {
   device.busy = false;
   signal(device, device.idleWrite, "an idle device");
+}
+
+uint64_t allocateAperture(BoundDevice &device, uint64_t size) {
+  auto alignment = static_cast<uint64_t>(device.blobAlignment);
+  if (alignment < kPageSize) {
+    alignment = kPageSize;
+  }
+
+  if (!size || size > std::numeric_limits<uint64_t>::max() - (alignment - 1)) {
+    return std::numeric_limits<uint64_t>::max();
+  }
+  size = (size + alignment - 1) / alignment * alignment;
+
+  for (size_t index = 0; index < device.apertureFree.size(); ++index) {
+    auto range = device.apertureFree[index];
+    auto start = (range.offset + alignment - 1) / alignment * alignment;
+    if ((start < range.offset) || (start - range.offset > range.size) ||
+        (size > range.size - (start - range.offset))) {
+      continue;
+    }
+
+    auto before = start - range.offset;
+    auto after = range.size - before - size;
+    device.apertureFree.erase(device.apertureFree.begin() + static_cast<ptrdiff_t>(index));
+    if (after) {
+      device.apertureFree.insert(device.apertureFree.begin() + static_cast<ptrdiff_t>(index),
+                                 {start + size, after});
+    }
+    if (before) {
+      device.apertureFree.insert(device.apertureFree.begin() + static_cast<ptrdiff_t>(index),
+                                 {range.offset, before});
+    }
+    return start;
+  }
+
+  return std::numeric_limits<uint64_t>::max();
+}
+
+void releaseAperture(BoundDevice &device, uint64_t offset, uint64_t size) {
+  auto alignment = static_cast<uint64_t>(device.blobAlignment);
+  if (alignment < kPageSize) {
+    alignment = kPageSize;
+  }
+  size = (size + alignment - 1) / alignment * alignment;
+
+  auto position = device.apertureFree.begin();
+  while ((position != device.apertureFree.end()) && (position->offset < offset)) {
+    ++position;
+  }
+  position = device.apertureFree.insert(position, {offset, size});
+
+  if ((position != device.apertureFree.begin()) &&
+      ((position - 1)->offset + (position - 1)->size == position->offset)) {
+    --position;
+    position->size += (position + 1)->size;
+    device.apertureFree.erase(position + 1);
+  }
+  if ((position + 1 != device.apertureFree.end()) &&
+      (position->offset + position->size == (position + 1)->offset)) {
+    position->size += (position + 1)->size;
+    device.apertureFree.erase(position + 1);
+  }
+}
+
+desktop::MemoryCache cacheFor(uint32_t mapInfo) {
+  switch (mapInfo & desktop::virtiogpu::kMapCacheMask) {
+  case desktop::virtiogpu::kMapCacheCached:
+    return desktop::MemoryCache::kWriteBack;
+  case desktop::virtiogpu::kMapCacheUncached:
+    return desktop::MemoryCache::kStrongUncacheable;
+  case desktop::virtiogpu::kMapCacheWriteCombining:
+    return desktop::MemoryCache::kWriteCombining;
+  default:
+    throw desktop::InvalidParameterException();
+  }
 }
 
 // What the device says it has.
@@ -485,13 +589,665 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
   ++device.generation;
   co_return true;
 }
+
+desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, BoundDevice &device) {
+  Commands commands(executor, device);
+  auto count =
+      device.transport->readConfiguration(offsetof(desktop::virtiogpu::Configuration, capsetCount));
+
+  for (uint32_t index = 0; index < count; ++index) {
+    auto &query =
+        commands.as<desktop::virtiogpu::GetCapsetInfo>(desktop::virtiogpu::kCmdGetCapsetInfo);
+    query.index = index;
+
+    if (!co_await commands.send(sizeof(query), sizeof(desktop::virtiogpu::CapsetInfo))) {
+      co_return false;
+    }
+
+    const auto &info = *reinterpret_cast<const desktop::virtiogpu::CapsetInfo *>(commands.answer());
+    if ((info.header.type != desktop::virtiogpu::kRespOkCapsetInfo) ||
+        (info.id != desktop::virtiogpu::kCapsetVenus)) {
+      continue;
+    }
+
+    if (!info.maximumSize ||
+        (info.maximumSize > kResponseExtent - sizeof(desktop::virtiogpu::Header))) {
+      desktop::base::logWarning("%s's Venus capset is an unsupported size (%u bytes).",
+                                device.name.c_str(), info.maximumSize);
+      co_return false;
+    }
+
+    auto &get = commands.as<desktop::virtiogpu::GetCapset>(desktop::virtiogpu::kCmdGetCapset);
+    get.id = info.id;
+    get.version = info.maximumVersion;
+    auto responseSize = sizeof(desktop::virtiogpu::Header) + info.maximumSize;
+    if (!co_await commands.send(sizeof(get), responseSize)) {
+      co_return false;
+    }
+
+    const auto &capset = *reinterpret_cast<const desktop::virtiogpu::Capset *>(commands.answer());
+    if (capset.header.type != desktop::virtiogpu::kRespOkCapset) {
+      co_return false;
+    }
+
+    device.capsetVersion = info.maximumVersion;
+    device.venusCapset.assign(capset.data, capset.data + info.maximumSize);
+    device.blobAlignment = (device.negotiatedFeatures & (uint64_t{1} << kFeatureBlobAlignment))
+                               ? device.transport->readConfiguration(
+                                     offsetof(desktop::virtiogpu::Configuration, blobAlignment))
+                               : kPageSize;
+    if (!device.blobAlignment)
+      device.blobAlignment = kPageSize;
+    if (device.blobAlignment & (device.blobAlignment - 1)) {
+      desktop::base::logWarning("%s reports a non-power-of-two blob alignment of %u.",
+                                device.name.c_str(), device.blobAlignment);
+      co_return false;
+    }
+
+    device.apertureFree.push_back({0, device.apertureSize});
+    co_return true;
+  }
+
+  desktop::base::logInfo("%s has no Venus capset; CPU presentation remains available.",
+                         device.name.c_str());
+  co_return false;
+}
 } // namespace
+
+struct GpuContextState {
+  uint32_t id = 0;
+  uint32_t timelines = 0;
+  uint32_t nextSequence = 1;
+  uint32_t completedSequence = 0;
+  bool closing = false;
+  bool closed = false;
+};
+
+class GpuResourceService : public desktop::rpc::GpuResource::Service {
+public:
+  GpuResourceService(desktop::base::Executor &executor, BoundDevice &device,
+                     GpuContextState &context, uint32_t id, uint32_t flags, uint64_t blobId,
+                     uint64_t size)
+      : executor_(executor), device_(device), context_(context), id_(id), flags_(flags),
+        blobId_(blobId), size_(size) {}
+
+  desktop::base::rpc::Handled info(InfoContext context) override {
+    if (closed_) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    context.results().setSize(size_);
+    context.results().setBlobId(blobId_);
+    context.results().setFlags(flags_);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled map(MapContext context) override {
+    if (closed_ || context_.closing) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!(flags_ & desktop::virtiogpu::kBlobFlagMappable)) {
+      context.fail(desktop::SystemCallError::kAccess);
+      co_return;
+    }
+
+    if (!mapped_) {
+      auto offset = allocateAperture(device_, size_);
+      if (offset == std::numeric_limits<uint64_t>::max()) {
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
+
+      if (!co_await acquire(executor_, device_)) {
+        releaseAperture(device_, offset, size_);
+        context.fail(desktop::SystemCallError::kCanceled);
+        co_return;
+      }
+
+      Commands commands(executor_, device_);
+      auto &command =
+          commands.as<desktop::virtiogpu::ResourceMapBlob>(desktop::virtiogpu::kCmdResourceMapBlob);
+      command.header.contextId = context_.id;
+      command.resourceId = id_;
+      command.offset = offset;
+      auto mapped = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::MapInfo));
+
+      desktop::MemoryCache cache = desktop::MemoryCache::kStrongUncacheable;
+      if (mapped) {
+        const auto &answer =
+            *reinterpret_cast<const desktop::virtiogpu::MapInfo *>(commands.answer());
+        mapped = answer.header.type == desktop::virtiogpu::kRespOkMapInfo;
+        if (mapped) {
+          try {
+            cache = cacheFor(answer.mapInfo);
+          } catch (const std::exception &) {
+            mapped = false;
+          }
+        }
+      }
+      release(device_);
+
+      if (!mapped) {
+        // The host may have accepted the mapping and returned unusable metadata. Keep its range
+        // quarantined: only a successful UNMAP makes it safe to allocate again.
+        context.fail(desktop::SystemCallError::kUnexpected);
+        co_return;
+      }
+
+      mapped_ = true;
+      mappedOffset_ = offset;
+      cache_ = cache;
+      try {
+        mappedView_ = desktop::base::PagesetRef::createPhysicalView(
+            desktop::base::systemHandle(), device_.apertureAddress + offset,
+            static_cast<size_t>(size_), cache_);
+      } catch (const std::exception &thrown) {
+        desktop::base::logError("Could not expose GPU resource %u: %s.", id_, thrown.what());
+        scheduleClose();
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
+    }
+
+    try {
+      auto shared = mappedView_.duplicate(
+          desktop::PagesetRights::kDuplicate | desktop::PagesetRights::kTransfer |
+          desktop::PagesetRights::kObserve | desktop::PagesetRights::kRead |
+          desktop::PagesetRights::kWrite);
+      context.handles.pages = shared.release();
+      context.results().setSize(size_);
+      context.results().setCache(static_cast<uint32_t>(cache_));
+      context.reply();
+    } catch (const std::exception &) {
+      context.fail(desktop::SystemCallError::kNoMemory);
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled unmap(UnmapContext context) override {
+    if (closed_ || context_.closing) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!(co_await unmapResource())) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled present(PresentContext context) override {
+    if (closed_ || context_.closing) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto width = context.params().getWidth();
+    auto height = context.params().getHeight();
+    auto stride = context.params().getStride();
+    auto offset = context.params().getOffset();
+    if (!width || !height || (stride < width * kBytesPerPixel) || (offset > size_) ||
+        (static_cast<uint64_t>(stride) * height > size_ - offset)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto sequence = nextCompletion(context);
+    if (!sequence) {
+      co_return;
+    }
+    if (!co_await acquire(executor_, device_)) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    Commands commands(executor_, device_);
+    auto &command =
+        commands.as<desktop::virtiogpu::SetScanoutBlob>(desktop::virtiogpu::kCmdSetScanoutBlob);
+    command.header.flags = desktop::virtiogpu::kFlagFence;
+    command.header.fenceId = token(sequence);
+    command.header.contextId = context_.id;
+    command.rect = {0, 0, width, height};
+    command.scanoutId = kScanoutId;
+    command.resourceId = id_;
+    command.width = width;
+    command.height = height;
+    command.format = context.params().getFormat();
+    command.strides[0] = stride;
+    command.offsets[0] = offset;
+
+    auto shown = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::Header));
+    if (shown) {
+      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
+      shown =
+          (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == token(sequence));
+    }
+    release(device_);
+    if (!shown) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context_.completedSequence = sequence;
+    context.results().setCompletion(token(sequence));
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled destroy(DestroyContext context) override {
+    if (!(co_await close())) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  void scheduleClose() {
+    if (!closing_ && !closed_) {
+      executor_.spawn(closeDetached());
+    }
+  }
+
+  desktop::base::Async<bool> close() {
+    if (closed_) {
+      co_return true;
+    }
+    if (closing_) {
+      co_return false;
+    }
+    closing_ = true;
+
+    auto okay = co_await unmapResource();
+    if (co_await acquire(executor_, device_)) {
+      Commands commands(executor_, device_);
+      auto &detached = commands.as<desktop::virtiogpu::ContextResource>(
+          desktop::virtiogpu::kCmdContextDetachResource);
+      detached.header.contextId = context_.id;
+      detached.resourceId = id_;
+      okay = (co_await commands.send(sizeof(detached), sizeof(desktop::virtiogpu::Header))) && okay;
+
+      auto &released =
+          commands.as<desktop::virtiogpu::ResourceUnref>(desktop::virtiogpu::kCmdResourceUnref);
+      released.resourceId = id_;
+      okay = (co_await commands.send(sizeof(released), sizeof(desktop::virtiogpu::Header))) && okay;
+      release(device_);
+    } else {
+      okay = false;
+    }
+
+    closed_ = true;
+    closing_ = false;
+    co_return okay;
+  }
+
+private:
+  uint64_t token(uint32_t sequence) const {
+    return (static_cast<uint64_t>(context_.id) << 32) | sequence;
+  }
+
+  template <typename Context> uint32_t nextCompletion(Context &context) {
+    auto sequence = context_.nextSequence++;
+    if (!sequence) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      return 0;
+    }
+    return sequence;
+  }
+
+  desktop::base::Async<bool> unmapResource() {
+    if (!mapped_) {
+      co_return true;
+    }
+
+    // Revocation is synchronous and precedes the device command. Even if UNMAP fails, no process
+    // can retain access and the range remains quarantined instead of being assigned again.
+    if (mappedView_.valid()) {
+      mappedView_.revoke();
+    }
+    mappedView_ = {};
+
+    if (!co_await acquire(executor_, device_)) {
+      mapped_ = false;
+      co_return false;
+    }
+    Commands commands(executor_, device_);
+    auto &command = commands.as<desktop::virtiogpu::ResourceUnmapBlob>(
+        desktop::virtiogpu::kCmdResourceUnmapBlob);
+    command.header.contextId = context_.id;
+    command.resourceId = id_;
+    auto unmapped = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::Header));
+    release(device_);
+
+    if (unmapped) {
+      releaseAperture(device_, mappedOffset_, size_);
+    }
+    mapped_ = false;
+    co_return unmapped;
+  }
+
+  desktop::base::Task closeDetached() { (void)co_await close(); }
+
+  desktop::base::Executor &executor_;
+  BoundDevice &device_;
+  GpuContextState &context_;
+  uint32_t id_;
+  uint32_t flags_;
+  uint64_t blobId_;
+  uint64_t size_;
+  bool mapped_ = false;
+  uint64_t mappedOffset_ = 0;
+  desktop::MemoryCache cache_ = desktop::MemoryCache::kStrongUncacheable;
+  desktop::base::Pageset mappedView_;
+  bool closing_ = false;
+  bool closed_ = false;
+};
+
+class GpuContextService : public desktop::rpc::GpuContext::Service {
+public:
+  GpuContextService(desktop::base::Executor &executor, BoundDevice &device, uint32_t id,
+                    uint32_t timelines)
+      : executor_(executor), device_(device), state_{id, timelines} {}
+
+  desktop::base::rpc::Handled createBlob(CreateBlobContext context) override {
+    if (state_.closing || state_.closed) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto memory = context.params().getMemory();
+    auto flags = context.params().getFlags();
+    auto size = context.params().getSize();
+    constexpr uint32_t kKnownFlags = desktop::virtiogpu::kBlobFlagMappable |
+                                     desktop::virtiogpu::kBlobFlagShareable |
+                                     desktop::virtiogpu::kBlobFlagCrossDevice;
+    if ((memory != desktop::virtiogpu::kBlobMemoryHost3d) || !size || (flags & ~kKnownFlags) ||
+        ((flags & desktop::virtiogpu::kBlobFlagMappable) && (size > device_.apertureSize))) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto pair = desktop::base::Channel::create();
+    auto id = device_.nextResourceId++;
+    if (!id) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (!co_await acquire(executor_, device_)) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    Commands commands(executor_, device_);
+    auto &created = commands.as<desktop::virtiogpu::ResourceCreateBlob>(
+        desktop::virtiogpu::kCmdResourceCreateBlob);
+    created.header.contextId = state_.id;
+    created.resourceId = id;
+    created.memory = memory;
+    created.flags = flags;
+    created.blobId = context.params().getBlobId();
+    created.size = size;
+    auto okay = co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header));
+
+    if (okay) {
+      auto &attached = commands.as<desktop::virtiogpu::ContextResource>(
+          desktop::virtiogpu::kCmdContextAttachResource);
+      attached.header.contextId = state_.id;
+      attached.resourceId = id;
+      okay = co_await commands.send(sizeof(attached), sizeof(desktop::virtiogpu::Header));
+    }
+    release(device_);
+
+    if (!okay) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto resource = std::make_unique<GpuResourceService>(executor_, device_, state_, id, flags,
+                                                         context.params().getBlobId(), size);
+    auto server = std::make_unique<desktop::rpc::GpuResource::Server>(
+        executor_, pair.first.handle(), *resource);
+    server->onEnded(
+        [](void *opaque) { static_cast<GpuResourceService *>(opaque)->scheduleClose(); },
+        resource.get());
+    server->start();
+    (void)pair.first.release();
+    resources_.push_back({std::move(resource), std::move(server)});
+
+    context.handles.resource = pair.second.release();
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled submit(SubmitContext context) override {
+    if (state_.closing || state_.closed) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto timeline = context.params().getTimeline();
+    auto data = context.params().getCommand();
+    if ((timeline >= state_.timelines) || !data.size() ||
+        (data.size() > kRequestExtent - sizeof(desktop::virtiogpu::Submit3d))) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    for (auto dependency : context.params().getDependencies()) {
+      if ((dependency >> 32 != state_.id) ||
+          (static_cast<uint32_t>(dependency) > state_.completedSequence)) {
+        context.fail(desktop::SystemCallError::kNotReady);
+        co_return;
+      }
+    }
+
+    auto sequence = state_.nextSequence++;
+    if (!sequence) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+    auto completion = (static_cast<uint64_t>(state_.id) << 32) | sequence;
+
+    if (!co_await acquire(executor_, device_)) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    Commands commands(executor_, device_);
+    auto &submitted = commands.as<desktop::virtiogpu::Submit3d>(desktop::virtiogpu::kCmdSubmit3d);
+    submitted.header.flags = desktop::virtiogpu::kFlagFence | desktop::virtiogpu::kFlagRingIndex;
+    submitted.header.fenceId = completion;
+    submitted.header.contextId = state_.id;
+    submitted.header.ringIndex = timeline;
+    submitted.size = static_cast<uint32_t>(data.size());
+    __builtin_memcpy(&submitted + 1, data.begin(), data.size());
+
+    auto okay =
+        co_await commands.send(sizeof(submitted) + data.size(), sizeof(desktop::virtiogpu::Header));
+    if (okay) {
+      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
+      okay = (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == completion);
+    }
+    release(device_);
+    if (!okay) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    state_.completedSequence = sequence;
+    context.results().setCompletion(completion);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled destroy(DestroyContext context) override {
+    if (!(co_await close())) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  void scheduleClose() {
+    if (!state_.closing && !state_.closed) {
+      executor_.spawn(closeDetached());
+    }
+  }
+
+  desktop::base::Async<bool> close() {
+    if (state_.closed) {
+      co_return true;
+    }
+    if (state_.closing) {
+      co_return false;
+    }
+    state_.closing = true;
+
+    auto okay = true;
+    for (auto &resource : resources_) {
+      okay = (co_await resource.service->close()) && okay;
+    }
+
+    if (co_await acquire(executor_, device_)) {
+      Commands commands(executor_, device_);
+      auto &destroyed =
+          commands.as<desktop::virtiogpu::ContextDestroy>(desktop::virtiogpu::kCmdContextDestroy);
+      destroyed.header.contextId = state_.id;
+      okay =
+          (co_await commands.send(sizeof(destroyed), sizeof(desktop::virtiogpu::Header))) && okay;
+      release(device_);
+    } else {
+      okay = false;
+    }
+
+    state_.closed = true;
+    state_.closing = false;
+    co_return okay;
+  }
+
+private:
+  desktop::base::Task closeDetached() { (void)co_await close(); }
+
+  struct ResourceEntry {
+    std::unique_ptr<GpuResourceService> service;
+    std::unique_ptr<desktop::rpc::GpuResource::Server> server;
+  };
+
+  desktop::base::Executor &executor_;
+  BoundDevice &device_;
+  GpuContextState state_;
+  std::vector<ResourceEntry> resources_;
+};
+
+class GpuService : public desktop::rpc::Gpu::Service {
+public:
+  GpuService(desktop::base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {}
+
+  desktop::base::rpc::Handled capabilities(CapabilitiesContext context) override {
+    if (closed_ || !device_.accelerated) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    context.results().setDevice(device_.name);
+    context.results().setCapsetVersion(device_.capsetVersion);
+    context.results().setCapset(
+        capnp::Data::Reader(device_.venusCapset.data(), device_.venusCapset.size()));
+    context.results().setApertureSize(device_.apertureSize);
+    context.results().setBlobAlignment(device_.blobAlignment);
+    context.results().setMaxTimelines(64);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled createContext(CreateContextContext context) override {
+    auto timelines = context.params().getTimelines();
+    auto name = context.params().getName();
+    if (closed_ || !device_.accelerated) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!timelines || (timelines > 64) || (name.size() > 63)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto pair = desktop::base::Channel::create();
+    auto id = device_.nextContextId++;
+    if (!id) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (!co_await acquire(executor_, device_)) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    Commands commands(executor_, device_);
+    auto &created =
+        commands.as<desktop::virtiogpu::ContextCreate>(desktop::virtiogpu::kCmdContextCreate);
+    created.header.contextId = id;
+    created.nameLength = static_cast<uint32_t>(name.size());
+    created.initialization = desktop::virtiogpu::kCapsetVenus;
+    __builtin_memcpy(created.name, name.begin(), name.size());
+    auto okay = co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header));
+    release(device_);
+
+    if (!okay) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines);
+    auto server = std::make_unique<desktop::rpc::GpuContext::Server>(executor_, pair.first.handle(),
+                                                                     *service);
+    server->onEnded([](void *opaque) { static_cast<GpuContextService *>(opaque)->scheduleClose(); },
+                    service.get());
+    server->start();
+    (void)pair.first.release();
+    contexts_.push_back({std::move(service), std::move(server)});
+
+    context.handles.context = pair.second.release();
+    context.reply();
+    co_return;
+  }
+
+  void scheduleClose() {
+    if (!closing_ && !closed_) {
+      executor_.spawn(closeDetached());
+    }
+  }
+
+private:
+  desktop::base::Task closeDetached() {
+    closing_ = true;
+    for (auto &context : contexts_) {
+      (void)co_await context.service->close();
+    }
+    closed_ = true;
+    closing_ = false;
+  }
+
+  struct ContextEntry {
+    std::unique_ptr<GpuContextService> service;
+    std::unique_ptr<desktop::rpc::GpuContext::Server> server;
+  };
+
+  desktop::base::Executor &executor_;
+  BoundDevice &device_;
+  std::vector<ContextEntry> contexts_;
+  bool closing_ = false;
+  bool closed_ = false;
+};
 
 // What a caller gets when it opens a display.
 class DisplayService : public desktop::rpc::Display::Service {
 public:
   DisplayService(desktop::base::Executor &executor, BoundDevice &device)
-      : device_(device), commands_(executor, device) {}
+      : executor_(executor), device_(device), commands_(executor, device) {}
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
     context.results().setWidth(device_.width);
@@ -616,6 +1372,27 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled accelerator(AcceleratorContext context) override {
+    if (!device_.accelerated) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto pair = desktop::base::Channel::create();
+    auto service = std::make_unique<GpuService>(executor_, device_);
+    auto server =
+        std::make_unique<desktop::rpc::Gpu::Server>(executor_, pair.first.handle(), *service);
+    server->onEnded([](void *opaque) { static_cast<GpuService *>(opaque)->scheduleClose(); },
+                    service.get());
+    server->start();
+    (void)pair.first.release();
+    gpuCallers_.push_back({std::move(service), std::move(server)});
+
+    context.handles.gpu = pair.second.release();
+    context.reply();
+    co_return;
+  }
+
 private:
   void answer(WatchContext &context) {
     context.results().setWidth(device_.width);
@@ -625,9 +1402,16 @@ private:
     context.reply();
   }
 
+  desktop::base::Executor &executor_;
   BoundDevice &device_;
   Commands commands_;
   std::vector<WatchContext> watchers_;
+
+  struct GpuCaller {
+    std::unique_ptr<GpuService> service;
+    std::unique_ptr<desktop::rpc::Gpu::Server> server;
+  };
+  std::vector<GpuCaller> gpuCallers_;
 };
 
 namespace {
@@ -773,6 +1557,27 @@ public:
     }
 
     if (onPci) {
+      if (auto shared = device->pci.sharedMemory(desktop::virtiogpu::kSharedMemoryHostVisible)) {
+        auto regions = description.getRegisters();
+        auto index = static_cast<unsigned>(1 + shared->bar);
+        if (index < regions.size()) {
+          auto region = regions[index];
+          auto regionSize = region.getSize();
+          auto regionAddress = region.getAddress();
+          if ((shared->offset <= regionSize) && (shared->length <= regionSize - shared->offset) &&
+              (regionAddress + shared->offset >= regionAddress) &&
+              !(regionAddress + shared->offset & (kPageSize - 1)) &&
+              !(shared->length & (kPageSize - 1)) &&
+              (regionAddress + shared->offset <= std::numeric_limits<uintptr_t>::max())) {
+            device->apertureAddress = static_cast<uintptr_t>(regionAddress + shared->offset);
+            device->apertureSize = shared->length;
+          } else {
+            desktop::base::logWarning("%s has an invalid host-visible shared-memory aperture.",
+                                      name.c_str());
+          }
+        }
+      }
+
       desktop::base::rpc::Client transport(executor_, told.handle(),
                                            desktop::rpc::DeviceManager::kInterfaceId);
       desktop::rpc::DeviceManager::Client manager(transport);
@@ -874,6 +1679,12 @@ public:
     devices_.push_back(std::move(device));
     executor_.spawn(pump(executor_, running));
 
+    if (running.accelerated && !(co_await discoverVenus(executor_, running))) {
+      running.accelerated = false;
+      running.apertureFree.clear();
+      running.venusCapset.clear();
+    }
+
     // Everything above is the device; everything below is the picture, and it needs the queue that
     // start() built. A failure here is a device that answers nothing rather than one that answers
     // wrongly.
@@ -899,6 +1710,12 @@ public:
         name.c_str(), running.width, running.height, kMaxWidth, kMaxHeight,
         static_cast<unsigned long long>(kFrameSize),
         static_cast<unsigned long long>(running.runs.size()), description.getInterruptNumber());
+
+    if (running.accelerated) {
+      desktop::base::logInfo("%s offers Venus capset %u and %llu MB of host-visible blob memory.",
+                             name.c_str(), running.capsetVersion,
+                             static_cast<unsigned long long>(running.apertureSize / (1024 * 1024)));
+    }
 
     context.handles.provider = pair.second.release();
     context.reply();
@@ -935,13 +1752,21 @@ private:
       }
     }
 
-    // Nothing beyond the version bit. VIRGL is 3D and EDID is a way to ask what the monitor says it
-    // is, and this asks the device directly instead.
+    uint64_t wanted = 0;
+    uint64_t required = 0;
+    if (device.onPci && device.apertureSize) {
+      required = (uint64_t{1} << desktop::virtiogpu::kFeatureVirgl) |
+                 (uint64_t{1} << desktop::virtiogpu::kFeatureResourceBlob) |
+                 (uint64_t{1} << desktop::virtiogpu::kFeatureContextInit);
+      wanted = required | (uint64_t{1} << kFeatureBlobAlignment);
+    }
     uint64_t settled = 0;
-    if (!device.transport->negotiate(0, settled)) {
+    if (!device.transport->negotiate(wanted, settled)) {
       desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
       return false;
     }
+    device.negotiatedFeatures = settled;
+    device.accelerated = required && ((settled & required) == required);
 
     auto maximum = device.transport->queueSizeMax(kControlQueue);
     if (!maximum) {
