@@ -27,8 +27,6 @@ void initializeTimer(unsigned interrupt);
 // for itself.
 void initializeProcessorTimer();
 
-// Arms the timer for a single deadline, and how many times it has fired. Both exist so that boot
-// can show the interrupt arriving before there is a scheduler to do anything with it.
-void requestTimerTicks(uint64_t microseconds);
+// How many times the timer has fired, for showing that the interrupt arrives at all.
 uint64_t timerTickCount();
 } // namespace desktop::kernel

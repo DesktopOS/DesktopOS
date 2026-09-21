@@ -110,6 +110,8 @@ void sendIpiToAll(uint8_t vector);
 void sendNmi();
 // Arms this processor's local timer to fire the given number of microseconds from now.
 void setApicTimer(uint64_t microseconds);
+// Stops this processor's local timer, leaving it armed for nothing.
+void stopApicTimer();
 void writeApicRegister(ApicRegister reg, uint32_t value);
 void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
 

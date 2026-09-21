@@ -5,6 +5,7 @@
  *   Time support
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/apic.h>
 #include <arch/context.h>
 #include <arch/time.h>
@@ -74,14 +75,48 @@ void processTimers(void *context) {
   TimerQueueLock.release(previous);
 }
 
-static void setTimer(void *context) {
-  assert(currentPcb()->number == 0);
+// The earliest thing this processor has to be interrupted for: its own scheduling deadline, and on
+// the boot processor the machine's timer queue as well. The queue is one processor's to service --
+// processTimers walks a single global queue -- so no other processor arms for it.
+static uint64_t localDeadline() {
+  auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
 
-  auto next = NextDueTime.load();
+  if (currentPcb()->number == 0) {
+    deadline = std::min(deadline, NextDueTime.load());
+  }
+
+  return deadline;
+}
+
+// Programs this processor's comparator for whatever localDeadline() now says, or stops it when
+// there is nothing left to be interrupted for. An initial count of zero stops the timer rather than
+// firing it, which is why nothing pending has to be spelled out rather than falling out of the
+// arithmetic.
+//
+// The caller is already at timer level. Everything that arms the timer also reads the deadlines it
+// is armed from, and the handler doing so in the middle of this would arm for a deadline that is
+// about to be overwritten.
+static void armLocalTimerAtTimerLevel() {
+  assert(getIrql() >= Irql::kTimer);
+
+  auto deadline = localDeadline();
+
+  if (deadline == kNoDeadline) {
+    stopApicTimer();
+    return;
+  }
+
   auto now = getMonotonicTicks();
 
   // A deadline in the past asks for the soonest the timer can manage rather than none at all.
-  setApicTimer((next < now) ? 0 : (next - now));
+  setApicTimer((deadline < now) ? 0 : (deadline - now));
+}
+
+static void setTimer(void *context) {
+  assert(currentPcb()->number == 0);
+
+  InterruptProtection::Region protection(Irql::kTimer);
+  armLocalTimerAtTimerLevel();
 }
 
 static Dpc ProcessTimersDpc(processTimers);
@@ -106,10 +141,26 @@ void requestTimer(uint64_t microseconds) {
       continue;
     }
 
-    // Set the timer on the BSP.
+    // Set the timer on the BSP, which is the processor that services the queue.
     SetTimerDpc.queue(0);
     return;
   }
+}
+
+void requestPreemption(uint64_t microseconds) {
+  // At timer level for the whole of it, so that the handler cannot land between lowering the
+  // deadline and arming for it and leave the timer armed for the deadline this one replaced.
+  InterruptProtection::Region protection(Irql::kTimer);
+
+  auto &deadline = currentPcb()->schedulerDeadline;
+
+  // This processor's own field, so the only thing that can be racing is this processor's timer
+  // handler, which the level above has shut out. A plain compare and store is enough.
+  if (microseconds < deadline.load()) {
+    deadline.store(microseconds);
+  }
+
+  armLocalTimerAtTimerLevel();
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {
@@ -129,22 +180,34 @@ void stall(uint64_t microseconds) {
   }
 }
 
+// Every processor arms its own comparator, so this arrives on whichever one asked. Only the boot
+// processor has the machine's timer queue to answer for; the rest are here for their own scheduling
+// deadline alone.
 void timerHandler(TrapFrame *frame) {
-  assert(currentPcb()->number == 0);
-
   auto now = getMonotonicTicks();
 
-  // If the next due time is now or in the past, this handler will process all events up to the
-  // present time, and the next due time is reset to infinity. Otherwise, set the APIC timer again
-  // in case we woke early (i.e. the APIC timer ran fast).
-  if (NextDueTime <= now) {
-    NextDueTime = -1;
-  } else {
-    setTimer(nullptr);
+  // Given up before the scheduler is asked for anything, because what the scheduler does next is
+  // decide what runs here and ask for a fresh deadline for it. Left standing, a deadline already
+  // passed would hold the armed time in the past and bring this handler straight back.
+  //
+  // A deadline still in the future is one the comparator ran early against -- the count is scaled
+  // and can land a fraction short -- and it stays, so that arming below asks for the rest of it.
+  auto &deadline = currentPcb()->schedulerDeadline;
+  if (deadline.load() <= now) {
+    deadline.store(kNoDeadline);
   }
 
-  // Process expired timers.
-  ProcessTimersDpc.queue();
+  if (currentPcb()->number == 0) {
+    // The same for the timer queue: expired means the deferred call below owns it from here, and
+    // unexpired means this was an early wake and the arming below asks for the remainder.
+    if (NextDueTime <= now) {
+      NextDueTime = -1;
+    }
+
+    ProcessTimersDpc.queue();
+  }
+
+  armLocalTimerAtTimerLevel();
 
   // The other reason a timer is ever set. A thread whose quantum is up is preempted from here,
   // and nowhere else: every other path into the scheduler runs because a thread became ready.

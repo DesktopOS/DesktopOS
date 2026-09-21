@@ -78,6 +78,10 @@ void setApicTimer(uint64_t microseconds) {
   writeApicRegister(ApicRegister::kInitialCount, static_cast<uint32_t>(cycles));
 }
 
+// Stops the timer, so that a processor with nothing to be interrupted for is not interrupted. An
+// initial count of zero is how the hardware spells that: it is not a deadline of zero.
+void stopApicTimer() { writeApicRegister(ApicRegister::kInitialCount, 0); }
+
 void writeApicRegister(ApicRegister reg, uint32_t value) {
   *addPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }

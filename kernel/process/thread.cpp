@@ -139,8 +139,13 @@ static void schedule() {
   // up. Ask to be brought back when the longest running of them has, rather than dropping the
   // request: the only other thing that would look again is another thread becoming ready, and the
   // threads already queued here are waiting on exactly this decision.
+  //
+  // On this processor, which is not the one that has to give a thread up. This asks for the
+  // decision above to be made again, and it is made here: the processor that reaches the deadline
+  // runs this function, which then interrupts whichever processor it picks. Arming the victim's
+  // comparator instead would mean reaching another processor's registers, which nothing can do.
   if (highestQuantum < kMinQuantum) {
-    requestTimer(getMonotonicTicks() + (kMinQuantum - highestQuantum));
+    requestPreemption(getMonotonicTicks() + (kMinQuantum - highestQuantum));
     return;
   }
 
@@ -605,8 +610,10 @@ void Thread::completeSwitch() {
     reapThread(reapable);
   }
 
+  // This processor's own deadline for the thread it has just taken on, armed on this processor's
+  // own comparator. Nothing else has to reach it and no other processor is interrupted for it.
   if (timerNeeded) {
-    requestTimer(getMonotonicTicks() + kMaxQuantum);
+    requestPreemption(getMonotonicTicks() + kMaxQuantum);
   }
 
   // Asked here rather than left to the timer above, which would halt the processor for a quantum

@@ -96,6 +96,15 @@ struct ProcessorControlBlock {
   // thread rather than the outgoing one.
   std::atomic_uint_fast64_t quantumStart;
 
+  // The next moment this processor has to be interrupted for a scheduling decision: the end of the
+  // running thread's slice, or a time the scheduler asked to be brought back at. kNoDeadline when
+  // it has asked for nothing.
+  //
+  // Per processor because the comparator is: a processor arms its own and nobody else can. The
+  // timer queue in requestTimer() is the other half of what the local timer is armed for, and that
+  // one is the machine's rather than this processor's.
+  std::atomic_uint_fast64_t schedulerDeadline;
+
   // Microseconds this processor has spent in its idle thread. Charged where every other thread is
   // charged, in selectThread, and kept here rather than on the system process the idle thread
   // belongs to: an idle machine would otherwise report the kernel consuming all of it.
@@ -179,7 +188,22 @@ void ipiCall(IpiFunction function, void *context = nullptr);
 void invokeScheduler(int number);
 void kernelThreadStart();
 ProcessorControlBlock *pcb(int number);
+
+// No deadline at all, which is further away than any time the machine can reach.
+constexpr uint64_t kNoDeadline = UINT64_MAX;
+
+// Asks for the machine's timer queue to be looked at no later than the given time, which is
+// absolute. Any processor may ask; the boot processor is what answers, so this is a deferred
+// procedure call rather than a register write.
 void requestTimer(uint64_t microseconds);
+
+// Asks for *this* processor to be interrupted for a scheduling decision no later than the given
+// absolute time, which is what the end of a thread's slice is. Nothing is deferred: a processor's
+// comparator is its own to program, so this is the register write it takes.
+//
+// Only ever sooner. A deadline later than the one this processor already has is already covered by
+// it, and moving it out would drop whatever asked for the earlier one.
+void requestPreemption(uint64_t microseconds);
 
 // Records where a trap from user mode should land. The processor reads this out of the task state
 // segment on the privilege change, so it has to name the incoming thread's kernel stack before that

@@ -415,7 +415,8 @@ void writeMsr(uint32_t reg, uint64_t value) {
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
-      pageDirectory(0), previousThread(nullptr), quantumStart(0), idleMicroseconds(0),
-      runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr), ioPortRanges{},
-      ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number), apicId(0) {}
+      pageDirectory(0), previousThread(nullptr), quantumStart(0), schedulerDeadline(kNoDeadline),
+      idleMicroseconds(0), runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0),
+      tss(nullptr), ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr),
+      number(number), apicId(0) {}
 } // namespace desktop::kernel

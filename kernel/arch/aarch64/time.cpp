@@ -5,6 +5,7 @@
  *   Timekeeping
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/context.h>
 #include <arch/gic.h>
 #include <arch/time.h>
@@ -114,16 +115,50 @@ void processTimers(void *context) {
 }
 
 namespace {
-void setTimer(void *context) {
-  auto next = NextDueTime.load();
-  auto now = getMonotonicTicks();
+// The earliest thing this processor has to be interrupted for: its own scheduling deadline, and on
+// the boot processor the machine's timer queue as well. The queue is one processor's to service --
+// processTimers walks a single global queue -- so no other processor arms for it.
+uint64_t localDeadline() {
+  auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
 
-  setTimerTicks((next < now) ? 0 : (next - now) * CounterTicksInOneMicrosecond);
+  if (currentPcb()->number == 0) {
+    deadline = std::min(deadline, NextDueTime.load());
+  }
+
+  return deadline;
+}
+
+// Programs this processor's comparator for whatever localDeadline() now says, or leaves it masked
+// when there is nothing to be interrupted for.
+//
+// The caller is already at timer level. Everything that arms the timer also reads the deadlines it
+// is armed from, and the interrupt handler doing so in the middle of this would arm for a deadline
+// that is about to be overwritten.
+void armLocalTimerAtTimerLevel() {
+  assert(getIrql() >= Irql::kTimer);
+
+  auto deadline = localDeadline();
+
+  if (deadline == kNoDeadline) {
+    disarmTimer();
+    return;
+  }
+
+  auto now = getMonotonicTicks();
+  setTimerTicks((deadline < now) ? 0 : (deadline - now) * CounterTicksInOneMicrosecond);
+}
+
+void setTimer(void *context) {
+  InterruptProtection::Region protection(Irql::kTimer);
+  armLocalTimerAtTimerLevel();
 }
 
 Dpc ProcessTimersDpc(processTimers);
 Dpc SetTimerDpc(setTimer);
 
+// Every processor arms its own comparator, so this arrives on whichever one asked. Only the boot
+// processor has the machine's timer queue to answer for; the rest are here for their own scheduling
+// deadline alone.
 bool timerIsr(void *) {
   TimerTicks.fetch_add(1, std::memory_order_relaxed);
 
@@ -132,13 +167,24 @@ bool timerIsr(void *) {
   disarmTimer();
 
   auto now = getMonotonicTicks();
-  if (NextDueTime <= now) {
-    NextDueTime = -1;
-  } else {
-    setTimer(nullptr);
+
+  // Given up before the scheduler is asked for anything, because what the scheduler does next is
+  // decide what runs here and ask for a fresh deadline for it. Left standing, a deadline already
+  // passed would hold the armed time in the past and bring this handler straight back.
+  auto &deadline = currentPcb()->schedulerDeadline;
+  if (deadline.load() <= now) {
+    deadline.store(kNoDeadline);
   }
 
-  ProcessTimersDpc.queue();
+  if (currentPcb()->number == 0) {
+    if (NextDueTime <= now) {
+      NextDueTime = -1;
+    }
+
+    ProcessTimersDpc.queue();
+  }
+
+  armLocalTimerAtTimerLevel();
 
   // The other reason a timer is ever set. A thread whose quantum is up is preempted from here and
   // nowhere else: every other path into the scheduler runs because a thread became ready.
@@ -195,10 +241,6 @@ void initializeProcessorTimer() {
 // there is a scheduler to notice it.
 uint64_t timerTickCount() { return TimerTicks.load(std::memory_order_relaxed); }
 
-void requestTimerTicks(uint64_t microseconds) {
-  setTimerTicks(microseconds * CounterTicksInOneMicrosecond);
-}
-
 void requestTimer(uint64_t microseconds) {
   for (;;) {
     auto current = NextDueTime.load();
@@ -213,9 +255,26 @@ void requestTimer(uint64_t microseconds) {
       continue;
     }
 
+    // The boot processor, which is what services the queue.
     SetTimerDpc.queue(0);
     return;
   }
+}
+
+void requestPreemption(uint64_t microseconds) {
+  // At timer level for the whole of it, so that the handler cannot land between lowering the
+  // deadline and arming for it and leave the timer armed for the deadline this one replaced.
+  InterruptProtection::Region protection(Irql::kTimer);
+
+  auto &deadline = currentPcb()->schedulerDeadline;
+
+  // This processor's own field, so the only thing that can be racing is this processor's timer
+  // handler, which the level above has shut out. A plain compare and store is enough.
+  if (microseconds < deadline.load()) {
+    deadline.store(microseconds);
+  }
+
+  armLocalTimerAtTimerLevel();
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {

@@ -27,8 +27,8 @@ Relevant properties, because the design below either keeps or replaces each one:
 | Run queues | Global, one per priority level, one lock |
 | Policy | Strict priority, FIFO within a level |
 | Quantum | Fixed 10 ms minimum, 50 ms maximum |
-| Preemption timer | One, on the boot processor only |
-| Tick | None already; the timer is one-shot |
+| Preemption timer | One per processor, armed by that processor |
+| Tick | None; the timer is one-shot |
 | Timer arming granularity | 1 µs on both |
 | Topology | None beyond a local APIC or affinity number |
 | Power management | None; idle is `sti; hlt` or `wfi` |
@@ -68,9 +68,8 @@ A starting latency mapping, as policy rather than ABI:
 | Normal | 2-4 ms |
 | Background | 6-12 ms |
 
-These numbers are the reason [prerequisites](#prerequisites) come first: a 0.5 ms
-slice cannot be expressed by a timer that arms in milliseconds, which is what x86-64
-did until recently.
+These numbers are why the [prerequisites](#prerequisites) came first: none of them
+can be expressed by a timer that arms in milliseconds.
 
 ## Work contexts
 
@@ -277,7 +276,7 @@ should be explicit.
 ## Prerequisites
 
 Two things have to be true before any of the above means anything, and neither is
-usually listed as scheduler work. The first is done; the second is not.
+usually listed as scheduler work. Both are now done.
 
 ### Microsecond timer arming
 
@@ -303,20 +302,36 @@ slice shorter than about a millisecond is believed.
 
 ### Per-CPU preemption deadlines
 
-`requestTimer` on both architectures records one global `NextDueTime` and queues a
-DPC to processor 0. On x86-64 the timer handler asserts it is on processor 0. On
-aarch64 the generic timer is inherently per-processor — `CNTV_CTL_EL0` and
-`CNTV_TVAL_EL0` are per-processor registers and the interrupt is private — yet only
-processor 0 ever arms one, because that is where the DPC runs.
+**Done.** `requestTimer` recorded one global `NextDueTime` and queued a DPC to
+processor 0, which was the only processor that ever armed a comparator — the x86-64
+handler asserted as much. A deadline for a thread running elsewhere was therefore
+programmed on processor 0, which then sent an IPI.
 
-So a preemption deadline for a thread on another processor is programmed on processor
-0, which then sends an IPI. That works, and it is why the current global `schedule()`
-can preempt any processor. But a per-CPU scheduler needs each processor to arm its
-own deadline for the thread it is running.
+The hardware was never the obstacle. Both architectures already configure a timer on
+every processor: the local APIC's LVT entry is written wherever `initializeApic` runs,
+and `CNTV_CTL_EL0`/`CNTV_TVAL_EL0` are per-processor registers whose interrupt is
+private. Only the software funnelled through one processor.
 
-The scheduler's deadline and the global timer-object queue are conflated in
-`requestTimer` today and should be separated: the object queue can stay global and be
-processed on one processor, while preemption becomes per-CPU state.
+Two deadlines are now distinguished, because they were conflated in `requestTimer`:
+
+| | Owner | Armed by |
+|---|---|---|
+| `requestTimer` | the machine's timer queue | processor 0, through a DPC |
+| `requestPreemption` | this processor's next scheduling decision | the calling processor, directly |
+
+A processor's comparator is armed for the earlier of its own
+`ProcessorControlBlock::schedulerDeadline` and, on processor 0 alone, the queue's
+`NextDueTime`. Nothing else can reach another processor's registers, which is why
+`schedule()` asks for its own re-examination on the processor it is already running on
+rather than on the processor it intends to preempt.
+
+The arming runs at timer level so that the handler cannot land between lowering a
+deadline and arming for it, and `requestPreemption` only ever moves a deadline
+sooner — a later one is already covered, and overwriting would drop whatever asked for
+the earlier.
+
+Confirmed by instrumenting the handler: all four processors now take their own timer
+interrupts, where previously only processor 0 did.
 
 ## Sequencing
 
@@ -331,7 +346,7 @@ on the input path, and idle states.
 
 | Phase | Work | Why here |
 |---|---|---|
-| 0 | Microsecond arming (done), then per-CPU preemption deadlines | Prerequisite for slices and deadlines both; small and independently testable |
+| 0 | Microsecond arming, then per-CPU preemption deadlines | **Done.** Prerequisite for slices and deadlines both |
 | 1 | Wakeup preemption and requested slices on the existing priority scheduler | Most of the interactive gain without touching the wait handoff |
 | 2 | EEVDF fair class, still one global queue | Fixes starvation; one lock while the algorithm earns trust |
 | 3 | Per-CPU queues and migration | Riskiest change, worth least at this scale; do it once EEVDF is trusted |
