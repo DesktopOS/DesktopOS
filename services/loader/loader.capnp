@@ -38,11 +38,44 @@ interface Loader {
   # this cannot give it after start-up -- thread-local storage of its own.
   openObject @1 (name :Text, global :Bool) -> (base :UInt64, objects :List(Object));
 
+  # Ends every program of one kind, and says what is left.
+  #
+  # Only the Loader holds a process handle, so this is the only place a program that will not go can
+  # be made to. Deliberately not a way to end one program: what asks for this is a machine stopping,
+  # and naming a victim is a different facility with different rules.
+  #
+  # Every session in scope is waited for, up to `graceMilliseconds`, in the expectation that
+  # something has already asked it to stop -- the compositor's advisory close, for a program with a
+  # window. What has not gone by then is terminated, and a short settle follows so that the memory
+  # is actually back before the reply. `keep` names programs that are not touched at all, by the
+  # program name their manifest declares: a stop that ended the Logger before the last step could be
+  # logged would be one nobody could read afterwards. The caller is never ended by its own request.
+  #
+  # `ended` is how many went on their own, `terminated` how many had to be made to, and `remaining`
+  # how many are still there afterwards -- which is not an error, because a program that will not
+  # die is not a reason to leave a disk dirty. See services/power.md.
+  #
+  # kAccess for a caller that is not the program declaring the `power` service. The Loader knows
+  # which session asked because it minted that session; nothing in this message says who is calling.
+  endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text))
+      -> (ended :UInt32, terminated :UInt32, remaining :UInt32);
+
   # Releases one reference taken by openObject. kNotFound for a base nothing was opened at.
   #
   # The object stays mapped. Nothing is unloaded while the process lives -- see library/loader.md
   # for what unloading would additionally have to undo.
   closeObject @2 (base :UInt64) -> ();
+}
+
+# Which programs a stop is about.
+#
+# A session that provides a service is a service and everything else is an app, which is the same
+# distinction the Loader already draws to decide what can be opened by name. `Console` is both a
+# declared service and an application; an instance somebody launched provides nothing and is an app
+# here, and the declared one is a service.
+enum ProgramScope {
+  apps @0;
+  services @1;
 }
 
 # One object the Loader has placed in a running process, as that process needs to see it.

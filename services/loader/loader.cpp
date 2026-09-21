@@ -24,6 +24,7 @@
 #include <base/system/system.h>
 #include <base/system/trace.h>
 #include <base/thread.h>
+#include <base/timer.h>
 #include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
@@ -81,6 +82,10 @@ constexpr const char *kDeviceService = "devices";
 constexpr std::string_view kLibrariesName = "Libraries";
 
 constexpr size_t kPageSize = 0x1000;
+
+// How long endPrograms waits after terminating a program for its reaper to give the memory back.
+// Terminating does not wait, and a caller about to flush volumes wants nothing still mapped.
+constexpr uint64_t kTerminationSettleMilliseconds = 2000;
 
 // What the loader's spans are filed under. Named here because every call site below spells it.
 constexpr auto kTrace = desktop::TraceCategory::kLoader;
@@ -738,6 +743,7 @@ public:
   desktop::base::rpc::Handled launch(LaunchContext context) override;
   desktop::base::rpc::Handled openObject(OpenObjectContext context) override;
   desktop::base::rpc::Handled closeObject(CloseObjectContext context) override;
+  desktop::base::rpc::Handled endPrograms(EndProgramsContext context) override;
 
 private:
   LoaderService &loader_;
@@ -1294,6 +1300,115 @@ public:
       co_return;
     }
 
+    context.reply();
+    co_return;
+  }
+
+  // Ends every program of one kind, so that a machine can stop with nothing still writing.
+  //
+  // Only the Loader holds a process handle, which is why this is here rather than in the service
+  // that decides a machine should stop. See services/power.md for the ordering this is a step of.
+  desktop::base::rpc::Handled endPrograms(uint64_t sessionId,
+                                          desktop::rpc::Loader::EndProgramsContext context) {
+    // Who is asking, settled from the session the connection was opened from rather than from
+    // anything in the message. The Loader minted that session when it created the process, so it
+    // cannot be forged; a program launched under the name `Power` provides nothing and is refused
+    // by the first half of this.
+    auto *caller = sessionById(sessionId);
+    const auto *power = declarationFor("power");
+    if (!caller || caller->ended || !caller->provided || !power ||
+        (caller->name != power->program)) {
+      desktop::base::logWarning("%s asked to end programs and is not the power service.",
+                                caller ? caller->name.c_str() : "A collected session");
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    auto services = context.params().getScope() == ::ProgramScope::SERVICES;
+    auto grace = context.params().getGraceMilliseconds();
+
+    std::vector<std::string> keep;
+    for (auto name : context.params().getKeep()) {
+      keep.emplace_back(name.cStr());
+    }
+
+    // Identifiers rather than pointers, because everything below suspends and a session can be
+    // collected while this waits. Each one is looked up again on every use.
+    std::vector<uint64_t> targets;
+    for (const auto &session : sessions_) {
+      if (session->ended || (session->id == sessionId) ||
+          (static_cast<bool>(session->provided) != services)) {
+        continue;
+      }
+
+      if (std::find(keep.begin(), keep.end(), session->name) != keep.end()) {
+        continue;
+      }
+
+      targets.push_back(session->id);
+    }
+
+    auto timer = desktop::base::Timer::create();
+
+    // Polled rather than waited on. Each of these already has a reaper parked on its process
+    // handle, and that reaper is what sets `ended` and gives the memory back; a second waiter on
+    // the same handle would race it to a session it is about to mark. The slice is short enough
+    // that a program which exits promptly is not held up by it.
+    auto settle = [&](uint64_t milliseconds) -> desktop::base::Async<bool> {
+      constexpr uint64_t kSlice = 25;
+      for (uint64_t waited = 0; waited < milliseconds; waited += kSlice) {
+        auto outstanding = false;
+        for (auto id : targets) {
+          const auto *session = sessionById(id);
+          outstanding = outstanding || (session && !session->ended);
+        }
+
+        if (!outstanding) {
+          break;
+        }
+
+        timer.set(desktop::kSystemCallTimerRelative, kSlice * 1000, kSlice * 1000 / 2);
+        co_await desktop::base::Awaitable(executor_, timer.handle());
+      }
+
+      co_return true;
+    };
+
+    (void)co_await settle(grace);
+
+    uint32_t terminated = 0;
+    for (auto id : targets) {
+      auto *session = sessionById(id);
+      if (!session || session->ended || !session->launched.process.valid()) {
+        continue;
+      }
+
+      desktop::base::logInfo("%s did not stop when asked, and is being ended.",
+                             session->name.c_str());
+      session->launched.process.terminate(0);
+      ++terminated;
+    }
+
+    // Terminating does not wait, and what makes the memory the machine's again is the reaper
+    // noticing. A caller about to flush volumes wants that to have happened.
+    if (terminated) {
+      (void)co_await settle(kTerminationSettleMilliseconds);
+    }
+
+    uint32_t remaining = 0;
+    for (auto id : targets) {
+      const auto *session = sessionById(id);
+      remaining += (session && !session->ended) ? 1 : 0;
+    }
+
+    sweep();
+
+    auto counted = static_cast<uint32_t>(targets.size());
+    context.results().setEnded(counted - terminated);
+    context.results().setTerminated(terminated);
+    context.results().setRemaining(remaining);
+    desktop::base::logInfo("%u %s ended, %u of them by force, and %u would not.", counted,
+                           services ? "service(s)" : "app(s)", terminated, remaining);
     context.reply();
     co_return;
   }
@@ -1984,6 +2099,10 @@ desktop::base::rpc::Handled ConnectionLoader::openObject(OpenObjectContext conte
 
 desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext context) {
   return loader_.closeObject(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext context) {
+  return loader_.endPrograms(session_, std::move(context));
 }
 } // namespace
 

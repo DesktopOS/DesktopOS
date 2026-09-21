@@ -4619,6 +4619,56 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// Asking the Loader to end every app, which this program is not allowed to do.
+//
+// The restriction is the point. Only the program declaring the `power` service may ask, and the
+// Loader decides that from the session the connection was opened from rather than from anything in
+// the message -- so there is nothing this program could put in one to pass. The permitted path is
+// exercised by the Power service itself; see services/power.md.
+static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
+                                             desktop::rpc::Loader::Client &loader, int &failures) {
+  auto request = loader.endProgramsRequest();
+  request.setScope(::ProgramScope::APPS);
+  request.setGraceMilliseconds(0);
+
+  auto answer = co_await request.send();
+  debugf("  asking to end every app: %ld.\n",
+         static_cast<long>(answer.ok() ? desktop::SystemCallError::kSuccess : answer.status()));
+
+  if (answer.ok() || (answer.status() != desktop::SystemCallError::kAccess)) {
+    debugf("  a program that is not the power service was not refused.\n");
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+static int refusesToEndPrograms() {
+  debugf("Asking the Loader to stop every program:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  executor.spawn(endProgramsCaller(executor, loader, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // Exercises redirection: a program's output going where its parent said rather than to the console.
 static int useRedirection() {
   debugf("Launching Hello with its output pointed back at this program:\n");
@@ -14927,6 +14977,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("flushesEveryVolume", flushesEveryVolume)) {
+    return result;
+  }
+
+  if (auto result = runTest("refusesToEndPrograms", refusesToEndPrograms)) {
     return result;
   }
 
