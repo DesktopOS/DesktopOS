@@ -14359,6 +14359,86 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+// Asks the firmware about the machine's power, through the same interface evaluateAcpiObject uses.
+//
+// **What is asserted is the absence.** Neither QEMU machine has a battery or an AC adapter, so the
+// list has to come back empty and the adapter absent -- which is what proves the plumbing: the
+// namespace was searched, the command thread ran, and the reply was encoded on the executor. The
+// decoding itself cannot be checked here and is not; see services/acpi/acpi.md.
+static int readAcpiBatteries() {
+#ifndef __x86_64__
+  return 0;
+#else
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  desktop::ChannelHandle devices;
+  if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("ACPI-POWER: opening \"devices\" failed with %ld.",
+                            static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::ChannelHandle device;
+  {
+    desktop::base::rpc::Client transport(executor, devices,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, registry, "firmware/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(devices);
+
+  if (!device.isValid()) {
+    return 0;
+  }
+
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::rpc::Acpi::Client firmware(transport);
+  transport.start();
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
+                    int &failures) -> desktop::base::Task {
+    auto batteries = co_await firmware.batteriesRequest().send();
+    if (!batteries.ok()) {
+      desktop::base::logError("ACPI-POWER: asking for the batteries failed with %ld.",
+                              static_cast<long>(batteries.status()));
+      ++failures;
+    } else {
+      auto listed = batteries.results().getBatteries();
+      desktop::base::logInfo("ACPI-POWER: the namespace describes %llu battery(s).",
+                             static_cast<unsigned long long>(listed.size()));
+      if (listed.size() != 0) {
+        desktop::base::logError("ACPI-POWER: this machine has no battery and one was reported.");
+        ++failures;
+      }
+    }
+
+    auto adapter = co_await firmware.acAdapterRequest().send();
+    if (!adapter.ok()) {
+      desktop::base::logError("ACPI-POWER: asking for the AC adapter failed with %ld.",
+                              static_cast<long>(adapter.status()));
+      ++failures;
+    } else if (adapter.results().getPresent()) {
+      desktop::base::logError("ACPI-POWER: this machine has no AC adapter and one was reported.");
+      ++failures;
+    }
+
+    executor.stop();
+  }(executor, firmware, failures));
+
+  executor.run();
+  transport.stop();
+
+  return failures ? 1 : 0;
+#endif
+}
+
 // Asks the firmware to evaluate a namespace object, through the interface the ACPI service answers
 // on firmware/0.
 //
@@ -15018,6 +15098,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("evaluateAcpiObject", evaluateAcpiObject)) {
+    return result;
+  }
+
+  if (auto result = runTest("readAcpiBatteries", readAcpiBatteries)) {
     return result;
   }
 

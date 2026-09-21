@@ -212,6 +212,12 @@ service_manifests += files(
   'stats/stats.json',
 )
 
+# Both schemas are compiled on every architecture even though the service below is not. An interface
+# has no architecture: Power describes a battery on both machines and names the shape the Acpi
+# service fills in, so the generated code has to exist wherever Power does.
+capnp_schemas += {'power': 'services/power/power.capnp'}
+capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
+
 # The ACPI service, which is x86-64 alone: the aarch64 boards this runs on describe themselves with
 # a devicetree the kernel reads and publish no ACPI tables at all.
 #
@@ -226,6 +232,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/acpi_os.cpp',
       'acpi/tables.cpp',
       'acpi/devices.cpp',
+      'acpi/battery.cpp',
       'acpi/worker.cpp',
       'acpi/ec.cpp',
     ),
@@ -238,8 +245,7 @@ if host_machine.cpu_family() == 'x86_64'
   # target has to have run before either compiles.
   program_generated_headers += {'Acpi': [acpica_acenv]}
 
-  capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
-  program_schemas += {'Acpi': ['acpi', 'device', 'service_registry', 'logger']}
+  program_schemas += {'Acpi': ['acpi', 'power', 'device', 'service_registry', 'logger']}
 
   service_programs += ['Acpi']
   service_manifests += files('acpi/acpi.json')

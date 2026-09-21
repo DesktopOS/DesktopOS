@@ -245,6 +245,47 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled batteries(BatteriesContext context) override {
+    Power work;
+    co_await OnAcpiThread(port_, runBatteries, &work);
+
+    // Encoded here rather than on the thread that read it, for the reason evaluate gives: the
+    // message being built belongs to this executor.
+    auto listed = context.results().initBatteries(static_cast<unsigned>(work.batteries.size()));
+    for (unsigned index = 0; index < work.batteries.size(); ++index) {
+      const auto &reading = work.batteries[index];
+      auto entry = listed[index];
+
+      entry.setPath(reading.path.c_str());
+      entry.setInstalled(reading.installed);
+      entry.setDischarging(reading.discharging);
+      entry.setCharging(reading.charging);
+      entry.setCritical(reading.critical);
+      entry.setRemaining(reading.remaining);
+      entry.setLastFull(reading.lastFull);
+      entry.setDesignCapacity(reading.designCapacity);
+      entry.setMilliwattHours(reading.milliwattHours);
+      entry.setPercent(reading.percent);
+      entry.setRate(reading.rate);
+      entry.setSeconds(reading.seconds);
+      entry.setModel(reading.model.c_str());
+      entry.setSerial(reading.serial.c_str());
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled acAdapter(AcAdapterContext context) override {
+    Power work;
+    co_await OnAcpiThread(port_, runAcAdapter, &work);
+
+    context.results().setPresent(work.acPresent);
+    context.results().setOnline(work.acOnline);
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled watch(WatchContext context) override {
     co_await UntilEvent(context.params().getSeen());
 
@@ -272,7 +313,13 @@ private:
     ACPI_STATUS status = AE_OK;
   };
 
-  // The three below run on the ACPI thread. Nothing in them touches the executor or anything it
+  struct Power {
+    std::vector<desktop::acpi::BatteryReading> batteries;
+    bool acPresent = false;
+    bool acOnline = false;
+  };
+
+  // Everything below runs on the ACPI thread. Nothing in them touches the executor or anything it
   // owns; what they write is read after the await that submitted them has resumed.
   static void runEvaluate(void *state) {
     auto &work = *static_cast<Evaluation *>(state);
@@ -303,6 +350,15 @@ private:
   static void runReset(void *state) {
     auto &work = *static_cast<Sleep *>(state);
     work.status = AcpiReset();
+  }
+
+  static void runBatteries(void *state) {
+    desktop::acpi::readBatteries(static_cast<Power *>(state)->batteries);
+  }
+
+  static void runAcAdapter(void *state) {
+    auto &work = *static_cast<Power *>(state);
+    work.acPresent = desktop::acpi::readAcAdapter(work.acOnline);
   }
 
   desktop::PortHandle port_;
@@ -507,6 +563,11 @@ private:
   void deliverEvents() {
     desktop::acpi::startEventDelivery(sci_);
 
+    // Before the events are enabled, so that a notification arriving with the first of them finds
+    // the handler installed. It needs the namespace initialized, which it is by here, and it is
+    // safe to walk now for the reason the enumeration above was: _STA has run.
+    desktop::acpi::installPowerDevices(reportPowerChange);
+
     auto status = AcpiUpdateAllGpes();
     if (ACPI_FAILURE(status)) {
       desktop::base::logError("The ACPI events cannot be enabled: %s", AcpiFormatException(status));
@@ -514,9 +575,9 @@ private:
       return;
     }
 
-    // Nothing consumes an event yet. What this proves is that one arrives at all -- that the line
-    // is delivered, that the handler runs on its own thread without deadlocking against the
-    // interpreter, and that what it queues is run.
+    // Named rather than consumed. What a caller acts on arrives through watch(); this is what says
+    // an event reached ACPICA at all -- that the line is delivered, that the handler runs on its
+    // own thread without deadlocking against the interpreter, and that what it queues is run.
     AcpiInstallGlobalEventHandler(reportEvent, nullptr);
 
     // The buttons, which are fixed events rather than general purpose ones on firmware that
@@ -570,6 +631,15 @@ private:
     reportEventToWatchers();
 
     return ACPI_INTERRUPT_HANDLED;
+  }
+
+  // Runs on a worker thread, because ACPICA queues a notification through AcpiOsExecute rather than
+  // running it where the interrupt arrived. What it says is only that something about the machine's
+  // power moved; which battery is not carried, because what a caller does is read them all again.
+  static void reportPowerChange() {
+    LastEvent.store(::Event::BATTERY_CHANGED, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
   }
 
   // Every fixed and general purpose event, named. The handler ACPICA calls once it has decided what

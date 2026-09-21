@@ -163,6 +163,8 @@ than holding one -- a reference, a processor, a power resource -- comes back as
 `powerOff` and `reset` do not answer, because the caller is gone before a reply
 could be written. `watch` answers when there has been an event the caller has not
 been told about, and carries a count so that a slow caller learns it missed some.
+The service acts on none of them itself: a button press and a battery change are
+reported and nothing here decides what they mean.
 
 None of these runs on the executor. Every one is handed to a command thread that
 owns the interpreter and resumed on the executor when that thread is finished:
@@ -170,7 +172,9 @@ the coroutine handle is the key of a `portSend` back to the executor's own port,
 and the `stray` handler turns it back into the handle. A control method may sleep
 or wait on an Embedded Controller, and an RPC loop is not somewhere to do either.
 
-`powerOff` and `reset` are not exercised by anything, for the obvious reason.
+`powerOff` and `reset` are the Power service's, which is the only caller either
+has and is what decides the order a machine stops in. Neither is exercised by the
+suite, for the obvious reason. See [services/power.md](../power.md).
 
 ## The Embedded Controller
 
@@ -202,18 +206,50 @@ and the first laptop it meets is where it will be found out. The ECDT, which
 exists so that a controller can be used before the namespace is ready, is not
 read either.
 
+## Batteries and the AC adapter
+
+[battery.cpp](battery.cpp) is the one device class this service decodes. The
+control-method batteries are found by `PNP0C0A` and the adapter by `ACPI0003`,
+by hardware identifier rather than through the enumeration walk, the way the
+Embedded Controller is found -- but after `AcpiInitializeObjects` rather than
+before it, because `_STA` decides whether a bay holds anything.
+
+`batteries` answers `_BIX` where the firmware has one and `_BIF` where it does
+not. They are the same fields in different places: `_BIX` puts a revision in
+front and adds six more in the middle, so every index past the low-capacity
+warning differs by seven. A package shorter than the revision it claims to be is
+refused rather than read as far as it goes, because the fields after the missing
+one would be read at the wrong indices.
+
+Three things are reported rather than resolved. `_BST`'s discharging and charging
+bits can both be set by a firmware that is wrong, and are carried as they were
+read. The capacity unit is the firmware's choice and travels with the figures,
+because mWh and mAh are not interchangeable. And a battery whose last full charge
+the firmware will not say reports a percentage of 255, which **a caller must draw
+as no reading rather than as empty** -- those are different machines and only one
+of them is about to stop. The time remaining is left at zero for a rate the
+firmware calls unknown, for the same reason: a figure derived from an unknown rate
+is a number somebody would believe.
+
+A change arrives as a notification -- `0x80` for the readings and `0x81` for the
+description -- and is reported through `watch` as `batteryChanged`, without
+saying which device changed, because what a caller does about one is read them
+all again. This is the first `AcpiInstallNotifyHandler` in the tree. ACPICA hands
+a notification to `AcpiOsExecute` rather than running it where the interrupt
+arrived, so the handler runs on a worker thread and not on the one holding the
+interpreter.
+
+**None of this has ever run**, for the reason the Embedded Controller's has not:
+neither QEMU machine has a battery or an AC adapter, so the search finds nothing
+and the notify handlers are never installed. What is tested is the absence -- the
+suite asserts an empty list and no adapter, which proves the namespace was
+searched and the reply encoded, and proves nothing about the decoding. The first
+laptop is where that will be found out.
+
 ## Not implemented
 
-No caller acts on an event. The buttons are reported through `watch` and the
-service does nothing about them itself.
-
-There are no device-class methods yet -- no `batteryStatus`, no lid, no thermal
-zone. That is where `_BST`, `_BIF` and `_BIX` should be decoded, once rather than
-in every caller. Neither machine this builds for has a battery, a lid or a
-populated thermal zone, so writing those methods now would mean writing them
-against nothing and leaving them uncalled; the [Embedded
-Controller](#the-embedded-controller) is already one piece of unexercised code
-and a second is not worth having. `evaluate` reaches all of it in the meantime.
+There is no lid and no thermal zone. Both are device classes belonging beside the
+battery above, and neither machine this builds for has one.
 
 Sleep states past S5 need a device quiesce and restore protocol that does not
 exist.

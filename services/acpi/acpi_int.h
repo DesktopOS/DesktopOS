@@ -58,6 +58,46 @@ void setRootPointer(uint64_t address);
 // with no identifier comes back with none, which is what says the object was not one.
 Device describeDevice(void *handle);
 
+// One battery, decoded out of _BIF or _BIX and _BST. The fields and their units are described once,
+// in services/power/power.capnp, which is the shape this is carried to a caller in.
+struct BatteryReading {
+  std::string path;
+  std::string model;
+  std::string serial;
+  uint32_t remaining = 0;
+  uint32_t lastFull = 0;
+  uint32_t designCapacity = 0;
+  uint32_t rate = 0;
+  uint32_t seconds = 0;
+
+  // 255 is a battery whose last full charge the firmware will not say, which is not the same as an
+  // empty one and must not be drawn as one.
+  uint8_t percent = 255;
+  bool installed = false;
+  bool milliwattHours = true;
+  bool discharging = false;
+  bool charging = false;
+  bool critical = false;
+};
+
+// Finds the control-method batteries and the AC adapter, and asks the firmware to say when one of
+// them changes.
+//
+// Belongs after AcpiInitializeObjects, for the reason namespaceDevices() does: _STA has not run
+// before it. `changed` is called from a worker thread, because ACPICA hands a notification to
+// AcpiOsExecute rather than running it where the interrupt arrived.
+//
+// Nothing this builds for has either device, so nothing here finds anything -- see acpi.md.
+void installPowerDevices(void (*changed)());
+
+// What each battery says now, and whether the machine is on mains power. Both run the interpreter,
+// so both belong on the command thread and neither on the executor.
+//
+// readAcAdapter is false for a machine with no adapter device, or one whose _PSR will not
+// evaluate: neither is a machine running on a battery, and saying so would be a different claim.
+void readBatteries(std::vector<BatteryReading> &into);
+bool readAcAdapter(bool &online);
+
 // Finds the Embedded Controller and makes the regions AML reaches it through work.
 //
 // Belongs after AcpiEnableSubsystem and before AcpiInitializeObjects: an _INI method may read the

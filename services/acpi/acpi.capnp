@@ -1,6 +1,7 @@
 @0xc81259eb116f1763;
 
 using Rpc = import "/base/rpc/desktop.capnp";
+using Power = import "/power.capnp";
 
 # What the firmware can be asked to do, and what it says about itself.
 #
@@ -42,6 +43,23 @@ interface Acpi {
   #
   # The call does not answer until there has been one, so a caller asks again as soon as it is told.
   watch @3 (seen :UInt64) -> (count :UInt64, event :Event);
+
+  # Every control-method battery the namespace holds, decoded.
+  #
+  # This is what the note on `evaluate` means by a device class having a method of its own: the
+  # third element of `_BST` is the remaining capacity, and `_BIF` and `_BIX` are the same list with
+  # different lengths. Deciding that once here is worth more than every caller deciding it again.
+  #
+  # An empty list is a machine with no battery, which is the answer and not a failure -- a desktop
+  # has none, and a caller that asked has to draw nothing. Both the machines this builds for are
+  # such a machine; see services/acpi/acpi.md.
+  batteries @4 () -> (batteries :List(Power.Battery));
+
+  # Whether the machine is on mains power, from the AC adapter's `_PSR`.
+  #
+  # `present` is false on a machine with no `ACPI0003` device at all, and `online` means nothing
+  # there: a machine that cannot say whether it is plugged in is not a machine that is unplugged.
+  acAdapter @5 () -> (present :Bool, online :Bool);
 }
 
 # One value out of the namespace: an integer, a string, a buffer, or a package of those. What AML
@@ -61,10 +79,15 @@ struct Value {
   }
 }
 
-# What happened. Only the buttons today; a lid, a battery and a thermal trip are the obvious next
+# What happened. The buttons and the batteries today; a lid and a thermal trip are the obvious next
 # ones and each is a device in the namespace rather than another value here.
 enum Event {
   none @0;
   powerButton @1;
   sleepButton @2;
+
+  # A battery or the AC adapter says something about it has changed. Which one is not carried: what
+  # a caller does about it is read them all again, and a second event while it was reading would
+  # make a name stale before it arrived.
+  batteryChanged @3;
 }

@@ -658,7 +658,15 @@ capnp_rpc_generated = {}
 # annotation, and where one reaches another's types. A device class defines what a key and a
 # button are; the window system delivers both, and importing them is what keeps one definition of
 # each rather than two that can drift.
+#
+# Every registered schema's own directory is on the path too, so that a schema is imported by its
+# file name wherever it lives -- "/power.capnp", the way "/keyboard.capnp" already is. That name is
+# also what the generated header is called, so a flat import is the only one whose #include resolves.
 capnp_import_paths = [src_root / 'user-include', src_root / 'drivers']
+foreach name, schema : capnp_schemas
+  capnp_import_paths += src_root / fs.parent(schema)
+endforeach
+
 capnp_import_flags = []
 capnp_rpc_import_flags = []
 foreach path : capnp_import_paths
