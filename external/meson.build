@@ -1163,6 +1163,13 @@ mlibc_stdlib_overlay = custom_target(
   command: [mlibc_overlay_tool, 'stdlib', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_unistd_overlay = custom_target(
+  'mlibc-unistd-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'unistd.cpp',
+  output: 'mlibc-unistd.cpp',
+  command: [mlibc_overlay_tool, 'unistd', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_rtld_main_overlay = custom_target(
   'mlibc-rtld-main-overlay',
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
@@ -1223,6 +1230,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
     elif path == 'options/ansi/generic/stdlib.cpp'
       sources += mlibc_stdlib_overlay
+    elif path == 'options/posix/generic/unistd.cpp'
+      sources += mlibc_unistd_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
     elif path != 'options/internal/gcc-extra/cxxabi.cpp' and path != 'options/internal/gcc/guard-abi.cpp'

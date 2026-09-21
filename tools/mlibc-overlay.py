@@ -91,6 +91,40 @@ def overlay_stdlib(source: str) -> str:
     )
 
 
+def overlay_unistd(source: str) -> str:
+    """Answer _PC_PATH_MAX from pathconf() and fpathconf().
+
+    mlibc knows _PC_NAME_MAX and _PC_FILESIZEBITS and fails every other query with EINVAL.
+    libc++'s std::filesystem::current_path() asks for _PC_PATH_MAX on any platform that is not
+    glibc, Apple or Windows, and reports the EINVAL rather than falling back, so current_path()
+    and everything built on it -- absolute(), and the relative() that calls it -- fail outright.
+
+    PATH_MAX is a fixed limit here, so the answer is that constant. Worth sending upstream.
+    """
+    body = """ {
+	switch (name) {
+	case _PC_NAME_MAX:
+		return NAME_MAX;
+	case _PC_FILESIZEBITS:
+		return FILESIZEBITS;
+	case _PC_PATH_MAX:
+		return PATH_MAX;
+	default:
+		mlibc::infoLogger() << "missing %s() entry " << name << frg::endlog;
+		errno = EINVAL;
+		return -1;
+	}
+}"""
+
+    for signature, name in (
+        ("long fpathconf(int, int name)", "fpathconf"),
+        ("long pathconf(const char *, int name)", "pathconf"),
+    ):
+        source = replace_function(source, signature, signature + (body % name))
+
+    return source
+
+
 def overlay_rtld_main(source: str) -> str:
     declaration = "static constinit Tcb earlyTcb{};"
     replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
@@ -144,7 +178,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "kind",
-        choices=["stdlib", "rtld-main", "mimalloc-prim", "mimalloc-alloc", "mimalloc-alloc-aligned"],
+        choices=[
+            "stdlib",
+            "unistd",
+            "rtld-main",
+            "mimalloc-prim",
+            "mimalloc-alloc",
+            "mimalloc-alloc-aligned",
+        ],
     )
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
@@ -153,6 +194,8 @@ def main() -> None:
     source = args.input.read_text()
     if args.kind == "stdlib":
         source = overlay_stdlib(source)
+    elif args.kind == "unistd":
+        source = overlay_unistd(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":
