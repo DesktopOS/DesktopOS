@@ -36,7 +36,7 @@ Each median comes from sixty paired samples. The [recorded data](measurements-20
 contains every size/scale, means, medians, p95 values, checksums and exact commands.
 The broad TCG ranges are a reason to avoid treating these as precise hardware ratios.
 Scale is in 120ths, and these runs predate it becoming a setting; select one now with
-`Settings set system.display.scale 1.5` and reboot.
+`Settings set system.display.scale 1.5`.
 
 | Environment | Scale | Native median (µs) | Skia median (µs) |
 |---|---:|---:|---:|

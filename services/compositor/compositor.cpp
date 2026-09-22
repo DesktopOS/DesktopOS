@@ -30,6 +30,7 @@
 #include <display.rpc.h>
 #include <exception>
 #include <font/font.h>
+#include <functional>
 #include <gpu/native.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
@@ -39,6 +40,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
+#include <settings/watcher.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,34 +66,66 @@ constexpr uint32_t kFallbackScale = 240;
 constexpr uint32_t kGpuMemoryHost3d = 2;
 constexpr uint32_t kGpuBlobMappable = 1;
 
-// The screen's density from system.display.scale.
+// system.display, read once at startup and followed for as long as the compositor runs.
 //
 // Settings spell the scale as a multiplier a person reads and writes -- 2.0 is 200% -- and
 // everything below here counts in 120ths of a logical unit, so this is the one place the two meet.
 //
 // Absent settings files are not a failure: the schema's default is the system's answer. /Home is
-// published only once its volume attaches, so a compositor that started first sees no user layer
-// and composes at the system scale until it is restarted. There is no file watcher to notice one
-// appearing, and a live rescale is a mode change this does not have a path for yet.
-uint32_t outputScale() {
-  desktop::settings::Diagnostic error;
-  auto store = desktop::settings::domain::open({}, "system.display", error);
-  if (!store) {
-    desktop::base::logError("Could not read the display settings (%s); composing at %u/120.",
-                            error.format().c_str(), kFallbackScale);
-    return kFallbackScale;
-  }
-  if (!error.message.empty()) {
-    desktop::base::logError("The display settings were not usable (%s); using their defaults.",
-                            error.format().c_str());
+// published only once its volume attaches, so a compositor that started first composes at the
+// system scale until the watcher finds the user's file there.
+class DisplaySettings {
+public:
+  DisplaySettings() {
+    desktop::settings::Diagnostic error;
+    store_ = desktop::settings::domain::open({}, "system.display", error);
+    if (!store_) {
+      desktop::base::logError("Could not read the display settings (%s); composing at %u/120.",
+                              error.format().c_str(), kFallbackScale);
+      return;
+    }
+    if (!error.message.empty()) {
+      desktop::base::logError("The display settings were not usable (%s); using their defaults.",
+                              error.format().c_str());
+    }
   }
 
-  const auto *scale = store->get("scale");
-  if (scale == nullptr || !scale->isNumber()) {
-    return kFallbackScale;
+  // The screen's density in 120ths.
+  uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
+
+  // Calls `changed` with the new density whenever the saved scale changes, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> changed) {
+    if (!store_) {
+      return;
+    }
+
+    store_->subscribe(
+        "scale", [changed = std::move(changed)](std::string_view, const desktop::settings::Value *,
+                                                const desktop::settings::Value *after) {
+          changed(scaleOf(after));
+        });
+
+    watcher_ = std::make_unique<desktop::settings::Watcher>(
+        executor, *store_, desktop::settings::Roots{}, "system.display",
+        [](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("The display settings were not applied: %s.",
+                                  error.format().c_str());
+        });
   }
-  return static_cast<uint32_t>(std::lround(scale->asNumber() * 120.0));
-}
+
+private:
+  static uint32_t scaleOf(const desktop::settings::Value *scale) {
+    if (scale == nullptr || !scale->isNumber()) {
+      return kFallbackScale;
+    }
+    return static_cast<uint32_t>(std::lround(scale->asNumber() * 120.0));
+  }
+
+  std::unique_ptr<desktop::settings::Store> store_;
+
+  // After the store, so that it is destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> watcher_;
+};
 
 // The font a caption is drawn in. Bold, because that is what Windows 2000 draws one in and what the
 // frame's other measurements were taken against.
@@ -144,7 +178,7 @@ public:
   // Both out of line, because a vector of windows cannot be destroyed where WindowService is still
   // only a name. The two reach into each other -- a window commits to the screen and the screen
   // tells a window what to be -- and this is the one place that costs something.
-  explicit Screen(desktop::base::Executor &executor);
+  Screen(desktop::base::Executor &executor, uint32_t scale);
   ~Screen();
 
   bool attach(desktop::ChannelHandle device);
@@ -189,6 +223,10 @@ public:
 
   // Says the display is a different size now. The windows are laid out again and told.
   bool resize(uint32_t width, uint32_t height, uint32_t stride);
+
+  // Says the screen is a different density now, which is the same work as a new mode of the same
+  // pixels: the logical screen changes size, and every window is laid out again and told its scale.
+  bool rescale(uint32_t scale);
 
   // Works out where every window goes, tells the ones whose answer changed, and marks what moved.
   void arrange();
@@ -236,7 +274,7 @@ private:
   uint32_t *pixels_ = nullptr;
   size_t extent_ = 0;
   uint32_t generation_ = 0;
-  uint32_t scale_ = outputScale();
+  uint32_t scale_;
 
   // The font a caption is drawn in, opened once. The mapping outlives every face made from it, so
   // the two are held together and in this order: a Face reads through the bytes and does not own
@@ -268,7 +306,8 @@ private:
   desktop::compositor::Pointing drawn_;
 };
 
-Screen::Screen(desktop::base::Executor &executor) : executor_(executor) {}
+Screen::Screen(desktop::base::Executor &executor, uint32_t scale)
+    : executor_(executor), scale_(scale) {}
 
 // Holds a client's rectangle inside the screen, in logical units: moved first and shrunk only if it
 // still will not fit. Moving keeps a menu the size its content measured to, which is what a client
@@ -673,6 +712,16 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   return true;
 }
 
+bool Screen::rescale(uint32_t scale) {
+  if ((scale == scale_) || !valid()) {
+    return true;
+  }
+
+  scale_ = scale;
+  const auto &output = scene_.output();
+  return resize(output.width, output.height, output.stride);
+}
+
 void Screen::wake() {
   // Set here rather than inside the pass, because a Task is queued and does not run before this
   // returns: two calls before it started would otherwise be two passes.
@@ -1012,7 +1061,8 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  Screen screen(executor);
+  DisplaySettings displaySettings;
+  Screen screen(executor, displaySettings.scale());
   if (!screen.attach(device)) {
     return 1;
   }
@@ -1037,6 +1087,14 @@ int main(int, char *argv[], char *[]) {
   server.start();
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
+
+  // A scale saved while this runs is applied as it is saved.
+  displaySettings.follow(executor, [&screen](uint32_t scale) {
+    if (screen.rescale(scale)) {
+      desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
+      screen.wake();
+    }
+  });
 
   // Both optional by design, and for the reason the console's keyboard already was: a screen with
   // nothing to type at is still a screen. There is no hotplug path yet, so no retry loop belongs

@@ -39,13 +39,22 @@ The output scale comes from the `system.display.scale` setting, which is a
 multiplier a person reads and writes: 2.0 is 200%, and the compositor converts it
 to the 120ths everything below it counts in. Its schema declares the default of
 2.0, so an install that ships no settings file composes at 200%. Change it with
-`Settings set system.display.scale 1.5` and reboot.
+`Settings set system.display.scale 1.5`.
 
-The compositor reads the setting once, at startup. `/Home` is published only once
-its volume attaches, so a compositor that started first sees no user layer for
-that boot. There is no file watcher, and a live rescale is a mode change the
-compositor has no path for yet, so scale selection applies to the whole output and
-takes effect on the next boot. See [library/settings.md](../library/settings.md).
+The compositor follows the setting with a settings
+[`Watcher`](../library/settings.md#following-changes) and applies a new value when
+it is saved, whether by the Settings command or window or by editing
+`/Home/Settings/System/Display.toml`. That includes a user file found once `/Home`
+attaches after the compositor started. A new scale is applied to the whole output
+the way a new mode is: the logical screen changes size, and every window is laid
+out again and reconfigured with the new scale.
+
+Until a client commits a buffer at the new scale, the compositor resamples the one
+it has, so the first pass after a change draws every window scaled. On the CPU path
+that pass is one uninterrupted call during which the compositor answers nothing
+else. It measured about 2.7 seconds for a 2560×1920 output in
+`tools/run.py test aarch64 --headless` (TCG, 2026-09-22), against about 0.1 seconds
+for the first frame at startup.
 
 ## Window and buffer lifetime
 

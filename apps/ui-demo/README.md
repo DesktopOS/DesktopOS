@@ -60,8 +60,8 @@ tools/run.py test x86_64 --headless --hardware
 ```
 
 Select fractional scale with `Settings set system.display.scale 1.5` in the booted
-system, which takes effect on the next boot; `Settings reset system.display.scale`
-restores 2.0. Captured output
+system, which the compositor applies when it is saved; `Settings reset
+system.display.scale` restores 2.0. Captured output
 is `build-<arch>/run.log`. Interactive QEMU resizing, pause/resume, close and Console
 feel remain manual checks.
 
