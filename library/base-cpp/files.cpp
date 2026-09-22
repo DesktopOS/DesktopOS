@@ -334,6 +334,9 @@ public:
   int releaseTerminalForeground(int descriptor);
   int space(int descriptor, const char *path, base::FileSpace *into);
 
+  // A second channel to the root open() walks from. See desktop::vfs::openRoot.
+  SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
+
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
   // the whole storage stack, and a program that never opens a file should not pay for that.
@@ -578,6 +581,17 @@ bool Files::reach() {
   root_ = std::make_unique<rpc::Directory::Client>(*rootTransport_);
   rootTransport_->start();
   return true;
+}
+
+SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
+  if (!reach()) {
+    return SystemCallError::kNotFound;
+  }
+
+  rpc::Vfs::Client namespaces(*namespaceTransport_);
+  executor_.spawn(rootOf(executor_, namespaces, root, device));
+  executor_.run();
+  return root.isValid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
 // The one message the console needs before it can be written to: which channel it is on.
@@ -947,6 +961,7 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
     auto request = held->renameRequest();
     request.setName(parent.name.c_str());
     request.setTo(second.c_str());
+    request.setReplace(true);
     answer = (co_await request.send()).status();
   }
 
@@ -2134,33 +2149,17 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   executor_.spawn(changeName(executor_, *root_, rootDevice_, source, 2, false, name, error));
   executor_.run();
 
-  // The directory service keeps its primitive rename deliberately small and reports an occupied
-  // destination. POSIX rename replaces that destination. Check the two kinds before taking it out,
-  // then retry; removing a non-empty directory is refused by the format and remains ENOTEMPTY.
-  // This is the save pattern used by editors: write FILE.swp completely, then rename it over FILE.
-  if (error == EEXIST) {
+  // The directory service replaces a destination of the same kind in the same request, as POSIX
+  // rename() does, so nothing sees the destination missing in between. This is the save pattern
+  // editors and the settings library use: write FILE.tmp completely, then rename it over FILE.
+  // kInvalid, which changeName reports as EXDEV, is a destination of the other kind.
+  if (error == EXDEV) {
     FileDescription sourceDescription;
-    FileDescription destinationDescription;
     auto sourceDirectory = false;
-    auto destinationDirectory = false;
     if (auto found = locate(source.c_str(), sourceDescription, sourceDirectory)) {
       return found;
     }
-    if (auto found = locate(destination.c_str(), destinationDescription, destinationDirectory)) {
-      return found;
-    }
-    if (sourceDirectory != destinationDirectory) {
-      return sourceDirectory ? ENOTDIR : EISDIR;
-    }
-
-    executor_.spawn(changeName(executor_, *root_, rootDevice_, destination, 1, destinationDirectory,
-                               "", error));
-    executor_.run();
-    if (!error) {
-      executor_.spawn(
-          changeName(executor_, *root_, rootDevice_, source, 2, sourceDirectory, name, error));
-      executor_.run();
-    }
+    return sourceDirectory ? ENOTDIR : EISDIR;
   }
   return error;
 }
@@ -3035,3 +3034,10 @@ struct Install {
 const Install kInstalled;
 } // namespace
 } // namespace desktop::files
+
+namespace desktop::vfs {
+SystemCallError openRoot(ChannelHandle &root, uint64_t &device) {
+  std::lock_guard held(files::tableLock());
+  return files::files().openRoot(root, device);
+}
+} // namespace desktop::vfs

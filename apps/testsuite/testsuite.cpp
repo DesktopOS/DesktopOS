@@ -10922,6 +10922,369 @@ static int useWritableFiles() {
   return failures;
 }
 
+// What one Directory.watch answered, filled in by the task that asked.
+struct Watched {
+  bool done = false;
+  desktop::SystemCallError status = desktop::SystemCallError::kSuccess;
+  uint64_t count = 0;
+  bool complete = false;
+  std::vector<std::pair<std::string, ::ChangeKind>> changes;
+
+  bool ok() const { return done && (status == desktop::SystemCallError::kSuccess); }
+};
+
+static desktop::base::Task watchOnce(desktop::rpc::Directory::Client &directory, uint64_t seen,
+                                     Watched &into) {
+  auto request = directory.watchRequest();
+  request.setSeen(seen);
+
+  auto answered = co_await request.send();
+  into.status = answered.status();
+  if (answered.ok()) {
+    into.count = answered.results().getCount();
+    into.complete = answered.results().getComplete();
+    for (auto change : answered.results().getChanges()) {
+      into.changes.emplace_back(change.getName().cStr(), change.getKind());
+    }
+  }
+  into.done = true;
+}
+
+// Waits up to `microseconds` for a watch to be answered, and says whether it was.
+static desktop::base::Async<bool> answeredWithin(desktop::base::Executor &executor,
+                                                 const Watched &watched, uint64_t microseconds) {
+  constexpr uint64_t kStep = 10000;
+  auto timer = desktop::base::Timer::create();
+  for (uint64_t waited = 0; !watched.done && (waited < microseconds); waited += kStep) {
+    timer.set(desktop::kSystemCallTimerRelative, kStep);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+  }
+  co_return watched.done;
+}
+
+static const char *changeKindName(::ChangeKind kind) {
+  switch (kind) {
+  case ::ChangeKind::ADDED:
+    return "added";
+  case ::ChangeKind::REMOVED:
+    return "removed";
+  default:
+    return "changed";
+  }
+}
+
+// Asks for what came after `seen`, which has to be there already, and compares it with `wanted`.
+// Answers the count to watch from next, or `seen` when the answer was wrong.
+static desktop::base::Async<uint64_t>
+expectChanges(desktop::base::Executor &executor, desktop::rpc::Directory::Client &directory,
+              uint64_t seen, const std::vector<std::pair<std::string, ::ChangeKind>> &wanted,
+              const char *what, int &failures) {
+  Watched watched;
+  executor.spawn(watchOnce(directory, seen, watched));
+  if (!co_await answeredWithin(executor, watched, 2000000) || !watched.complete ||
+      (watched.changes != wanted)) {
+    debugf("  after %s, watching from %llu answered %s, %ld, %s:\n", what,
+           static_cast<unsigned long long>(seen), watched.done ? "in time" : "nothing",
+           static_cast<long>(watched.status), watched.complete ? "complete" : "incomplete");
+    for (const auto &[name, kind] : watched.changes) {
+      debugf("    %s %s\n", changeKindName(kind), name.c_str());
+    }
+    ++failures;
+    co_return seen;
+  }
+
+  co_return watched.count;
+}
+
+// Hearing about changes to a directory: that a parked watch is woken by one, what each operation
+// reports, that a caller who fell behind is told so, and that a removed directory says it has gone.
+// See Directory.watch in services/filesystem.capnp.
+static desktop::base::Task watchCaller(desktop::base::Executor &executor,
+                                       desktop::rpc::Vfs::Client &vfs, int &failures) {
+  constexpr const char *kPath = "/Home/watch-test";
+  constexpr uint64_t kPatience = 2000000;
+  using Kind = ::ChangeKind;
+
+  auto got = co_await vfs.rootRequest().send();
+  if (!got.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+
+  // Made once and kept: the home volume keeps its writes across boots, so what a previous run left
+  // in it is cleared rather than the directory being made again.
+  (void)::mkdir(kPath, 0700);
+  for (const char *leftover : {"a", "a.new", "b", "gone"}) {
+    (void)std::remove((std::string(kPath) + "/" + leftover).c_str());
+  }
+  for (unsigned index = 0; index < 20; ++index) {
+    (void)std::remove((std::string(kPath) + "/n" + std::to_string(index)).c_str());
+  }
+
+  auto opened = co_await desktop::vfs::openPath(executor, root, kPath, got.results().getDevice());
+  if (!opened.ok() || !opened.directory.isValid()) {
+    debugf("  walking to %s failed with %ld.\n", kPath, static_cast<long>(opened.status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.directory,
+                                       desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client directory(transport);
+  transport.start();
+
+  auto described = co_await directory.infoRequest().send();
+  if (!described.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  auto seen = described.results().getChanges();
+
+  auto create = [&](const char *name, bool isDirectory) -> desktop::base::Async<bool> {
+    auto request = directory.createRequest();
+    request.setName(name);
+    request.setDirectory(isDirectory);
+    auto made = co_await request.send();
+    if (made.ok() && made.handles.file.isValid()) {
+      desktop::base::handleClose(made.handles.file);
+    }
+    if (!made.ok()) {
+      debugf("  creating %s failed with %ld.\n", name, static_cast<long>(made.status()));
+      ++failures;
+    }
+    co_return made.ok();
+  };
+
+  auto remove = [&](const char *name) -> desktop::base::Async<bool> {
+    auto request = directory.removeRequest();
+    request.setName(name);
+    auto removed = co_await request.send();
+    if (!removed.ok()) {
+      debugf("  removing %s failed with %ld.\n", name, static_cast<long>(removed.status()));
+      ++failures;
+    }
+    co_return removed.ok();
+  };
+
+  auto timer = desktop::base::Timer::create();
+  auto pause = [&]() -> desktop::base::Async<bool> {
+    timer.set(desktop::kSystemCallTimerRelative, 20000);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    co_return true;
+  };
+
+  // A watch asked for before anything happens waits for it.
+  {
+    Watched parked;
+    executor.spawn(watchOnce(directory, seen, parked));
+    (void)co_await pause();
+    if (parked.done) {
+      debugf("  a watch with nothing to report answered %ld.\n", static_cast<long>(parked.status));
+      ++failures;
+    }
+
+    (void)co_await create("a", false);
+    if (!co_await answeredWithin(executor, parked, kPatience) || !parked.ok() || !parked.complete ||
+        (parked.changes != decltype(parked.changes){{"a", Kind::ADDED}})) {
+      debugf("  a parked watch was not woken by a creation.\n");
+      ++failures;
+    } else {
+      seen = parked.count;
+    }
+  }
+
+  // Writing through a mapping is reported when it is written back, and giving the file a length
+  // before that is the same change to the same name.
+  {
+    auto request = directory.openRequest();
+    request.setName("a");
+    auto reached = co_await request.send();
+    if (!reached.ok()) {
+      ++failures;
+    } else {
+      desktop::base::rpc::Client fileTransport(executor, reached.handles.file,
+                                               desktop::rpc::File::kInterfaceId);
+      desktop::rpc::File::Client file(fileTransport);
+      fileTransport.start();
+
+      auto sizeRequest = file.setSizeRequest();
+      sizeRequest.setSize(16);
+      failures += !(co_await sizeRequest.send()).ok();
+
+      auto mapped = co_await mapFile(file, true);
+      if (mapped.ok()) {
+        memcpy(const_cast<unsigned char *>(mapped.at), "written by watch", 16);
+      } else {
+        ++failures;
+      }
+      failures += !(co_await file.flushRequest().send()).ok();
+      fileTransport.stop();
+    }
+
+    seen = co_await expectChanges(executor, directory, seen, {{"a", Kind::CHANGED}},
+                                  "writing a file", failures);
+  }
+
+  // Renaming onto an existing name replaces it only when asked to, and a watcher is told the name
+  // changed rather than that it went.
+  {
+    (void)co_await create("b", false);
+
+    auto refused = directory.renameRequest();
+    refused.setName("b");
+    refused.setTo("a");
+    auto answer = (co_await refused.send()).status();
+    if (answer != desktop::SystemCallError::kExists) {
+      debugf("  renaming onto an existing name without replacing answered %ld.\n",
+             static_cast<long>(answer));
+      ++failures;
+    }
+
+    auto replacing = directory.renameRequest();
+    replacing.setName("b");
+    replacing.setTo("a");
+    replacing.setReplace(true);
+    answer = (co_await replacing.send()).status();
+    if (answer != desktop::SystemCallError::kSuccess) {
+      debugf("  renaming over an existing name answered %ld.\n", static_cast<long>(answer));
+      ++failures;
+    }
+
+    seen = co_await expectChanges(executor, directory, seen,
+                                  {{"b", Kind::ADDED}, {"b", Kind::REMOVED}, {"a", Kind::CHANGED}},
+                                  "replacing", failures);
+  }
+
+  // The same through the C library, which is the save pattern editors and the settings library
+  // use: a close writes the file back, and rename() replaces in one request.
+  {
+    {
+      std::ofstream replacement(std::string(kPath) + "/a.new");
+      replacement << "replacement";
+    }
+    if (::rename((std::string(kPath) + "/a.new").c_str(), (std::string(kPath) + "/a").c_str())) {
+      debugf("  rename() over an existing file failed with %d.\n", errno);
+      ++failures;
+    }
+
+    seen = co_await expectChanges(executor, directory, seen,
+                                  {{"a.new", Kind::ADDED},
+                                   {"a.new", Kind::CHANGED},
+                                   {"a.new", Kind::REMOVED},
+                                   {"a", Kind::CHANGED}},
+                                  "rename()", failures);
+
+    std::ifstream replaced(std::string(kPath) + "/a");
+    std::string contents;
+    std::getline(replaced, contents);
+    if (contents != "replacement") {
+      debugf("  the replaced file holds \"%s\".\n", contents.c_str());
+      ++failures;
+    }
+  }
+
+  if (co_await remove("a")) {
+    seen = co_await expectChanges(executor, directory, seen, {{"a", Kind::REMOVED}}, "removing",
+                                  failures);
+  }
+
+  // More changes than a directory remembers leave a watcher told that it missed some.
+  {
+    for (unsigned index = 0; index < 20; ++index) {
+      auto name = "n" + std::to_string(index);
+      (void)co_await create(name.c_str(), false);
+      (void)co_await remove(name.c_str());
+    }
+
+    Watched behind;
+    executor.spawn(watchOnce(directory, seen, behind));
+    if (!co_await answeredWithin(executor, behind, kPatience) || !behind.ok() || behind.complete ||
+        (behind.count != seen + 40)) {
+      debugf("  a watcher 40 changes behind was answered %ld, %s, at %llu.\n",
+             static_cast<long>(behind.status), behind.complete ? "complete" : "incomplete",
+             static_cast<unsigned long long>(behind.count));
+      ++failures;
+    }
+    seen = behind.count;
+
+    // And a count the directory never gave out is answered at once, and as incomplete.
+    Watched ahead;
+    executor.spawn(watchOnce(directory, seen + 100, ahead));
+    if (!co_await answeredWithin(executor, ahead, kPatience) || !ahead.ok() || ahead.complete ||
+        (ahead.count != seen)) {
+      debugf("  a watcher ahead of the directory was not told so.\n");
+      ++failures;
+    }
+  }
+
+  // A directory that is removed while watched says so.
+  if (co_await create("gone", true)) {
+    auto request = directory.openDirectoryRequest();
+    request.setName("gone");
+    auto reached = co_await request.send();
+    if (!reached.ok()) {
+      ++failures;
+    } else {
+      desktop::base::rpc::Client goneTransport(executor, reached.handles.directory,
+                                               desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client gone(goneTransport);
+      goneTransport.start();
+
+      auto goneCount = co_await gone.infoRequest().send();
+      Watched removed;
+      executor.spawn(
+          watchOnce(gone, goneCount.ok() ? goneCount.results().getChanges() : 0, removed));
+      (void)co_await pause();
+      (void)co_await remove("gone");
+      if (!co_await answeredWithin(executor, removed, kPatience) ||
+          (removed.status != desktop::SystemCallError::kNotFound)) {
+        debugf("  watching a removed directory answered %ld.\n", static_cast<long>(removed.status));
+        ++failures;
+      }
+      goneTransport.stop();
+    }
+  }
+
+  transport.stop();
+  rootTransport.stop();
+  executor.stop();
+}
+
+static int watchesDirectories() {
+  debugf("Watching a directory:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(transport);
+
+  transport.start();
+  executor.spawn(watchCaller(executor, vfs, failures));
+  executor.run();
+
+  transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // Putting every volume onto its device, which is the middle of a clean stop.
 //
 // What is checked is that the namespace asks every format it mounted and that each one answers:
@@ -15458,6 +15821,10 @@ int main(int argc, char *argv[], char *[]) {
   // And writing through it, which is the same namespace and the one volume on this machine that
   // allows it.
   if (auto result = runTest("useWritableFiles", useWritableFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("watchesDirectories", watchesDirectories)) {
     return result;
   }
 

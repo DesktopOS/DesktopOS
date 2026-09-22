@@ -23,6 +23,7 @@
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/changes.h>
 #include <filesystem/name.h>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -171,9 +172,16 @@ public:
   // inode is not zero, for the reason kNamespaceInode gives.
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(inode_);
+    context.results().setChanges(changes_.count());
     context.reply();
     co_return;
   }
+
+  // Points come and go as volumes are attached and removed, and /Home appears when its volume does.
+  base::rpc::Handled watch(WatchContext context) override;
+
+  // Wakes the watches a caller whose channel closed left parked.
+  void release(const void *caller) { changes_.release(caller); }
 
   base::rpc::Handled list(ListContext context) override {
     auto cursor = context.params().getCursor();
@@ -210,7 +218,10 @@ public:
     co_return;
   }
 
-  void add(Point point) { points_.push_back(std::move(point)); }
+  void add(Point point) {
+    changes_.record(point.name, ::ChangeKind::ADDED);
+    points_.push_back(std::move(point));
+  }
 
   // What is here, including the withdrawn: a caller building a mount table filters, and a caller
   // asking whether a name is taken has usedNames() below.
@@ -229,6 +240,7 @@ public:
     for (auto &point : points_) {
       if (point.active && (point.source == source)) {
         point.active = false;
+        changes_.record(point.name, ::ChangeKind::REMOVED);
         return true;
       }
     }
@@ -264,6 +276,7 @@ private:
   Namespace &owner_;
   std::vector<Point> points_;
   uint64_t inode_ = 0;
+  filesystem::Changes changes_;
 };
 
 class Namespace : public rpc::Vfs::Service {
@@ -408,11 +421,20 @@ public:
   ChannelHandle serve(Mounts &directory) {
     auto pair = base::Channel::create();
 
-    auto server =
+    // One Mounts answers every channel to it, so what a caller parked is found by its server.
+    auto caller = std::make_unique<Caller>();
+    caller->directory = &directory;
+    caller->server =
         std::make_unique<rpc::Directory::Server>(executor_, pair.second.handle(), directory);
-    server->start();
+    caller->server->onEnded(
+        [](void *state) {
+          auto *ended = static_cast<Caller *>(state);
+          ended->directory->release(ended->server.get());
+        },
+        caller.get());
+    caller->server->start();
 
-    servers_.push_back(std::move(server));
+    servers_.push_back(std::move(caller));
     held_.push_back(std::move(pair.second));
 
     return pair.first.release();
@@ -938,7 +960,12 @@ private:
   std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
-  std::vector<std::unique_ptr<rpc::Directory::Server>> servers_;
+  struct Caller {
+    Mounts *directory = nullptr;
+    std::unique_ptr<rpc::Directory::Server> server;
+  };
+
+  std::vector<std::unique_ptr<Caller>> servers_;
   std::vector<base::Channel> held_;
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
@@ -983,6 +1010,24 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
 
   context.handles.directory = root;
   context.results().setDevice(selected.device);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled Mounts::watch(WatchContext context) {
+  auto seen = context.params().getSeen();
+  const void *caller = context.replyTarget().server;
+  while (changes_.count() == seen) {
+    auto parked = changes_.park(caller);
+    (void)co_await base::Awaitable(owner_.executor(), parked.handle());
+
+    // Woken with nothing new, which is the caller having gone.
+    if (changes_.count() == seen) {
+      co_return;
+    }
+  }
+
+  changes_.answer(context.results(), seen);
   context.reply();
   co_return;
 }

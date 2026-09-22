@@ -103,6 +103,12 @@ public:
     co_return;
   }
 
+  // The archive is fixed when the machine starts, so there is never a change to wait for.
+  base::rpc::Handled watch(WatchContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
 private:
   ArchiveVolume &volume_;
   size_t node_;

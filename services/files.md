@@ -85,6 +85,55 @@ Probe results are retained for mounting rather than discarded and reread.
 The Loader uses archive images for bootstrap and namespace files after the system
 volume is available. Both feed the same image-placement machinery.
 
+## Watching directories
+
+`Directory.watch(seen)` answers with the changes to one directory's names after the
+first `seen` of them, and waits when there are none yet. `Directory.info` reports the
+current count, so a caller reads the count, then reads what it cares about, then
+watches from that count without missing a change in between. The shape is the one
+the Power, ACPI and volume watches have: one outstanding call per watcher, asked
+again as soon as it is answered.
+
+A change names an entry and says it was `added`, `removed` or `changed`. The caller
+looks at the name again to learn what it holds now. In
+[library/filesystem](../library/filesystem/volume.cpp) the operations report:
+
+| Operation | Reported |
+|---|---|
+| `Directory.create` | `added` |
+| `Directory.remove` | `removed` |
+| `Directory.rename` | `removed` for the old name, then `added` for the new one, or `changed` when it replaced an existing name |
+| `Directory.setModified`, `File.setSize` | `changed` |
+| Writeback that collected dirty pages | `changed` |
+
+A write through a mapping is reported when its pages are collected, not when the
+write is granted, because the grant comes before the bytes are stored. Collection
+happens on `File.flush`, which libc's `fsync` and the last `close` of a written file
+reach, on `FileSystem.flush`, and on the writeback timer about five seconds after
+the first write. A truncating editor produces a `changed` for the truncation and
+another once its writes are collected; a reader woken by the first can see a short
+file.
+
+Each directory keeps its 32 most recent changes. Consecutive repeats of one change
+to one name are merged. A watcher further behind than that receives
+`complete = false` and has to re-read everything. So does one passing a count
+higher than the directory's: a count starts at zero when the service first opens the
+directory, so a count from before a service restart can be ahead of it.
+
+Watches are not recursive. A watcher learns nothing about the directories above
+the one it watches, including one being renamed. A watch fails with `kNotFound`
+when its directory is removed and `kCanceled` when the volume is withdrawn. A
+parked watch is resumed without an answer when its caller's channel closes, so an
+exited watcher leaves nothing waiting. The namespace's own directories report mount
+points and the `/Home` link appearing and going. ArchiveFs answers `kNoCall`,
+because the boot archive never changes.
+
+`Directory.rename` with `replace` removes an existing destination of the same kind
+and renames onto it in one request, which is what libc's `rename()` sends. No other
+request to the service and no watcher sees the destination missing. It is two
+format operations, though: the writeback timer can commit between them, so after a
+crash at that point the destination can be missing on disk.
+
 ## Reverse mappings and lock order
 
 Pagesets track mapping reservations separately from their page slots. Registrations

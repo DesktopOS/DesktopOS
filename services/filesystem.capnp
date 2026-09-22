@@ -129,7 +129,10 @@ interface Directory {
 
   # Reports directory metadata without listing its parent. Modification time is zero
   # when unknown, including roots without a recorded parent entry.
-  info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64);
+  #
+  # `changes` is the count watch() has reached, which is the `seen` a caller passes to hear about
+  # what changes after this call. Zero from a directory that does not count changes.
+  info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64, changes :UInt64);
 
   # Creates a file or directory. Returns a File channel only for a file; use
   # openDirectory after directory creation. kExists means a duplicate name,
@@ -142,14 +145,54 @@ interface Directory {
   # is unsupported.
   remove @5 (name :Text) -> ();
 
-  # Renames within this directory. kExists means the destination exists; kNotFound
-  # means the source is absent. Cross-directory moves are unsupported.
-  rename @6 (name :Text, to :Text) -> ();
+  # Renames within this directory. kNotFound means the source is absent. Cross-directory
+  # moves are unsupported.
+  #
+  # Without `replace`, kExists means the destination exists. With it, an existing destination of
+  # the same kind is removed first, as POSIX rename() does: kInvalid means the two are not the same
+  # kind, and kNotReady a destination directory that is not empty. The removal and the rename are
+  # one request, so no other request to this service and no watcher sees the destination missing.
+  # They are not one transaction on disk; see services/files.md.
+  rename @6 (name :Text, to :Text, replace :Bool) -> ();
 
   # Changes the recorded modification time of one name. Like changing a file's length, this is a
   # parent operation because the parent is where formats such as FAT keep the timestamp. The value
   # is whole seconds since the epoch; access times are not part of the filesystem contract.
   setModified @8 (name :Text, modified :UInt64) -> ();
+
+  # The changes to this directory's names after the first `seen`, waiting until there is one.
+  #
+  # `count` is how many there have been, and is the `seen` to ask with next; Directory.info reports
+  # it too, so that a caller can read the directory after learning the count and then watch from it
+  # without missing anything in between. `changes` lists them in order, with repeats of one change
+  # to one name merged. The directory keeps only the most recent, so `complete` is false when some
+  # of what happened after `seen` is no longer listed, and a caller then has to look at everything.
+  #
+  # A change is to a name, not to what the name holds: a caller told about one looks at the name
+  # again. Only names directly in this directory are reported; see services/files.md for when a
+  # write to a file is reported.
+  #
+  # kNotFound means the directory itself was removed, kCanceled that its volume went away, and
+  # kNoCall a directory that cannot change, such as one in the boot archive.
+  watch @9 (seen :UInt64) -> (count :UInt64, changes :List(Change), complete :Bool);
+}
+
+# One change to one name in a directory, as Directory.watch reports it.
+struct Change {
+  name @0 :Text;
+  kind @1 :ChangeKind;
+}
+
+enum ChangeKind {
+  # The name was not there and now is: made, or renamed to.
+  added @0;
+
+  # The name was there and now is not: removed, or renamed from.
+  removed @1;
+
+  # The name is still there and what it holds is different: its contents were written, its length
+  # or modification time was set, or a rename put something else in its place.
+  changed @2;
 }
 
 # File metadata and shared pageset access. Readers map the pageset and fault data

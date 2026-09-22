@@ -14,6 +14,7 @@
 #include <base/trace.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/changes.h>
 #include <filesystem/entry.h>
 #include <filesystem/name.h>
 #include <filesystem/volume.h>
@@ -122,6 +123,9 @@ struct Volume::State {
     // And the same, for the same reason: a removed directory's blocks are ones the next directory
     // made can be given, and what is held here would then be that one's contents.
     bool stale = false;
+
+    // What Directory.watch reports about this directory's names.
+    Changes changes;
   };
 
   std::vector<std::unique_ptr<Directory>> directories;
@@ -186,6 +190,18 @@ struct Volume::State {
   // it would describe the file as it was before it was written.
   void record(File &file, const Entry &updated);
 
+  // Records a change to a name in the directory with this inode and wakes its watchers. Nothing is
+  // recorded when the directory is not held, because a directory nothing has opened is one nothing
+  // can be watching.
+  //
+  // Changes are recorded once what is served reflects them, here and in the directory handlers, so
+  // that a watcher that looks at the name as soon as it is woken sees the new state.
+  void changed(Inode directory, const std::string &name, ::ChangeKind kind);
+
+  // Marks what is held about a removed name stale: open files under it lose their pending write
+  // grants and are not handed out again, and a removed directory's watchers are told it has gone.
+  void forget(Inode parent, const std::string &name, Inode removed);
+
   // Now, in seconds since the epoch, for a record about to be written. Zero when the clock says
   // nothing, which is the same "unknown" a format that records no times answers with.
   uint64_t now() const;
@@ -249,7 +265,9 @@ public:
       co_return;
     }
 
-    if (!co_await volume_.refresh(directory_)) {
+    auto refreshed = co_await volume_.refresh(directory_);
+    directory_.changes.record(name, ::ChangeKind::ADDED);
+    if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
@@ -276,20 +294,53 @@ public:
       co_return;
     }
 
-    if (!findEntry(directory_.entries, name.c_str(), false) &&
-        !findEntry(directory_.entries, name.c_str(), true)) {
+    const auto *source = findEntry(directory_.entries, name.c_str(), false);
+    if (!source) {
+      source = findEntry(directory_.entries, name.c_str(), true);
+    }
+    if (!source) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    if (findEntry(directory_.entries, to.c_str(), false) ||
-        findEntry(directory_.entries, to.c_str(), true)) {
+    const auto *existing = findEntry(directory_.entries, to.c_str(), false);
+    if (!existing) {
+      existing = findEntry(directory_.entries, to.c_str(), true);
+    }
+
+    // A destination that differs from the source only in case is the source itself, which replacing
+    // would remove.
+    if (existing && (!context.params().getReplace() || filesystem::sameName(name, to))) {
       context.fail(SystemCallError::kExists);
       co_return;
     }
 
+    // Copied before anything yields, which can refresh the entries these point into.
+    auto from = source->name;
+    auto replaced = existing != nullptr;
+    auto displaced = replaced ? existing->name : std::string();
+    if (replaced) {
+      if (existing->directory() != source->directory()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+
+      auto removed = existing->inode;
+      if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, displaced)) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+
+      volume_.forget(directory_.inode, displaced, removed);
+    }
+
     Entry renamed;
     if (!co_await volume_.format->rename(*volume_.reader, directory_.inode, name, to, renamed)) {
+      if (replaced) {
+        (void)co_await volume_.refresh(directory_);
+        directory_.changes.record(displaced, ::ChangeKind::REMOVED);
+      }
+
       context.fail(SystemCallError::kBadFormat);
       co_return;
     }
@@ -297,12 +348,15 @@ public:
     // What a file knows about itself includes what it is called, because that is how its record is
     // found again. A file open across a rename keeps its pages and follows its name.
     for (auto &file : volume_.files) {
-      if ((file->parent == directory_.inode) && (file->name == name)) {
+      if (!file->stale && (file->parent == directory_.inode) && (file->name == from)) {
         file->name = to;
       }
     }
 
-    if (!co_await volume_.refresh(directory_)) {
+    auto refreshed = co_await volume_.refresh(directory_);
+    directory_.changes.record(from, ::ChangeKind::REMOVED);
+    directory_.changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
+    if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
@@ -334,6 +388,7 @@ public:
       context.fail(SystemCallError::kAccess);
       co_return;
     }
+    auto stored = found->name;
 
     Entry updated;
     if (!co_await volume_.format->setModified(*volume_.reader, directory_.inode, name,
@@ -366,6 +421,7 @@ public:
       }
     }
 
+    directory_.changes.record(stored, ::ChangeKind::CHANGED);
     context.reply();
     co_return;
   }
@@ -392,36 +448,22 @@ public:
     }
 
     // Taken before the removal, because what is held about it is found by the number the format
-    // gave it and the entry that carries that number is about to go.
+    // gave it and the entry that carries that number is about to go. The stored spelling is what
+    // open files and watchers know it by.
     auto removed = entry->inode;
+    auto stored = entry->name;
 
     // Removal releases storage immediately; open mappings do not retain POSIX unlink semantics.
-    // Mark cache entries stale and discard their pending write grants below.
     if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
 
-    // And what is held about it is not handed out again. The blocks it occupied are the volume's
-    // once more, so what was waiting to be written would go over whatever takes them next -- and
-    // the number it was known by is one the next thing made can be given.
-    for (auto &file : volume_.files) {
-      if (((file->parent == directory_.inode) && (file->name == name)) ||
-          (file->parent == removed)) {
-        file->granted.clear();
-        file->stale = true;
-      }
-    }
+    volume_.forget(directory_.inode, stored, removed);
 
-    // Everything that was in it, too, for a directory: what it held has gone with it, and those
-    // entries are known by numbers that are free again.
-    for (auto &held : volume_.directories) {
-      if (held->inode == removed) {
-        held->stale = true;
-      }
-    }
-
-    if (!co_await volume_.refresh(directory_)) {
+    auto refreshed = co_await volume_.refresh(directory_);
+    directory_.changes.record(stored, ::ChangeKind::REMOVED);
+    if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
@@ -437,8 +479,46 @@ public:
     context.results().setModified(directory_.modified);
     context.results().setReadOnly(volume_.readOnly || directory_.readOnly);
     context.results().setInode(directory_.inode);
+    context.results().setChanges(directory_.changes.count());
     context.reply();
     co_return;
+  }
+
+  base::rpc::Handled watch(WatchContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+
+    auto seen = context.params().getSeen();
+    while ((directory_.changes.count() == seen) && !directory_.stale && volume_.active && !ended_) {
+      auto parked = directory_.changes.park(this);
+      (void)co_await base::Awaitable(volume_.executor, parked.handle());
+    }
+
+    // Nobody to answer.
+    if (ended_) {
+      co_return;
+    }
+
+    if (!available(context)) {
+      co_return;
+    }
+
+    if (directory_.stale) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    directory_.changes.answer(context.results(), seen);
+    context.reply();
+    co_return;
+  }
+
+  // The caller's channel closed. Its parked watches are resumed so that their frames finish rather
+  // than waiting for a change nobody will be told about.
+  void end() {
+    ended_ = true;
+    directory_.changes.release(this);
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
@@ -529,6 +609,7 @@ private:
 
   Volume::State &volume_;
   Volume::State::Directory &directory_;
+  bool ended_ = false;
 };
 
 // A file, which is its pages and their length.
@@ -627,6 +708,10 @@ public:
       co_return;
     }
 
+    if (!file.stale) {
+      volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
+    }
+
     context.results().setSize(volume_.files[index_]->size);
     context.reply();
     co_return;
@@ -712,6 +797,36 @@ void Volume::State::record(File &file, const Entry &updated) {
   }
 }
 
+void Volume::State::changed(Inode directory, const std::string &name, ::ChangeKind kind) {
+  for (auto &held : directories) {
+    if (!held->stale && (held->inode == directory)) {
+      held->changes.record(name, kind);
+      return;
+    }
+  }
+}
+
+void Volume::State::forget(Inode parent, const std::string &name, Inode removed) {
+  // The blocks it occupied are the volume's once more, so what was waiting to be written would go
+  // over whatever takes them next -- and the number it was known by is one the next thing made can
+  // be given.
+  for (auto &file : files) {
+    if (((file->parent == parent) && (file->name == name)) || (file->parent == removed)) {
+      file->granted.clear();
+      file->stale = true;
+    }
+  }
+
+  // Everything that was in it, too, for a directory: what it held has gone with it, and those
+  // entries are known by numbers that are free again.
+  for (auto &held : directories) {
+    if (held->inode == removed) {
+      held->stale = true;
+      held->changes.wake();
+    }
+  }
+}
+
 uint64_t Volume::State::now() const {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
@@ -779,6 +894,8 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
   auto pair = base::Channel::create();
 
   auto server = std::make_unique<rpc::Directory::Server>(executor, pair.second.handle(), *service);
+  server->onEnded([](void *state) { static_cast<DirectoryService *>(state)->end(); },
+                  service.get());
   server->start();
 
   directoryServices.push_back(std::move(service));
@@ -1015,6 +1132,7 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 
   auto blockSize = reader->blockSize();
   auto ok = true;
+  auto wrote = false;
 
   // As far as the last page the file reaches into, and no further.
   //
@@ -1052,6 +1170,7 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
         continue;
       }
 
+      wrote = true;
       auto pages = want / kPageSize;
       for (uint64_t page = 0; page < pages;) {
         if (!(dirty & (uint64_t{1} << page))) {
@@ -1147,6 +1266,12 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 
   if (!ok) {
     desktop::base::logError("Writing a file back to its volume failed.");
+  }
+
+  // Reported here rather than when the write was granted, which is before the bytes are written.
+  // What was collected is in the cache every reader maps, so a watcher woken now reads it.
+  if (wrote && !file.stale) {
+    changed(file.parent, file.name, ::ChangeKind::CHANGED);
   }
 
   co_return ok;
@@ -1363,6 +1488,7 @@ void Volume::detach() {
 
   for (auto &directory : state_->directories) {
     directory->stale = true;
+    directory->changes.wake();
   }
 
   state_->reader->cancel();

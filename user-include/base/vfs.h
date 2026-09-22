@@ -50,6 +50,11 @@ struct Opened {
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
+// A channel to this process's root directory, the one open() walks paths from, and its device.
+// The caller owns the channel. It is separate from the C library's own, so a caller can use it with
+// openPath on an executor of its own.
+Export SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
+
 // Walks path from the supplied Directory, ignoring leading/repeated slashes. Dot and dot-dot
 // components are rejected; callers must normalize them before this capability-relative walk.
 // Intermediate channels are closed; from is retained. followLast=false returns a final
