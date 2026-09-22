@@ -40,10 +40,9 @@ with a Cancel beside them. A press of that button is a question rather than an
 instruction: somebody may have leant on it, and a machine that stopped because of
 that is a machine that lost whatever was open.
 
-The battery is drawn only when there is one. Neither machine this builds for has
-one, so what the desktop shows here is nothing, and that absence is what the tests
-assert. A battery whose last full charge the firmware will not report is drawn as
-an empty outline rather than as a flat battery -- those are different machines.
+The battery is drawn only when there is one. A battery whose last full charge the
+firmware will not report is drawn as an empty outline rather than as a flat
+battery -- those are different machines.
 
 `Shell --smoke` opens the panel, paints the bar, opens the power menu as though
 the icon had been pressed, paints that, and exits. It is what the test suite runs:

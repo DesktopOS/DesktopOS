@@ -51,8 +51,7 @@ interface Acpi {
   # different lengths. Deciding that once here is worth more than every caller deciding it again.
   #
   # An empty list is a machine with no battery, which is the answer and not a failure -- a desktop
-  # has none, and a caller that asked has to draw nothing. Both the machines this builds for are
-  # such a machine; see services/acpi/acpi.md.
+  # has none, and a caller that asked has to draw nothing.
   batteries @4 () -> (batteries :List(Power.Battery));
 
   # Whether the machine is on mains power, from the AC adapter's `_PSR`.

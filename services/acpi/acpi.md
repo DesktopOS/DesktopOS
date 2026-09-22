@@ -241,12 +241,14 @@ a notification to `AcpiOsExecute` rather than running it where the interrupt
 arrived, so the handler runs on a worker thread and not on the one holding the
 interpreter.
 
-**None of this has ever run**, for the reason the Embedded Controller's has not:
-neither QEMU machine has a battery or an AC adapter, so the search finds nothing
-and the notify handlers are never installed. What is tested is the absence -- the
-suite asserts an empty list and no adapter, which proves the namespace was
-searched and the reply encoded, and proves nothing about the decoding. The first
-laptop is where that will be found out.
+Neither QEMU machine has a battery or an AC adapter, so there the search finds
+nothing and the notify handlers are never installed. The decoding has been
+reached on one AMD laptop. The suite's `readAcpiBatteries` accepts either
+machine: it checks the rules `Battery` in
+[power/power.capnp](../power/power.capnp) sets for a reading -- a percentage no
+higher than 100 or exactly 255, no percentage without a last full charge, no
+time without a rate, no figures for an empty bay -- and logs each reading. It
+cannot check that the figures match the battery; that is read off the log.
 
 ## Not implemented
 

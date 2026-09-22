@@ -14654,10 +14654,10 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
 
 // Asks the firmware about the machine's power, through the same interface evaluateAcpiObject uses.
 //
-// **What is asserted is the absence.** Neither QEMU machine has a battery or an AC adapter, so the
-// list has to come back empty and the adapter absent -- which is what proves the plumbing: the
-// namespace was searched, the command thread ran, and the reply was encoded on the executor. The
-// decoding itself cannot be checked here and is not; see services/acpi/acpi.md.
+// Whether there is a battery is the machine's business: neither QEMU machine has one and a laptop
+// does, so either answer passes. What is asserted is what the service promises about any reading
+// it sends -- see Battery in services/power/power.capnp -- and each reading is logged, because
+// whether the figures match the machine is something only a person can check.
 static int readAcpiBatteries() {
 #ifndef __x86_64__
   return 0;
@@ -14706,9 +14706,54 @@ static int readAcpiBatteries() {
       auto listed = batteries.results().getBatteries();
       desktop::base::logInfo("ACPI-POWER: the namespace describes %llu battery(s).",
                              static_cast<unsigned long long>(listed.size()));
-      if (listed.size() != 0) {
-        desktop::base::logError("ACPI-POWER: this machine has no battery and one was reported.");
-        ++failures;
+
+      std::vector<std::string> paths;
+      for (auto battery : listed) {
+        std::string path = battery.getPath().cStr();
+        desktop::base::logInfo(
+            "ACPI-POWER: %s installed=%d discharging=%d charging=%d critical=%d remaining=%u "
+            "lastFull=%u design=%u %s percent=%u rate=%u seconds=%u model=\"%s\" serial=\"%s\"",
+            path.c_str(), battery.getInstalled(), battery.getDischarging(), battery.getCharging(),
+            battery.getCritical(), battery.getRemaining(), battery.getLastFull(),
+            battery.getDesignCapacity(), battery.getMilliwattHours() ? "mWh" : "mAh",
+            battery.getPercent(), battery.getRate(), battery.getSeconds(),
+            battery.getModel().cStr(), battery.getSerial().cStr());
+
+        // The path is what tells two batteries apart.
+        if (path.empty() || (std::find(paths.begin(), paths.end(), path) != paths.end())) {
+          desktop::base::logError("ACPI-POWER: a battery has an empty or repeated path.");
+          ++failures;
+        }
+        paths.push_back(path);
+
+        auto percent = battery.getPercent();
+        if ((percent > 100) && (percent != 255)) {
+          desktop::base::logError("ACPI-POWER: %s reports %u percent.", path.c_str(), percent);
+          ++failures;
+        }
+
+        // A percentage is only worked out against a last full charge the firmware gave.
+        if ((percent != 255) && (battery.getLastFull() == 0)) {
+          desktop::base::logError("ACPI-POWER: %s has a percentage and no last full charge.",
+                                  path.c_str());
+          ++failures;
+        }
+
+        // A time is only worked out from a rate the firmware gave.
+        if ((battery.getRate() == 0) && (battery.getSeconds() != 0)) {
+          desktop::base::logError("ACPI-POWER: %s has a time remaining and no rate.", path.c_str());
+          ++failures;
+        }
+
+        // An empty bay is not read, so every figure has to be the default.
+        if (!battery.getInstalled() &&
+            ((percent != 255) || battery.getRemaining() || battery.getLastFull() ||
+             battery.getDesignCapacity() || battery.getRate() || battery.getSeconds() ||
+             battery.getDischarging() || battery.getCharging() || battery.getCritical())) {
+          desktop::base::logError("ACPI-POWER: %s is not installed and reports a reading.",
+                                  path.c_str());
+          ++failures;
+        }
       }
     }
 
@@ -14717,9 +14762,16 @@ static int readAcpiBatteries() {
       desktop::base::logError("ACPI-POWER: asking for the AC adapter failed with %ld.",
                               static_cast<long>(adapter.status()));
       ++failures;
-    } else if (adapter.results().getPresent()) {
-      desktop::base::logError("ACPI-POWER: this machine has no AC adapter and one was reported.");
-      ++failures;
+    } else {
+      bool present = adapter.results().getPresent();
+      bool online = adapter.results().getOnline();
+      desktop::base::logInfo("ACPI-POWER: AC adapter present=%d online=%d", present, online);
+
+      // `online` means nothing without an adapter, and the service leaves it false.
+      if (!present && online) {
+        desktop::base::logError("ACPI-POWER: no AC adapter and one reported online.");
+        ++failures;
+      }
     }
 
     executor.stop();

@@ -442,8 +442,7 @@ int tests(const char *output) {
           "the clock is left of the icons");
     check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
 
-    // A machine with no battery draws none. Both the machines this builds for are such a machine,
-    // so this is the case the target runs check. See services/power.md.
+    // A machine with no battery draws none.
     check(tree.find("battery") == nullptr, "no battery means no battery icon");
 
     model.battery = true;

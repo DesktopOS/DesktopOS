@@ -14,10 +14,6 @@
 // This is the device class the note on Acpi.evaluate argues for: the third element of _BST is the
 // remaining capacity and _BIX is _BIF with a revision in front of it and six fields inserted into
 // the middle, and a caller that had to know either is a caller this service should have spared.
-//
-// Neither QEMU machine this builds for has a battery or an AC adapter, so nothing below runs on
-// either: what is written here is the specification's decoding, in the same position as the
-// Embedded Controller. See services/acpi/acpi.md.
 namespace desktop::acpi {
 namespace {
 

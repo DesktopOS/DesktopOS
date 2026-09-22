@@ -71,9 +71,9 @@ for, which is the case nothing here can produce. It is written from the register
 and is unexercised, in the same position as the Embedded Controller in
 [acpi/acpi.md](acpi/acpi.md). The aarch64 path is exercised by every headless run.
 
-**The battery decoding has never run either**, for the reason that section gives:
-neither machine has a battery. What is tested is the absence, which is the path the
-shell takes here.
+The battery decoding is not exercised under QEMU, for the reason that section
+gives: neither machine has a battery. How the suite checks it on a machine that
+has one is described there.
 
 ## Batteries and the AC adapter
 

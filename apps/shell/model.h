@@ -84,8 +84,7 @@ public:
     children.push_back(ui::spacer("gap"));
     children.push_back(std::move(time));
 
-    // Absent rather than empty on a machine with no battery, which both the machines this builds
-    // for are. See services/power.md.
+    // Absent rather than empty on a machine with no battery.
     if (battery) {
       auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
       level.checked = charging.bind();

@@ -19,9 +19,7 @@
 // to provide -- which is why this is inside the service rather than a driver of its own: a driver
 // bound to acpi:PNP0C09 would be on the wrong side of the interpreter that needs it.
 //
-// Laptops have one and it is how their battery, lid, thermal zones and hotkeys are read. Neither
-// QEMU machine this builds for has one, so nothing here runs on either: what is written below is
-// the specification's transaction and is unexercised. See services/acpi/acpi.md.
+// Laptops have one and it is how their battery, lid, thermal zones and hotkeys are read.
 namespace desktop::acpi {
 namespace {
 
