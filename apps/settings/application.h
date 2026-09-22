@@ -4,6 +4,7 @@
 #include <base/timer.h>
 #include <drawing/raster.h>
 #include <settings/registry.h>
+#include <settings/watcher.h>
 #include <ui/input.h>
 #include <ui/paint.h>
 #include <utility>
@@ -67,6 +68,7 @@ public:
       co_return;
     }
     loadModel();
+    follow();
     font_ = font::Font::open("NotoSans-Regular");
     if (!font_) {
       fail("Could not load the Settings font.");
@@ -79,6 +81,7 @@ public:
   }
   void stop() {
     running_ = false;
+    watchers_.clear();
     form.lifetime.cancel();
     window_.stop();
     timer_.close();
@@ -119,7 +122,15 @@ private:
     if (!running_ || !*live || status != SystemCallError::kSuccess) {
       co_return;
     }
+    // Read every file again first, so that a change another writer made since the watcher last
+    // looked is refreshed into the form rather than written over. A file that will not read leaves
+    // its store as it was, and the watcher has already reported it.
     Diagnostic error;
+    for (const auto &name : registry_.domains()) {
+      if (auto *store = registry_.domain(name)) {
+        store->reload(error);
+      }
+    }
     if (!form.apply(registry_, error)) {
       form.busy = false;
       form.status = "Could not save settings: " + error.format();
@@ -236,7 +247,31 @@ private:
                                : "Loaded settings; changes are saved under /Home/Settings.";
   }
 
+  // Follows each domain's user file while the window is open, so that a value changed by another
+  // program, by `Settings set` or by editing the file is shown here. See Form::refresh for what
+  // happens to an edit in progress.
+  void follow() {
+    for (const auto &name : registry_.domains()) {
+      auto *store = registry_.domain(name);
+      if (store == nullptr) {
+        continue;
+      }
+      store->subscribe("", [this, name](std::string_view, const Value *, const Value *) {
+        if (running_ && form.refresh(registry_, name)) {
+          invalidate();
+        }
+      });
+      watchers_.push_back(std::make_unique<Watcher>(
+          executor_, *store, registry_.roots(), name, [this, name](const Diagnostic &error) {
+            form.status = "Could not read " + name + " settings: " + error.format();
+            invalidate();
+          }));
+    }
+  }
+
   Registry registry_;
+  // After the registry, so that they stop before the stores they reload are destroyed.
+  std::vector<std::unique_ptr<Watcher>> watchers_;
   base::Executor &executor_;
   window::Window window_;
   Wake changed_;

@@ -36,6 +36,15 @@ public:
 
     ui::State<std::string> content{std::string()};
     ui::State<bool> flag{false};
+
+    // What the store held when this control last took a value from it, in the control's own
+    // spelling. A control that differs from it has been edited here, and only edited controls are
+    // written back.
+    std::string loaded;
+    bool loadedFlag = false;
+    // Set when the store's value changed underneath an edit. The edit is kept, and the caption
+    // names the new value while the two differ.
+    bool external = false;
   };
 
   ui::Lifetime lifetime;
@@ -68,22 +77,51 @@ public:
     load(registry);
   }
 
-  // Fills every control from the registry's current values.
+  // Fills every control from the registry's current values, discarding any edits.
   void load(const Registry &registry) {
     for (auto &owned : fields_) {
       auto &field = *owned;
-      const auto *value = registry.get(field.key);
-      if (value == nullptr) {
-        continue;
+      if (const auto *value = element(field, registry.get(field.key))) {
+        take(field, *value);
+        set(field, *value);
       }
-      if (field.array) {
-        if (value->isArray() && field.element < value->asArray().size()) {
-          set(field, value->asArray()[field.element]);
-        }
-        continue;
-      }
-      set(field, *value);
+      field.external = false;
     }
+  }
+
+  // Takes one domain's current values after its store changed. A control that has not been edited
+  // shows the new value. **An edited control keeps the edit**: the new value becomes what the edit
+  // is compared against, and the caption names it until the two agree or the edit is applied. A
+  // read-only key has no edit to keep. False when no control's value changed.
+  bool refresh(const Registry &registry, std::string_view domain) {
+    bool changed = false, kept = false;
+    for (const auto &group : groups_) {
+      if (group.name != domain) {
+        continue;
+      }
+      for (size_t index = group.first; index < group.first + group.count; ++index) {
+        auto &field = *fields_[index];
+        const auto *value =
+            field.type == "object" ? nullptr : element(field, registry.get(field.key));
+        const bool editing = !field.readOnly && edited(field);
+        if (value == nullptr || !take(field, *value)) {
+          continue;
+        }
+        changed = true;
+        if (!editing) {
+          set(field, *value);
+          continue;
+        }
+        field.external = true;
+        kept = true;
+      }
+    }
+    if (kept) {
+      status = "Changed elsewhere while being edited here; Apply keeps the edits.";
+    } else if (changed) {
+      status = "Updated with a change made elsewhere.";
+    }
+    return changed;
   }
 
   // Puts every control back to what its schema declares, without writing anything.
@@ -91,24 +129,18 @@ public:
     for (auto &owned : fields_) {
       auto &field = *owned;
       const auto *node = field.node;
-      const auto *fallback = node ? node->find("default") : nullptr;
-      if (fallback == nullptr) {
-        continue;
+      if (const auto *fallback = element(field, node ? node->find("default") : nullptr)) {
+        set(field, *fallback);
       }
-      if (field.array) {
-        if (fallback->isArray() && field.element < fallback->asArray().size()) {
-          set(field, fallback->asArray()[field.element]);
-        }
-        continue;
-      }
-      set(field, *fallback);
     }
     status = "Preview defaults restored.";
   }
 
-  // Writes every control back, one domain at a time. A domain is the unit a file and a validation
-  // cover, so each is updated atomically and saved on its own; the first that will not validate
-  // stops the rest, and the ones already written stay written.
+  // Writes the edited controls back, one domain at a time. A domain is the unit a file and a
+  // validation cover, so each is updated atomically and saved on its own; the first that will not
+  // validate stops the rest, and the ones already written stay written. A key that was not edited
+  // here is not written, so a value another writer saved stays in the file. An array is written
+  // whole when any of its elements was edited.
   bool apply(Registry &registry, Diagnostic &error) {
     for (const auto &group : groups_) {
       std::vector<SettingUpdate> updates;
@@ -132,6 +164,15 @@ public:
       if (!store->setMany(updates, error) || !store->save(error)) {
         error.path = error.path.empty() ? group.name : group.name + "." + error.path;
         return false;
+      }
+      // Back from the store, so that an edit spelled "1.50" shows as the "1.5" that was saved.
+      for (size_t index = group.first; index < group.first + group.count; ++index) {
+        auto &field = *fields_[index];
+        if (const auto *value = element(field, registry.get(field.key))) {
+          take(field, *value);
+          set(field, *value);
+        }
+        field.external = false;
       }
     }
     return true;
@@ -312,6 +353,43 @@ private:
     }
   }
 
+  // The part of a key's value one control shows: the value itself, or one element of an array.
+  static const Value *element(const Field &field, const Value *value) {
+    if (value == nullptr || !field.array) {
+      return value;
+    }
+    return value->isArray() && field.element < value->asArray().size()
+               ? &value->asArray()[field.element]
+               : nullptr;
+  }
+
+  // Records a value as the one the store holds. False when it already was.
+  static bool take(Field &field, const Value &value) {
+    const bool flag = field.type == "boolean" && value.isBoolean() && value.asBoolean();
+    auto text = field.type == "boolean" ? std::string() : text::format(value);
+    if (text == field.loaded && flag == field.loadedFlag) {
+      return false;
+    }
+    field.loaded = std::move(text);
+    field.loadedFlag = flag;
+    return true;
+  }
+
+  static bool edited(const Field &field) {
+    return field.type == "boolean" ? field.flag.get() != field.loadedFlag
+                                   : field.content.get() != field.loaded;
+  }
+
+  // The caption, naming the stored value when it changed underneath an edit that still differs.
+  static std::string title(const Field &field) {
+    if (!field.external || !edited(field)) {
+      return field.title;
+    }
+    const auto stored =
+        field.type == "boolean" ? std::string(field.loadedFlag ? "on" : "off") : field.loaded;
+    return field.title + " [changed elsewhere to " + stored + "]";
+  }
+
   static void set(Field &field, const Value &value) {
     if (field.type == "boolean") {
       field.flag.set(value.isBoolean() && value.asBoolean());
@@ -333,7 +411,7 @@ private:
   bool collect(const Group &group, std::vector<SettingUpdate> &updates, Diagnostic &error) const {
     for (size_t index = group.first; index < group.first + group.count; ++index) {
       const auto &field = *fields_[index];
-      if (field.type == "object" || field.readOnly) {
+      if (field.type == "object" || field.readOnly || !written(group, field)) {
         continue;
       }
       if (field.array) {
@@ -354,6 +432,19 @@ private:
       updates.push_back({field.key, std::move(single)});
     }
     return true;
+  }
+
+  bool written(const Group &group, const Field &field) const {
+    if (!field.array) {
+      return edited(field);
+    }
+    for (size_t index = group.first; index < group.first + group.count; ++index) {
+      const auto &other = *fields_[index];
+      if (other.array && other.key == field.key && edited(other)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bool value(const Field &field, Value &into, Diagnostic &error) {
@@ -382,11 +473,11 @@ private:
       return;
     }
     if (field.type == "boolean") {
-      into.push_back(checkbox(field.key + suffix(field), field.title, field.flag.bind()));
+      into.push_back(checkbox(field.key + suffix(field), title(field), field.flag.bind()));
       return;
     }
     if (!field.choices.empty()) {
-      into.push_back(label(field.key + "-name", field.title + ": " + field.content.get()));
+      into.push_back(label(field.key + "-name", title(field) + ": " + field.content.get()));
       std::vector<Element> buttons;
       for (const auto &choice : field.choices) {
         auto spelling = text::format(choice);
@@ -411,7 +502,7 @@ private:
   }
 
   static ui::Element field_(Field &item) {
-    return ui::field(item.key + suffix(item), item.title, item.content.bind());
+    return ui::field(item.key + suffix(item), title(item), item.content.bind());
   }
 
   // By pointer because ui::State is neither copyable nor movable, and because a field's address

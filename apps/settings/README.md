@@ -28,12 +28,14 @@ its own.
 
 Domains are ordered with `system` first, then the rest, each alphabetically.
 Values are loaded from the installed domains and saved under `/Home/Settings`.
-Apply validates each domain's complete update against its JSON Schema before
-atomically replacing that domain's user file, one domain at a time. It disables
-itself for an empty field or a pending update and completes a half-second
-timer-backed preview update. Restore defaults puts every control back to what its
-schema declares, without writing. Closing during an update cancels it and drains
-outstanding window work.
+Apply writes only the controls that were edited in the window, validating each
+domain's update against its JSON Schema before atomically replacing that domain's
+user file, one domain at a time. An array is written whole when any element was
+edited. Apply disables itself for an empty field or a pending update and
+completes a half-second timer-backed preview update. Restore defaults puts every
+control back to what its schema declares, without writing; a control it changes
+counts as edited. Closing during an update cancels it and drains outstanding
+window work.
 
 The settings data model, schema validator, TOML adapter, domain layout and
 layered store are documented in
@@ -51,3 +53,33 @@ window. The scroll indicator does not support dragging yet.
 `Settings --smoke` presents one frame and closes with a preview update queued. The
 target integration suite separately checks shutdown while an update is awaiting
 its timer and a frame is awaiting presentation.
+
+## Changes made elsewhere
+
+While the window is open it keeps a
+[`Watcher`](../../user-include/settings/watcher.h) for every domain, so a value
+changed by `Settings set`, by another program or by editing
+`/Home/Settings/<Domain>.toml` is shown without reopening the window. See
+[Following changes](../../library/settings.md#following-changes) for when a
+change is noticed.
+
+- A control that has not been edited shows the new value, and the status line
+  says the window was updated.
+- **A control being edited keeps the edit.** Its caption names the new stored
+  value -- `Display scaling (0.5-4 x) [changed elsewhere to 1.25]` -- until the
+  edit is changed to match it or applied, and the status line says Apply keeps
+  the edits. Applying writes the edit over the other change.
+- A read-only key always shows the new value.
+- A file that will not parse or does not match its schema leaves the window as
+  it was, and the status line names the error.
+
+Apply reads every domain's files again before writing, so a change the watcher
+has not reported yet is taken the same way. Because only edited keys are
+written, a key changed elsewhere and not edited here keeps its new value. A
+change that lands between that read and the write can still be written over;
+the gap is one file read and one write, not the watcher's delay.
+
+[`Form::refresh`](form.h) holds the rules above and is covered by the
+[host test](controls_test.cpp); the watching itself is in
+[application.h](application.h), because `Watcher` uses libbase-cpp and is not in
+the host build.

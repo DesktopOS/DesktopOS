@@ -224,6 +224,36 @@ void controls() {
   check(unchanged.load(diagnostics) && unchanged.get("system.display.scale")->asNumber() == 1.25,
         "a refused apply left the file as it was");
 
+  // A change made elsewhere reaches a control that was not edited, and an edit in progress is kept
+  // and marked rather than replaced.
+  form.load(*registry);
+  rotation->content.set("180");
+  check(registry->set("apps.example.enabled", Value(false), error) &&
+            registry->set("apps.example.rotation", Value(int64_t(270)), error),
+        "another writer changed two keys");
+  check(form.refresh(*registry, "apps.example") && !notifications->flag.get() &&
+            rotation->content.get() == "180",
+        "a refresh shows an unedited change and keeps an edit");
+  tree.update(form.view());
+  check(tree.find("apps.example.rotation-name")->element.label.find("changed elsewhere to 270") !=
+            std::string::npos,
+        "an edit a change went under names the new value");
+  check(!form.refresh(*registry, "apps.example"), "a refresh with nothing new changes nothing");
+
+  // Apply writes only what was edited here, so a key another writer saved is not written over.
+  check(registry->set("system.display.scale", Value(1.5), error), "another writer saved a scale");
+  check(form.apply(*registry, error), "an apply with an edit in one domain succeeded");
+  Registry merged(registry->roots());
+  diagnostics.clear();
+  check(merged.load(diagnostics) && merged.get("system.display.scale")->asNumber() == 1.5 &&
+            merged.get("apps.example.rotation")->asInteger() == 180 &&
+            !merged.get("apps.example.enabled")->asBoolean(),
+        "an apply leaves keys it did not edit as another writer saved them");
+  tree.update(form.view());
+  check(tree.find("apps.example.rotation-name")->element.label.find("changed elsewhere") ==
+            std::string::npos,
+        "an applied edit is no longer marked");
+
   removeTree(root);
 
   ui::Binding<std::string> binding;
