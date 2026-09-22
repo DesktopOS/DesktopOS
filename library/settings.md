@@ -98,15 +98,45 @@ complete candidate before changing anything, so a multi-field update is atomic i
 The user layer is kept as toml11's `ordered_value`. Saving updates the selected values while
 retaining ordering and comments that toml11 associates with the document; it does not promise
 byte-for-byte formatting. Writes create the directories the user tree needs, go to a same-directory
-temporary file, flush and sync that file, then rename it over the user file. `reload()` is the
-synchronization hook for a file watcher or a service event loop to use after external edits.
+temporary file, flush and sync that file, then rename it over the user file. The rename replaces the
+file in one request, so a reader never finds it missing; see
+[files.md](../services/files.md#watching-directories).
 
 Observers subscribe to a dotted path prefix. A subscription to `display.*` receives changes below
-`display`; callbacks receive the changed path and optional before/after values. The store is
-intended to be owned by one service/event-loop thread; synchronization between processes belongs
-to the service or IPC layer that embeds it. The current integration supplies that service core and
-the CLI/GUI clients; it does not invent a background file watcher where the filesystem has no event
-API yet.
+`display`; callbacks receive the changed path and optional before/after values. A store belongs to
+one thread, normally the one running the program's executor.
+
+## Following changes
+
+A setting can change while a program that read it is running: another program saves it, or someone
+edits the file. [`Watcher`](../user-include/settings/watcher.h) follows one domain's user file and
+reloads the store when it changes, and the store's subscribers are called for each value that
+differs. A program that reads a domain once at startup opens it with `domain::open`, subscribes to
+the keys it acts on, and keeps a `Watcher` for as long as it wants to hear about them:
+
+```cpp
+auto display = domain::open({}, "system.display", error);
+display->subscribe("scale", [](std::string_view, const Value *, const Value *after) { ... });
+Watcher watcher(executor, *display, {}, "system.display");
+```
+
+Only the user file is followed. The schema and the system TOML are on the sealed `/Desktop`, so on a
+running system `/Home/Settings` is the only place a domain's values change. The file is followed from
+before it exists, through a `/Home/Settings` that has no directory for the domain yet and a `/Home`
+whose volume has not attached. A file appearing overrides the system values, a file removed falls
+back to them, and a file replaced or rewritten is read again.
+
+The watcher is a [`vfs::PathWatch`](../services/files.md#following-a-path) with a settle delay of
+100 ms, so a file truncated and then written by a shell is read once, after the write. A reload also
+happens whenever the watcher begins following the file's directory, including when it starts; it
+calls no subscribers unless a value changed. A reload that fails because the file does not parse or
+does not match the schema leaves the store as it was and is passed to the watcher's `failed`
+callback.
+
+A write reaches the watcher when the writer closes or syncs the file, or within about five seconds if
+it writes through a mapping and does neither; see
+[files.md](../services/files.md#watching-directories). The watcher uses libbase-cpp, so it is not
+part of the host build of this library.
 
 ## CLI and GUI
 

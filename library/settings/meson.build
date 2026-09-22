@@ -1,6 +1,7 @@
 # The settings library owns the serialization adapters and the schema-driven store. TOML and JSON
 # remain implementation details: callers depend on Value, Schema and Store rather than on either
-# parser's types.
+# parser's types. The watcher follows files through libbase-cpp, so it is the one source the host
+# test build leaves out.
 
 settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + toml_include + [
   '-fmacro-prefix-map=../library/=',
@@ -8,7 +9,7 @@ settings_library_flags = user_flags + user_visibility_flags + user_type_visibili
 
 settings_library = static_library(
   'settings',
-  files('value.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp'),
+  files('value.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp', 'watcher.cpp'),
   sources: system_call_generated_headers,
   cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags,
   pic: true,
@@ -17,7 +18,12 @@ settings_library = static_library(
 settings_shared_library = custom_target(
   'libsettings.so',
   output: ['libsettings.so', 'libsettings.so.dbg'],
-  input: [settings_library, cxx_shared_library[0], base_shared_library[0]],
+  input: [
+    settings_library,
+    base_cpp_shared_library[0],
+    cxx_shared_library[0],
+    base_shared_library[0],
+  ],
   build_by_default: true,
   command: [
     link_tool,
@@ -41,6 +47,7 @@ settings_shared_library = custom_target(
     '--no-whole-archive',
     '@INPUT1@',
     '@INPUT2@',
+    '@INPUT3@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',

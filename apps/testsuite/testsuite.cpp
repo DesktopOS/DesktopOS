@@ -91,6 +91,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
+#include <settings/watcher.h>
 #include <signal.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
@@ -6277,6 +6278,114 @@ static int useSettingsCommand() {
   expect({"Settings", "reset", "system.display.scale"}, 0, {});
   exact({"Settings", "get", "system.display.scale"}, "2\n");
 
+  return failures;
+}
+
+// A store that follows its user file. Writing the file directly, the Settings command changing it
+// from another process, and removing it all reach the store's subscribers; a file that will not
+// load is reported and changes nothing. Starts with neither the file nor, where no other domain
+// keeps one there, its directory. See library/settings.md.
+static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int &failures) {
+  const std::string file = "/Home/Settings/System/Display.toml";
+  (void)std::remove(file.c_str());
+  (void)::rmdir("/Home/Settings/System");
+
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, "system.display", error);
+  if (!store) {
+    desktop::base::logError("  the display settings would not open: %s", error.format().c_str());
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  std::vector<double> heard;
+  store->subscribe("scale", [&heard](std::string_view, const desktop::settings::Value *,
+                                     const desktop::settings::Value *after) {
+    heard.push_back((after && after->isNumber()) ? after->asNumber() : -1.0);
+  });
+
+  unsigned refused = 0;
+  desktop::settings::Watcher watcher(
+      executor, *store, {}, "system.display",
+      [&refused](const desktop::settings::Diagnostic &) { ++refused; });
+
+  auto timer = desktop::base::Timer::create();
+  auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
+    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    co_return true;
+  };
+
+  // Waits for what was heard to reach `wanted`, then a little longer to see that it goes no
+  // further.
+  auto expect = [&](std::vector<double> wanted, unsigned wantedRefused,
+                    const char *after) -> desktop::base::Async<bool> {
+    for (unsigned waited = 0;
+         ((heard.size() < wanted.size()) || (refused < wantedRefused)) && (waited < 300);
+         ++waited) {
+      (void)co_await sleep(10000);
+    }
+    (void)co_await sleep(400000);
+    if ((heard != wanted) || (refused != wantedRefused)) {
+      std::string values;
+      for (auto value : heard) {
+        values += " " + std::to_string(value);
+      }
+      desktop::base::logError("  after %s, subscribers heard%s and %u reload(s) failed.", after,
+                              values.c_str(), refused);
+      ++failures;
+      heard = std::move(wanted);
+      refused = wantedRefused;
+    }
+    co_return true;
+  };
+
+  auto write = [&file](const char *text) {
+    std::ofstream written(file, std::ios::trunc);
+    written << text;
+  };
+
+  (void)co_await expect({}, 0, "starting with no user file");
+
+  ::mkdir("/Home/Settings", 0700);
+  ::mkdir("/Home/Settings/System", 0700);
+  write("scale = 1.5\n");
+  (void)co_await expect({1.5}, 0, "writing the user file");
+
+  long code = -1;
+  (void)runToybox({"Settings", "set", "system.display.scale", "1.25"}, code, failures);
+  failures += code != 0;
+  (void)co_await expect({1.5, 1.25}, 0, "Settings set in another process");
+
+  write("scale = \n");
+  (void)co_await expect({1.5, 1.25}, 1, "writing a file that does not parse");
+
+  write("scale = 9.0\n");
+  (void)co_await expect({1.5, 1.25}, 2, "writing a value the schema refuses");
+
+  const auto *kept = store->get("scale");
+  if (!kept || !kept->isNumber() || (kept->asNumber() != 1.25)) {
+    desktop::base::logError("  a refused file changed the store.");
+    ++failures;
+  }
+
+  // Left removed, as useSettingsCommand leaves it: the home volume keeps its writes across boots.
+  (void)std::remove(file.c_str());
+  (void)co_await expect({1.5, 1.25, 2.0}, 2, "removing the user file");
+
+  executor.stop();
+}
+
+static int followsSettings() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  executor.spawn(settingsCaller(executor, failures));
+  executor.run();
   return failures;
 }
 
@@ -15975,6 +16084,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useSettingsCommand", useSettingsCommand)) {
+    return result;
+  }
+
+  if (auto result = runTest("followsSettings", followsSettings)) {
     return result;
   }
 
