@@ -12,7 +12,7 @@
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,
-      "x-ui-unit": "×"
+      "x-ui-unit": "x"
     }
   }
 }

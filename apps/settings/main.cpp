@@ -111,7 +111,7 @@ int describe(const Registry &registry, const char *key) {
   const auto *minimum = node->find("minimum");
   const auto *maximum = node->find("maximum");
   if (minimum && maximum && minimum->isNumber() && maximum->isNumber()) {
-    std::printf("Range: %g–%g\n", minimum->asNumber(), maximum->asNumber());
+    std::printf("Range: %g-%g\n", minimum->asNumber(), maximum->asNumber());
   }
   if (const auto *enumeration = node->find("enum"); enumeration && enumeration->isArray()) {
     std::printf("Allowed: ");
