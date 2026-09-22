@@ -18,7 +18,8 @@ namespace desktop::settings {
 // nothing in this file names one.
 //
 // The only presentation annotation read so far is `x-ui-unit`, which a caption carries. Everything
-// else the control choice needs is standard JSON Schema.
+// else the control choice needs is standard JSON Schema; a key under `"readOnly": true` is a label
+// showing its value rather than a control.
 class Form {
 public:
   // What one control edits. The value lives as text or as a flag because that is what the controls
@@ -31,6 +32,7 @@ public:
     std::vector<Value> choices; // non-empty when the schema declares an enum
     size_t element = 0;         // index within an array-valued key
     bool array = false;
+    bool readOnly = false; // shown, but never collected: the store would refuse it
 
     ui::State<std::string> content{std::string()};
     ui::State<bool> flag{false};
@@ -60,7 +62,7 @@ public:
         continue;
       }
       groups_.push_back({name, heading(name, store->schema().document()), fields_.size(), 0});
-      addObject(store->schema().document(), name, *store);
+      addObject(store->schema().document(), name, *store, store->schema().readOnly({}));
       groups_.back().count = fields_.size() - groups_.back().first;
     }
     load(registry);
@@ -252,30 +254,37 @@ private:
     return result;
   }
 
-  void addObject(const Value &node, const std::string &prefix, const Store &store) {
+  static bool marked(const Value &node) {
+    const auto *flag = node.find("readOnly");
+    return flag && flag->isBoolean() && flag->asBoolean();
+  }
+
+  void addObject(const Value &node, const std::string &prefix, const Store &store, bool readOnly) {
     const auto *properties = node.find("properties");
     if (properties == nullptr || !properties->isObject()) {
       return;
     }
     for (const auto &entry : properties->asObject()) {
-      addProperty(entry.second, prefix + "." + entry.first, entry.first, store);
+      addProperty(entry.second, prefix + "." + entry.first, entry.first, store,
+                  readOnly || marked(entry.second));
     }
   }
 
   void addProperty(const Value &node, const std::string &key, const std::string &name,
-                   const Store &store) {
+                   const Store &store, bool readOnly) {
     const auto type = typeOf(node);
     if (type == "object") {
       add(key, caption(node, name), "object", node);
-      addObject(node, key, store);
+      addObject(node, key, store, readOnly);
       return;
     }
     if (type == "array") {
-      addArray(node, key, name);
+      addArray(node, key, name, readOnly);
       return;
     }
 
     auto &field = add(key, caption(node, name), type, node);
+    field.readOnly = readOnly;
     if (const auto *choices = node.find("enum"); choices && choices->isArray()) {
       field.choices = choices->asArray();
     }
@@ -284,7 +293,7 @@ private:
   // An array becomes one control per element, which is as far as a schema-driven form goes without
   // a way to add and remove rows. Its length is whatever the schema fixes it at, so a variable
   // array is left to the file and the command line.
-  void addArray(const Value &node, const std::string &key, const std::string &name) {
+  void addArray(const Value &node, const std::string &key, const std::string &name, bool readOnly) {
     const auto *items = node.find("items");
     const auto *minimum = node.find("minItems");
     const auto *maximum = node.find("maxItems");
@@ -299,6 +308,7 @@ private:
       auto &element = add(key, "Item " + std::to_string(index + 1), type, node);
       element.element = static_cast<size_t>(index);
       element.array = true;
+      element.readOnly = readOnly;
     }
   }
 
@@ -312,7 +322,8 @@ private:
 
   bool complete() const {
     for (const auto &field : fields_) {
-      if (field->type != "object" && field->type != "boolean" && field->content.get().empty()) {
+      if (field->type != "object" && field->type != "boolean" && !field->readOnly &&
+          field->content.get().empty()) {
         return false;
       }
     }
@@ -322,7 +333,7 @@ private:
   bool collect(const Group &group, std::vector<SettingUpdate> &updates, Diagnostic &error) const {
     for (size_t index = group.first; index < group.first + group.count; ++index) {
       const auto &field = *fields_[index];
-      if (field.type == "object") {
+      if (field.type == "object" || field.readOnly) {
         continue;
       }
       if (field.array) {
@@ -362,6 +373,12 @@ private:
     auto &field = *fields_[index];
     if (field.type == "object") {
       into.push_back(label(field.key, field.title));
+      return;
+    }
+    if (field.readOnly) {
+      const auto shown = field.type == "boolean" ? std::string(field.flag.get() ? "true" : "false")
+                                                 : field.content.get();
+      into.push_back(label(field.key + suffix(field), field.title + ": " + shown));
       return;
     }
     if (field.type == "boolean") {

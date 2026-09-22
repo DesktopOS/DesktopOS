@@ -7,9 +7,8 @@
  **********************************************************/
 #include "filter.h"
 
-#include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
-#include <exception>
+#include <settings/archived.h>
 
 namespace desktop::logger {
 
@@ -48,27 +47,12 @@ LogLevel Filter::levelFor(std::string_view tag) const {
   return default_;
 }
 
-bool readConfiguration(std::string_view json, Filter &filter, std::string &error) {
-  // The parse throws on anything malformed, which is every way a file can fail to be JSON at all.
-  boost::json::value parsed;
-  try {
-    parsed = boost::json::parse(boost::json::string_view(json.data(), json.size()));
-  } catch (const std::exception &thrown) {
-    error = std::string("the configuration is not JSON: ") + thrown.what();
-    return false;
-  }
-
-  const auto *object = parsed.if_object();
-  if (!object) {
-    error = "the configuration is not an object";
-    return false;
-  }
-
-  // Built beside the caller's and swapped in at the end, so that a file with a mistake halfway
-  // through leaves the filter as it was rather than half applied.
+bool readSettings(const boost::json::object &settings, Filter &filter, std::string &error) {
+  // Built beside the caller's and swapped in at the end, so that a mistake halfway through leaves
+  // the filter as it was rather than half applied.
   Filter built;
 
-  if (const auto *level = object->if_contains("level")) {
+  if (const auto *level = settings.if_contains("level")) {
     const auto *name = level->if_string();
     if (!name) {
       error = "\"level\" is not a string";
@@ -84,7 +68,7 @@ bool readConfiguration(std::string_view json, Filter &filter, std::string &error
     built.setDefault(parsedLevel);
   }
 
-  if (const auto *tags = object->if_contains("tags")) {
+  if (const auto *tags = settings.if_contains("tags")) {
     const auto *entries = tags->if_object();
     if (!entries) {
       error = "\"tags\" is not an object";
@@ -111,5 +95,11 @@ bool readConfiguration(std::string_view json, Filter &filter, std::string &error
 
   filter = std::move(built);
   return true;
+}
+
+bool readConfiguration(std::string_view schema, Filter &filter, std::string &error) {
+  boost::json::object settings;
+  return settings::archived::defaults(schema, settings, error) &&
+         readSettings(settings, filter, error);
 }
 } // namespace desktop::logger

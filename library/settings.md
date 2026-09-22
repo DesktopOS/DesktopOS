@@ -14,7 +14,8 @@ a string with a JSON Schema `format` annotation.
 
 `Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
 types, properties, required members, additional properties, array items, enum and const values,
-numeric and collection limits, and defaults. Presentation annotations such as `x-ui-control` are
+numeric and collection limits, defaults, and `readOnly` (see
+[Read-only domains](#read-only-domains)). Presentation annotations such as `x-ui-control` are
 retained in the schema document for GUI and tooling consumers; `apps/settings/README.md` lists the
 `x-ui-` annotations the Settings window reads.
 
@@ -56,6 +57,30 @@ program that wants one domain does not need it and opens that domain's `Store` d
 A domain whose schema will not parse is left out of the registry and reported. A domain whose
 settings files are absent or invalid is kept at its schema defaults and also reported, so the GUI
 and CLI can still describe and repair it.
+
+## Read-only domains
+
+`system.boot` and `system.log` are read by services that run before any volume is mounted: the
+Loader and the VFS read `system.boot` to find the system and home volumes and the first program, and
+the Logger reads `system.log` for its thresholds. They cannot reach `/Desktop/Settings` or `/Home`,
+so the build puts both schemas in the boot archive at the same paths as on the system volume, and
+[`settings/archived.h`](../user-include/settings/archived.h) reads each schema's top-level
+defaults with Boost.JSON. None of the three uses this library: the Loader is statically linked, and
+`libsettings.so` is not in the boot archive.
+
+Their templates are `services/loader/boot.json.in` and `services/logger/log.json.in`, and
+`meson.build` fills in the defaults: the volume identities, the initial program and environment, the
+`trace_categories` option, and a log level of info in a test build or warning in the product.
+
+Because those readers see only the defaults, both schemas carry `"readOnly": true`. A `readOnly`
+node applies to everything below it. `Store` refuses any layer -- system TOML, user TOML or runtime
+override -- that sets a read-only key, so `set` and `reset` fail with "is read only", and a file
+that sets one is reported and the domain kept at its defaults. The GUI shows read-only keys as
+labels and `Settings describe` prints `Read only`. `archived::defaults` refuses a schema that is not
+marked read only, so a domain that files could override is not read without them.
+
+The boot command line's `log=` and `trace=` still override these values for one boot; see
+[commandline.md](commandline.md).
 
 ## Persistence and precedence
 
@@ -99,8 +124,9 @@ A key is fully qualified, so `Settings get system.display.scale` names its domai
 within it, and `Settings list` prints every key every installed schema declares. `set` and `reset`
 write the owning domain's user file.
 
-The system currently declares one setting, `system.display.scale`. The layering, the CLI and the
-generated window are general; what is installed is only what the system actually has.
+The system declares `system.display.scale`, which can be changed, and the read-only `system.boot`
+and `system.log` domains. The layering, the CLI and the generated window are general; what is
+installed is only what the system actually has.
 
 The executable is installed as `/Apps/Settings`; it runs the GUI with no command and the CLI with a
 command. `apps/testsuite/testsuite.cpp` exercises the CLI against the installed tree.
@@ -111,7 +137,6 @@ shape produces which control, and which `x-ui-` annotations it reads.
 
 ## Machine-oriented JSON
 
-Service manifests and other machine-owned metadata remain JSON, under `/Desktop/Configuration` and
-`/Desktop/Manifests`. Their parsers do not use TOML, and the common settings value model
-deliberately remains available for JSON-oriented schema consumers without making TOML part of a
-manifest's interface.
+Service manifests remain JSON under `/Desktop/Manifests`. Their parsers do not use TOML, and the
+common settings value model deliberately remains available for JSON-oriented schema consumers
+without making TOML part of a manifest's interface.

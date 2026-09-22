@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/log.h>
+#include <boost/json/object.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,10 +67,15 @@ private:
 void applySpecification(const char *specification, Filter &filter,
                         std::vector<std::string> &ignored);
 
-// Reads `{ "level": "info", "tags": { "VirtioBlock": "trace" } }` into a Filter.
+// Reads the system.log settings, `{ "level": "info", "tags": { "VirtioBlock": "trace" } }`, into a
+// Filter.
 //
 // Unknown keys are ignored and a level that does not parse is refused, with `error` saying which --
-// a configuration file with a typo in it should say so rather than quietly logging the wrong
-// amount. False leaves the filter as it was rather than half applied.
-bool readConfiguration(std::string_view json, Filter &filter, std::string &error);
+// a setting with a typo in it should say so rather than quietly logging the wrong amount. False
+// leaves the filter as it was rather than half applied.
+bool readSettings(const boost::json::object &settings, Filter &filter, std::string &error);
+
+// The same, out of the system.log schema, whose defaults are its settings. See
+// settings/archived.h.
+bool readConfiguration(std::string_view schema, Filter &filter, std::string &error);
 } // namespace desktop::logger

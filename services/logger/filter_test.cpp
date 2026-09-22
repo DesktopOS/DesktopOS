@@ -6,6 +6,7 @@
  **********************************************************/
 #include "filter.h"
 
+#include <boost/json/parse.hpp>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -26,12 +27,12 @@ void check(bool held, const char *what) {
   }
 }
 
-// A configuration that should be read, and the filter it should produce.
+// Settings that should be read, and the filter they should produce.
 Filter accepted(std::string_view json) {
   Filter filter;
   std::string error;
 
-  if (!desktop::logger::readConfiguration(json, filter, error)) {
+  if (!desktop::logger::readSettings(boost::json::parse(json).as_object(), filter, error)) {
     std::fprintf(stderr, "A valid configuration was refused: %s.\n", error.c_str());
     ++failures;
   }
@@ -39,12 +40,14 @@ Filter accepted(std::string_view json) {
   return filter;
 }
 
-void refused(std::string_view json, const char *expected) {
+// Refused either as a schema, when `schema` is set, or as the settings a schema's defaults make.
+void refused(std::string_view json, const char *expected, bool schema = false) {
   Filter filter;
   filter.setDefault(LogLevel::kError);
   std::string error;
 
-  if (desktop::logger::readConfiguration(json, filter, error)) {
+  if (schema ? desktop::logger::readConfiguration(json, filter, error)
+             : desktop::logger::readSettings(boost::json::parse(json).as_object(), filter, error)) {
     std::fprintf(stderr, "An invalid configuration was accepted: %.*s\n",
                  static_cast<int>(json.size()), json.data());
     ++failures;
@@ -133,25 +136,39 @@ int main() {
   check(untouched.defaultLevel() == LogLevel::kInfo, "An absent specification changed the filter.");
   check(ignored.empty(), "An absent specification reported an item.");
 
-  // A configuration file, read.
+  // Settings, read.
   auto configured = accepted(R"({"level": "error", "tags": {"Vfs": "trace", "Loader": "warn"}})");
   check(configured.defaultLevel() == LogLevel::kError, "The default level was not read.");
   check(configured.levelFor("Vfs") == LogLevel::kTrace, "A tag override was not read.");
   check(configured.levelFor("Loader") == LogLevel::kWarning, "A second tag override was not read.");
   check(configured.levelFor("Somebody") == LogLevel::kError, "An unnamed tag lost the default.");
 
-  // An empty object is a configuration that says nothing, which is not the same as a broken one.
+  // An empty object is settings that say nothing, which is not the same as broken ones.
   check(accepted("{}").defaultLevel() == LogLevel::kInfo,
         "An empty configuration changed the default.");
 
-  // Keys nobody knows are ignored, so that a file written for a later build still works in this
+  // Keys nobody knows are ignored, so that a schema written for a later build still works in this
   // one.
   check(accepted(R"({"level": "debug", "targets": ["serial"]})").defaultLevel() == LogLevel::kDebug,
         "An unknown key stopped the rest being read.");
 
+  // The schema the Logger reads out of the boot archive, whose defaults are the settings.
+  Filter schema;
+  std::string error;
+  check(desktop::logger::readConfiguration(
+            R"({"readOnly": true, "properties": {"level": {"type": "string", "default": "debug"},
+                "tags": {"type": "object", "default": {"Vfs": "error"}}}})",
+            schema, error) &&
+            (schema.defaultLevel() == LogLevel::kDebug) &&
+            (schema.levelFor("Vfs") == LogLevel::kError),
+        "The schema's defaults were not read as settings.");
+
   // And the mistakes, each of which says which one it was.
-  refused("not json at all", "not JSON");
-  refused("[1, 2]", "not an object");
+  refused("not json at all", "not JSON", true);
+  refused("[1, 2]", "not marked read only", true);
+  refused(R"({"properties": {"level": {"default": "debug"}}})", "not marked read only", true);
+  refused(R"({"readOnly": true, "properties": {"level": {"default": "chatty"}}})",
+          "not a level name", true);
   refused(R"({"level": 3})", "not a string");
   refused(R"({"level": "chatty"})", "not a level name");
   refused(R"({"tags": "everything"})", "not an object");

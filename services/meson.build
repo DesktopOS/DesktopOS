@@ -291,7 +291,7 @@ manifest_test = executable(
 test('service manifests', manifest_test)
 
 # What a log filter keeps, which is the one part of the Logger that is a decision rather than
-# plumbing. Boost.JSON's implementation unit comes with it for the configuration file, exactly as
+# plumbing. Boost.JSON's implementation unit comes with it for the system.log schema, exactly as
 # above.
 log_filter_test = executable(
   'log-filter-test',

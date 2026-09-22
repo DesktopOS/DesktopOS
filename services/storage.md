@@ -160,7 +160,8 @@ receives its kernel and archive directly rather than off a disk. Raspberry Pi bo
 support is incomplete, and there is no combined installation image builder. See
 [kernel/boot.md](../kernel/boot.md).
 
-`Boot.json` selects boot, system and home volumes by identity. `/Home` is a VFS link
+The read-only `system.boot` settings select boot, system and home volumes by
+identity; see [library/settings.md](../library/settings.md#read-only-domains). `/Home` is a VFS link
 to the configured volume's `Home` directory, also reachable under `/Volumes`.
 A missing home volume can establish the link when it later appears.
 

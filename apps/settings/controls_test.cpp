@@ -50,6 +50,17 @@ const char *kExampleSchema = R"json(
 }
 )json";
 
+// Read only, and sorted ahead of the display domain, so that its label sits where the first control
+// would otherwise be. Its empty default is what an editable field could not be applied with.
+const char *kBootSchema = R"json(
+{
+  "title": "Boot", "type": "object", "readOnly": true,
+  "properties": {
+    "traceCategories": {"type": "string", "title": "Traced categories", "default": ""}
+  }
+}
+)json";
+
 bool writeTree(const std::string &path, const char *text) {
   for (size_t position = path.find('/', 1); position != std::string::npos;
        position = path.find('/', position + 1)) {
@@ -72,8 +83,9 @@ std::string scratchRoot() {
 }
 
 void removeTree(const std::string &root) {
-  for (const char *leaf : {"/System/System/Display.json", "/System/Apps/Example.json",
-                           "/User/System/Display.toml", "/User/Apps/Example.toml"}) {
+  for (const char *leaf :
+       {"/System/System/Display.json", "/System/System/Boot.json", "/System/Apps/Example.json",
+        "/User/System/Display.toml", "/User/Apps/Example.toml"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -86,7 +98,8 @@ void removeTree(const std::string &root) {
 // that belong to it, so it has to outlive every tree built from it.
 std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
   const bool seeded = writeTree(root + "/System/System/Display.json", kDisplaySchema) &&
-                      writeTree(root + "/System/Apps/Example.json", kExampleSchema);
+                      writeTree(root + "/System/Apps/Example.json", kExampleSchema) &&
+                      writeTree(root + "/System/System/Boot.json", kBootSchema);
   check(seeded, "the form test schema tree was written");
   auto registry = std::make_unique<Registry>(Roots{root + "/System", root + "/User"});
   std::vector<Diagnostic> diagnostics;
@@ -119,10 +132,15 @@ void controls() {
   check(!ui::enabled(tree.find("apps.example.rotation-0")->element),
         "the chosen enum value is the one that cannot be chosen again");
 
+  // A read-only key is shown and cannot be edited, and its empty value does not hold Apply back.
+  check(form.field("system.boot.traceCategories")->readOnly &&
+            tree.find("system.boot.traceCategories") && ui::enabled(tree.find("apply")->element),
+        "a read-only key is a label that leaves Apply enabled");
+
   // System domains come before application ones, so the display scale is the first field and the
   // example domain's controls follow it.
   check(tree.key(ui::Key::Tab) && tree.focus() == "system.display.scale",
-        "Tab focuses the first field of the first system domain");
+        "Tab passes over a read-only key to the first editable field");
   check(tree.key(ui::Key::Tab) && tree.focus() == "apps.example.name",
         "the next domain's fields follow it");
   tree.key(ui::Key::Home);

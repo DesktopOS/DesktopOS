@@ -23,9 +23,11 @@ The Loader uses this fallback during bootstrap. The Logger explicitly selects it
 to avoid logging to itself. Boot-storage services also select direct output at a
 debug or trace boot threshold; see [storage diagnostics](storage.md#compression-and-sealing).
 
-The Logger reads `Log.json`; the fallback does not. Both apply `DESKTOP_LOG`
-overrides. The default threshold is info in a test build and warning in a
-production build, in the installed `Log.json` and in the fallback alike. See
+The Logger reads the `system.log` settings; the fallback does not. Both apply
+`DESKTOP_LOG` overrides. The default threshold is info in a test build and
+warning in a production build, in `system.log.level` and in the fallback alike.
+`system.log` is [read only](../library/settings.md#read-only-domains): the Logger
+reads it from the boot archive, so no settings file changes it. See
 [commandline.md](../library/commandline.md) for boot-time configuration. `debugf`
 is subject to filtering and normally does not reach the captured console; tests
 must use `logError` for failures.

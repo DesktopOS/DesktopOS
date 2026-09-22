@@ -953,12 +953,9 @@ def main() -> None:
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
     outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9-desktopos"\n')
-    # GLOBAL_ZSHRC is what Src/init.c sources before an interactive shell's first prompt, and
-    # only for an interactive one -- so `zsh -f -c` in the tests is unaffected by it. It is where
-    # the toybox commands get their names; see tools/toybox-port.py.
-    outputs["zshpaths.h"].write_text(
-        '#define MODULE_DIR "/Desktop/Libraries/zsh"\n#define GLOBAL_ZSHRC "/Desktop/Configuration/zshrc"\n'
-    )
+    # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's own .zshrc is
+    # seeded into the home volume instead. See ports/zsh/README.md.
+    outputs["zshpaths.h"].write_text('#define MODULE_DIR "/Desktop/Libraries/zsh"\n')
     # What tells Src/init.c that the editor is in the binary. zleentry() only reaches
     # load_module("zsh/zle") when this is defined, so without it the shell builds, registers the
     # module, and never asks it for a line.

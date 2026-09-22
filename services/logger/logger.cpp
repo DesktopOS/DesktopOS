@@ -21,6 +21,7 @@
 #include <logger.rpc.h>
 #include <memory>
 #include <service_registry.rpc.h>
+#include <settings/archived.h>
 #include <stdlib.h>
 #include <string>
 #include <string_view>
@@ -40,7 +41,7 @@
 // would be a Logger writing to the console, which is a program, which logs.
 namespace {
 
-constexpr std::string_view kConfiguration = "/Desktop/Configuration/Log.json";
+constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
 
 // Logger output target: the kernel debug port. File logging is unsupported.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
@@ -155,7 +156,8 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Logger::Server>> callers_;
 };
 
-// The configuration, out of the boot archive rather than out of the namespace.
+// The system.log settings, out of the boot archive's copy of their schema rather than out of the
+// namespace.
 //
 // It has to be the archive. Reaching the namespace means opening "vfs", which starts the Vfs
 // service, which logs -- so a Logger that read its configuration through the file system would be
@@ -189,7 +191,7 @@ void readConfiguration(desktop::logger::Filter &filter) {
   std::string error;
   if (!desktop::logger::readConfiguration(
           std::string_view(static_cast<const char *>(file.data), file.size), filter, error)) {
-    desktop::base::log(desktop::base::LogLevel::kError, "%.*s is not a configuration: %s.",
+    desktop::base::log(desktop::base::LogLevel::kError, "%.*s is not a log schema: %s.",
                        static_cast<int>(kConfiguration.size()), kConfiguration.data(),
                        error.c_str());
   }

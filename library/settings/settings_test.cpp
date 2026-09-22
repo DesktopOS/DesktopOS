@@ -168,9 +168,36 @@ void registryTests() {
             registry.describe("system.display.scale")->find("maximum") != nullptr,
         "a key was not described by its schema");
 
+  // A read-only domain answers with its defaults, and neither a write nor a file overrides it.
+  check(writeTree(roots.system + "/System/Boot.json",
+                  R"json({"type":"object","readOnly":true,"properties":{
+                    "initialProgram":{"type":"string","default":"/Apps/Shell"}}})json"),
+        "could not seed the read-only schema");
+  Registry fixed(roots);
+  diagnostics.clear();
+  check(fixed.load(diagnostics) && diagnostics.empty(), "a read-only domain did not load");
+  check(fixed.get("system.boot.initialProgram")->asString() == "/Apps/Shell",
+        "a read-only default did not apply");
+  check(!fixed.set("system.boot.initialProgram", Value("/Apps/Other"), error) &&
+            error.message == "is read only",
+        "a write to a read-only key was accepted");
+  check(!fixed.reset("system.boot.initialProgram", error) && error.message == "is read only",
+        "a reset of a read-only key was accepted");
+  check(fixed.domain("system.boot")->schema().readOnly("initialProgram") &&
+            !fixed.domain("system.display")->schema().readOnly("scale"),
+        "readOnly was not inherited from the schema root");
+  check(writeTree(roots.user + "/System/Boot.toml", "initialProgram = \"/Apps/Other\"\n"),
+        "could not seed a read-only override");
+  Registry overridden(roots);
+  diagnostics.clear();
+  check(overridden.load(diagnostics) && diagnostics.size() == 1 &&
+            overridden.get("system.boot.initialProgram")->asString() == "/Apps/Shell",
+        "a file overriding a read-only key was not refused and reported");
+
   for (const char *leaf :
        {"/System/System/Display.json", "/System/System/Display.toml", "/System/System/Orphan.toml",
-        "/System/Apps/Example.json", "/User/System/Display.toml"}) {
+        "/System/System/Boot.json", "/User/System/Boot.toml", "/System/Apps/Example.json",
+        "/User/System/Display.toml"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :

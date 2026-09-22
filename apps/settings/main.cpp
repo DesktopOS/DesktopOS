@@ -131,6 +131,11 @@ int describe(const Registry &registry, const char *key) {
     std::printf("Current: ");
     printValue(*current);
   }
+  std::string relative;
+  if (const auto *owner = registry.owner(key, relative);
+      owner && owner->schema().readOnly(relative)) {
+    std::printf("Read only\n");
+  }
   return 0;
 }
 

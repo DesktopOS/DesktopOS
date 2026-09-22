@@ -2994,8 +2994,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/virtiogpu.json",
       "/Desktop/Manifests/Packages/virtiokeyboard.json",
       "/Desktop/Manifests/Packages/virtiopointer.json",
-      "/Desktop/Configuration/Boot.json",
-      "/Desktop/Configuration/Log.json",
+      "/Desktop/Settings/System/Boot.json",
+      "/Desktop/Settings/System/Log.json",
   };
 
   constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
@@ -3008,9 +3008,11 @@ static int readBootArchive() {
   // Every directory those paths name, holding as many files as they name -- which catches a file
   // the archive has that nothing expects as well as one that is missing.
   constexpr std::string_view kDirectories[] = {
-      "/Desktop/Apps",          "/Desktop/Libraries",
-      "/Desktop/Services",      "/Desktop/Manifests/Packages",
-      "/Desktop/Configuration",
+      "/Desktop/Apps",
+      "/Desktop/Libraries",
+      "/Desktop/Services",
+      "/Desktop/Manifests/Packages",
+      "/Desktop/Settings/System",
   };
 
   for (auto directory : kDirectories) {
@@ -4945,7 +4947,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "Hello; print -- external:$?; "
       // Checks shell path handling: relative paths use inherited PWD, and PATH lookup
       // finds the installed Toybox applet symlinks.
-      "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
+      "cd /Desktop/Settings/System || exit 11; wc -c Log.json; "
       "basename /one/two/three; "
       // Every pipeline stage is an independently launched program. Absolute names are
       // intentional where zsh has a builtin of the same name: a builtin cannot run in
@@ -5794,9 +5796,9 @@ static int usePython() {
 
   // Reading a file, which is the descriptor table in library/base-cpp/files.cpp reached through
   // _io rather than through the C library's stdio.
-  expect(
-      {"python", "-c", "print(open('/Desktop/Configuration/Log.json').read().find('level') >= 0)"},
-      0, "True");
+  expect({"python", "-c",
+          "print(open('/Desktop/Settings/System/Log.json').read().find('level') >= 0)"},
+         0, "True");
 
   // The standard library, out of the zip beside the binary. Everything above this point is either
   // built into the image or frozen into it; everything below is zipimport reading
@@ -5856,12 +5858,12 @@ static int usePython() {
   // between a bitmap and a list rather than any waiting.
   expect({"python", "-c",
           "import select\n"
-          "f = open('/Desktop/Configuration/Log.json')\n"
+          "f = open('/Desktop/Settings/System/Log.json')\n"
           "print(select.select([f], [], [], 0)[0] == [f])"},
          0, "True");
   expect({"python", "-c",
           "import select\n"
-          "f = open('/Desktop/Configuration/Log.json')\n"
+          "f = open('/Desktop/Settings/System/Log.json')\n"
           "p = select.poll(); p.register(f.fileno(), select.POLLIN)\n"
           "print(len(p.poll(0)) == 1)"},
          0, "True");
@@ -5895,7 +5897,7 @@ static int usePython() {
           "seen = []\n"
           "def work():\n"
           "    for _ in range(20):\n"
-          "        seen.append(len(open('/Desktop/Configuration/Log.json').read()))\n"
+          "        seen.append(len(open('/Desktop/Settings/System/Log.json').read()))\n"
           "ts = [threading.Thread(target=work) for _ in range(4)]\n"
           "[t.start() for t in ts]\n"
           "[t.join() for t in ts]\n"
@@ -6216,10 +6218,20 @@ static int useSettingsCommand() {
   };
 
   // Every installed domain's keys, fully qualified, found by walking the settings tree rather than
-  // by naming a file. The display scale is the only setting the system has so far.
+  // by naming a file. Interior keys are listed too, which is what system.log.tags is.
   auto keys = expect({"Settings", "list"}, 0, {"system.display.scale"});
-  if (keys != "system.display.scale\n") {
-    desktop::base::logError("  Settings list printed more than the installed keys: %s",
+  std::vector<std::string> listed;
+  for (size_t at = 0, end; (end = keys.find('\n', at)) != std::string::npos; at = end + 1) {
+    listed.push_back(keys.substr(at, end - at));
+  }
+  std::sort(listed.begin(), listed.end());
+  const std::vector<std::string> installed = {
+      "system.boot.bootVolume",     "system.boot.homeVolume",   "system.boot.initialEnvironment",
+      "system.boot.initialProgram", "system.boot.systemVolume", "system.boot.traceCategories",
+      "system.display.scale",       "system.log.level",         "system.log.tags",
+  };
+  if (listed != installed) {
+    desktop::base::logError("  Settings list printed other than the installed keys: %s",
                             keys.c_str());
     ++failures;
   }
@@ -6238,6 +6250,13 @@ static int useSettingsCommand() {
 
   expect({"Settings", "describe", "system.display.scale"}, 0,
          {"Display scaling", "Type: number", "Range: 0.5", "Default: 2", "Current: 2"});
+
+  // The level the build installs, which is info in the test build, and which no file or command
+  // may change: the Logger reads it out of the boot archive, where nothing written here reaches.
+  exact({"Settings", "get", "system.log.level"}, "info\n");
+  expect({"Settings", "describe", "system.log.level"}, 0, {"Read only"});
+  expect({"Settings", "set", "system.log.level", "debug"}, 1, {});
+  exact({"Settings", "get", "system.log.level"}, "info\n");
 
   // A key no domain owns, and a key its domain declares nothing for.
   expect({"Settings", "get", "nothing.here"}, 1, {});
@@ -6427,7 +6446,7 @@ static int useToybox() {
       {"echo", {"toybox", "echo", "toybox-is-running"}, "toybox-is-running", 0},
 
       // A command that reads a file, which is a mapping and a memcpy rather than a system call.
-      {"cat", {"toybox", "cat", "/Desktop/Configuration/Log.json"}, "\"level\"", 0},
+      {"cat", {"toybox", "cat", "/Desktop/Settings/System/Log.json"}, "\"level\"", 0},
 
       // Listing a directory, which is the namespace walked a component at a time.
       {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
@@ -6440,7 +6459,7 @@ static int useToybox() {
       // **The one that proves openat().** find walks with lib/dirtree.c, which opens each
       // directory relative to its parent's descriptor and fstatat()s each entry against it. Before
       // the Openat sysdep and fsfd_target::fd_path this reported nothing but an error.
-      {"find", {"toybox", "find", "/Desktop/Configuration"}, "/Desktop/Configuration/Log.json", 0},
+      {"find", {"toybox", "find", "/Desktop/Settings"}, "/Desktop/Settings/System/Log.json", 0},
 
       // **The one that proves the Sleep sysdep.** mlibc does not fall back to ENOSYS for this one:
       // without the sysdep, nanosleep() reaches __ensure() and kills the process.
@@ -6454,16 +6473,16 @@ static int useToybox() {
       // own install and is mounted read-only.
       {"mkdir", {"toybox", "mkdir", "/Volumes/Data/toys"}, "", 0},
       {"cp",
-       {"toybox", "cp", "/Desktop/Configuration/Log.json", "/Volumes/Data/toys/copied"},
+       {"toybox", "cp", "/Desktop/Settings/System/Log.json", "/Volumes/Data/toys/copied"},
        "",
        0},
       {"cp preserving an empty xattr set",
-       {"toybox", "cp", "--preserve=xattr", "/Desktop/Configuration/Log.json",
+       {"toybox", "cp", "--preserve=xattr", "/Desktop/Settings/System/Log.json",
         "/Volumes/Data/toys/preserved"},
        "",
        0},
       {"recursive cp",
-       {"toybox", "cp", "-r", "/Desktop/Configuration", "/Volumes/Data/toys/configuration"},
+       {"toybox", "cp", "-r", "/Desktop/Settings", "/Volumes/Data/toys/configuration"},
        "",
        0},
       {"mv", {"toybox", "mv", "/Volumes/Data/toys/copied", "/Volumes/Data/toys/moved"}, "", 0},
@@ -6473,7 +6492,7 @@ static int useToybox() {
        "",
        0},
       {"install",
-       {"toybox", "install", "/Desktop/Configuration/Log.json", "/Volumes/Data/toys/installed"},
+       {"toybox", "install", "/Desktop/Settings/System/Log.json", "/Volumes/Data/toys/installed"},
        "",
        0},
       {"install directory", {"toybox", "install", "-d", "/Volumes/Data/toys/installed-dir"}, "", 0},
@@ -6546,7 +6565,7 @@ static int useToybox() {
   // decodes to and what every file reported before the format carried times at all.
   long dated = -1;
   auto listing =
-      runToybox({"toybox", "ls", "-l", "/Desktop/Configuration/Log.json"}, dated, failures);
+      runToybox({"toybox", "ls", "-l", "/Desktop/Settings/System/Log.json"}, dated, failures);
   if (dated) {
     desktop::base::logError("toybox ls -l exited with %ld.", dated);
     ++failures;
@@ -7412,7 +7431,7 @@ static int useLogging() {
     ++failures;
   }
 
-  // What the Logger keeps is Log.json's default, unless the command line asked for something else:
+  // What the Logger keeps is system.log.level, unless the command line asked for something else:
   // the Loader puts what it was booted with in every process's environment. Read here rather than
   // assumed, so that the suite says the same thing under `--command-line "log=debug"` as under a
   // plain boot -- and so that what is checked is that the request arrived, not that a constant is

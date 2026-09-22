@@ -13,7 +13,8 @@ tools/trace-report.py build-aarch64/run.log --mode compare --against /tmp/baseli
 
 The runner writes `trace.json` beside `run.log`. It can be opened in Perfetto.
 Use `--trace` without a value for all categories. To set an install's default,
-use the Meson `trace_categories` option, which populates `Boot.json`.
+use the Meson `trace_categories` option, which sets the default of
+`system.boot.traceCategories`.
 
 | Category | Records |
 |---|---|

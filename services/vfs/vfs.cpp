@@ -19,8 +19,6 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
-#include <boost/json/parse.hpp>
-#include <boost/json/value.hpp>
 #include <desktop/boot_archive.h>
 #include <exception>
 #include <filesystem.capnp.h>
@@ -29,6 +27,7 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/archived.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,7 +63,7 @@ constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packa
 
 // The private archive says which stable file system identity is the system install. Labels are
 // display names and enumeration order belongs to hardware, so neither is an identity.
-constexpr const char *kBootConfiguration = "/Desktop/Configuration/Boot.json";
+constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
 class Namespace;
 
@@ -810,23 +809,35 @@ private:
       BootArchive archive(at, extent);
       BootArchive::File configuration;
       if (!archive.find(kBootConfiguration, configuration)) {
-        desktop::base::logWarning("The boot archive has no %s.", kBootConfiguration);
+        desktop::base::logWarning("The boot archive has no %.*s.",
+                                  static_cast<int>(kBootConfiguration.size()),
+                                  kBootConfiguration.data());
         co_return false;
       }
 
-      boost::json::value document = boost::json::parse(boost::json::string_view(
-          static_cast<const char *>(configuration.data), configuration.size));
-      auto object = document.if_object();
-      auto configured = object ? object->if_contains("systemVolume") : nullptr;
+      boost::json::object settings;
+      std::string error;
+      if (!desktop::settings::archived::defaults(
+              {static_cast<const char *>(configuration.data), configuration.size}, settings,
+              error)) {
+        desktop::base::logError("%.*s is not a settings schema: %s.",
+                                static_cast<int>(kBootConfiguration.size()),
+                                kBootConfiguration.data(), error.c_str());
+        co_return false;
+      }
+
+      auto configured = settings.if_contains("systemVolume");
       if (!configured || !configured->is_string() || configured->get_string().empty()) {
-        desktop::base::logError("%s does not name a systemVolume.", kBootConfiguration);
+        desktop::base::logError("%.*s does not name a systemVolume.",
+                                static_cast<int>(kBootConfiguration.size()),
+                                kBootConfiguration.data());
         co_return false;
       }
       systemVolume_ = configured->get_string().c_str();
 
       // Optional, and named the same way the system volume is: what a mount may do is a decision
       // the machine's configuration makes rather than one a disk makes about itself.
-      auto boot = object->if_contains("bootVolume");
+      auto boot = settings.if_contains("bootVolume");
       if (boot && boot->is_string()) {
         bootVolume_ = boot->get_string().c_str();
       }
@@ -834,7 +845,7 @@ private:
       // And where user state goes, which is the same kind of decision: which of several writable
       // volumes is *this machine's* home is not something a disk can say about itself. A
       // configuration that names none simply has no /Home.
-      auto home = object->if_contains("homeVolume");
+      auto home = settings.if_contains("homeVolume");
       if (home && home->is_string()) {
         homeVolume_ = home->get_string().c_str();
       }

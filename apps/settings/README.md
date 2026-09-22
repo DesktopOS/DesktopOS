@@ -8,6 +8,7 @@ every domain in `/Desktop/Settings` and builds one control per leaf key using th
 
 | Schema | Control |
 |---|---|
+| anything under `"readOnly": true` | a label showing the value |
 | `"type": "boolean"` | checkbox |
 | a property with `enum` | a button per choice, the current one disabled |
 | `"type": "object"` | a heading, and the properties below it |
@@ -19,10 +20,11 @@ A field's caption is the schema's `title` followed by whatever `minimum`,
 enforced. Adding a setting to this window is adding a property to a schema;
 nothing in `form.h` names one.
 
-The system declares one setting so far, `system.display.scale`, so the window
-holds one field. The table above is what the generator supports; the shapes no
-installed schema uses yet are covered by [the host test](controls_test.cpp)
-against fixtures of its own.
+The only setting the window can change so far is `system.display.scale`; the
+`system.boot` and `system.log` domains are read only and are shown as labels.
+The table above is what the generator supports; the shapes no installed schema
+uses yet are covered by [the host test](controls_test.cpp) against fixtures of
+its own.
 
 Domains are ordered with `system` first, then the rest, each alphabetically.
 Values are loaded from the installed domains and saved under `/Home/Settings`.

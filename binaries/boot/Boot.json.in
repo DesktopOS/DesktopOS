@@ -1,8 +1,0 @@
-{
-  "systemVolume": "@SYSTEM_VOLUME_IDENTIFIER@",
-  "bootVolume": "@BOOT_VOLUME_IDENTIFIER@",
-  "homeVolume": "@HOME_VOLUME_IDENTIFIER@",
-  "initialProgram": "@INITIAL_PROGRAM@",
-  "initialEnvironment": @INITIAL_ENVIRONMENT@,
-  "traceCategories": "@TRACE_CATEGORIES@"
-}

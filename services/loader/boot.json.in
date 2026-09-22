@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Boot",
+  "description": "What this install mounts and starts. The build fills in the defaults, and the Loader and VFS read them out of the boot archive before any volume is mounted, so no settings file can override them.",
+  "type": "object",
+  "additionalProperties": false,
+  "readOnly": true,
+  "properties": {
+    "systemVolume": {
+      "type": "string",
+      "title": "System volume",
+      "description": "The identity of the volume mounted at /Desktop.",
+      "minLength": 1,
+      "default": "@SYSTEM_VOLUME_IDENTIFIER@"
+    },
+    "bootVolume": {
+      "type": "string",
+      "title": "Boot volume",
+      "description": "The identity of the volume the boot medium is on.",
+      "default": "@BOOT_VOLUME_IDENTIFIER@"
+    },
+    "homeVolume": {
+      "type": "string",
+      "title": "Home volume",
+      "description": "The identity of the writable volume /Home names. Empty means no /Home.",
+      "default": "@HOME_VOLUME_IDENTIFIER@"
+    },
+    "initialProgram": {
+      "type": "string",
+      "title": "Initial program",
+      "description": "What the Loader starts once the system volume is mounted.",
+      "minLength": 1,
+      "default": "@INITIAL_PROGRAM@"
+    },
+    "initialEnvironment": {
+      "type": "array",
+      "title": "Initial environment",
+      "description": "The environment the initial program starts with.",
+      "items": {"type": "string"},
+      "default": @INITIAL_ENVIRONMENT@
+    },
+    "traceCategories": {
+      "type": "string",
+      "title": "Traced categories",
+      "description": "Comma-separated trace categories, or \"all\". Empty traces nothing. The boot command line's trace= overrides it.",
+      "default": "@TRACE_CATEGORIES@"
+    }
+  }
+}

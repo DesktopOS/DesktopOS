@@ -27,7 +27,7 @@ const char *Tag = nullptr;
 
 // What the fallback keeps, which is the Logger's default too: a line that cannot reach the Logger
 // should be kept on the same terms as one that can, so far as anything here can arrange it. Info in
-// a test build and warning in the product, matching the Log.json the build installs.
+// a test build and warning in the product, matching the system.log.level the build installs.
 #ifdef DBG
 LogLevel Threshold = LogLevel::kInfo;
 #else

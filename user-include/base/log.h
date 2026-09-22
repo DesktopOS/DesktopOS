@@ -55,7 +55,7 @@ inline const char *logLevelName(LogLevel level) {
 // "WARN", "warning". False for a name that is not one, which a caller reports rather than guessing
 // at.
 //
-// Here, inline, rather than in either of the programs that read a level. The Logger's Log.json and
+// Here, inline, rather than in either of the programs that read a level. system.log.level and
 // the DESKTOP_LOG the base library reads have to accept the same spellings or a person writing one
 // of them is wrong about the other; and one of the readers is a native test that links no library
 // at all, so a definition would have to be a third copy.

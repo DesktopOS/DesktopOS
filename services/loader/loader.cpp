@@ -28,8 +28,6 @@
 #include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
-#include <boost/json/parse.hpp>
-#include <boost/json/value.hpp>
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -42,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
+#include <settings/archived.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -61,7 +60,7 @@ using desktop::SystemCallError;
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
-constexpr std::string_view kBootConfiguration = "/Desktop/Configuration/Boot.json";
+constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
 // What a program's libraries are kept in, relative to the directory tree it was found in. The
 // archive lays them out this way and so does a volume, which is what lets one rule serve both.
@@ -174,7 +173,7 @@ std::string commandLine() {
 
 // The words on it the loader gives meaning to. Both are optional and both are distinguishable from
 // empty, because an empty one means something: `trace=` is how a run says to trace nothing over an
-// install whose Boot.json traces everything.
+// install whose system.boot settings trace everything.
 struct BootRequest {
   std::optional<std::string> log;
   std::optional<std::string> trace;
@@ -216,11 +215,11 @@ BootRequest parseCommandLine(std::string_view line) {
 
 // What the loader starts once the system volume is mounted.
 //
-// A configuration key rather than a constant here, because what boots is a property of an install
-// and not of the loader: the same loader runs whatever the install in front of it names. Read out
-// of the archive's copy, which readInstalledCatalog has already required to match the volume's byte
-// for byte -- so this answers the same on either side of the handover, which is what lets the name
-// be resolved against the install rather than against the archive.
+// A setting rather than a constant here, because what boots is a property of an install and not
+// of the loader: the same loader runs whatever the install in front of it names. Read out of the
+// archive's copy of the system.boot schema, which readInstalledCatalog has already required to
+// match the volume's byte for byte -- so this answers the same on either side of the handover,
+// which is what lets the name be resolved against the install rather than against the archive.
 struct BootConfiguration {
   std::string initialProgram;
   std::vector<std::string> environment;
@@ -238,12 +237,17 @@ bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
     return false;
   }
 
-  // The payload is a C string in place: the archive guarantees a zero byte after every one of them.
-  boost::json::value document = boost::json::parse(
-      boost::json::string_view(static_cast<const char *>(configuration.data), configuration.size));
+  boost::json::object settings;
+  std::string error;
+  if (!desktop::settings::archived::defaults(
+          {static_cast<const char *>(configuration.data), configuration.size}, settings, error)) {
+    desktop::base::logError("%.*s is not a settings schema: %s.",
+                            static_cast<int>(kBootConfiguration.size()), kBootConfiguration.data(),
+                            error.c_str());
+    return false;
+  }
 
-  auto object = document.if_object();
-  auto named = object ? object->if_contains("initialProgram") : nullptr;
+  auto named = settings.if_contains("initialProgram");
   if (!named || !named->is_string() || named->get_string().empty()) {
     desktop::base::logError("%.*s does not name an initialProgram.",
                             static_cast<int>(kBootConfiguration.size()), kBootConfiguration.data());
@@ -252,17 +256,17 @@ bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
 
   into.initialProgram = named->get_string().c_str();
 
-  // And what it starts with, which is optional: a program that reaches everything it needs through
-  // its handles wants nothing here, and a shell wants where its commands, its home and its terminal
-  // are. Absent and empty mean the same thing, since a process is entitled to an empty environment.
   // Optional and a string: absent, empty and "none" all mean that nothing is traced.
-  if (auto *requested = object->if_contains("traceCategories")) {
+  if (auto *requested = settings.if_contains("traceCategories")) {
     if (auto *text = requested->if_string()) {
       into.traceCategories = text->c_str();
     }
   }
 
-  auto listed = object->if_contains("initialEnvironment");
+  // And what it starts with, which is optional: a program that reaches everything it needs through
+  // its handles wants nothing here, and a shell wants where its commands, its home and its terminal
+  // are. Absent and empty mean the same thing, since a process is entitled to an empty environment.
+  auto listed = settings.if_contains("initialEnvironment");
   if (!listed) {
     return true;
   }
@@ -767,14 +771,9 @@ public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
 
-  // What the manifests in the boot archive declare, read once before anything runs.
-  //
-  // A manifest that does not parse is reported and skipped rather than fatal. One bad file should
-  // cost the service it describes and not the machine, and saying so at boot is what makes it
-  // findable -- a service that silently did not exist would be discovered as a kNotFound much later
-  // and much further away.
-  // What Boot.json asked to be traced. Applied here rather than left to the environment, because
-  // the loader is started by the kernel and has no environment to read it out of.
+  // What system.boot.traceCategories asked to be traced. Applied here rather than left to the
+  // environment, because the loader is started by the kernel and has no environment to read it
+  // out of.
   void setTraceCategories(const std::string &requested) {
     traceRequest_ = requested;
 
@@ -792,6 +791,12 @@ public:
   // to hold anything.
   void setLogSpecification(const std::string &requested) { logRequest_ = requested; }
 
+  // What the manifests in the boot archive declare, read once before anything runs.
+  //
+  // A manifest that does not parse is reported and skipped rather than fatal. One bad file should
+  // cost the service it describes and not the machine, and saying so at boot is what makes it
+  // findable -- a service that silently did not exist would be discovered as a kNotFound much later
+  // and much further away.
   void readManifests() {
     for (const auto &payload : archive_.reader.filesIn(kPackageManifestDirectory)) {
       if (!isManifest(payload.name)) {
@@ -947,7 +952,7 @@ public:
                      std::unique_ptr<MappedImage> program, Streams streams = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
-    // Everything the loader builds inherits the request, which is what makes one key in Boot.json
+    // Everything the loader builds inherits the request, which is what makes one setting
     // reach a service the loader started as well as a program somebody ran.
     if (!traceRequest_.empty()) {
       environment.push_back("DESKTOP_TRACE=" + traceRequest_);
@@ -2075,7 +2080,7 @@ private:
   std::string traceRequest_;
 
   // And empty when the command line asked for no particular level, which is the ordinary case: what
-  // is kept is then Log.json's business.
+  // is kept is then the system.log settings' business.
   std::string logRequest_;
 
   // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
@@ -2143,10 +2148,10 @@ int main(int, char *argv[], char *[]) {
   // Before anything else is started, so that the loader's own spans cover the first launch as well
   // as the rest.
   //
-  // The command line wins over the file, which is the whole point of there being a line: Boot.json
-  // is what this install boots with and the line is what somebody asked for this once. An empty
-  // value is an answer rather than an absence -- `trace=` on the line turns off an install that
-  // traces.
+  // The command line wins over the setting, which is the whole point of there being a line: the
+  // setting is what this install boots with and the line is what somebody asked for this once. An
+  // empty value is an answer rather than an absence -- `trace=` on the line turns off an install
+  // that traces.
   service.setTraceCategories(request.trace.value_or(configuration.traceCategories));
   service.setLogSpecification(request.log.value_or(std::string()));
 

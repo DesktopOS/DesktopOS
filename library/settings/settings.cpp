@@ -574,7 +574,34 @@ bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &e
   return true;
 }
 
+// The first path a layer sets beneath a readOnly node, or false when it sets none. An empty object
+// sets nothing, which is what lets a read-only domain load with its files absent.
+bool findReadOnly(const Value &schema, const Value &value, const std::string &path,
+                  std::string &found) {
+  const auto *flag = schema.find("readOnly");
+  const bool sets = !value.isObject() || !value.asObject().empty();
+  if (flag && flag->isBoolean() && flag->asBoolean() && sets) {
+    found = path;
+    return true;
+  }
+  const auto *properties = schema.find("properties");
+  if (!value.isObject() || !properties || !properties->isObject()) {
+    return false;
+  }
+  for (const auto &entry : value.asObject()) {
+    const auto *child = properties->find(entry.first);
+    if (child && findReadOnly(*child, entry.second, joinPath(path, entry.first), found)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool validateEffective(const Schema &schema, Value candidate, Value &effective, Diagnostic &error) {
+  if (std::string path; findReadOnly(schema.document(), candidate, {}, path)) {
+    error = {path, "is read only"};
+    return false;
+  }
   schema.applyDefaults(candidate);
   std::vector<Diagnostic> diagnostics;
   if (!schema.validate(candidate, diagnostics)) {
@@ -773,6 +800,10 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
         return false;
       }
     }
+    if (const auto *flag = node.find("readOnly"); flag && !flag->isBoolean()) {
+      error = {std::string(path), "schema readOnly must be a boolean"};
+      return false;
+    }
     for (const char *keywordName : {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}) {
       if (const auto *limit = node.find(keywordName); limit && !limit->isNumber()) {
         error = {std::string(path), std::string("schema ") + keywordName + " must be a number"};
@@ -818,6 +849,26 @@ const Value *Schema::node(std::string_view path) const noexcept {
     }
     offset = separator + 1;
   }
+}
+
+bool Schema::readOnly(std::string_view path) const noexcept {
+  auto marked = [](const Value *node) {
+    const auto *flag = node ? node->find("readOnly") : nullptr;
+    return flag && flag->isBoolean() && flag->asBoolean();
+  };
+  if (marked(&document_)) {
+    return true;
+  }
+  for (size_t end = path.find('.'); !path.empty(); end = path.find('.', end + 1)) {
+    const auto prefix = path.substr(0, end);
+    if (marked(node(prefix))) {
+      return true;
+    }
+    if (end == std::string_view::npos) {
+      break;
+    }
+  }
+  return false;
 }
 
 void Schema::applyDefaults(Value &value) const {
@@ -1052,6 +1103,10 @@ bool Store::setRuntime(std::string_view path, Value value, Diagnostic &error) {
 bool Store::reset(std::string_view path, Diagnostic &error) {
   if (!impl_->loaded) {
     error = {"", "settings have not been loaded"};
+    return false;
+  }
+  if (impl_->schema.readOnly(path)) {
+    error = {std::string(path), "is read only"};
     return false;
   }
   Value nextUser = impl_->user;

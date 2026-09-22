@@ -224,8 +224,11 @@ boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_enviro
 # What is measured. A configuration key rather than a compiled-in constant, for the reason the log
 # level is one: what somebody wants to know about a run is decided after the build that produced it.
 boot_configuration_data.set('TRACE_CATEGORIES', get_option('trace_categories'))
+
+# The system.boot settings schema, whose defaults are these values. See library/settings.md for why
+# it is read only.
 boot_configuration = configure_file(
-  input: 'binaries/boot/Boot.json.in',
+  input: 'services/loader/boot.json.in',
   output: 'Boot.json',
   configuration: boot_configuration_data,
 )
@@ -236,8 +239,10 @@ boot_configuration = configure_file(
 # changing it. See services/output.md.
 log_configuration_data = configuration_data()
 log_configuration_data.set('LOG_LEVEL', testing ? 'info' : 'warning')
+
+# The system.log settings schema, read only for the reason system.boot is.
 log_configuration = configure_file(
-  input: 'binaries/boot/Log.json.in',
+  input: 'services/logger/log.json.in',
   output: 'Log.json',
   configuration: log_configuration_data,
 )
@@ -1158,10 +1163,10 @@ endforeach
 
 boot_archive_command += [
   '--entry',
-  '/Desktop/Configuration/Boot.json',
+  '/Desktop/Settings/System/Boot.json',
   boot_configuration,
   '--entry',
-  '/Desktop/Configuration/Log.json',
+  '/Desktop/Settings/System/Log.json',
   log_configuration,
 ]
 
@@ -1349,14 +1354,20 @@ endforeach
 # to the schema its owner wrote: the installed path is the domain's, so
 # services/compositor/display.json becomes /Desktop/Settings/System/Display.json and answers for the
 # keys under system.display. See library/settings.md.
-settings_schemas = {'system.display': 'services/compositor/display.json'}
+#
+# system.boot and system.log are generated above and are also in the boot archive, at the same
+# paths, for the services that read them before this volume is mounted.
+settings_schemas = {
+  'system.boot': boot_configuration,
+  'system.display': files('services/compositor/display.json')[0],
+  'system.log': log_configuration,
+}
 
-foreach name, source : settings_schemas
+foreach name, schema_file : settings_schemas
   components = []
   foreach component : name.split('.')
     components += component.substring(0, 1).to_upper() + component.substring(1)
   endforeach
-  schema_file = files(source)[0]
   desktop_command += ['--entry', '/Settings/' + '/'.join(components) + '.json', schema_file]
   desktop_inputs += schema_file
 endforeach
@@ -1387,17 +1398,6 @@ foreach name : font_files
   desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
   desktop_inputs += files('fonts' / name)
 endforeach
-
-desktop_command += [
-  '--entry',
-  '/Configuration/Boot.json',
-  boot_configuration,
-  '--entry',
-  '/Configuration/Log.json',
-  log_configuration,
-]
-desktop_inputs += boot_configuration
-desktop_inputs += log_configuration
 
 # Every toybox command, linked to the one binary that holds them all. This is how upstream
 # installs a multicall binary and it is the whole of what gives a command a name: the shell finds
@@ -1454,7 +1454,7 @@ desktop_image = custom_target(
   build_by_default: true,
 )
 
-# Writable Data volume, including the home directory named by Boot.json.
+# Writable Data volume, including the home directory named by system.boot.homeVolume.
 # Seed the user's .zshrc when creating the image, plus a file for write tests.
 
 data_image = custom_target(

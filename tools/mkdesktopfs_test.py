@@ -110,13 +110,13 @@ class ImageTest(unittest.TestCase):
             entries=[
                 ("/Apps/one", self.file(b"first", executable=True)),
                 ("/Apps/two", self.file(b"second")),
-                ("/Configuration/Boot.json", self.file(b"{}")),
+                ("/Settings/System/Boot.json", self.file(b"{}")),
             ]
         )
         self.assertEqual(volume.check(), [])
 
         names = {name: (obj, kind, flags) for name, obj, kind, flags in volume.entries(desktopfs.OBJECT_ROOT)}
-        self.assertEqual(sorted(names), ["Apps", "Configuration"])
+        self.assertEqual(sorted(names), ["Apps", "Settings"])
 
         apps = names["Apps"][0]
         inside = {name: (obj, kind, flags) for name, obj, kind, flags in volume.entries(apps)}
