@@ -10974,6 +10974,159 @@ static int flushesEveryVolume() {
   return failures;
 }
 
+// The child of the concurrent fill test. Every file is mapped first and then touched from several
+// threads released together, so that DesktopFs has fills for different files, and for different
+// runs of one file, in flight at the same moment. A fill that fails is a fault that ends this
+// process, which is why it is a child: the parent sees that as its exit code.
+namespace {
+constexpr unsigned kConcurrentFiles = 8;
+constexpr unsigned kConcurrentChunk = 64 * 1024;
+
+struct ConcurrentReader {
+  const unsigned char *at = nullptr;
+  size_t size = 0;
+  bool backwards = false;
+  std::atomic<bool> *start = nullptr;
+  unsigned wrong = 0;
+};
+
+void *readConcurrently(void *argument) {
+  auto &reader = *static_cast<ConcurrentReader *>(argument);
+  while (!reader.start->load(std::memory_order_acquire)) {
+  }
+
+  // One thread from each end, so the two faults on a file ask for different runs of it at once.
+  auto chunks = (reader.size + kConcurrentChunk - 1) / kConcurrentChunk;
+  for (size_t step = 0; step < chunks; ++step) {
+    auto chunk = reader.backwards ? chunks - 1 - step : step;
+    auto end = std::min(reader.size, (chunk + 1) * kConcurrentChunk);
+    for (auto offset = chunk * kConcurrentChunk; offset < end; ++offset) {
+      reader.wrong += reader.at[offset] != expectedByte(offset);
+    }
+  }
+  return nullptr;
+}
+} // namespace
+
+static int concurrentFillsChild() {
+  int failures = 0;
+  std::atomic<bool> start{false};
+  ConcurrentReader readers[kConcurrentFiles * 2];
+
+  for (unsigned index = 0; index < kConcurrentFiles; ++index) {
+    char path[64];
+    snprintf(path, sizeof(path), "/Desktop/Test/Concurrent/%u.txt", index);
+    auto descriptor = open(path, O_RDONLY);
+    struct stat information = {};
+    if ((descriptor < 0) || fstat(descriptor, &information) ||
+        (static_cast<uint64_t>(information.st_size) != (330 + 130 * index) * 512ull)) {
+      desktop::base::logError("Opening %s failed, errno %d.", path, errno);
+      return 1;
+    }
+
+    auto *mapping = mmap(nullptr, information.st_size, PROT_READ, MAP_SHARED, descriptor, 0);
+    close(descriptor);
+    if (mapping == MAP_FAILED) {
+      desktop::base::logError("Mapping %s failed, errno %d.", path, errno);
+      return 1;
+    }
+
+    for (unsigned end = 0; end < 2; ++end) {
+      auto &reader = readers[index * 2 + end];
+      reader.at = static_cast<const unsigned char *>(mapping);
+      reader.size = static_cast<size_t>(information.st_size);
+      reader.backwards = end;
+      reader.start = &start;
+    }
+  }
+
+  pthread_t threads[kConcurrentFiles * 2];
+  for (unsigned index = 0; index < kConcurrentFiles * 2; ++index) {
+    if (pthread_create(&threads[index], nullptr, readConcurrently, &readers[index])) {
+      desktop::base::logError("Starting reader %u failed.", index);
+      return 1;
+    }
+  }
+
+  start.store(true, std::memory_order_release);
+  for (unsigned index = 0; index < kConcurrentFiles * 2; ++index) {
+    pthread_join(threads[index], nullptr);
+    if (readers[index].wrong) {
+      desktop::base::logError("Reader %u of file %u saw %u wrong bytes.", index, index / 2,
+                              readers[index].wrong);
+      ++failures;
+    }
+  }
+
+  return failures;
+}
+
+static desktop::base::Task concurrentFillsLauncher(desktop::base::Executor &executor,
+                                                   desktop::rpc::Loader::Client &loader,
+                                                   int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("TestSuite");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "TestSuite");
+  arguments.set(1, "--concurrent-fills");
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching the reading child failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for the reading child failed with %ld.\n", static_cast<long>(status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  long code = -1;
+  child.tryExitCode(&code);
+  debugf("  the reading child exited with %ld.\n", code);
+  if (code) {
+    failures += (code > 0) ? static_cast<int>(code) : 1;
+  }
+
+  executor.stop();
+}
+
+// Faults on eight cold compressed files of the system volume at once, two runs of each. DesktopFs
+// serves each fill as its own coroutine, and every one of them walks the file's tree through state
+// the format shares between them; see services/desktopfs/desktopformat.h.
+static int readsConcurrentFills() {
+  debugf("Filling pages of several compressed files at once:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(concurrentFillsLauncher(executor, loader, failures));
+  executor.run();
+
+  transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int useFileSystem() {
   debugf("Reading a file off the volume:\n");
 
@@ -15101,6 +15254,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
     return hungUpStreamsChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--concurrent-fills")) {
+    return concurrentFillsChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -15394,6 +15550,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVolumes", useVolumes)) {
+    return result;
+  }
+
+  if (auto result = runTest("readsConcurrentFills", readsConcurrentFills)) {
     return result;
   }
 

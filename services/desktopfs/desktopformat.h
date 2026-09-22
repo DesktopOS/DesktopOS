@@ -18,6 +18,10 @@ namespace desktop::filesystem {
 // desktopfs I/O adapter for library/filesystem; desktopfs.cpp handles decoding.
 // Inodes are stable object numbers used as cache keys. Writes use copy-on-write
 // blocks and publish a new root through a checkpoint. See services/storage.md.
+//
+// Page fills run concurrently (Volume::State::serve spawns each one), so any call here can be
+// interleaved with another at every co_await. State shared between calls -- objects_, leaf_ and an
+// Object's block list -- is changed only after the last await of whatever computes it.
 class DesktopFormat : public Format {
 public:
   const char *name() const override { return "desktopfs"; }
@@ -266,5 +270,9 @@ private:
   uint64_t leafFirst_ = 0;
   uint64_t leafCount_ = 0;
   std::vector<desktopfs::Pointer> leaf_;
+
+  // Bumped by every commit, so that a leafFor that was reading across one does not keep what it
+  // read from the tree the commit replaced.
+  uint64_t leafGeneration_ = 0;
 };
 } // namespace desktop::filesystem

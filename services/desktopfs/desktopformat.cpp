@@ -218,11 +218,14 @@ base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::Object
     co_return true;
   }
 
-  leafObject_ = desktopfs::kObjectNone;
-  leaf_.clear();
+  // Built aside and installed only after the last read. Fills run concurrently, and one that
+  // reached the cache while this was suspended would otherwise find it half made or add its own
+  // leaf to it.
+  auto generation = leafGeneration_;
+  std::vector<desktopfs::Pointer> built;
 
   if (!header.levels) {
-    leaf_.push_back(header.root);
+    built.push_back(header.root);
   } else {
     auto pointer = header.root;
     uint8_t node[desktopfs::kBlockSize];
@@ -244,20 +247,23 @@ base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::Object
     if (!pointer.block) {
       // A hole covering the whole leaf. Said as holes rather than as a failure, so that a sparse
       // file reads as the zeroes it promises.
-      leaf_.assign(desktopfs::kFanout, desktopfs::Pointer{});
+      built.assign(desktopfs::kFanout, desktopfs::Pointer{});
     } else {
       if (!co_await readBlock(reader, pointer, node)) {
         co_return false;
       }
 
-      leaf_.reserve(desktopfs::kFanout);
+      built.reserve(desktopfs::kFanout);
       for (uint32_t slot = 0; slot < desktopfs::kFanout; ++slot) {
-        leaf_.push_back(desktopfs::readPointer(node, slot));
+        built.push_back(desktopfs::readPointer(node, slot));
       }
     }
   }
 
-  leafObject_ = object;
+  // A commit while this was reading replaced the tree it read from. The caller started before that
+  // commit and is still answered, but the leaf is not kept for anyone after it.
+  leaf_ = std::move(built);
+  leafObject_ = (generation == leafGeneration_) ? object : desktopfs::kObjectNone;
   leafFirst_ = first;
   leafCount_ = leaf_.size();
   co_return true;
@@ -268,13 +274,22 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
     co_return nullptr;
   }
 
-  for (const auto &known : objects_) {
-    if (known.first == object) {
-      // A removed object keeps its place in the table with its header cleared. Answered as nothing,
-      // so that a removal made in this session reads the same way as one made in an earlier one,
-      // where what comes off the volume is a header readObjectHeader refuses.
-      co_return (known.second->header.type == desktopfs::kTypeNone) ? nullptr : known.second.get();
+  // A removed object keeps its place in the table with its header cleared. Answered as nothing, so
+  // that a removal made in this session reads the same way as one made in an earlier one, where
+  // what comes off the volume is a header readObjectHeader refuses.
+  auto held = [this](Inode number, Object **into) {
+    for (const auto &known : objects_) {
+      if (known.first == number) {
+        *into = (known.second->header.type == desktopfs::kTypeNone) ? nullptr : known.second.get();
+        return true;
+      }
     }
+    return false;
+  };
+
+  Object *found = nullptr;
+  if (held(object, &found)) {
+    co_return found;
   }
 
   auto at = object * desktopfs::kObjectHeaderSize;
@@ -298,12 +313,18 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
     co_return nullptr;
   }
 
-  auto held = std::make_unique<Object>();
-  if (!desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), held->header)) {
+  // Another caller may have read the same object in while this one was suspended. Its entry is the
+  // one every later lookup finds, so this answers with it rather than adding a second.
+  if (held(object, &found)) {
+    co_return found;
+  }
+
+  auto made = std::make_unique<Object>();
+  if (!desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), made->header)) {
     co_return nullptr;
   }
 
-  objects_.emplace_back(object, std::move(held));
+  objects_.emplace_back(object, std::move(made));
   co_return objects_.back().second.get();
 }
 
@@ -312,9 +333,12 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Inode number, Object &obje
     co_return true;
   }
 
+  // Built aside for the same reason leafFor builds aside: another load of this object may be
+  // suspended in the loop below at the same time. The first to finish installs its list, and a
+  // later one leaves it alone, because a change may already have been made to it.
   auto count = object.header.blocks();
-  object.blocks.clear();
-  object.blocks.reserve(static_cast<size_t>(count));
+  std::vector<desktopfs::Pointer> built;
+  built.reserve(static_cast<size_t>(count));
 
   // A leaf at a time rather than a walk per block, which is the same answer for a great deal less
   // reading: one node covers a megabyte of a file.
@@ -325,11 +349,14 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Inode number, Object &obje
 
     auto slot = static_cast<size_t>(index - leafFirst_);
     for (; (slot < leaf_.size()) && (index < count); ++slot, ++index) {
-      object.blocks.push_back(leaf_[slot]);
+      built.push_back(leaf_[slot]);
     }
   }
 
-  object.loaded = true;
+  if (!object.loaded) {
+    object.blocks = std::move(built);
+    object.loaded = true;
+  }
   co_return true;
 }
 
@@ -871,6 +898,10 @@ base::Async<bool> DesktopFormat::readChunks(Reader &reader, Inode number, Object
   // What the file's length says it must be. A table claiming otherwise is one this will not walk.
   auto wanted = (object.header.size + desktopfs::kChunkSize - 1) / desktopfs::kChunkSize;
   if (count != wanted) {
+    desktop::base::logError("Object %llu has a table of %llu chunks where its size needs %llu.",
+                            static_cast<unsigned long long>(number),
+                            static_cast<unsigned long long>(count),
+                            static_cast<unsigned long long>(wanted));
     co_return false;
   }
 
@@ -2025,6 +2056,7 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
   // The leaf cache described the tree that has just been replaced.
   leafObject_ = desktopfs::kObjectNone;
   leaf_.clear();
+  ++leafGeneration_;
   dirty_ = false;
   co_return true;
 }
