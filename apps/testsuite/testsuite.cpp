@@ -17,6 +17,7 @@
 #include <base/object.h>
 #include <base/pager.h>
 #include <base/pageset.h>
+#include <base/pathwatch.h>
 #include <base/port.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
@@ -11285,6 +11286,104 @@ static int watchesDirectories() {
   return failures;
 }
 
+// Following a path whose directories do not exist yet, through each way the file at its end can
+// change. The watch settles, so each step below is expected to produce exactly one call.
+static desktop::base::Task followCaller(desktop::base::Executor &executor, int &failures) {
+  const std::string top = "/Home/follow-test";
+  const std::string parent = top + "/a/b";
+  const std::string leaf = parent + "/leaf.toml";
+
+  // Left by an earlier boot, since the home volume keeps its writes.
+  for (const auto &stale : {leaf, leaf + ".new", parent + "/other.txt", parent, top + "/a", top}) {
+    (void)std::remove(stale.c_str());
+  }
+
+  unsigned calls = 0;
+  auto timer = desktop::base::Timer::create();
+  auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
+    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    co_return true;
+  };
+
+  // Waits for the count to reach `wanted`, then a little longer to see that it goes no further.
+  auto expect = [&](unsigned wanted, const char *after) -> desktop::base::Async<bool> {
+    for (unsigned waited = 0; (calls < wanted) && (waited < 200); ++waited) {
+      (void)co_await sleep(10000);
+    }
+    (void)co_await sleep(300000);
+    if (calls != wanted) {
+      debugf("  after %s, the watch was called %u time(s), not %u.\n", after, calls, wanted);
+      ++failures;
+      calls = wanted;
+    }
+    co_return true;
+  };
+
+  auto write = [](const std::string &path, const char *text) {
+    std::ofstream file(path, std::ios::trunc);
+    file << text;
+  };
+
+  auto watch =
+      std::make_unique<desktop::vfs::PathWatch>(executor, leaf, [&calls] { ++calls; }, 100000);
+
+  (void)co_await expect(0, "starting with no directories");
+
+  ::mkdir(top.c_str(), 0700);
+  ::mkdir((top + "/a").c_str(), 0700);
+  ::mkdir(parent.c_str(), 0700);
+  (void)co_await expect(1, "making its directories");
+
+  write(leaf, "scale = 1.5\n");
+  (void)co_await expect(2, "writing the file");
+
+  write(leaf + ".new", "scale = 1.25\n");
+  if (::rename((leaf + ".new").c_str(), leaf.c_str())) {
+    ++failures;
+  }
+  (void)co_await expect(3, "renaming a new file over it");
+
+  write(leaf, "scale = 1.0\n");
+  (void)co_await expect(4, "truncating and writing it");
+
+  write(parent + "/other.txt", "unrelated");
+  (void)co_await expect(4, "writing another file beside it");
+
+  (void)std::remove(leaf.c_str());
+  (void)co_await expect(5, "removing it");
+
+  (void)std::remove((parent + "/other.txt").c_str());
+  (void)std::remove(parent.c_str());
+  (void)co_await expect(6, "removing its directory");
+
+  ::mkdir(parent.c_str(), 0700);
+  (void)co_await expect(7, "making its directory again");
+
+  watch.reset();
+  write(leaf, "scale = 2.0\n");
+  (void)co_await expect(7, "destroying the watch");
+
+  for (const auto &made : {leaf, parent, top + "/a", top}) {
+    (void)std::remove(made.c_str());
+  }
+  executor.stop();
+}
+
+static int followsPaths() {
+  debugf("Following a path:\n");
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  executor.spawn(followCaller(executor, failures));
+  executor.run();
+  return failures;
+}
+
 // Putting every volume onto its device, which is the middle of a clean stop.
 //
 // What is checked is that the namespace asks every format it mounted and that each one answers:
@@ -15825,6 +15924,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("watchesDirectories", watchesDirectories)) {
+    return result;
+  }
+
+  if (auto result = runTest("followsPaths", followsPaths)) {
     return result;
   }
 

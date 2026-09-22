@@ -134,6 +134,25 @@ request to the service and no watcher sees the destination missing. It is two
 format operations, though: the writeback timer can commit between them, so after a
 crash at that point the destination can be missing on disk.
 
+### Following a path
+
+[`vfs::PathWatch`](../user-include/base/pathwatch.h) in libbase-cpp follows one
+path from the process's root. It watches the directory holding the path's last
+component and calls back for changes that name it. When that directory or one above
+it is missing, it watches the deepest directory that exists for the next component,
+and walks again when that appears. It calls back once each time it starts watching
+the last component's directory, including the first time, so a caller that reads
+the path in the callback cannot miss an earlier change. A removed directory sends it
+back up the path to wait. It gets its own root channel from `vfs::openRoot` and runs
+on the caller's executor.
+
+A `settle` delay makes one callback out of a change made in several steps, such as
+a truncation followed by a write. After the delay it reads the directory's count
+again, so changes during the delay produce no second callback. Symlinks along the
+path are followed when it is walked. Changing a link, or renaming a directory above
+the watched one, is not noticed until the watched directory itself reports
+something.
+
 ## Reverse mappings and lock order
 
 Pagesets track mapping reservations separately from their page slots. Registrations

@@ -25,6 +25,7 @@ base_cpp_library = static_library(
     'files.cpp',
     'log.cpp',
     'objects.cpp',
+    'pathwatch.cpp',
     'spawn.cpp',
     'stats.cpp',
     'power.cpp',
