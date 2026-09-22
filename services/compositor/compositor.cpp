@@ -889,7 +889,7 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor,
   blob.setMemory(kGpuMemoryHost3d);
   blob.setFlags(kGpuBlobMappable);
   blob.setBlobId(0);
-  blob.setSize(4096);
+  blob.setSize(capabilities.results().getBlobAlignment());
   auto made = co_await blob.send();
   if (!made.ok()) {
     desktop::base::logWarning("Creating a GPU probe blob failed with %ld; using CPU drawing.",

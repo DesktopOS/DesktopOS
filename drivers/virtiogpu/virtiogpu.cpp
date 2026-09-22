@@ -638,6 +638,11 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
                                : kPageSize;
     if (!device.blobAlignment)
       device.blobAlignment = kPageSize;
+#if defined(__aarch64__)
+    // Apple Silicon's HVF memory slots use the host's 16 KiB page size. A smaller
+    // blob can make QEMU submit a slot that HVF cannot represent.
+    device.blobAlignment = std::max(device.blobAlignment, uint32_t{4 * kPageSize});
+#endif
     if (device.blobAlignment & (device.blobAlignment - 1)) {
       desktop::base::logWarning("%s reports a non-power-of-two blob alignment of %u.",
                                 device.name.c_str(), device.blobAlignment);
@@ -964,7 +969,8 @@ public:
     constexpr uint32_t kKnownFlags = desktop::virtiogpu::kBlobFlagMappable |
                                      desktop::virtiogpu::kBlobFlagShareable |
                                      desktop::virtiogpu::kBlobFlagCrossDevice;
-    if ((memory != desktop::virtiogpu::kBlobMemoryHost3d) || !size || (flags & ~kKnownFlags) ||
+    if ((memory != desktop::virtiogpu::kBlobMemoryHost3d) || !size ||
+        (size & (device_.blobAlignment - 1)) || (flags & ~kKnownFlags) ||
         ((flags & desktop::virtiogpu::kBlobFlagMappable) && (size > device_.apertureSize))) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;

@@ -135,6 +135,10 @@ class Runtime:
                 resolution = ",".join(part for part in value.split(",")[1:] if part.startswith(("xres=", "yres=")))
                 index += 2
                 continue
+            if self.architecture == "aarch64" and argument.startswith("virt,"):
+                # UTM 5.0.5 predates the virt machine's msi selector. Its board
+                # still routes PCI INTx interrupts, which virtio-gpu can use.
+                argument = argument.replace(",msi=gicv2m", "")
             arguments.append(argument)
             index += 1
         gpu = "virtio-gpu-gl-pci,hostmem=1G,blob=true,venus=true"
