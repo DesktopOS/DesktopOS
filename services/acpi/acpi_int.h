@@ -80,15 +80,14 @@ struct BatteryReading {
   bool critical = false;
 };
 
-// Finds the control-method batteries and the AC adapter, and asks the firmware to say when one of
-// them changes.
+// What to call when a battery or the AC adapter changes. `changed` runs on a worker thread, because
+// ACPICA hands a notification to AcpiOsExecute rather than running it where the interrupt arrived.
 //
-// Belongs after AcpiInitializeObjects, for the reason namespaceDevices() does: _STA has not run
-// before it. `changed` is called from a worker thread, because ACPICA hands a notification to
-// AcpiOsExecute rather than running it where the interrupt arrived.
-//
-// Nothing this builds for has either device, so nothing here finds anything -- see acpi.md.
-void installPowerDevices(void (*changed)());
+// Only records the handler. **Finding the devices is not done here**: that means evaluating _STA,
+// and after startEventDelivery the executor thread may not run the interpreter. The search happens
+// inside the two readers below, which already run on the command thread, at the first call that
+// wants one -- so a machine nobody asks about its batteries evaluates none of it.
+void setPowerChangeHandler(void (*changed)());
 
 // What each battery says now, and whether the machine is on mains power. Both run the interpreter,
 // so both belong on the command thread and neither on the executor.

@@ -563,10 +563,10 @@ private:
   void deliverEvents() {
     desktop::acpi::startEventDelivery(sci_);
 
-    // Before the events are enabled, so that a notification arriving with the first of them finds
-    // the handler installed. It needs the namespace initialized, which it is by here, and it is
-    // safe to walk now for the reason the enumeration above was: _STA has run.
-    desktop::acpi::installPowerDevices(reportPowerChange);
+    // Only the handler, which evaluates nothing. Finding the battery devices means evaluating _STA,
+    // and from here on the executor thread may not run the interpreter -- so the search happens on
+    // the command thread, at the first call that wants it. See services/acpi/acpi.md.
+    desktop::acpi::setPowerChangeHandler(reportPowerChange);
 
     auto status = AcpiUpdateAllGpes();
     if (ACPI_FAILURE(status)) {

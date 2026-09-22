@@ -53,11 +53,15 @@ struct InformationLayout {
 constexpr InformationLayout kBifLayout = {0, 1, 2, 9, 10, 13};
 constexpr InformationLayout kBixLayout = {1, 2, 3, 16, 17, 20};
 
-// The devices found at start-up. Written once, on the thread that walks the namespace, and read
-// afterwards only by the command thread -- which is the one thread that runs the interpreter, so
-// there is nothing here two threads reach at once.
+// The devices, found on the first call that wants them. Written and read only by the command
+// thread, which is the one thread that runs the interpreter after event delivery starts, so there
+// is nothing here two threads reach at once.
 std::vector<ACPI_HANDLE> Batteries;
 ACPI_HANDLE Adapter = nullptr;
+bool Searched = false;
+
+// Set before the threads exist and read by them afterwards. A plain pointer because it is written
+// once, during bring-up, and never again.
 void (*Changed)() = nullptr;
 
 uint64_t integerAt(const ACPI_OBJECT &package, unsigned index) {
@@ -214,8 +218,21 @@ void watchDevice(ACPI_HANDLE object) {
 }
 } // namespace
 
-void installPowerDevices(void (*changed)()) {
-  Changed = changed;
+void setPowerChangeHandler(void (*changed)()) { Changed = changed; }
+
+namespace {
+// Finds the devices, once, on the thread that is already holding the interpreter.
+//
+// **Not at start-up.** AcpiGetDevices evaluates _STA, which is AML, and after startEventDelivery
+// the executor thread is not allowed to run the interpreter -- see the threading rule in
+// services/acpi/acpi.md. Doing it here means the search and the notify handlers happen on the
+// command thread, and a machine nobody has asked about its batteries never evaluates any of it.
+void discover() {
+  if (Searched) {
+    return;
+  }
+
+  Searched = true;
 
   char battery[] = "PNP0C0A";
   AcpiGetDevices(battery, takeBattery, nullptr, nullptr);
@@ -234,8 +251,11 @@ void installPowerDevices(void (*changed)()) {
   base::logInfo("The namespace describes %llu battery(s) and %s AC adapter.",
                 static_cast<unsigned long long>(Batteries.size()), Adapter ? "an" : "no");
 }
+} // namespace
 
 void readBatteries(std::vector<BatteryReading> &into) {
+  discover();
+
   for (auto object : Batteries) {
     BatteryReading reading;
 
@@ -278,6 +298,8 @@ void readBatteries(std::vector<BatteryReading> &into) {
 }
 
 bool readAcAdapter(bool &online) {
+  discover();
+
   online = false;
   if (!Adapter) {
     return false;
