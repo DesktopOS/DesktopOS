@@ -885,6 +885,15 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
     co_return nullptr;
   }
 
+  // Another request may have opened the same directory while this one was listing it. There has to
+  // be one record per directory: a change made through one record is not in another's entries, and
+  // is not reported to another's watchers.
+  for (auto &existing : directories) {
+    if (!existing->stale && (existing->inode == inode)) {
+      co_return existing.get();
+    }
+  }
+
   directories.push_back(std::move(directory));
   co_return directories.back().get();
 }

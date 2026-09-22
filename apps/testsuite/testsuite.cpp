@@ -11130,7 +11130,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   // Made once and kept: the home volume keeps its writes across boots, so what a previous run left
   // in it is cleared rather than the directory being made again.
   (void)::mkdir(kPath, 0700);
-  for (const char *leftover : {"a", "a.new", "b", "gone"}) {
+  for (const char *leftover : {"a", "a.new", "b", "gone", "twice/inside", "twice"}) {
     (void)std::remove((std::string(kPath) + "/" + leftover).c_str());
   }
   for (unsigned index = 0; index < 20; ++index) {
@@ -11333,6 +11333,82 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
       debugf("  a watcher ahead of the directory was not told so.\n");
       ++failures;
     }
+  }
+
+  // Two opens of one directory at once are still one directory: a change through either channel
+  // is listed and reported through the other.
+  if (co_await create("twice", true)) {
+    desktop::ChannelHandle opened[2];
+    auto openTwice = [&](unsigned which) -> desktop::base::Task {
+      auto request = directory.openDirectoryRequest();
+      request.setName("twice");
+      auto reached = co_await request.send();
+      if (reached.ok()) {
+        opened[which] = reached.handles.directory;
+      }
+    };
+    executor.spawn(openTwice(0));
+    executor.spawn(openTwice(1));
+    for (unsigned waited = 0; (!opened[0].isValid() || !opened[1].isValid()) && (waited < 200);
+         ++waited) {
+      (void)co_await pause();
+    }
+
+    if (!opened[0].isValid() || !opened[1].isValid()) {
+      debugf("  opening a directory twice at once did not answer.\n");
+      ++failures;
+    } else {
+      desktop::base::rpc::Client firstTransport(executor, opened[0],
+                                                desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client first(firstTransport);
+      firstTransport.start();
+      desktop::base::rpc::Client secondTransport(executor, opened[1],
+                                                 desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client second(secondTransport);
+      secondTransport.start();
+
+      auto counted = co_await second.infoRequest().send();
+      Watched other;
+      executor.spawn(watchOnce(second, counted.ok() ? counted.results().getChanges() : 0, other));
+
+      auto made = first.createRequest();
+      made.setName("inside");
+      made.setDirectory(false);
+      auto answered = co_await made.send();
+      if (answered.ok() && answered.handles.file.isValid()) {
+        desktop::base::handleClose(answered.handles.file);
+      }
+
+      if (!co_await answeredWithin(executor, other, kPatience) || !other.ok() ||
+          (other.changes != decltype(other.changes){{"inside", Kind::ADDED}})) {
+        debugf("  a change through one channel to a directory was not reported through another "
+               "opened at the same time.\n");
+        ++failures;
+      }
+
+      auto listRequest = second.listRequest();
+      listRequest.setCursor(0);
+      auto listed = co_await listRequest.send();
+      auto found = false;
+      if (listed.ok()) {
+        for (auto entry : listed.results().getEntries()) {
+          found = found || (std::string(entry.getName().cStr()) == "inside");
+        }
+      }
+      if (!found) {
+        debugf("  a file made through one channel was not listed through another.\n");
+        ++failures;
+      }
+
+      auto removed = first.removeRequest();
+      removed.setName("inside");
+      (void)co_await removed.send();
+      firstTransport.stop();
+      secondTransport.stop();
+      desktop::base::handleClose(opened[0]);
+      desktop::base::handleClose(opened[1]);
+    }
+    (void)co_await remove("twice");
   }
 
   // A directory that is removed while watched says so.
