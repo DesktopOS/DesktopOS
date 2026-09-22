@@ -82,7 +82,7 @@ program_sources += {
 # schema rather than calling it.
 program_libraries += {
   'Console': ['window', 'font', 'skia', 'drawing'],
-  'Compositor': ['font', 'skia', 'drawing', 'settings'],
+  'Compositor': ['font', 'skia', 'drawing', 'settings', 'gpu'],
   # A format program is the format and nothing else: the reading, the caching and
   # the paging are the library's. ArchiveFs is not here because an archive is
   # already in memory and none of that applies to it.

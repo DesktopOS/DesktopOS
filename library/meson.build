@@ -20,6 +20,7 @@ subdir('cxx')
 subdir('capnp')
 subdir('base-rpc')
 subdir('base-cpp')
+subdir('gpu')
 subdir('vulkan')
 subdir('settings')
 

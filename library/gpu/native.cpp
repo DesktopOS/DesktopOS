@@ -1,0 +1,402 @@
+#include <gpu/native.h>
+
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/vmar.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <display.capnp.h>
+#include <display.rpc.h>
+#include <gpu.capnp.h>
+#include <gpu.rpc.h>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+
+#include <exception>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <vector>
+
+struct desktop_gpu {
+  desktop::base::Executor executor;
+  std::mutex calls;
+  std::unique_ptr<desktop::base::Channel> channel;
+  std::unique_ptr<desktop::base::rpc::Client> transport;
+  std::unique_ptr<desktop::rpc::Gpu::Client> client;
+  std::string device;
+  std::vector<uint8_t> capset;
+  uint32_t capsetVersion = 0;
+  uint32_t blobAlignment = 0;
+  uint32_t maxTimelines = 0;
+  uint64_t apertureSize = 0;
+};
+
+struct desktop_gpu_context {
+  desktop_gpu *gpu = nullptr;
+  std::unique_ptr<desktop::base::Channel> channel;
+  std::unique_ptr<desktop::base::rpc::Client> transport;
+  std::unique_ptr<desktop::rpc::GpuContext::Client> client;
+};
+
+struct desktop_gpu_resource {
+  desktop_gpu_context *context = nullptr;
+  std::unique_ptr<desktop::base::Channel> channel;
+  std::unique_ptr<desktop::base::rpc::Client> transport;
+  std::unique_ptr<desktop::rpc::GpuResource::Client> client;
+  desktop::base::Pageset pages;
+  desktop::base::Vmar mapping;
+  void *address = nullptr;
+  size_t size = 0;
+  uint32_t commandId = 0;
+};
+
+namespace {
+
+desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
+  auto bootstrap = desktop::base::bootstrapChannel();
+  if (!bootstrap.isValid()) {
+    gpu.executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client registryTransport(gpu.executor, bootstrap,
+                                               desktop::rpc::ServiceRegistry::kInterfaceId);
+  desktop::rpc::ServiceRegistry::Client registry(registryTransport);
+  registryTransport.start();
+
+  auto openDevices = registry.openRequest();
+  openDevices.setName("devices");
+  auto devices = co_await openDevices.send();
+  if (!devices.ok()) {
+    registryTransport.stop();
+    gpu.executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel devicesChannel{desktop::base::ChannelRef(devices.handles.service)};
+  desktop::base::rpc::Client devicesTransport(gpu.executor, devicesChannel.handle(),
+                                              desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client deviceRegistry(devicesTransport);
+  devicesTransport.start();
+
+  auto openDisplay = deviceRegistry.openRequest();
+  openDisplay.setName("display/0");
+  auto display = co_await openDisplay.send();
+  if (!display.ok()) {
+    devicesTransport.stop();
+    registryTransport.stop();
+    gpu.executor.stop();
+    co_return;
+  }
+
+  desktop::base::Channel displayChannel{desktop::base::ChannelRef(display.handles.device)};
+  desktop::base::rpc::Client displayTransport(gpu.executor, displayChannel.handle(),
+                                              desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client displayClient(displayTransport);
+  displayTransport.start();
+
+  auto accelerated = co_await displayClient.acceleratorRequest().send();
+  if (!accelerated.ok()) {
+    displayTransport.stop();
+    devicesTransport.stop();
+    registryTransport.stop();
+    gpu.executor.stop();
+    co_return;
+  }
+
+  gpu.channel =
+      std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(accelerated.handles.gpu));
+  gpu.transport = std::make_unique<desktop::base::rpc::Client>(gpu.executor, gpu.channel->handle(),
+                                                               desktop::rpc::Gpu::kInterfaceId);
+  gpu.client = std::make_unique<desktop::rpc::Gpu::Client>(*gpu.transport);
+  gpu.transport->start();
+
+  auto capabilities = co_await gpu.client->capabilitiesRequest().send();
+  if (capabilities.ok()) {
+    auto capset = capabilities.results().getCapset();
+    gpu.device = capabilities.results().getDevice().cStr();
+    gpu.capset.assign(capset.begin(), capset.end());
+    gpu.capsetVersion = capabilities.results().getCapsetVersion();
+    gpu.blobAlignment = capabilities.results().getBlobAlignment();
+    gpu.maxTimelines = capabilities.results().getMaxTimelines();
+    gpu.apertureSize = capabilities.results().getApertureSize();
+    okay = true;
+  }
+
+  displayTransport.stop();
+  devicesTransport.stop();
+  registryTransport.stop();
+  gpu.executor.stop();
+}
+
+desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t timelines,
+                                  desktop_gpu_context *&result) {
+  auto request = gpu.client->createContextRequest();
+  request.setName(name);
+  request.setTimelines(timelines);
+  auto created = co_await request.send();
+  if (created.ok()) {
+    auto context = std::make_unique<desktop_gpu_context>();
+    context->gpu = &gpu;
+    context->channel = std::make_unique<desktop::base::Channel>(
+        desktop::base::ChannelRef(created.handles.context));
+    context->transport = std::make_unique<desktop::base::rpc::Client>(
+        gpu.executor, context->channel->handle(), desktop::rpc::GpuContext::kInterfaceId);
+    context->client = std::make_unique<desktop::rpc::GpuContext::Client>(*context->transport);
+    context->transport->start();
+    result = context.release();
+  }
+  gpu.executor.stop();
+}
+
+desktop::base::Task destroyContext(desktop_gpu_context &context, bool &okay) {
+  auto destroyed = co_await context.client->destroyRequest().send();
+  okay = destroyed.ok();
+  context.gpu->executor.stop();
+}
+
+desktop::base::Task submit(desktop_gpu_context &context, const void *command, size_t size,
+                           uint32_t timeline, const uint64_t *dependencies, size_t dependencyCount,
+                           uint64_t &completion, bool &okay) {
+  auto request = context.client->submitRequest();
+  request.setCommand(capnp::Data::Reader(static_cast<const uint8_t *>(command), size));
+  request.setTimeline(static_cast<uint8_t>(timeline));
+  auto list = request.initDependencies(dependencyCount);
+  for (size_t index = 0; index < dependencyCount; ++index) {
+    list.set(index, dependencies[index]);
+  }
+  auto submitted = co_await request.send();
+  if (submitted.ok()) {
+    completion = submitted.results().getCompletion();
+    okay = true;
+  }
+  context.gpu->executor.stop();
+}
+
+desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory, uint32_t flags,
+                                   uint64_t blobId, uint64_t size, desktop_gpu_resource *&result) {
+  auto request = context.client->createBlobRequest();
+  request.setMemory(memory);
+  request.setFlags(flags);
+  request.setBlobId(blobId);
+  request.setSize(size);
+  auto created = co_await request.send();
+  if (!created.ok()) {
+    context.gpu->executor.stop();
+    co_return;
+  }
+
+  auto resource = std::make_unique<desktop_gpu_resource>();
+  resource->context = &context;
+  resource->channel =
+      std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(created.handles.resource));
+  resource->transport = std::make_unique<desktop::base::rpc::Client>(
+      context.gpu->executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
+  resource->client = std::make_unique<desktop::rpc::GpuResource::Client>(*resource->transport);
+  resource->transport->start();
+
+  auto information = co_await resource->client->infoRequest().send();
+  if (information.ok() && information.results().getSize() <= std::numeric_limits<size_t>::max()) {
+    resource->size = static_cast<size_t>(information.results().getSize());
+    resource->commandId = information.results().getCommandId();
+    result = resource.release();
+  } else {
+    resource->transport->stop();
+  }
+  context.gpu->executor.stop();
+}
+
+desktop::base::Task destroyResource(desktop_gpu_resource &resource, bool &okay) {
+  auto destroyed = co_await resource.client->destroyRequest().send();
+  okay = destroyed.ok();
+  resource.context->gpu->executor.stop();
+}
+
+desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested, bool &okay) {
+  auto mapped = co_await resource.client->mapRequest().send();
+  if (mapped.ok() && mapped.results().getSize() == resource.size) {
+    try {
+      resource.pages =
+          desktop::base::Pageset{desktop::base::PagesetRef(mapped.handles.pages, resource.size)};
+      resource.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, resource.size,
+                                                      reinterpret_cast<uintptr_t>(requested));
+      resource.address = reinterpret_cast<void *>(resource.mapping.map(
+          resource.pages, resource.size, desktop::MemoryPermissions::kReadWrite,
+          static_cast<desktop::MemoryCache>(mapped.results().getCache()), 0,
+          resource.mapping.start()));
+      okay = true;
+    } catch (const std::exception &) {
+      resource.address = nullptr;
+      resource.mapping = {};
+      resource.pages = {};
+    }
+  }
+  resource.context->gpu->executor.stop();
+}
+
+desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay) {
+  auto unmapped = co_await resource.client->unmapRequest().send();
+  okay = unmapped.ok();
+  resource.context->gpu->executor.stop();
+}
+
+} // namespace
+
+desktop_gpu *desktop_gpu_open() {
+  auto gpu = std::unique_ptr<desktop_gpu>(new (std::nothrow) desktop_gpu());
+  if (!gpu || !gpu->executor.valid()) {
+    return nullptr;
+  }
+
+  bool okay = false;
+  gpu->executor.spawn(openGpu(*gpu, okay));
+  gpu->executor.run();
+  if (!okay) {
+    if (gpu->transport) {
+      gpu->transport->stop();
+    }
+    return nullptr;
+  }
+  return gpu.release();
+}
+
+void desktop_gpu_close(desktop_gpu *gpu) {
+  if (!gpu) {
+    return;
+  }
+  {
+    std::lock_guard held(gpu->calls);
+    if (gpu->transport) {
+      gpu->transport->stop();
+    }
+  }
+  delete gpu;
+}
+
+int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities) {
+  if (!gpu || !capabilities) {
+    return -1;
+  }
+  std::lock_guard held(gpu->calls);
+  capabilities->device = gpu->device.c_str();
+  capabilities->capset = gpu->capset.data();
+  capabilities->capset_size = gpu->capset.size();
+  capabilities->capset_version = gpu->capsetVersion;
+  capabilities->blob_alignment = gpu->blobAlignment;
+  capabilities->max_timelines = gpu->maxTimelines;
+  capabilities->aperture_size = gpu->apertureSize;
+  return 0;
+}
+
+desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,
+                                                uint32_t timelines) {
+  if (!gpu || !name || !timelines || timelines > gpu->maxTimelines) {
+    return nullptr;
+  }
+  std::lock_guard held(gpu->calls);
+  desktop_gpu_context *context = nullptr;
+  gpu->executor.spawn(createContext(*gpu, name, timelines, context));
+  gpu->executor.run();
+  return context;
+}
+
+void desktop_gpu_context_destroy(desktop_gpu_context *context) {
+  if (!context) {
+    return;
+  }
+  auto &gpu = *context->gpu;
+  std::lock_guard held(gpu.calls);
+  bool okay = false;
+  gpu.executor.spawn(destroyContext(*context, okay));
+  gpu.executor.run();
+  context->transport->stop();
+  delete context;
+}
+
+int desktop_gpu_submit(desktop_gpu_context *context, const void *command, size_t size,
+                       uint32_t timeline, const uint64_t *dependencies, size_t dependencyCount,
+                       uint64_t *completion) {
+  if (!context || !command || !size || !completion || timeline > UINT8_MAX ||
+      (dependencyCount && !dependencies)) {
+    return -1;
+  }
+  auto &gpu = *context->gpu;
+  std::lock_guard held(gpu.calls);
+  bool okay = false;
+  gpu.executor.spawn(
+      submit(*context, command, size, timeline, dependencies, dependencyCount, *completion, okay));
+  gpu.executor.run();
+  return okay ? 0 : -1;
+}
+
+desktop_gpu_resource *desktop_gpu_resource_create(desktop_gpu_context *context, uint32_t memory,
+                                                  uint32_t flags, uint64_t blobId, uint64_t size) {
+  if (!context || !size) {
+    return nullptr;
+  }
+  auto &gpu = *context->gpu;
+  std::lock_guard held(gpu.calls);
+  desktop_gpu_resource *resource = nullptr;
+  gpu.executor.spawn(createResource(*context, memory, flags, blobId, size, resource));
+  gpu.executor.run();
+  return resource;
+}
+
+void desktop_gpu_resource_destroy(desktop_gpu_resource *resource) {
+  if (!resource) {
+    return;
+  }
+  if (resource->address) {
+    (void)desktop_gpu_resource_unmap(resource);
+  }
+  auto &gpu = *resource->context->gpu;
+  std::lock_guard held(gpu.calls);
+  bool okay = false;
+  gpu.executor.spawn(destroyResource(*resource, okay));
+  gpu.executor.run();
+  resource->transport->stop();
+  delete resource;
+}
+
+uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *resource) {
+  return resource ? resource->commandId : 0;
+}
+
+void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size) {
+  if (!resource || resource->address) {
+    return nullptr;
+  }
+  auto &gpu = *resource->context->gpu;
+  std::lock_guard held(gpu.calls);
+  bool okay = false;
+  gpu.executor.spawn(mapResource(*resource, address, okay));
+  gpu.executor.run();
+  if (!okay) {
+    return nullptr;
+  }
+  if (size) {
+    *size = resource->size;
+  }
+  return resource->address;
+}
+
+int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
+  if (!resource || !resource->address) {
+    return resource ? 0 : -1;
+  }
+  auto &gpu = *resource->context->gpu;
+  std::lock_guard held(gpu.calls);
+  resource->address = nullptr;
+  resource->mapping = {};
+  resource->pages = {};
+  bool okay = false;
+  gpu.executor.spawn(unmapResource(*resource, okay));
+  gpu.executor.run();
+  return okay ? 0 : -1;
+}

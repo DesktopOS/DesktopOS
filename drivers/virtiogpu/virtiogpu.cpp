@@ -684,6 +684,7 @@ public:
     context.results().setSize(size_);
     context.results().setBlobId(blobId_);
     context.results().setFlags(flags_);
+    context.results().setCommandId(id_);
     context.reply();
     co_return;
   }

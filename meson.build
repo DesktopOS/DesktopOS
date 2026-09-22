@@ -1112,6 +1112,7 @@ system_libraries = {
   'libwindow.so': window_shared_library[0],
   'libfont.so': font_shared_library[0],
   'libtestplugin.so': test_plugin_library[0],
+  'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],

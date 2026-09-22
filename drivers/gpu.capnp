@@ -3,7 +3,7 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 
 # Native GPU resources. Protocol values describe memory and synchronization; Vulkan objects and
-# virtio resource identifiers stay in the rendering library and driver that own them.
+# device resource identifiers stay in the rendering library and driver that own them.
 interface Gpu {
   # The negotiated Venus protocol and the host-visible aperture available for blob mappings.
   capabilities @0 () -> (device :Text,
@@ -36,7 +36,9 @@ interface GpuContext {
 }
 
 interface GpuResource {
-  info @0 () -> (size :UInt64, blobId :UInt64, flags :UInt32);
+  # commandId is meaningful only to command streams submitted through the parent context. It is
+  # not a device address, a transferable handle, or an identity outside that context.
+  info @0 () -> (size :UInt64, blobId :UInt64, flags :UInt32, commandId :UInt32);
 
   # Maps only this resource's part of the device aperture. `cache` is a desktop::MemoryCache value;
   # the pageset enforces it and can be revoked by the driver before the range is returned to the
