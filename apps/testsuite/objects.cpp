@@ -38,6 +38,7 @@ constexpr const char *kPlugin = "libtestplugin.so";
 // nothing else on the volume that nothing links against, and what is being checked is the naming
 // rather than the file.
 constexpr const char *kPluginPath = "/Desktop/Libraries/libtestplugin.so";
+constexpr const char *kVulkanLoader = "libvulkan.so.1";
 
 int report(const char *what) {
   base::logError("Runtime loading: %s.", what);
@@ -253,7 +254,23 @@ int desktop::testRuntimeObjects() {
     failures += report("the process handle and a global lookup disagree about malloc");
   }
 
-  if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(atPath) || dlclose(self)) {
+  // Vulkan is optional to drawing clients, so its only static contract is a library that can be
+  // opened and queried before an ICD is present. Device discovery is covered by the GPU run.
+  auto *vulkan = dlopen(kVulkanLoader, RTLD_NOW);
+  if (!vulkan) {
+    base::logError("Runtime loading: %s could not be opened: %s.", kVulkanLoader, dlerror());
+    failures++;
+  } else {
+    auto *version =
+        reinterpret_cast<int32_t (*)(uint32_t *)>(dlsym(vulkan, "vkEnumerateInstanceVersion"));
+    uint32_t supported = 0;
+    if (!version || version(&supported) || supported < (uint32_t{1} << 22)) {
+      failures += report("the Vulkan loader did not report Vulkan 1.0 or newer");
+    }
+  }
+
+  if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(atPath) || dlclose(self) ||
+      (vulkan && dlclose(vulkan))) {
     failures += report("closing an open handle failed");
   }
 

@@ -52,3 +52,6 @@
 [submodule "external/mesa"]
 	path = external/mesa
 	url = https://gitlab.freedesktop.org/mesa/mesa.git
+[submodule "external/vulkan-loader"]
+	path = external/vulkan-loader
+	url = https://github.com/KhronosGroup/Vulkan-Loader.git

@@ -20,6 +20,7 @@ subdir('cxx')
 subdir('capnp')
 subdir('base-rpc')
 subdir('base-cpp')
+subdir('vulkan')
 subdir('settings')
 
 # And the libraries above the base system, which link against it and against the

@@ -632,6 +632,7 @@ font_native_flags = [
 ]
 
 subdir('ports/skia')
+subdir('ports/vulkan-loader')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp'),
@@ -1111,6 +1112,7 @@ system_libraries = {
   'libwindow.so': window_shared_library[0],
   'libfont.so': font_shared_library[0],
   'libtestplugin.so': test_plugin_library[0],
+  'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],
