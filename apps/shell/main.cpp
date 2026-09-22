@@ -56,6 +56,12 @@ public:
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
     }
+
+    // Otherwise the coroutine parked in Power.watch is never answered -- that call does not return
+    // until there has been an event -- and the Work it holds keeps the executor running for ever.
+    if (powerTransport_) {
+      powerTransport_->stop();
+    }
     if (waiter_) {
       executor_.ready(std::exchange(waiter_, {}));
     }
@@ -89,6 +95,12 @@ public:
     executor_.spawn(input());
     executor_.spawn(configure());
     executor_.spawn(clock());
+
+    // Here rather than after the first frame, although reaching the power service starts a process
+    // and that work would sit better after the desktop is drawn. Everything that opens a service
+    // builds an RPC client on the one bootstrap channel, and two of those reading it at once take
+    // each other's replies -- so this has to be while nothing else is opening anything. The window
+    // above is already open by here, and the power menu cannot be asked for until the bar is drawn.
     executor_.spawn(power());
   }
 
