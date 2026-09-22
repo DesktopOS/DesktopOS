@@ -49,12 +49,24 @@ attaches after the compositor started. A new scale is applied to the whole outpu
 the way a new mode is: the logical screen changes size, and every window is laid
 out again and reconfigured with the new scale.
 
-Until a client commits a buffer at the new scale, the compositor resamples the one
-it has, so the first pass after a change draws every window scaled. On the CPU path
-that pass is one uninterrupted call during which the compositor answers nothing
-else. It measured about 2.7 seconds for a 2560×1920 output in
-`tools/run.py test aarch64 --headless` (TCG, 2026-09-22), against about 0.1 seconds
-for the first frame at startup.
+A reconfigured window keeps showing the buffer it has until its client commits one
+for the new configuration. `Scene` draws that outdated buffer unscaled from the
+content's top-left corner, cropped where the content shrank and filled with the
+window face colour where it grew, rather than resampling it; see `Scene::show` in
+[scene.h](compositor/scene.h). The same rule applies to every reconfiguration,
+including a divider drag and a display resize. A buffer committed for the current
+configuration at a scale other than the output's is still resampled to fill its
+window.
+
+Composition is one uninterrupted call during which the compositor answers nothing
+else. Resampling a full-screen buffer through Skia's raster path is the expensive
+case: with every outdated buffer resampled, the first pass after a scale change
+took about 2.7 seconds for a 2560×1920 output. Drawn unscaled, it took 0.12–0.22
+seconds, against 0.12 seconds for the first frame at startup, and total composition
+time over the test suite fell from 48 to 5.3 seconds. Measured with
+`tools/run.py test aarch64 --headless --trace=app` (TCG, 2026-09-22) and temporary
+spans around `Scene::composite` and its drawing steps. Composition is not split
+across executor turns; at this cost a pass is no longer than a full redraw.
 
 ## Window and buffer lifetime
 

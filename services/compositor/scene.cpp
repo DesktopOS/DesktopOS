@@ -11,6 +11,7 @@
 #include "include/core/SkPixmap.h"
 #include <cmath>
 #include <drawing/raster.h>
+#include <ui/theme.h>
 
 namespace desktop::compositor {
 namespace {
@@ -144,7 +145,16 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   // follows damages only the content. The frame has to be marked at the moment there is something
   // to draw it around, or a window keeps the borders it never got.
   auto drawn = existing->shown();
+  auto outdated = existing->outdated();
   existing->buffer = buffer;
+  existing->fittedWidth = existing->where.width;
+  existing->fittedHeight = existing->where.height;
+
+  // What an outdated buffer left uncovered or cropped is now the client's to draw, and a commit's
+  // damage only says what changed since its last frame.
+  if (drawn && outdated) {
+    damage(existing->where);
+  }
 
   if (existing->shown() != drawn) {
     damage(existing->frame);
@@ -186,11 +196,11 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   const auto &where = existing->where;
   const auto &buffer = existing->buffer;
 
-  // A buffer the size of the place it is drawn in moves rectangle for rectangle. One that is not
-  // is being scaled, and the pixels a rectangle of it reaches are found the same way draw() finds
-  // them -- by mapping the edges and rounding outward, so that a rectangle rounded here never
-  // leaves a pixel of the screen stale.
-  if (buffer.pixels == nullptr || (buffer.width == where.width && buffer.height == where.height)) {
+  // A buffer copied pixel for pixel moves rectangle for rectangle. One that is resampled has the
+  // pixels a rectangle of it reaches found the same way draw() finds them -- by mapping the edges
+  // and rounding outward, so that a rectangle rounded here never leaves a pixel of the screen
+  // stale.
+  if (buffer.pixels == nullptr || !existing->resampled()) {
     damage(Rectangle{where.x + what.x, where.y + what.y, what.width, what.height});
     return;
   }
@@ -239,6 +249,21 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
     return;
   }
 
+  // An outdated buffer is copied unscaled into the corner it was drawn from, and what it does not
+  // reach is the face colour rather than whatever was under it.
+  auto target = where;
+  if (!window.resampled()) {
+    target.width = buffer.width;
+    target.height = buffer.height;
+    if (!target.holds(part)) {
+      fill(canvas, part, ui::theme::face);
+    }
+    part = part.meet(target);
+    if (part.empty()) {
+      return;
+    }
+  }
+
   const SkPixmap pixels(
       SkImageInfo::Make(buffer.width, buffer.height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
       buffer.pixels, buffer.stride);
@@ -252,7 +277,7 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   canvas.clipRect(drawing::rectangle(part));
   SkPaint paint;
   paint.setBlendMode(SkBlendMode::kSrc);
-  canvas.drawImageRect(image, drawing::rectangle(where), SkSamplingOptions(SkFilterMode::kNearest),
+  canvas.drawImageRect(image, drawing::rectangle(target), SkSamplingOptions(SkFilterMode::kNearest),
                        &paint);
 }
 

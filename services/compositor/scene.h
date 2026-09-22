@@ -64,6 +64,13 @@ public:
 
   // The frame a window is showing from now on. A window with none is not drawn and does not hide
   // what is under it.
+  //
+  // A buffer is drawn to fill the content rectangle it was shown for, resampled when its size
+  // differs, which is how a client rendering at another scale is shown. Once place() gives the
+  // window content of another size, the buffer is outdated: the client has been told to draw again,
+  // so until the next show() it is drawn unscaled from the content's top-left corner, cropped, with
+  // the window face colour where it does not reach. Resampling a whole screen of outdated buffers
+  // took seconds on the CPU path, and the client is about to replace them anyway.
   void show(uint32_t window, const Buffer &buffer);
 
   // Says a rectangle of the screen has to be drawn again. `damageWindow` says it in a window's own
@@ -106,7 +113,17 @@ private:
     Buffer buffer;
     Chrome chrome;
 
+    // The size of `where` when the buffer was shown. See show().
+    uint32_t fittedWidth = 0;
+    uint32_t fittedHeight = 0;
+
     bool decorated() const { return frame != where; }
+    bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }
+
+    // Whether the buffer is stretched over `where` rather than copied pixel for pixel.
+    bool resampled() const {
+      return !outdated() && (buffer.width != where.width || buffer.height != where.height);
+    }
 
     // A window with no frame yet is not drawn and does not hide what is under it, which is the
     // rule the chrome inherits: there is no empty frame on the screen waiting for a first commit.

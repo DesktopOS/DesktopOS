@@ -290,6 +290,41 @@ int main() {
     check("a later buffer is not", !scene.dirty());
   }
 
+  // A window given content of another size keeps its buffer unscaled until the client commits one
+  // for the new size: cropped when it shrank, and the face colour where it grew.
+  {
+    constexpr uint32_t kFace = 0x00d4d0c8;
+    Picture screen(64, 32, kNothing);
+    Picture red(32, 16, kRed);
+    Picture green(48, 24, kGreen);
+
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, Rectangle{0, 0, 32, 16}, Rectangle{0, 0, 32, 16});
+    scene.show(1, red.asBuffer(kUnitScale));
+    (void)scene.composite();
+
+    scene.place(1, Rectangle{0, 0, 48, 24}, Rectangle{0, 0, 48, 24});
+    (void)scene.composite();
+    checkValue("a grown window keeps its buffer at its size", count(screen, kRed), 32u * 16);
+    checkValue("and the rest of it is the face", count(screen, kFace), 48u * 24 - 32u * 16);
+
+    scene.damageWindow(1, Rectangle{0, 0, 32, 16});
+    checkRectangle("its damage is not scaled", scene.composite().at(0), Rectangle{0, 0, 32, 16});
+
+    scene.show(1, green.asBuffer(kUnitScale));
+    auto shown = scene.composite();
+    checkValue("a buffer for the new size is the whole window's change", shown.size(), 1);
+    checkRectangle("all of it", shown[0], Rectangle{0, 0, 48, 24});
+    checkValue("and fills it", count(screen, kGreen), 48u * 24);
+    checkValue("with no face left", count(screen, kFace), 0);
+
+    scene.place(1, Rectangle{0, 0, 16, 8}, Rectangle{0, 0, 16, 8});
+    (void)scene.composite();
+    checkValue("a shrunk window crops its buffer", count(screen, kGreen), 16u * 8);
+    checkValue("rather than squeezing it", count(screen, kBackground), 64u * 32 - 16u * 8);
+  }
+
   // Damage in a window's own pixels reaches the screen where that window is.
   {
     Picture screen(64, 32, kNothing);
@@ -319,9 +354,8 @@ int main() {
     check("damage to a window nothing placed", !scene.dirty());
   }
 
-  // A buffer that is not the size of the place it goes is scaled. This is what a client that could
-  // not draw at the scale it was told, or one answering a configuration the window has left, gets
-  // shown as until the right frame arrives.
+  // A buffer shown for content of another size is scaled to fill it. This is what a client that
+  // could not draw at the scale it was told gets shown as until the right frame arrives.
   {
     Picture screen(64, 32, kNothing);
     Picture small(2, 2, kRed);
