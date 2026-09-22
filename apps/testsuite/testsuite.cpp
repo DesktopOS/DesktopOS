@@ -8702,11 +8702,6 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
   answered = true;
 }
 
-static desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
-  executor.stop();
-  co_return;
-}
-
 // Runs the desktop shell far enough to draw its bar and the power menu under it.
 //
 // `--smoke` opens the panel, paints the bar, opens the menu as though the power icon had been
@@ -9057,12 +9052,10 @@ static int useWindows() {
     }
 
     // Let the outstanding call go while everything it names is still here. Stopping the transport
-    // queues its resumption, and the stopper is spawned after so that the queue is drained in
-    // order.
+    // queues its resumption rather than running it.
     windowTransport.stop();
     compositorTransport.stop();
-    executor.spawn(stopExecutor(executor));
-    executor.run();
+    executor.drain();
   }
 
   // Exercise libwindow through the compositor service as well. It
@@ -9122,8 +9115,7 @@ static int useWindows() {
       ++failures;
     }
     window.stop();
-    executor.spawn(stopExecutor(executor));
-    executor.run();
+    executor.drain();
     window.close();
   }
 

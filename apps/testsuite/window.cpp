@@ -84,11 +84,6 @@ struct Harness {
   }
 };
 
-base::Task stopExecutor(base::Executor &executor) {
-  executor.stop();
-  co_return;
-}
-
 base::Task rawTests(Harness &test) {
   auto acquire = test.raw.acquireRequest();
   acquire.setWidth(40);
@@ -509,8 +504,7 @@ int testWindowPresentation() {
     test.executor.spawn(rawTests(test));
     test.executor.run();
     test.stop();
-    test.executor.spawn(stopExecutor(test.executor));
-    test.executor.run();
+    test.executor.drain();
     test.window.close();
     failures += test.failures;
   }
@@ -520,8 +514,7 @@ int testWindowPresentation() {
     test.executor.spawn(libraryTests(test, watchFinished));
     test.executor.run();
     test.stop();
-    test.executor.spawn(stopExecutor(test.executor));
-    test.executor.run();
+    test.executor.drain();
     test.check(watchFinished, "shutdown drains configuration watch");
     test.window.close();
     failures += test.failures;
@@ -531,8 +524,7 @@ int testWindowPresentation() {
     test.executor.spawn(consoleTests(test));
     test.executor.run();
     test.stop();
-    test.executor.spawn(stopExecutor(test.executor));
-    test.executor.run();
+    test.executor.drain();
     test.window.close();
     failures += test.failures;
   }
@@ -543,8 +535,7 @@ int testWindowPresentation() {
     test.executor.run();
     application.stop();
     test.stop();
-    test.executor.spawn(stopExecutor(test.executor));
-    test.executor.run();
+    test.executor.drain();
     test.check(application.result == 0, "close during presentation drains the demo cleanly");
     application.close();
     failures += test.failures;
@@ -560,8 +551,7 @@ int testWindowPresentation() {
     test.executor.run();
     application.stop();
     test.stop();
-    test.executor.spawn(stopExecutor(test.executor));
-    test.executor.run();
+    test.executor.drain();
     test.check(application.result == 0 && application.work == 0,
                "Settings drains input, configuration, presentation and async work on close");
     application.close();

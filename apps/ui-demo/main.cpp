@@ -5,12 +5,6 @@
 #include <cstring>
 
 namespace desktop::demo {
-namespace {
-base::Task stopExecutor(base::Executor &executor) {
-  executor.stop();
-  co_return;
-}
-} // namespace
 
 int run(int argc, char **argv) {
   uint32_t frames = 0;
@@ -39,8 +33,7 @@ int run(int argc, char **argv) {
   application.executor.spawn(application.start());
   application.executor.run();
   application.stop();
-  application.executor.spawn(stopExecutor(application.executor));
-  application.executor.run();
+  application.executor.drain();
   application.close();
   return application.result;
 }

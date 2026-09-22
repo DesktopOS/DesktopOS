@@ -131,7 +131,7 @@ public:
   explicit Window(base::Executor &executor);
   ~Window();
 
-  // Stop, drain outstanding coroutines on the executor, then close. Keep the Window
+  // Stop, Executor::drain, then close. Keep the Window
   // and everything those coroutines reference alive until draining finishes.
   void stop();
   void close();

@@ -10,11 +10,6 @@
 namespace desktop::settings {
 namespace {
 
-base::Task stopExecutor(base::Executor &executor) {
-  executor.stop();
-  co_return;
-}
-
 // Loads every installed domain, reporting what would not load. A domain that failed still leaves
 // the rest usable, so this returns false only when the schema tree itself is unreadable.
 bool openRegistry(Registry &registry) {
@@ -205,8 +200,7 @@ int run(int argc, char **argv) {
   executor.spawn(application.start());
   executor.run();
   application.stop();
-  executor.spawn(stopExecutor(executor));
-  executor.run();
+  executor.drain();
   application.close();
   if (application.work) {
     base::logError("Settings did not drain pending work.");

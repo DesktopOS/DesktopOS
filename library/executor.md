@@ -2,12 +2,29 @@
 
 [Executor](../user-include/base/executor.h) runs on one thread. Its ready queue,
 operation lifetimes and RPC state are not synchronized for concurrent use.
-`ready`, `spawn`, `run` and `stop` must be used on the owning thread. Separate
+`ready`, `spawn`, `run`, `stop` and `drain` must be used on the owning thread. Separate
 executors in separate threads or processes can run concurrently.
 
 The executor drains ready continuations before waiting on its port. Queue overflow
 resumes a continuation inline, so callers must allow reentrancy. `stop()` changes
 the loop flag; it does not wake a thread blocked in `portWait`.
+
+## Shutdown
+
+Stopping an RPC client, transport or window completes its pending calls with
+`kCanceled` by queueing their waiters, not by resuming them. `drain()` runs the
+ready queue until it is empty, including anything those waiters queue while they
+unwind, without waiting on the port. The order is stop, drain, then destroy:
+
+```cpp
+executor.run();
+application.stop();
+executor.drain();
+application.close();
+```
+
+A coroutine still suspended on the port after `drain()` returns was not resumed by
+any stop, and its frame outlives what it references.
 
 Coroutines overlap asynchronous I/O but do not parallelize CPU work. A long
 continuation delays other work on that executor.

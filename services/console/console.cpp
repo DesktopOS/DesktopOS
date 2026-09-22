@@ -412,13 +412,6 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
   }
 }
 
-// Gives the executor one more turn and ends it, which is how a stopped transport's waiters are
-// drained: they are queued rather than resumed, so something has to run for them to come back on.
-desktop::base::Task stopExecutor(desktop::base::Executor &executor) {
-  executor.stop();
-  co_return;
-}
-
 // Asks the compositor for a window, and stops the executor so that main can go on.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                bool &opened) {
@@ -591,8 +584,7 @@ int main(int argc, char *argv[], char *envp[]) {
     (void)desktop::base::processTerminate(child.handle(), 0);
   }
   window.stop();
-  executor.spawn(stopExecutor(executor));
-  executor.run();
+  executor.drain();
   window.close();
 
   return result;

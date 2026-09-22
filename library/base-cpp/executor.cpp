@@ -96,6 +96,15 @@ void Executor::run(void (*stray)(const PortPacket &)) {
   running_ = false;
 }
 
+void Executor::drain() {
+  while (count_) {
+    auto handle = queued_[head_];
+    head_ = (head_ + 1) % kQueued;
+    --count_;
+    handle.resume();
+  }
+}
+
 bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {
   operation_ = new (std::nothrow) Operation();
 

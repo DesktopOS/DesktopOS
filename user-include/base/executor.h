@@ -98,6 +98,12 @@ public:
   // does.
   void stop() { running_ = false; }
 
+  // Resumes what is ready, and whatever that readies in turn, until nothing is. Never waits on the
+  // port and ignores stop(). Called outside run(), after stopping a transport or window: those
+  // queue their waiters rather than resume them, and this runs them while everything they reference
+  // still exists. A continuation that readies itself forever keeps this from returning.
+  void drain();
+
 private:
   // Bounded because user space has no growable container to spare and a queue that could fail to
   // grow would be one that dropped a continuation. Overflow resumes inline instead.
