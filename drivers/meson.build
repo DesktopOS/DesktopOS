@@ -7,7 +7,7 @@ program_sources += {
   # different device classes to the Device Manager.
   'Ahci': files('ahci/ahci.cpp'),
   'AtaDisk': files('ahci/atadisk.cpp'),
-  'PciBus': files('pcibus/pcibus.cpp'),
+  'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
   # Two programs over one report parser, for the same reason the two virtio input

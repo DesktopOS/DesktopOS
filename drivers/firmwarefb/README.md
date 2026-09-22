@@ -94,7 +94,10 @@ A native driver remains necessary for runtime mode changes, connector discovery,
 EDID, hotplug, backlight control, display power management, suspend/resume, vblank
 synchronization and GPU acceleration. It needs an explicit takeover protocol to
 stop firmware-framebuffer writes before resetting or reprogramming the adapter,
-and an association between firmware scanout and PCI ownership. AMD display engine
+and an association between firmware scanout and PCI ownership. PciBus publishes the
+function that decodes the scanout without BARs (see
+[the driver overview](../README.md#enumeration-and-matching)), so such a driver
+would also need a way to size them once the firmware framebuffer is stopped. AMD display engine
 initialization, memory management, firmware dependencies and connector/link
 programming should be implemented against the actual APU generation and validated
 on hardware. QEMU's old ATI device should not determine that architecture.

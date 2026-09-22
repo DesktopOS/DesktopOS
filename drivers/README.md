@@ -52,6 +52,17 @@ that channel; ordinary drivers cannot publish arbitrary hardware resources.
 The first register window of a PCI host bridge is ECAM configuration space on both
 supported QEMU machines. The PC target uses q35.
 
+PciBus sizes each function's memory BARs with memory decoding disabled, which leaves
+the function's ranges unreachable while it runs. It does not size a function whose
+BARs contain the start of a register range the device table gives another device,
+such as `firmware:framebuffer`, which the kernel console and FirmwareFb write to
+without coordinating with PciBus. That function is published with configuration
+space and no BARs, since a BAR's size cannot be read without moving it. On a Ryzen 5
+Pro 3500U, a kernel console write during sizing of the integrated GPU left the
+writing processor unresponsive, and the next TLB shootdown timed out waiting for
+it; QEMU does not reproduce this. `claimedFunctions` in [pcibus.cpp](pcibus/pcibus.cpp) finds
+the owning function by reading BARs only.
+
 ## Authority and binding
 
 The kernel gives the Loader a System handle with all rights. The Loader grants
