@@ -74,6 +74,10 @@ is a reading, wears nothing and is drawn in the ordinary colour rather than the
 greyed one. A negative `value` draws the battery's body and nothing in it, which
 is a reading the firmware would not give and **not** a battery that is flat.
 
+`Tree::cursor` names the cursor the control under the pointer wants: the I-beam over a text field
+and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
+[cursors](../../services/windows.md#cursors).
+
 `Element::label` on an icon is what it is rather than what is drawn: a picture is
 a picture because there is no room for the words. Nothing shows it yet.
 

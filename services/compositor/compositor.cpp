@@ -36,6 +36,7 @@
 #include <icons/window.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
+#include <map>
 #include <memory>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
@@ -44,6 +45,7 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -206,6 +208,10 @@ public:
   // Asks every window to close and answers how many were asked. See Compositor.closeAll.
   uint32_t closeAllWindows();
 
+  // Which cursor a window's content wants, by name, as Window.setCursor says it. False for a name
+  // the Cursors set does not hold. Empty is the arrow.
+  bool chooseCursor(uint32_t identifier, std::string_view name);
+
   Scene &scene() { return scene_; }
   Layout &layout() { return layout_; }
 
@@ -261,10 +267,20 @@ private:
   // events go nowhere, which is what the lookup is for.
   void deliver(std::vector<Delivery> &deliveries);
 
+  // Works out which cursor the pointer shows and gives the scene that picture when it changed. The
+  // frame decides on its own chrome, and the client under the pointer on its content. Called after
+  // anything that can change either: a pointer report, a layout, a window choosing or going.
+  void recursor();
+
   struct Entry {
     std::unique_ptr<WindowService> service;
     std::unique_ptr<desktop::rpc::Window::Server> server;
+
+    // The cursor this window's content asked for, by name. Empty is the arrow.
+    std::string cursor;
   };
+
+  Entry *entryFor(uint32_t identifier);
 
   desktop::base::Executor &executor_;
   desktop::rpc::Display::Client *display_ = nullptr;
@@ -284,10 +300,17 @@ private:
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> title_;
 
-  // The pictures the frames and the pointer are drawn with, opened once. The Scene copies out the
-  // icons it wants each time it is attached, so these only have to last until then.
+  // The pictures the frames are drawn with, opened once. The Scene copies out the icons it wants
+  // each time it is attached, so the set only has to last until then.
   std::unique_ptr<desktop::drawing::Icons> windowIcons_;
-  std::unique_ptr<desktop::drawing::Icons> cursorIcons_;
+
+  // Every cursor in the Cursors set by name, built once: a cursor changes as the pointer crosses an
+  // edge, and building its paths each time would be building them on every such crossing. The
+  // names are what Window.setCursor accepts.
+  std::map<std::string, desktop::drawing::Icon, std::less<>> cursors_;
+
+  // Which of them the scene is showing. Empty until the first recursor().
+  std::string shown_;
 
   // One overlay and where its client put it, in logical units. A vector rather than a map because
   // there are a handful at most and the order is the order they are drawn in.
@@ -388,7 +411,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
 
   auto service = std::make_unique<WindowService>(
-      scene_, [this] { wake(); }, identifier, std::move(title), std::move(placer));
+      scene_, [this] { wake(); }, identifier, std::move(title), std::move(placer),
+      [this, identifier](std::string_view name) { return chooseCursor(identifier, name); });
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
@@ -487,13 +511,53 @@ const Screen::Overlay *Screen::overlayFor(uint32_t identifier) const {
 }
 
 WindowService *Screen::windowFor(uint32_t identifier) {
+  auto *entry = entryFor(identifier);
+  return entry ? entry->service.get() : nullptr;
+}
+
+Screen::Entry *Screen::entryFor(uint32_t identifier) {
   for (auto &entry : windows_) {
     if (entry.service->identifier() == identifier) {
-      return entry.service.get();
+      return &entry;
     }
   }
 
   return nullptr;
+}
+
+bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
+  auto *entry = entryFor(identifier);
+  if (entry == nullptr || (!name.empty() && !cursors_.contains(name))) {
+    return false;
+  }
+
+  entry->cursor = name;
+  recursor();
+  return true;
+}
+
+void Screen::recursor() {
+  auto part = seat_.part();
+
+  std::string_view name = desktop::icons::cursors::kArrow;
+  if (part == Part::kContent) {
+    if (const auto *entry = entryFor(seat_.under()); entry && !entry->cursor.empty()) {
+      name = entry->cursor;
+    }
+  } else if (desktop::compositor::resizes(part)) {
+    name = desktop::compositor::cursorFor(layout_.reach(seat_.under(), part));
+  } else {
+    name = desktop::compositor::cursorFor(part);
+  }
+
+  if (name == shown_) {
+    return;
+  }
+
+  shown_ = name;
+  auto found = cursors_.find(name);
+  scene_.setCursor(found != cursors_.end() ? std::optional(found->second) : std::nullopt);
+  wake();
 }
 
 void Screen::deliver(std::vector<Delivery> &deliveries) {
@@ -532,6 +596,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     closeWindow(gesture.window);
   }
 
+  recursor();
   if (seat_.placed()) {
     scene_.placeCursor(seat_.x(), seat_.y());
     wake();
@@ -611,10 +676,11 @@ void Screen::arrange() {
   seat_.place(std::move(placements), deliveries);
   deliver(deliveries);
 
-  // And the frames after that, because which one is active and which button the pointer has ended
-  // up on are both what the seat has just decided.
+  // And the frames and the cursor after that, because which one is active, which button the pointer
+  // has ended up on and which edge it is on are all what the seat has just decided.
   drawn_ = seat_.pointing();
   redecorate();
+  recursor();
 }
 
 void Screen::redecorate() {
@@ -663,7 +729,14 @@ bool Screen::attach(desktop::ChannelHandle device) {
   // The same for the pictures: a set that cannot be read leaves frames without glyphs and the
   // screen without a pointer, and Icons::open has said why.
   windowIcons_ = desktop::drawing::Icons::open(desktop::icons::window::kSet);
-  cursorIcons_ = desktop::drawing::Icons::open(desktop::icons::cursors::kSet);
+  if (auto cursors = desktop::drawing::Icons::open(desktop::icons::cursors::kSet)) {
+    for (size_t index = 0; index < cursors->count(); ++index) {
+      auto name = cursors->name(index);
+      if (auto icon = cursors->find(name)) {
+        cursors_.emplace(name, std::move(*icon));
+      }
+    }
+  }
 
   desktop::base::rpc::Client transport(executor_, device, desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
@@ -715,8 +788,7 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   // cache.
   title_ = openTitleFace(font_.get(), scale_);
 
-  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get(),
-                cursorIcons_.get());
+  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get());
   seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));

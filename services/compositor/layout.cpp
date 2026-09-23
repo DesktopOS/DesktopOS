@@ -311,6 +311,41 @@ void Layout::steer(const std::vector<Step> &path, Split split, bool side, int32_
   }
 }
 
+bool Layout::divides(const std::vector<Step> &path, Split split, bool side) {
+  for (const auto &step : path) {
+    if (step.node->split == split && step.first == side) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Part Layout::reach(uint32_t window, Part grip) const {
+  if (!resizes(grip)) {
+    return Part::kNone;
+  }
+
+  std::vector<Step> path;
+  Rectangle area;
+  if (locate(window, area, &path) == nullptr) {
+    return Part::kNone;
+  }
+
+  // The same edges divide() would steer, asked rather than moved.
+  auto left = movesLeftEdge(grip) && divides(path, Split::kVertical, false);
+  auto right = movesRightEdge(grip) && divides(path, Split::kVertical, true);
+  auto top = movesTopEdge(grip) && divides(path, Split::kHorizontal, false);
+  auto bottom = movesBottomEdge(grip) && divides(path, Split::kHorizontal, true);
+
+  if (top) {
+    return left ? Part::kTopLeft : right ? Part::kTopRight : Part::kTop;
+  }
+  if (bottom) {
+    return left ? Part::kBottomLeft : right ? Part::kBottomRight : Part::kBottom;
+  }
+  return left ? Part::kLeft : right ? Part::kRight : Part::kNone;
+}
+
 void Layout::divide(uint32_t window, Part grip, int32_t x, int32_t y) {
   if (!resizes(grip)) {
     return;

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <icons/cursors.h>
 #include <ui/controls.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -422,6 +423,11 @@ bool Tree::hover(float x, float y) {
   return exchangeHover(node ? node->element.id : Id{});
 }
 bool Tree::unhover() { return exchangeHover({}); }
+std::string_view Tree::cursor() const {
+  const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);
+  return pointed && pointed->element.role == Role::TextField ? icons::cursors::kText
+                                                             : icons::cursors::kArrow;
+}
 bool Tree::exchangeHover(Id id) {
   if (hovered_ == id) {
     return false;

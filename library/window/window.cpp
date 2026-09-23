@@ -314,6 +314,19 @@ base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint
   co_return true;
 }
 
+base::Async<bool> Window::setCursor(std::string_view name) {
+  if (!state_) {
+    co_return false;
+  }
+
+  auto request = state_->window.setCursorRequest();
+  // Copied because capnp's Text wants the terminating NUL a string_view may not have.
+  std::string terminated(name);
+  request.setName(terminated.c_str());
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<bool> Window::reconfigured() {
   co_return co_await configure(configuration_.generation);
 }

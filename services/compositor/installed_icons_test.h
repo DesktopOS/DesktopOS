@@ -12,6 +12,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdio.h>
 #include <string>
 #include <vector>
@@ -50,4 +51,11 @@ inline const drawing::Icons *installedIcons(std::string_view set) {
 
 inline const drawing::Icons *windowIcons() { return installedIcons(icons::window::kSet); }
 inline const drawing::Icons *cursorIcons() { return installedIcons(icons::cursors::kSet); }
+
+// A cursor from that set, or nothing when it cannot be read.
+inline std::optional<drawing::Icon> cursor(std::string_view name) {
+  auto *set = cursorIcons();
+  return set ? set->find(name) : std::nullopt;
+}
+inline std::optional<drawing::Icon> arrow() { return cursor(icons::cursors::kArrow); }
 } // namespace desktop::compositor::testing

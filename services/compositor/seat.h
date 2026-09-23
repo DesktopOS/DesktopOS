@@ -8,6 +8,7 @@
 #pragma once
 #include "scene.h"
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace desktop::compositor {
@@ -99,6 +100,13 @@ struct Pointing {
   bool operator==(const Pointing &) const = default;
 };
 
+// The cursor a part of a frame shows, by its name in the Cursors set: a resize arrow along the
+// edges a drag on that part moves, and the arrow on the caption and its buttons. Empty for
+// kContent, whose cursor is its client's. A caller asks the Layout which edges really move first --
+// an edge of the screen is not a divider, and a resize arrow on one would be a promise nothing
+// keeps.
+std::string_view cursorFor(Part part);
+
 // A window and where it is, in the output's pixels, with the scale it was given.
 //
 // Two rectangles, because a window is two things to a pointer. `frame` is the whole of it, chrome
@@ -172,6 +180,11 @@ public:
   // And what that frame has to look like. A caller redraws when this changes and not on every
   // report, which is what keeps a pointer crossing a caption from repainting it.
   const Pointing &pointing() const { return pointing_; }
+
+  // The part of under()'s frame the pointer is on, which is what decides the cursor. While a button
+  // is held it is the part the press took hold of, wherever the pointer has gone since: an edge
+  // being dragged keeps its resize arrow, and a drag that began in content keeps its client's.
+  Part part() const;
 
 private:
   // The window whose frame a point is in, or zero. Topmost first, because that is what is seen.

@@ -7,6 +7,8 @@
  **********************************************************/
 #include "seat.h"
 
+#include <icons/cursors.h>
+
 namespace desktop::compositor {
 namespace {
 
@@ -84,6 +86,33 @@ Part Seat::partAt(uint32_t window, int32_t x, int32_t y) const {
   return placement->frame == placement->content ? Part::kContent
                                                 : chrome_.hit(placement->frame, x, y);
 }
+
+std::string_view cursorFor(Part part) {
+  switch (part) {
+  case Part::kLeft:
+  case Part::kRight:
+    return icons::cursors::kResizeEw;
+  case Part::kTop:
+  case Part::kBottom:
+    return icons::cursors::kResizeNs;
+  case Part::kTopLeft:
+  case Part::kBottomRight:
+    return icons::cursors::kResizeNwse;
+  case Part::kTopRight:
+  case Part::kBottomLeft:
+    return icons::cursors::kResizeNesw;
+  case Part::kContent:
+    return {};
+  case Part::kNone:
+  case Part::kCaption:
+  case Part::kMinimize:
+  case Part::kClose:
+    break;
+  }
+  return icons::cursors::kArrow;
+}
+
+Part Seat::part() const { return grabbed_ ? grab_ : partAt(pointing_.window, x_, y_); }
 
 void Seat::repoint() {
   pointing_.window = windowAt(x_, y_);

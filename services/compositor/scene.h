@@ -42,11 +42,10 @@ public:
   // `title` is the face a window's caption is drawn in, and may be null: a Scene with none draws
   // every part of a frame but the words. Borrowed, and has to outlive this.
   //
-  // `window` and `cursors` are the Window and Cursors icon sets, read here and not kept. Either may
-  // be null: a Scene without the first draws frames without their pictures, and one without the
-  // second draws no pointer. See Frame.
+  // `window` is the Window icon set, read here and not kept. It may be null, and a Scene without it
+  // draws frames without their pictures. See Frame.
   void attach(const Output &output, desktop::font::Face *title = nullptr,
-              const drawing::Icons *window = nullptr, const drawing::Icons *cursors = nullptr);
+              const drawing::Icons *window = nullptr);
   const Output &output() const { return output_; }
   const Frame &frame() const { return frame_; }
 
@@ -93,8 +92,8 @@ public:
   // What shows through where no window covers.
   void setBackground(uint32_t color) { background_ = color; }
 
-  // Where the pointer is, in the output's pixels, with the arrow's hotspot -- its tip -- at that
-  // point.
+  // Where the pointer is, in the output's pixels, with the cursor's hotspot -- the arrow's tip --
+  // at that point.
   //
   // Drawn last and over everything, and drawn again inside whatever damage it falls in -- so there
   // is nothing saved underneath it and nothing to put back. That is affordable only because a
@@ -103,7 +102,12 @@ public:
   void placeCursor(int32_t x, int32_t y);
   void hideCursor();
 
-  // How large the arrow is, which is how much of the screen it damages when it moves.
+  // What the pointer looks like, from the Cursors set: which of them is the Screen's decision.
+  // Empty draws no pointer, which is also what a Scene nobody has given one draws. Both the old
+  // picture's pixels and the new one's are damaged.
+  void setCursor(std::optional<drawing::Icon> icon);
+
+  // How much of the screen the cursor covers, which is how much it damages when it moves.
   Rectangle cursor() const;
 
   size_t windows() const { return windows_.size(); }
@@ -148,8 +152,8 @@ private:
   // not rounded to a whole number, because the arrow is a path and a path does not need one.
   float cursorFactor() const;
 
-  // The pointer's picture, from the Cursors set. Empty when there is none, and then nothing is
-  // drawn and nothing damaged for it.
+  // The pointer's picture. Empty when there is none, and then nothing is drawn and nothing damaged
+  // for it.
   std::optional<drawing::Icon> arrow_;
 
   Output output_;

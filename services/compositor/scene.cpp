@@ -11,19 +11,14 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/raster.h>
-#include <icons/cursors.h>
 #include <ui/theme.h>
 
 namespace desktop::compositor {
 
-void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window,
-                   const drawing::Icons *cursors) {
-  // The old arrow's pixels are on a screen this is about to redraw whole, so there is nothing to
-  // damage for it here.
+void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window) {
   output_ = output;
   title_ = title;
   frame_ = Frame(output_.scale, title_, window);
-  arrow_ = cursors ? cursors->find(icons::cursors::kArrow) : std::nullopt;
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -286,6 +281,12 @@ Rectangle Scene::cursor() const {
   return Rectangle{static_cast<uint32_t>(left), static_cast<uint32_t>(top),
                    static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}
       .meet({0, 0, output_.width, output_.height});
+}
+
+void Scene::setCursor(std::optional<drawing::Icon> icon) {
+  damage(cursor());
+  arrow_ = std::move(icon);
+  damage(cursor());
 }
 
 void Scene::placeCursor(int32_t x, int32_t y) {

@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -69,10 +70,18 @@ public:
   // and the Screen is a type this header does not see.
   using Reposition = std::function<bool(int32_t &, int32_t &, uint32_t &, uint32_t &)>;
 
+  // Which cursor this window's content wants, by name. False for a name there is no cursor for.
+  // A callback for the reason Reposition is one: the cursors and the pointer are the Screen's.
+  using Recursor = std::function<bool(std::string_view)>;
+
+  // The longest cursor name a client may send. Longer than any name in the set, and short enough
+  // that holding one per window costs nothing.
+  static constexpr size_t kMaximumCursorName = 64;
+
   WindowService(Scene &scene, std::function<void()> wake, uint32_t identifier, std::string title,
-                Reposition reposition = {})
+                Reposition reposition = {}, Recursor recursor = {})
       : scene_(scene), wake_(std::move(wake)), reposition_(std::move(reposition)),
-        identifier_(identifier), title_(std::move(title)) {}
+        recursor_(std::move(recursor)), identifier_(identifier), title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -239,6 +248,22 @@ public:
     context.results().setY(y);
     context.results().setWidth(width);
     context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
+    auto name = context.params().getName();
+    if (name.size() > kMaximumCursorName) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (!recursor_ || !recursor_(std::string_view(name.cStr(), name.size()))) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
     context.reply();
     co_return;
   }
@@ -440,6 +465,7 @@ private:
   Scene &scene_;
   std::function<void()> wake_;
   Reposition reposition_;
+  Recursor recursor_;
   uint32_t identifier_;
   std::string title_;
 

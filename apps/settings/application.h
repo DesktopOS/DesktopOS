@@ -141,6 +141,16 @@ private:
     form.status = "Preview updated; preferences saved.";
     invalidate();
   }
+  // Tells the compositor which cursor the control under the pointer wants, when that changed. A
+  // refusal changes nothing worth stopping for: the cursor stays what it was.
+  base::Async<bool> followCursor() {
+    auto wanted = tree.cursor();
+    if (wanted == cursor_) {
+      co_return true;
+    }
+    cursor_ = wanted;
+    co_return co_await window_.setCursor(wanted);
+  }
   base::Task input() {
     Work held(*this);
     std::vector<window::Event> events;
@@ -163,6 +173,7 @@ private:
           invalidate();
         }
       }
+      co_await followCursor();
     }
   }
   base::Task configure() {
@@ -277,6 +288,7 @@ private:
   Wake changed_;
   base::Timer timer_;
   ui::Input input_;
+  std::string_view cursor_;
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> face_;
   std::unique_ptr<drawing::Text> text_;

@@ -186,6 +186,13 @@ private:
           invalidate();
         }
       }
+
+      // The launcher's field is the one thing on the bar with a cursor of its own. A refusal leaves
+      // the cursor as it was, which is nothing to stop for.
+      if (auto wanted = tree_.cursor(); wanted != cursor_) {
+        cursor_ = wanted;
+        (void)co_await window_.setCursor(wanted);
+      }
     }
   }
   base::Task configure() {
@@ -652,6 +659,7 @@ private:
   Model model_;
   ui::Tree tree_;
   ui::Input input_;
+  std::string_view cursor_;
   std::string status_;
 };
 } // namespace desktop::shell

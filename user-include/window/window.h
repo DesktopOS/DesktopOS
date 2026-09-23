@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <memory>
+#include <string_view>
 #include <vector>
 #include <window/geometry.h>
 
@@ -153,6 +154,11 @@ public:
   // that moved a window waits on reconfigured() before acquiring a frame for the new size.
   base::Async<bool> setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                 Rectangle *granted = nullptr);
+
+  // The cursor shown while the pointer is over this window's content, by its name in the Cursors
+  // icon set -- the constants in <icons/cursors.h>, such as icons::cursors::kText. Empty is the
+  // arrow. False for a name the compositor has no cursor for, which leaves the last one in place.
+  base::Async<bool> setCursor(std::string_view name);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   bool valid() const;

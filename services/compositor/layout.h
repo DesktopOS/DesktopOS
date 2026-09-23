@@ -58,6 +58,12 @@ public:
   // divider stops where either side would fall below Frame::kMinimumWidth or kMinimumHeight.
   void divide(uint32_t window, Part grip, int32_t x, int32_t y);
 
+  // What a drag on `grip` would move: the grip itself when every edge it names is a divider, the
+  // one edge of a corner that is, and kNone when none is -- a window alone on the screen has
+  // nothing to resize against. Any part that is not an edge or a corner is kNone too. It is what
+  // decides whether an edge shows a resize cursor.
+  Part reach(uint32_t window, Part grip) const;
+
   // Where a window goes. Empty for one this does not hold, and for every window while the screen
   // has no size, which is how a caller asks whether it is placed at all.
   Rectangle areaOf(uint32_t window) const;
@@ -121,6 +127,10 @@ private:
   // side of it, which is the one whose divider is that edge of the window. Deepest because the
   // splits above it make edges further out.
   static void steer(const std::vector<Step> &path, Split split, bool side, int32_t to);
+
+  // Whether a split of this direction, with the window on this side of it, is above it on the path:
+  // whether steer() would find anything to move.
+  static bool divides(const std::vector<Step> &path, Split split, bool side);
 
   static bool contains(const Node &node, uint32_t window);
   static void collect(const Node &node, std::vector<const Node *> &leaves);

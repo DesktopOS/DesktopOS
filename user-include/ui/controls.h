@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::ui {
@@ -169,6 +170,11 @@ public:
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
+
+  // The cursor the control under the pointer wants, by its name in the Cursors icon set: the I-beam
+  // over a text field and the arrow elsewhere. A caller hands it to window::Window::setCursor when
+  // it changes.
+  std::string_view cursor() const;
 
   void focusWindow(bool focused);
   const Id &focus() const { return focus_; }

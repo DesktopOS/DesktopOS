@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <icons/controls.h>
+#include <icons/cursors.h>
 #include <iterator>
 #include <sys/stat.h>
 #include <ui/paint.h>
@@ -455,6 +456,40 @@ void raster(const std::vector<unsigned char> &bytes, const char *output) {
   removeTree(root);
 }
 } // namespace
+// The cursor a tree asks for follows what the pointer is over: the I-beam on a text field and the
+// arrow on anything else, including nothing.
+void cursors() {
+  ui::Lifetime owner;
+  ui::State<std::string> typed("");
+  ui::Tree tree;
+  tree.update(ui::column("root", {ui::field("name", "Name", typed.bind()),
+                                  ui::button("go", "Go", {owner.token(), [] {}})}));
+  tree.layout(480, 400);
+
+  check(tree.cursor() == icons::cursors::kArrow, "nothing pointed at is the arrow");
+
+  auto centre = [&](const char *id, float &x, float &y) {
+    const auto *node = tree.find(id);
+    check(node != nullptr, "a control to point at");
+    x = node ? node->bounds.x + node->bounds.width / 2 : 0;
+    y = node ? node->bounds.y + node->bounds.height / 2 : 0;
+  };
+
+  float x = 0, y = 0;
+  centre("name", x, y);
+  tree.hover(x, y);
+  check(tree.cursor() == icons::cursors::kText, "a text field is the I-beam");
+
+  centre("go", x, y);
+  tree.hover(x, y);
+  check(tree.cursor() == icons::cursors::kArrow, "a button is the arrow");
+
+  centre("name", x, y);
+  tree.hover(x, y);
+  tree.unhover();
+  check(tree.cursor() == icons::cursors::kArrow, "and leaving is the arrow again");
+}
+
 int tests(const char *output) {
   {
     ui::State<std::string> value("");
@@ -585,6 +620,7 @@ int tests(const char *output) {
     check(tree.hovered().empty(), "a disabled control cannot stay raised");
   }
   controls();
+  cursors();
   std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
   std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};
   check(!bytes.empty(), "font fixture opened");

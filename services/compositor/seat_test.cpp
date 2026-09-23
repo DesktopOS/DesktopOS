@@ -7,6 +7,8 @@
  **********************************************************/
 #include "seat.h"
 
+#include <icons/cursors.h>
+
 #include <stdio.h>
 #include <vector>
 
@@ -365,6 +367,7 @@ int main() {
     seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4),
                  static_cast<int32_t>(caption.y + 2), 0, 0, 0, 0, out);
     checkValue("the caption is that window", seat.under(), 1);
+    check("and the part of it the caption", seat.part() == Part::kCaption);
     checkValue("but the client is not being pointed at", seat.over(), 0);
     checkValue("and hears nothing about it", static_cast<long>(out.size()), 0);
 
@@ -372,6 +375,7 @@ int main() {
     seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
                  static_cast<int32_t>(content.y + 10), 0, 0, 0, 0, out);
     checkValue("inside is that window", seat.under(), 1);
+    check("and the part of it the content", seat.part() == Part::kContent);
     checkValue("and the client is pointed at", seat.over(), 1);
     checkDelivery("which is told it was entered", out, 0, 1, Input::kEnter);
     checkValue("at its own origin plus ten", out[0].event.x, 10);
@@ -392,6 +396,8 @@ int main() {
                            static_cast<int32_t>(frame.bottom() + 29), 0, 0, 0, 0, out);
     check("a drag on a corner is a drag", gesture.dragged);
     check("on the corner it took hold of", gesture.grip == Part::kBottomRight);
+    check("and the part is still that corner, wherever the pointer is",
+          seat.part() == Part::kBottomRight);
     checkValue("the right edge has moved by fifty", gesture.x,
                static_cast<int32_t>(frame.right() + 50));
     checkValue("and the bottom by thirty", gesture.y, static_cast<int32_t>(frame.bottom() + 30));
@@ -413,6 +419,7 @@ int main() {
     gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     gesture = seat.pointer(kAbsolute, 10, 10, 0, 0, 0, 0, out);
     check("and once it comes up the drag is over", !gesture.dragged);
+    check("and off every window is no part", seat.part() == Part::kNone);
   }
 
   // The caption moves nothing -- a tiled window has nowhere to be moved to -- and the buttons are
@@ -548,6 +555,31 @@ int main() {
       button |= event.window == 1 && event.event.kind == Input::kButton;
     }
     check("panel receives its launcher press", button);
+  }
+
+  // Which cursor a part of a frame shows: a resize arrow along the edges it moves, the client's
+  // over the content, and the arrow everywhere else.
+  {
+    using desktop::compositor::cursorFor;
+    using desktop::compositor::Part;
+    namespace cursors = desktop::icons::cursors;
+
+    check("left and right are east-west", cursorFor(Part::kLeft) == cursors::kResizeEw &&
+                                              cursorFor(Part::kRight) == cursors::kResizeEw);
+    check("top and bottom are north-south", cursorFor(Part::kTop) == cursors::kResizeNs &&
+                                                cursorFor(Part::kBottom) == cursors::kResizeNs);
+    check("top left and bottom right share a diagonal",
+          cursorFor(Part::kTopLeft) == cursors::kResizeNwse &&
+              cursorFor(Part::kBottomRight) == cursors::kResizeNwse);
+    check("and the other two the other one",
+          cursorFor(Part::kTopRight) == cursors::kResizeNesw &&
+              cursorFor(Part::kBottomLeft) == cursors::kResizeNesw);
+    check("the content's cursor is its client's", cursorFor(Part::kContent).empty());
+    check("the caption and its buttons are the arrow",
+          cursorFor(Part::kCaption) == cursors::kArrow &&
+              cursorFor(Part::kClose) == cursors::kArrow &&
+              cursorFor(Part::kMinimize) == cursors::kArrow);
+    check("and so is nothing at all", cursorFor(Part::kNone) == cursors::kArrow);
   }
 
   if (failures) {

@@ -75,6 +75,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem>
 #include <fstream>
+#include <icons/cursors.h>
 #include <iostream>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
@@ -9075,6 +9076,28 @@ static int useWindows() {
     if (!opened || !window.valid()) {
       debugf("  the window library could not open a window.\n");
       return failures + 1;
+    }
+
+    // Choosing a cursor by name, against the Compositor's own Cursors set: every name the build
+    // generated is one it has, the empty name is the arrow, and a name it does not have is refused.
+    auto cursors = true;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      bool &cursors) -> desktop::base::Task {
+      namespace names = desktop::icons::cursors;
+      for (auto name : {names::kArrow, names::kBusy, names::kResizeEw, names::kResizeNesw,
+                        names::kResizeNs, names::kResizeNwse, names::kText}) {
+        cursors &= co_await window.setCursor(name);
+      }
+      cursors &= co_await window.setCursor("");
+      cursors &= !co_await window.setCursor("no-such-cursor");
+      cursors &= !co_await window.setCursor(std::string(200, 'x'));
+      executor.stop();
+    }(executor, window, cursors));
+    executor.run();
+
+    if (!cursors) {
+      debugf("  choosing a cursor by name did not answer as it should.\n");
+      ++failures;
     }
 
     auto committed = true;

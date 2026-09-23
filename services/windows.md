@@ -189,14 +189,38 @@ erase it. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
 is lost at higher scales.
 
-The Compositor draws one software cursor after the scene, the arrow from the
-[Cursors icon set](../icons/README.md), positioned by its hotspot. Frame buttons and the caption
-icon come from the Window set. The pointer protocol
+The Compositor draws one software cursor after the scene, positioned by its hotspot. Frame buttons
+and the caption icon come from the Window [icon set](../icons/README.md). The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
+### Cursors
+
+Cursors are named: the names are the icons in the Cursors set,
+[icons/cursors.json](../icons/cursors.json), and the generated `<icons/cursors.h>` declares them.
+Which one is shown depends on the part of the window under the pointer:
+
+| Under the pointer | Cursor |
+|---|---|
+| A window's content | The one its client chose with `Window.setCursor`; the arrow until it chooses |
+| A frame edge or corner that moves a divider | The resize arrow for the edges it moves (`resize-ew`, `resize-ns`, `resize-nwse`, `resize-nesw`) |
+| An edge of the screen, the caption, its buttons, or nothing | `arrow` |
+
+A corner whose one edge is the screen's shows the arrow for the other edge alone: `Layout::reach`
+answers what a drag on a part would move, and `cursorFor` in [seat.h](compositor/seat.h) maps that
+to a name. While a button is held, the cursor stays the one for the part the press took hold of,
+so a dragged edge keeps its resize arrow and a drag begun in content keeps its client's cursor.
+
+`setCursor` takes a name and nothing else, so a window's cursors are the system's. It answers
+`kNotFound` for a name the set lacks, leaving the previous choice, and `kInvalid` for a name over 64
+bytes. The empty name is the arrow. [`Window::setCursor`](../user-include/window/window.h) is the
+client call; the UI framework's `Tree::cursor` answers the I-beam over a text field and the arrow
+elsewhere, and Settings and the Shell pass it on when it changes. The Compositor builds every
+cursor's paths once at startup. There are no animated cursors, so `busy` is a still hourglass, and
+no cursors supplied by clients as pixels.
+
 Current limits include one output, opaque window buffers, CPU rendering, no direct
-scanout, no hardware cursor, no client-selected cursors, no subsurfaces and no
+scanout, no hardware cursor, no client-supplied cursor pictures, no subsurfaces and no
 minimize action. Windows cannot be moved between tiles, and there is no way
 to choose where a new one lands. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.

@@ -7,7 +7,7 @@ not the SVGs, so no XML is parsed and no SVG renderer is loaded by anything that
 | Set | Manifest | Installed at | Used by |
 |---|---|---|---|
 | Controls | [controls.json](controls.json) | `/Desktop/Icons/Controls.icons` | the UI framework's checkbox tick, battery and power sign, through `ui::Pictures` |
-| Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer |
+| Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer; the names are what `Window.setCursor` accepts ([cursors](../services/windows.md#cursors)) |
 | Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |
 
 ## Pipeline
@@ -128,12 +128,12 @@ Nothing outside this tree reads the format, so it changes with the compiler and 
 
 This is a proposal, in order:
 
-1. **Cursor set and protocol.** Text, resize and busy cursors. Window clients choose a cursor by name,
-   and the Compositor looks the name up in its set. Animated cursors need frames and an interval in
-   the manifest. Pixels supplied by clients come later, as a shared buffer.
+1. **Animated cursors.** Frames and an interval in the manifest, and a Compositor timer that advances
+   them, so that `busy` turns. Pictures supplied by clients as pixels, through a shared buffer.
 2. **Sizes and themes.** Optional hand-tuned variants for small pixel sizes, selected by the size
    drawn. A theme could supply a set of the same name that replaces the system's. Applications could
    ship their own sets.
 
 The Compositor draws the pointer's paths on every composite that reaches it. It keeps no raster of
-the pointer. Nothing yet shows that one is needed.
+the pointer. Nothing yet shows that one is needed. Changing the cursor costs no path building: every
+cursor is built once at startup.

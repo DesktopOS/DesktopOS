@@ -284,6 +284,35 @@ int main() {
     covers("a screen too small for either", layout, 100, 60);
   }
 
+  // What a drag on an edge would move, which is what decides whether it shows a resize cursor. An
+  // edge of the screen moves nothing; a corner with one divider moves that one.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    layout.add(1);
+
+    check("a window alone has no edge to drag", layout.reach(1, Part::kRight) == Part::kNone, true);
+    check("nor a corner", layout.reach(1, Part::kBottomRight) == Part::kNone, true);
+
+    layout.add(2);
+    layout.add(3);
+    // 1 is the left half; 2 is the top right and 3 the bottom right.
+    check("the left window's right edge is a divider",
+          layout.reach(1, Part::kRight) == Part::kRight, true);
+    check("its left edge is the screen's", layout.reach(1, Part::kLeft) == Part::kNone, true);
+    check("its top and bottom are the screen's", layout.reach(1, Part::kBottom) == Part::kNone,
+          true);
+    check("a corner of it reaches only the divider",
+          layout.reach(1, Part::kBottomRight) == Part::kRight, true);
+    check("the top right window moves left and down",
+          layout.reach(2, Part::kBottomLeft) == Part::kBottomLeft, true);
+    check("and not up", layout.reach(2, Part::kTopLeft) == Part::kLeft, true);
+    check("the bottom right window moves up", layout.reach(3, Part::kTop) == Part::kTop, true);
+    check("a caption is not an edge", layout.reach(1, Part::kCaption) == Part::kNone, true);
+    check("a window it does not hold reaches nothing", layout.reach(9, Part::kLeft) == Part::kNone,
+          true);
+  }
+
   if (failures) {
     printf("%d placement(s) were wrong.\n", failures);
     return 1;

@@ -200,4 +200,16 @@ interface Window {
   # panel's is the reservation's, and neither is a client's to choose.
   setGeometry @5 (x :Int32, y :Int32, width :UInt32, height :UInt32)
       -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
+
+  # The cursor shown while the pointer is over this window's content, by name: "text" over
+  # something to type in, "busy" while the window cannot answer. The names are the icons in the
+  # compositor's Cursors set, icons/cursors.json, and an empty name is the default arrow.
+  #
+  # A name rather than a picture, so that every window's cursors are the system's and follow its
+  # theme, and so that nothing crosses the channel but a word. kNotFound for a name the set does not
+  # hold, which leaves the previous cursor in place.
+  #
+  # Only the content: over the frame the compositor draws, the cursor is the frame's -- a resize
+  # arrow on an edge that moves, the arrow elsewhere.
+  setCursor @6 (name :Text) -> ();
 }
