@@ -11,6 +11,9 @@ these images independently, so a recorded picture can outlive the text object an
 face. Image allocation failure makes `valid()` false. The cache grows with the
 codepoints used and currently has no eviction policy.
 
+[`drawing::Icons`](../../user-include/drawing/icons.h) reads the vector icon sets compiled from
+SVG at build time; see [icons](../../icons/README.md) for the format, the SVG profile and palettes.
+
 Text uses the existing [font metrics and codepoint layout](../font/README.md).
 Drawing returns the final pen position. The caller supplies the color, canvas
 transform and clip. There is no shaping, bidirectional layout or font fallback.

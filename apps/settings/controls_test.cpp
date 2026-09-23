@@ -301,10 +301,11 @@ void controls() {
 }
 // The two icon glyphs, drawn into a raster and counted by colour.
 //
-// There are no icon assets here and no reference image to compare against, so what is asserted is
-// what the drawing has to be true of. Counting one colour rather than every pixel that is not the
-// background is the whole trick: the battery's body is opaque either way, so a count of marked
-// pixels cannot tell a full battery from an empty one, while a count of the fill's own colour can.
+// These are drawn in code rather than from an icon set, and there is no reference image to compare
+// against, so what is asserted is what the drawing has to be true of. Counting one colour rather
+// than every pixel that is not the background is the whole trick: the battery's body is opaque
+// either way, so a count of marked pixels cannot tell a full battery from an empty one, while a
+// count of the fill's own colour can.
 void icons(const std::vector<unsigned char> &bytes) {
   constexpr uint32_t kExtent = 32;
 

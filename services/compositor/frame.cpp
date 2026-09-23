@@ -10,6 +10,7 @@
 #include "include/effects/SkGradient.h"
 #include <font/font.h>
 #include <font/utf8.h>
+#include <icons/window.h>
 #include <string_view>
 #include <ui/theme.h>
 
@@ -37,47 +38,20 @@ constexpr uint32_t kInactiveText = 0x00d4d0c8;
 // controls rest in, so a button on a frame and a button inside a window are the same object.
 constexpr uint32_t kFlat = ui::theme::outline;
 
-// The caption of the little window in the icon. Light, because the icon sits at the dark end of a
-// caption of its own colour, and a title bar drawn in that is a title bar nobody can see.
-constexpr uint32_t kIconCaption = 0x00a6caf0;
-
-// The glyph cell a button's picture is drawn in, in logical units. The eight by seven the bitmaps
-// that came before used, so a button at a scale of one is the size it always was -- but the
-// pictures are paths now, which is what makes a denser screen draw a larger X rather than a
-// blockier one.
-constexpr float kGlyphWidth = 8;
-constexpr float kGlyphHeight = 7;
-
-// How thick a glyph's line is, in those same units. One number for both, so that close and
-// minimize read as one set rather than as two pictures that happen to sit side by side.
-constexpr float kGlyphStroke = 1.5f;
-
-// The X, corner to corner of the cell and pulled in by half a stroke so that the ink stays inside
-// it.
-SkPath closeGlyph() {
-  constexpr auto inset = kGlyphStroke / 2;
-  return SkPathBuilder()
-      .moveTo(inset, inset)
-      .lineTo(kGlyphWidth - inset, kGlyphHeight - inset)
-      .moveTo(kGlyphWidth - inset, inset)
-      .lineTo(inset, kGlyphHeight - inset)
-      .detach();
+// The colours the Window set's roles are drawn in: the theme's, which the SVGs were authored in, so
+// the pictures follow the theme rather than the file. The caption of the little window in the
+// program icon is not a role. It is light because the icon sits at the dark end of a caption of its
+// own colour, and a title bar drawn in that colour is one nobody can see.
+const drawing::Palette &palette() {
+  static const auto chosen = drawing::Palette()
+                                 .set("text", drawing::opaque(kDarkShadow))
+                                 .set("background", drawing::opaque(kHighlight));
+  return chosen;
 }
 
-// A bar along the bottom of the cell, short of its right edge the way the old bitmap's was.
-SkPath minimizeGlyph() {
-  constexpr auto y = kGlyphHeight - kGlyphStroke / 2;
-  return SkPathBuilder().moveTo(0, y).lineTo(kGlyphWidth - 2, y).detach();
+std::optional<drawing::Icon> find(const drawing::Icons *set, std::string_view name) {
+  return set ? set->find(name) : std::nullopt;
 }
-
-// What sits at the left of a caption, in a cell of sixteen logical units. One picture for every
-// window, the way there is one arrow for every pointer: which program a window belongs to is not
-// something this protocol carries, and an icon that stood for a particular one would be a promise
-// nothing here can keep.
-//
-// A little window drawn as three rectangles. The dark one is the whole of it and the two over it
-// leave its outline and the rule under its caption as the margin they do not cover.
-constexpr float kIconCell = 16;
 
 uint32_t atLeastOne(uint32_t value) { return value ? value : 1; }
 
@@ -103,9 +77,11 @@ bool movesBottomEdge(Part part) {
   return part == Part::kBottom || part == Part::kBottomLeft || part == Part::kBottomRight;
 }
 
-Frame::Frame(uint32_t scale, desktop::font::Face *title)
+Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *pictures)
     : title_(title), text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
-      scale_(scale ? scale : kUnitScale) {
+      close_(find(pictures, icons::window::kClose)),
+      minimize_(find(pictures, icons::window::kMinimize)),
+      program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
   ring_ = atLeastOne(pixelsFor(kRing, scale_));
   border_ = ring_ * kRings;
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
@@ -369,9 +345,17 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
     bevel(canvas, where, clip, kFlat, kFlat);
   }
 
+  const auto &glyph = part == Part::kMinimize ? minimize_ : close_;
+  if (!glyph) {
+    return;
+  }
+
+  // The glyph's cell is its viewBox in logical units, so a button at a scale of one is the size the
+  // bitmaps that came before it were, and a denser screen draws a larger X rather than a blockier
+  // one.
   auto unit = static_cast<float>(scale_) / kUnitScale;
-  auto width = kGlyphWidth * unit;
-  auto height = kGlyphHeight * unit;
+  auto width = glyph->size().width() * unit;
+  auto height = glyph->size().height() * unit;
   if (static_cast<float>(where.width) < width || static_cast<float>(where.height) < height) {
     return;
   }
@@ -386,38 +370,23 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   canvas.clipRect(drawing::rectangle(where.meet(clip)));
   canvas.translate(left, top);
   canvas.scale(unit, unit);
-
-  // Everything below is in the cell's own units, which is what the scale above is for: the stroke
-  // included, so one number describes how thick a glyph's line is at every density.
-  SkPaint paint;
-  paint.setAntiAlias(true);
-  paint.setColor(drawing::opaque(kDarkShadow));
-  paint.setStyle(SkPaint::kStroke_Style);
-  paint.setStrokeWidth(kGlyphStroke);
-  canvas.drawPath(part == Part::kMinimize ? minimizeGlyph() : closeGlyph(), paint);
+  glyph->draw(canvas, palette());
 }
 
 void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
   auto within = where.meet(clip);
-  if (within.empty()) {
+  if (within.empty() || !program_) {
     return;
   }
 
+  // One picture for every window, the way there is one arrow for every pointer: which program a
+  // window belongs to is not something this protocol carries, and an icon that stood for a
+  // particular one would be a promise nothing here can keep.
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
   canvas.translate(where.x, where.y);
-  canvas.scale(where.width / kIconCell, where.height / kIconCell);
-
-  SkPaint paint;
-  paint.setAntiAlias(true);
-  auto plate = [&](float left, float top, float right, float bottom, uint32_t color) {
-    paint.setColor(drawing::opaque(color));
-    canvas.drawRect(SkRect::MakeLTRB(left, top, right, bottom), paint);
-  };
-
-  plate(2, 2, 14, 14, kDarkShadow);
-  plate(3, 3, 13, 5, kIconCaption);
-  plate(3, 6, 13, 13, kHighlight);
+  canvas.scale(where.width / program_->size().width(), where.height / program_->size().height());
+  program_->draw(canvas, palette());
 }
 
 void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,

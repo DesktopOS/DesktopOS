@@ -657,7 +657,10 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags,
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags,
+}
+program_generated_headers += {
+  'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers,
 }
 
 ui_input_source = files('../library/ui/input.cpp')

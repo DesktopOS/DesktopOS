@@ -7,7 +7,9 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
+#include <drawing/icons.h>
 #include <drawing/skia.h>
+#include <optional>
 #include <string>
 #include <window/geometry.h>
 
@@ -127,7 +129,12 @@ public:
   // title. That is not a convenience: the Compositor reads its font off the system volume and the
   // frame tests on the build machine make their own, so a Frame that required one would be a Frame
   // neither could construct until it had one. It is borrowed and has to outlive the frame.
-  explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr);
+  //
+  // `pictures` is the Window icon set, icons/window.json, for the buttons' glyphs and the caption's
+  // icon. Null, or a set without one of them, leaves that picture out, for the same reason. Only
+  // read here: what the frame keeps are the icons it found, not the set.
+  explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr,
+                 const drawing::Icons *pictures = nullptr);
 
   uint32_t border() const { return border_; }
   uint32_t caption() const { return caption_; }
@@ -166,6 +173,9 @@ private:
 
   desktop::font::Face *title_;
   std::unique_ptr<drawing::Text> text_;
+  std::optional<drawing::Icon> close_;
+  std::optional<drawing::Icon> minimize_;
+  std::optional<drawing::Icon> program_;
   uint32_t scale_;
   uint32_t ring_;
   uint32_t border_;

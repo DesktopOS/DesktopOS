@@ -1,6 +1,6 @@
 drawing_library = static_library(
   'drawing',
-  files('text.cpp'),
+  files('text.cpp', 'icons.cpp', 'installed.cpp'),
   cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + first_party_warning_flags,
   pic: true,
 )

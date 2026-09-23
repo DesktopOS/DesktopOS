@@ -1,0 +1,133 @@
+# Icons
+
+The system's vector pictures -- the pointer, a window frame's buttons and icon -- are authored as
+SVG here and compiled at build time into one bundle per set. The running system reads the bundles,
+not the SVGs, so no XML is parsed and no SVG renderer is loaded by anything that draws.
+
+| Set | Manifest | Installed at | Used by |
+|---|---|---|---|
+| Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer |
+| Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |
+
+The framework's own pictures -- the checkbox tick, battery and power sign in
+[paint.cpp](../library/ui/paint.cpp) -- are still drawn in code.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+  A[icons/set.json + SVGs] --> B[tools/mkicons.py]
+  B --> C[Set.icons on the system volume]
+  B --> D["icons/set.h: generated names"]
+  C --> E[drawing::Icons, mapped read-only]
+  E --> F[drawing::Icon: SkPaths it owns]
+  D --> G[callers name icons by constant]
+```
+
+[tools/mkicons.py](../tools/mkicons.py) resolves everything it can: shapes and arcs become cubic
+outlines, transforms are applied to the points, styles are resolved to one paint per layer, and
+identical outlines are stored once. Anything outside the profile below is a build error naming the
+file and element. [icons/meson.build](meson.build) runs it once per set, with a depfile so editing
+an SVG rebuilds its bundle.
+
+[`drawing::Icons`](../user-include/drawing/icons.h) opens a set by name, checks every table, path
+and offset in it once, and afterwards finds icons by binary search over their names. `find` builds
+an `Icon` holding Skia paths and paints; it owns them and does not borrow the bundle, so a caller
+keeps the icons it needs and can close the set. The bundle and its protocol carry no Skia types.
+`Icon::draw` issues ordinary canvas commands, so it is not tied to CPU pixels.
+
+## Adding an icon
+
+1. Draw it as SVG with a `viewBox` whose size is the icon's size in logical units. The Window set's
+   close glyph is `0 0 8 7`, which is eight by seven logical units at every density.
+2. Add it to its set's manifest. A new set is a new manifest here and an entry in `icon_sets` in
+   [meson.build](meson.build).
+3. Refer to it by the generated constant: `#include <icons/window.h>` declares
+   `desktop::icons::window::kClose`, so a misspelt name does not compile. The build root must be on
+   the include path, which `icon_include_flags` supplies.
+
+`tools/mkicons_test.py` compiles every manifest here, and the `icon sets` host test
+([icons_test.cpp](../library/drawing/icons_test.cpp)) draws every installed icon at scales 1, 1.5 and
+2, checking that each draws more ink at a larger scale and none outside its size.
+
+## Manifest
+
+```json
+{
+  "colors": { "#000000": "text", "#ffffff": "background" },
+  "icons": {
+    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] }
+  }
+}
+```
+
+- **icons**: lower-case hyphenated names, each with a `source` SVG relative to the manifest and an
+  optional `hotspot`: the point in viewBox units a caller positions the icon by, such as a cursor's
+  tip. It defaults to the origin. Any other key is an error.
+- **colors**: authored colours that stand for theme roles. The compiler records the role on every
+  layer painted in that colour, and a caller's `drawing::Palette` supplies the role's colour at draw
+  time. The authored colour is kept too, so a role the palette does not name draws as authored.
+  Colours not listed stay literal. Mapping by colour rather than by an SVG attribute survives any
+  editor, because every editor keeps colours and some drop unknown attributes. Author with the
+  theme's current values so the SVG previews as the system draws it.
+
+The set's installed name is the manifest's file name capitalized: `window.json` is `Window.icons`
+and `text-cursors.json` would be `TextCursors.icons`.
+
+## SVG profile
+
+Accepted:
+
+- `path`, `rect` (with `rx`/`ry`), `circle`, `ellipse`, `line`, `polyline`, `polygon` and `g`. All
+  path commands, including arcs and the smooth forms.
+- `transform` on any element. A stroke must be under a transform that scales both axes alike, because
+  a stroke width is one number.
+- Solid `fill` and `stroke` as `#rgb`, `#rrggbb`, `rgb()`, `black`, `white` or `none`.
+  `fill-rule`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`,
+  `opacity`, `fill-opacity` and `stroke-opacity`, as attributes or in `style`.
+- `clip-path` referring to a `<clipPath>` of one shape in user space. A clip cannot be nested inside
+  another.
+- `display="none"` and `visibility="hidden"`, which draw nothing. `title`, `desc`, `metadata`,
+  `defs`, and elements and attributes in other namespaces -- an editor's own, such as
+  `sodipodi:namedview` -- are ignored, as are inert values editors write, such as
+  `stroke-dasharray:none`.
+
+Refused: text, images, gradients, patterns, filters, masks, markers, `use`, CSS classes and
+`currentColor`. Units other than user units are refused too. Opacity is folded into each layer's
+colour, so `opacity` below 1 is refused on a group of more than one shape and on a shape both
+filled and stroked, where folding would not match group opacity. Gradients are left out until an
+icon needs one.
+
+SVG has no stroke that stays inside a shape. To get one, as the pointer's outline does, stroke the
+shape and clip the stroke to the same shape; see [arrow.svg](cursors/arrow.svg).
+
+## Bundle layout
+
+Little-endian, every table four-byte aligned. Offsets are from the start of the file. Version 1.
+
+| Part | Contents |
+|---|---|
+| Header, 36 bytes | `DICN`, version, file size, icon count and offset, role count and offset, layer count and offset |
+| Icons, 32 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count; sorted by name bytes |
+| Roles, 8 bytes each | name offset and length |
+| Layers, 32 bytes each | style (fill or stroke), fill rule, cap, join; ARGB colour; role index or `0xffffffff`; stroke width; miter limit; path offset; clip offset or 0; clip rule |
+| Paths | verb count, point count, verbs (move, line, quad, cubic, close) padded to four bytes, then x/y float pairs |
+| Strings | UTF-8 names, unterminated |
+
+Nothing outside this tree reads the format, so it changes with the compiler and reader together.
+
+## Planned work
+
+This is a proposal, in order:
+
+1. **Framework pictures.** Move the battery, power sign and checkbox tick into a UI set. The battery's
+   level needs a named anchor rectangle in the manifest that code fills.
+2. **Cursor set and protocol.** Text, resize and busy cursors. Window clients choose a cursor by name,
+   and the Compositor looks the name up in its set. Animated cursors need frames and an interval in
+   the manifest. Pixels supplied by clients come later, as a shared buffer.
+3. **Sizes and themes.** Optional hand-tuned variants for small pixel sizes, selected by the size
+   drawn. A theme could supply a set of the same name that replaces the system's. Applications could
+   ship their own sets.
+
+The Compositor draws the pointer's paths on every composite that reaches it. It keeps no raster of
+the pointer. Nothing yet shows that one is needed.

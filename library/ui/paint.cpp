@@ -59,7 +59,8 @@ void battery(SkCanvas &canvas, Rect r, float level, bool charging, uint32_t colo
   }
 
   // A bolt across the body, in the accent colour so that it reads over both the filled part and the
-  // empty one. Three strokes, drawn the way the checkbox's tick is: there are no icon assets here.
+  // empty one. Three strokes, drawn the way the checkbox's tick is. The framework's pictures are
+  // still drawn in code rather than read from an icon set; see icons/README.md.
   SkPaint p;
   p.setColor(drawing::opaque(theme::accent));
   p.setStrokeWidth(2);

@@ -160,13 +160,16 @@ program_schemas += {
 # looks like and which relocation types mean what. It is a directory on the
 # include path rather than a relative include, so that adding an architecture
 # adds a directory and changes nothing else.
+# The names in the icon sets the frames and the pointer are drawn with; see icons/meson.build.
+program_generated_headers += {'Compositor': icon_headers}
+
 program_extra_flags += {
   # scene.h, layout.h and frame.h are beside the compositor. The screen's density is not here: it
   # comes from system.display.scale at startup, since there is no EDID and no other way to learn
   # how dense a screen is. See library/settings.md.
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + skia_public_flags,
+  ] + skia_public_flags + icon_include_flags,
   'Console': skia_public_flags,
   'DeviceManager': boost_include,
   'Logger': boost_include,
@@ -326,13 +329,14 @@ scene_test = executable(
   'scene-test',
   files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  sources: icon_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + skia_public_flags + first_party_warning_flags,
+  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('compositing', scene_test)
 
@@ -341,13 +345,14 @@ layout_test = executable(
   'layout-test',
   files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  sources: icon_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + skia_public_flags + first_party_warning_flags,
+  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('window placement', layout_test)
 
@@ -357,6 +362,7 @@ frame_test = executable(
   'frame-test',
   files('compositor/frame_test.cpp') + compositor_frame_source,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  sources: icon_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -364,7 +370,7 @@ frame_test = executable(
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
     '-DFONT_DIRECTORY="' + meson.project_source_root() / 'fonts' + '/"',
-  ] + skia_public_flags + first_party_warning_flags,
+  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('window frames', frame_test)
 
@@ -374,12 +380,13 @@ seat_test = executable(
   'seat-test',
   files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  sources: icon_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + skia_public_flags + first_party_warning_flags,
+  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('input routing', seat_test)

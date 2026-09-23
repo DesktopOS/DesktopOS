@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
+#include "installed_icons_test.h"
 
 #include <drawing/raster.h>
 #include <font/font.h>
@@ -22,6 +23,8 @@
 // FONT_DIRECTORY, which the build sets. A caption checked against a font nobody ships would be a
 // caption checked against nothing.
 namespace {
+
+using desktop::compositor::testing::windowIcons;
 
 using desktop::compositor::Chrome;
 using desktop::compositor::Frame;
@@ -156,7 +159,7 @@ void checkContentUntouched(const char *what, const Picture &picture, const Recta
 
 void insets() {
   for (auto scale : {120u, 180u, 240u}) {
-    Frame frame(scale);
+    Frame frame(scale, nullptr, windowIcons());
     Rectangle whole{0, 0, 1600, 1200};
 
     auto content = frame.content(whole);
@@ -174,7 +177,7 @@ void insets() {
           content.bottom() + frame.border() == whole.bottom());
   }
 
-  Frame frame(240);
+  Frame frame(240, nullptr, windowIcons());
   checkRectangle("a frame with no room for a caption", frame.content({0, 0, 40, 40}), {});
   check("a minimum wide enough for both buttons",
         frame.content({0, 0, frame.minimumWidth(), frame.minimumHeight()}).empty() == false);
@@ -184,7 +187,7 @@ void insets() {
 }
 
 void hits() {
-  Frame frame(240);
+  Frame frame(240, nullptr, windowIcons());
   Rectangle whole{100, 50, 800, 600};
 
   checkPart("outside", frame.hit(whole, 10, 10), Part::kNone);
@@ -262,7 +265,7 @@ void paint(const Frame &frame, const Output &output, const Rectangle &whole, con
 }
 
 void painting() {
-  Frame frame(240);
+  Frame frame(240, nullptr, windowIcons());
   Picture picture(400, 300, kNothing);
   Rectangle whole{0, 0, 400, 300};
   auto output = picture.asOutput(240);
@@ -359,7 +362,7 @@ void painting() {
 
 // How much ink a close button's glyph has at a scale, which is what says how large the X is drawn.
 uint32_t glyphInk(uint32_t scale) {
-  Frame frame(scale);
+  Frame frame(scale, nullptr, windowIcons());
   Rectangle whole{0, 0, 400, 300};
   Picture picture(400, 300, kNothing);
   auto output = picture.asOutput(scale);
@@ -398,7 +401,7 @@ void scaling() {
 void clipping() {
   // Painting a rectangle of a frame writes that rectangle and nothing else, which is what lets a
   // composite redraw a strip of the screen rather than a whole window.
-  Frame frame(240);
+  Frame frame(240, nullptr, windowIcons());
   Rectangle whole{0, 0, 400, 300};
 
   Picture all(400, 300, kNothing);
@@ -435,7 +438,7 @@ void titles() {
     return;
   }
 
-  Frame frame(240, titleFace.get());
+  Frame frame(240, titleFace.get(), windowIcons());
   Rectangle whole{0, 0, 400, 300};
   auto caption = frame.captionOf(whole);
 
@@ -451,7 +454,7 @@ void titles() {
   // it looks like and what a frame with no face would not have.
   Picture blank(400, 300, kNothing);
   auto empty = blank.asOutput(240);
-  Frame wordless(240);
+  Frame wordless(240, nullptr, windowIcons());
   paint(wordless, empty, whole, chrome, whole);
 
   // Counted rather than merely noticed. "Console" at this size is seven glyphs of twenty-two

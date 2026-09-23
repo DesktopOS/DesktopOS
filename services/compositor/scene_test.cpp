@@ -5,6 +5,7 @@
  *   Compositing tests
  *   Desktop Core Program
  **********************************************************/
+#include "installed_icons_test.h"
 #include "scene.h"
 
 #include <stdio.h>
@@ -13,6 +14,9 @@
 // What a screen is made of is arithmetic over memory, and arithmetic over memory needs no display
 // to check. The Scene composites into an ordinary allocation here and the pixels are read back.
 namespace {
+
+using desktop::compositor::testing::cursorIcons;
+using desktop::compositor::testing::windowIcons;
 
 int failures = 0;
 
@@ -94,8 +98,8 @@ void scaledDamage() {
     Picture reference(97, 83, 0x00123456);
     Picture content(13, 9, 0x00765432);
     desktop::compositor::Scene partial, complete;
-    partial.attach(incremental.asOutput(scale));
-    complete.attach(reference.asOutput(scale));
+    partial.attach(incremental.asOutput(scale), nullptr, windowIcons(), cursorIcons());
+    complete.attach(reference.asOutput(scale), nullptr, windowIcons(), cursorIcons());
     desktop::compositor::Rectangle destination{3, 5, desktop::window::pixelsFor(21, scale),
                                                desktop::window::pixelsFor(19, scale)};
     for (auto *scene : {&partial, &complete}) {
@@ -171,7 +175,7 @@ int main() {
   {
     Picture screen(64, 32, kNothing);
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
 
     check("a new screen is dirty", scene.dirty());
     auto shown = scene.composite();
@@ -188,7 +192,7 @@ int main() {
     Picture red(64, 32, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -204,7 +208,7 @@ int main() {
     Picture green(32, 16, kGreen);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{8, 4, 32, 16}, Rectangle{8, 4, 32, 16});
     scene.show(1, green.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -224,7 +228,7 @@ int main() {
     Picture blue(16, 16, kBlue);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     scene.place(2, Rectangle{0, 0, 16, 16}, Rectangle{0, 0, 16, 16});
@@ -249,7 +253,7 @@ int main() {
     Picture red(64, 32, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     scene.place(2, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
@@ -265,7 +269,7 @@ int main() {
     Picture screen(64, 32, kNothing);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
 
     Rectangle frame{0, 0, 64, 32};
     auto content = scene.frame().content(frame);
@@ -299,7 +303,7 @@ int main() {
     Picture green(48, 24, kGreen);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 32, 16}, Rectangle{0, 0, 32, 16});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -331,7 +335,7 @@ int main() {
     Picture red(32, 16, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{8, 4, 32, 16}, Rectangle{8, 4, 32, 16});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -362,7 +366,7 @@ int main() {
     small.put(0, 0, kGreen);
 
     Scene scene;
-    scene.attach(screen.asOutput(240));
+    scene.attach(screen.asOutput(240), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, small.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -387,7 +391,7 @@ int main() {
   {
     Picture screen(256, 256, kNothing);
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     (void)scene.composite();
 
     for (uint32_t index = 0; index < Scene::kMaximumDamage; ++index) {
@@ -424,7 +428,7 @@ int main() {
     Picture red(16, 16, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 16, 16}, Rectangle{0, 0, 16, 16});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -448,7 +452,7 @@ int main() {
     Picture red(64, 32, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
     scene.show(1, red.asBuffer(kUnitScale));
     (void)scene.composite();
@@ -493,7 +497,7 @@ int main() {
   {
     Picture screen(200, 200, kNothing);
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
 
     Rectangle frame{20, 20, 160, 160};
     auto content = scene.frame().content(frame);
@@ -536,7 +540,7 @@ int main() {
     Picture red(160, 160, kRed);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     scene.place(1, Rectangle{20, 20, 160, 160}, Rectangle{20, 20, 160, 160});
     scene.show(1, red.asBuffer(kUnitScale));
 
@@ -552,13 +556,13 @@ int main() {
   {
     Picture screen(64, 32, kNothing);
     Scene scene;
-    scene.attach(screen.asOutput(240));
+    scene.attach(screen.asOutput(240), nullptr, windowIcons(), cursorIcons());
     scene.placeCursor(0, 0);
 
     auto large = scene.cursor();
     Picture other(64, 32, kNothing);
     Scene single;
-    single.attach(other.asOutput(kUnitScale));
+    single.attach(other.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
     single.placeCursor(0, 0);
 
     check("2.0 draws a larger arrow than 1.0", large.width > single.cursor().width);
@@ -573,7 +577,7 @@ int main() {
     Picture green(100, 100, kGreen);
 
     Scene scene;
-    scene.attach(screen.asOutput(kUnitScale));
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons(), cursorIcons());
 
     // The overlay first, then a tiled window over the same pixels.
     scene.place(1, Rectangle{0, 0, 50, 50}, Rectangle{0, 0, 50, 50});

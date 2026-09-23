@@ -640,10 +640,14 @@ subdir('ports/skia')
 subdir('ports/vulkan-loader')
 drawing_host_library = static_library(
   'drawing-host',
-  files('library/drawing/text.cpp'),
+  files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
   cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
   native: true,
 )
+
+# The icon sets, compiled from SVG before anything that draws one is compiled: the Compositor and
+# its tests include the names generated beside each bundle.
+subdir('icons')
 
 subdir('services')
 subdir('drivers')
@@ -1389,6 +1393,13 @@ endforeach
 foreach name, file : system_libraries
   desktop_command += ['--entry', '/Libraries/' + name, file]
   desktop_inputs += file
+endforeach
+
+# The compiled icon sets, which library/drawing opens at /Desktop/Icons. On the volume for the
+# reason the fonts are. icons/README.md says what a set is made from.
+foreach name, bundle : icon_bundles
+  desktop_command += ['--entry', '/Icons/' + name + '.icons', bundle]
+  desktop_inputs += bundle
 endforeach
 
 # The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in

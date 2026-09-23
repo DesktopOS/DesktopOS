@@ -189,7 +189,9 @@ erase it. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
 is lost at higher scales.
 
-The Compositor draws one software cursor after the scene. The pointer protocol
+The Compositor draws one software cursor after the scene, the arrow from the
+[Cursors icon set](../icons/README.md), positioned by its hotspot. Frame buttons and the caption
+icon come from the Window set. The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 

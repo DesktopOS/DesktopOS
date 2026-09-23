@@ -32,6 +32,8 @@
 #include <font/font.h>
 #include <functional>
 #include <gpu/native.h>
+#include <icons/cursors.h>
+#include <icons/window.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -281,6 +283,11 @@ private:
   // them.
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> title_;
+
+  // The pictures the frames and the pointer are drawn with, opened once. The Scene copies out the
+  // icons it wants each time it is attached, so these only have to last until then.
+  std::unique_ptr<desktop::drawing::Icons> windowIcons_;
+  std::unique_ptr<desktop::drawing::Icons> cursorIcons_;
 
   // One overlay and where its client put it, in logical units. A vector rather than a map because
   // there are a handful at most and the order is the order they are drawn in.
@@ -653,6 +660,11 @@ bool Screen::attach(desktop::ChannelHandle device) {
   // than per mode -- what a resize remakes is the face, not the mapping.
   font_ = desktop::font::Font::open(kTitleFont);
 
+  // The same for the pictures: a set that cannot be read leaves frames without glyphs and the
+  // screen without a pointer, and Icons::open has said why.
+  windowIcons_ = desktop::drawing::Icons::open(desktop::icons::window::kSet);
+  cursorIcons_ = desktop::drawing::Icons::open(desktop::icons::cursors::kSet);
+
   desktop::base::rpc::Client transport(executor_, device, desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
   transport.start();
@@ -703,7 +715,8 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   // cache.
   title_ = openTitleFace(font_.get(), scale_);
 
-  scene_.attach({pixels_, width, height, stride, scale_}, title_.get());
+  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get(),
+                cursorIcons_.get());
   seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));

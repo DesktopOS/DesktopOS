@@ -1,0 +1,5 @@
+{
+  "icons": {
+    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] }
+  }
+}

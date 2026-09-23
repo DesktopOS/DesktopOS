@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A little window: its outline and the rule under its caption are the dark plate showing
+       around the two light ones. -->
+  <rect x="2" y="2" width="12" height="12" fill="#000000"/>
+  <rect x="3" y="3" width="10" height="2" fill="#a6caf0"/>
+  <rect x="3" y="6" width="10" height="7" fill="#ffffff"/>
+</svg>

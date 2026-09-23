@@ -1,0 +1,365 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Reading a compiled icon set
+ *   Desktop Drawing Library
+ **********************************************************/
+#include <drawing/icons.h>
+
+#include "include/core/SkPathBuilder.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <sys/mman.h>
+
+// The half of the icon support that does not touch a file, so that it compiles for the build
+// machine; installed.cpp finds a set under /Desktop/Icons. The layout read here is written by
+// tools/mkicons.py and described in icons/README.md.
+namespace desktop::drawing {
+namespace {
+
+constexpr char kMagic[4] = {'D', 'I', 'C', 'N'};
+constexpr uint32_t kVersion = 1;
+constexpr uint32_t kNoRole = 0xffffffff;
+
+constexpr size_t kHeaderSize = 36;
+constexpr size_t kIconSize = 32;
+constexpr size_t kRoleSize = 8;
+constexpr size_t kLayerSize = 32;
+constexpr size_t kPathHeaderSize = 8;
+
+enum Verb : uint8_t { kMove, kLine, kQuad, kCubic, kClose };
+constexpr uint8_t kPointsOf[] = {1, 1, 2, 3, 0};
+
+struct Header {
+  uint32_t size;
+  uint32_t iconCount;
+  uint32_t icons;
+  uint32_t roleCount;
+  uint32_t roles;
+  uint32_t layerCount;
+  uint32_t layers;
+};
+
+struct IconRecord {
+  uint32_t name;
+  uint32_t nameLength;
+  float width;
+  float height;
+  float hotspotX;
+  float hotspotY;
+  uint32_t firstLayer;
+  uint32_t layerCount;
+};
+
+struct LayerRecord {
+  uint8_t style;
+  uint8_t fillRule;
+  uint8_t cap;
+  uint8_t join;
+  uint32_t color;
+  uint32_t role;
+  float width;
+  float miter;
+  uint32_t path;
+  uint32_t clip;
+  uint8_t clipRule;
+};
+
+// Little-endian fields at any alignment. Every caller has checked the range first.
+template <typename T> T read(std::span<const uint8_t> bytes, size_t offset) {
+  T value;
+  std::memcpy(&value, bytes.data() + offset, sizeof(T));
+  return value;
+}
+
+bool fits(std::span<const uint8_t> bytes, uint64_t offset, uint64_t length) {
+  return offset <= bytes.size() && length <= bytes.size() - offset;
+}
+
+Header header(std::span<const uint8_t> bytes) {
+  return {read<uint32_t>(bytes, 8),  read<uint32_t>(bytes, 12), read<uint32_t>(bytes, 16),
+          read<uint32_t>(bytes, 20), read<uint32_t>(bytes, 24), read<uint32_t>(bytes, 28),
+          read<uint32_t>(bytes, 32)};
+}
+
+IconRecord icon(std::span<const uint8_t> bytes, const Header &top, size_t index) {
+  auto at = top.icons + index * kIconSize;
+  return {read<uint32_t>(bytes, at),      read<uint32_t>(bytes, at + 4),
+          read<float>(bytes, at + 8),     read<float>(bytes, at + 12),
+          read<float>(bytes, at + 16),    read<float>(bytes, at + 20),
+          read<uint32_t>(bytes, at + 24), read<uint32_t>(bytes, at + 28)};
+}
+
+LayerRecord layer(std::span<const uint8_t> bytes, const Header &top, size_t index) {
+  auto at = top.layers + index * kLayerSize;
+  return {
+      read<uint8_t>(bytes, at),       read<uint8_t>(bytes, at + 1),  read<uint8_t>(bytes, at + 2),
+      read<uint8_t>(bytes, at + 3),   read<uint32_t>(bytes, at + 4), read<uint32_t>(bytes, at + 8),
+      read<float>(bytes, at + 12),    read<float>(bytes, at + 16),   read<uint32_t>(bytes, at + 20),
+      read<uint32_t>(bytes, at + 24), read<uint8_t>(bytes, at + 28)};
+}
+
+std::string_view text(std::span<const uint8_t> bytes, uint32_t offset, uint32_t length) {
+  return {reinterpret_cast<const char *>(bytes.data() + offset), length};
+}
+
+// Where a path's points begin: after its verbs, padded to four bytes.
+size_t pointsOf(uint32_t offset, uint32_t verbs) {
+  return offset + kPathHeaderSize + ((verbs + 3u) & ~3u);
+}
+
+bool checkPath(std::span<const uint8_t> bytes, uint32_t offset) {
+  if (offset < kHeaderSize || !fits(bytes, offset, kPathHeaderSize)) {
+    return false;
+  }
+  auto verbs = read<uint32_t>(bytes, offset);
+  auto points = read<uint32_t>(bytes, offset + 4);
+  auto first = static_cast<uint64_t>(offset) + kPathHeaderSize + ((uint64_t{verbs} + 3) & ~3ull);
+  if (!fits(bytes, offset + kPathHeaderSize, verbs) ||
+      !fits(bytes, first, uint64_t{points} * 2 * sizeof(float))) {
+    return false;
+  }
+
+  uint64_t needed = 0;
+  for (uint32_t index = 0; index < verbs; ++index) {
+    auto verb = bytes[offset + kPathHeaderSize + index];
+    if (verb > kClose || (index == 0 && verb != kMove)) {
+      return false;
+    }
+    needed += kPointsOf[verb];
+  }
+  if (needed != points) {
+    return false;
+  }
+
+  for (uint64_t index = 0; index < uint64_t{points} * 2; ++index) {
+    if (!std::isfinite(read<float>(bytes, first + index * sizeof(float)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+SkPath buildPath(std::span<const uint8_t> bytes, uint32_t offset, SkPathFillType fill) {
+  auto verbs = read<uint32_t>(bytes, offset);
+  auto points = pointsOf(offset, verbs);
+  auto next = [&] {
+    SkPoint point{read<float>(bytes, points), read<float>(bytes, points + 4)};
+    points += 8;
+    return point;
+  };
+
+  SkPathBuilder builder(fill);
+  for (uint32_t index = 0; index < verbs; ++index) {
+    switch (bytes[offset + kPathHeaderSize + index]) {
+    case kMove:
+      builder.moveTo(next());
+      break;
+    case kLine:
+      builder.lineTo(next());
+      break;
+    case kQuad: {
+      auto control = next();
+      builder.quadTo(control, next());
+      break;
+    }
+    case kCubic: {
+      auto first = next();
+      auto second = next();
+      builder.cubicTo(first, second, next());
+      break;
+    }
+    default:
+      builder.close();
+      break;
+    }
+  }
+  return builder.detach();
+}
+
+SkPathFillType fillFor(uint8_t rule) {
+  return rule ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding;
+}
+
+bool finite(float value) { return std::isfinite(value); }
+
+} // namespace
+
+Palette &Palette::set(std::string_view role, SkColor color) {
+  for (auto &[name, existing] : colors_) {
+    if (name == role) {
+      existing = color;
+      return *this;
+    }
+  }
+  colors_.emplace_back(role, color);
+  return *this;
+}
+
+std::optional<SkColor> Palette::find(std::string_view role) const {
+  for (const auto &[name, color] : colors_) {
+    if (name == role) {
+      return color;
+    }
+  }
+  return std::nullopt;
+}
+
+void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
+  for (const auto &layer : layers_) {
+    SkAutoCanvasRestore restore(&canvas, layer.clip.has_value());
+    if (layer.clip) {
+      canvas.clipPath(*layer.clip, SkClipOp::kIntersect, true);
+    }
+
+    // A role takes its colour from the palette and its opacity from the icon, which is where the
+    // SVG's opacity went when it was compiled.
+    auto color = layer.paint.getColor();
+    if (!layer.role.empty()) {
+      if (auto chosen = palette.find(layer.role)) {
+        auto alpha = SkColorGetA(*chosen) * SkColorGetA(color) / 255;
+        color = SkColorSetA(*chosen, alpha);
+      }
+    }
+
+    if (color == layer.paint.getColor()) {
+      canvas.drawPath(layer.path, layer.paint);
+    } else {
+      auto paint = layer.paint;
+      paint.setColor(color);
+      canvas.drawPath(layer.path, paint);
+    }
+  }
+}
+
+std::unique_ptr<Icons> Icons::copy(std::span<const uint8_t> bytes) {
+  std::unique_ptr<Icons> set(new Icons());
+  set->owned_.assign(bytes.begin(), bytes.end());
+  set->bytes_ = set->owned_;
+  if (!set->check()) {
+    return nullptr;
+  }
+  return set;
+}
+
+Icons::~Icons() {
+  if (mapping_ != nullptr) {
+    munmap(mapping_, mapped_);
+  }
+}
+
+bool Icons::check() {
+  if (bytes_.size() < kHeaderSize || std::memcmp(bytes_.data(), kMagic, sizeof(kMagic)) != 0 ||
+      read<uint32_t>(bytes_, 4) != kVersion) {
+    return false;
+  }
+
+  auto top = header(bytes_);
+  if (top.size != bytes_.size() || !fits(bytes_, top.icons, uint64_t{top.iconCount} * kIconSize) ||
+      !fits(bytes_, top.roles, uint64_t{top.roleCount} * kRoleSize) ||
+      !fits(bytes_, top.layers, uint64_t{top.layerCount} * kLayerSize)) {
+    return false;
+  }
+
+  for (uint32_t index = 0; index < top.roleCount; ++index) {
+    auto at = top.roles + index * kRoleSize;
+    if (!fits(bytes_, read<uint32_t>(bytes_, at), read<uint32_t>(bytes_, at + 4))) {
+      return false;
+    }
+  }
+
+  for (uint32_t index = 0; index < top.layerCount; ++index) {
+    auto record = layer(bytes_, top, index);
+    if (record.style > 1 || record.fillRule > 1 || record.cap > 2 || record.join > 2 ||
+        record.clipRule > 1 || (record.role != kNoRole && record.role >= top.roleCount) ||
+        !finite(record.width) || record.width < 0 || !finite(record.miter) || record.miter < 0 ||
+        !checkPath(bytes_, record.path) || (record.clip != 0 && !checkPath(bytes_, record.clip))) {
+      return false;
+    }
+  }
+
+  // Sorted by their bytes, strictly, which is what lets find() search rather than scan.
+  std::string_view previous;
+  for (uint32_t index = 0; index < top.iconCount; ++index) {
+    auto record = icon(bytes_, top, index);
+    if (record.nameLength == 0 || !fits(bytes_, record.name, record.nameLength) ||
+        !finite(record.width) || !finite(record.height) || record.width <= 0 ||
+        record.height <= 0 || !finite(record.hotspotX) || !finite(record.hotspotY) ||
+        uint64_t{record.firstLayer} + record.layerCount > top.layerCount) {
+      return false;
+    }
+    auto name = text(bytes_, record.name, record.nameLength);
+    if (index > 0 && !(previous < name)) {
+      return false;
+    }
+    previous = name;
+  }
+
+  count_ = top.iconCount;
+  return true;
+}
+
+std::string_view Icons::name(size_t index) const {
+  if (index >= count_) {
+    return {};
+  }
+  auto record = icon(bytes_, header(bytes_), index);
+  return text(bytes_, record.name, record.nameLength);
+}
+
+std::optional<Icon> Icons::find(std::string_view wanted) const {
+  size_t low = 0;
+  size_t high = count_;
+  while (low < high) {
+    auto middle = low + (high - low) / 2;
+    auto found = name(middle);
+    if (found < wanted) {
+      low = middle + 1;
+    } else if (wanted < found) {
+      high = middle;
+    } else {
+      low = middle;
+      high = middle;
+      break;
+    }
+  }
+  if (low >= count_ || name(low) != wanted) {
+    return std::nullopt;
+  }
+
+  auto top = header(bytes_);
+  auto record = icon(bytes_, top, low);
+
+  Icon result;
+  result.size_ = SkSize::Make(record.width, record.height);
+  result.hotspot_ = {record.hotspotX, record.hotspotY};
+  result.layers_.reserve(record.layerCount);
+
+  for (uint32_t index = 0; index < record.layerCount; ++index) {
+    auto source = layer(bytes_, top, record.firstLayer + index);
+    Icon::Layer built;
+    built.path = buildPath(bytes_, source.path, fillFor(source.fillRule));
+    if (source.clip != 0) {
+      built.clip = buildPath(bytes_, source.clip, fillFor(source.clipRule));
+    }
+    if (source.role != kNoRole) {
+      auto at = top.roles + source.role * kRoleSize;
+      built.role = text(bytes_, read<uint32_t>(bytes_, at), read<uint32_t>(bytes_, at + 4));
+    }
+
+    built.paint.setAntiAlias(true);
+    built.paint.setColor(source.color);
+    if (source.style == 1) {
+      built.paint.setStyle(SkPaint::kStroke_Style);
+      built.paint.setStrokeWidth(source.width);
+      built.paint.setStrokeMiter(source.miter);
+      built.paint.setStrokeCap(static_cast<SkPaint::Cap>(source.cap));
+      built.paint.setStrokeJoin(static_cast<SkPaint::Join>(source.join));
+    }
+    result.layers_.push_back(std::move(built));
+  }
+  return result;
+}
+} // namespace desktop::drawing

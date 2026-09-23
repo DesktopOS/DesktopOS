@@ -1,0 +1,11 @@
+{
+  "colors": {
+    "#000000": "text",
+    "#ffffff": "background"
+  },
+  "icons": {
+    "close": { "source": "window/close.svg" },
+    "minimize": { "source": "window/minimize.svg" },
+    "program": { "source": "window/program.svg" }
+  }
+}
