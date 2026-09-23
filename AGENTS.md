@@ -1,18 +1,11 @@
-## Comments
-- Prefer clear, self-documenting code over comments.
-- Keep comments as concise as possible.
-- Don't explain why something changed from the way it used to be.
-- Fix existing comments when you encounter any that are out of date or need improvement.
-- Explain non-obvious contracts, ownership, locking, units, or failure behavior. Omit narration of what the code already says.
-- Keep a comment attached to the declaration or operation it describes when moving or inserting code.
-
 ## Documentation
-- Use plain, direct language. Avoid metaphors, rhetorical questions, repeated justifications, and emphatic claims that a design is obvious or inevitable.
 - Describe current behavior. Verify API names, error codes, ordering, and limitations against the implementation before documenting them.
 - Keep one authoritative explanation per topic and link to it. Prefer source links over duplicated implementation inventories and counts that change as code grows.
 - Update affected comments and markdown with the implementation. Check for claims that a feature is absent, unfinished, or planned when adding it.
 - Label proposals as proposals. Replace completed phase plans and checklists with the resulting contracts and any still-relevant decisions or limitations; git records the history.
 - Qualify guarantees and performance claims. Distinguish tested behavior from assumptions; give measurements a command, configuration, and date.
+- Don't explain why something changed from the way it used to be.
+- Fix existing comments when you encounter any that are out of date or need improvement.
 
 ## Commits
 - Commit changes to master once you're done.
@@ -37,6 +30,7 @@
 - `tools/trace-report.py <log>` reports on a console already captured. `--tree <span>` breaks one span into what it is made of, and `--mode compare --against <log>` diffs two runs. See `library/trace.md`.
 
 ## Architecture
+- Don't worry about backwards compatibility. At this time, the entire project is built out of this repo and there are no external users, so if the best solution to a problem is a breaking change, do it.
 - DesktopOS owns its native UI framework and uses Skia for general drawing. See `library/ui.md` for the selected boundaries and remaining framework work.
 - GPU rendering is an eventual goal. Keep scene drawing independent of CPU mappings and presentation transport. Preserve explicit resource ownership and completion boundaries; do not make CPU pixel access a requirement of future renderer APIs.
 - Flag gaps or potential improvements in architecture over the course of planning and executing. It's better to fix the architecture to cleanly support what we're trying to accomplish.
