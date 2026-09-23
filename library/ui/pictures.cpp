@@ -1,0 +1,18 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Finding the framework's pictures
+ *   Desktop UI Library
+ **********************************************************/
+#include <icons/controls.h>
+#include <ui/paint.h>
+
+// Apart from paint.cpp because it opens a file, which the build machine's tests do not: they read
+// the compiled set themselves and use the constructor.
+namespace desktop::ui {
+Pictures Pictures::installed() {
+  auto set = drawing::Icons::open(icons::controls::kSet);
+  return set ? Pictures(*set) : Pictures();
+}
+} // namespace desktop::ui

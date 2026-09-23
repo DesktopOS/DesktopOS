@@ -1,0 +1,13 @@
+{
+  "colors": {
+    "#000000": "text",
+    "#ffffff": "background",
+    "#0a246a": "accent"
+  },
+  "icons": {
+    "battery": { "source": "controls/battery.svg", "anchors": ["level"] },
+    "charging": { "source": "controls/charging.svg" },
+    "check": { "source": "controls/check.svg" },
+    "power": { "source": "controls/power.svg" }
+  }
+}

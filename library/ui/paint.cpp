@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <icons/controls.h>
 #include <ui/paint.h>
 #include <ui/theme.h>
 
@@ -38,56 +39,57 @@ void edge(SkCanvas &canvas, Rect r, bool raised) {
 void well(SkCanvas &canvas, Rect r, bool pointed) {
   bevel(canvas, r, pointed ? theme::text : theme::outline, pointed ? theme::text : theme::outline);
 }
-// A battery lying on its side, with a terminal on the right and a fill proportional to `level`.
-// A negative level draws the body empty: the firmware would not say how full it is, which is a
-// different machine from one that is flat and must not look like it.
-void battery(SkCanvas &canvas, Rect r, float level, bool charging, uint32_t color) {
-  Rect body{r.x + 4, r.y + 10, 20, 12};
-  Rect terminal{body.x + body.width, body.y + 4, 2, 4};
-
-  box(canvas, body, theme::background);
-  box(canvas, body, color, true);
-  box(canvas, terminal, color);
-
-  if (level > 0) {
-    auto filled = std::min(level, 1.0f) * (body.width - 4);
-    box(canvas, {body.x + 2, body.y + 2, filled, body.height - 4}, color);
-  }
-
-  if (!charging) {
-    return;
-  }
-
-  // A bolt across the body, in the accent colour so that it reads over both the filled part and the
-  // empty one. Three strokes, drawn the way the checkbox's tick is. The framework's pictures are
-  // still drawn in code rather than read from an icon set; see icons/README.md.
-  SkPaint p;
-  p.setColor(drawing::opaque(theme::accent));
-  p.setStrokeWidth(2);
-  p.setAntiAlias(true);
-  canvas.drawLine(body.x + 12, body.y + 1, body.x + 8, body.y + 6, p);
-  canvas.drawLine(body.x + 8, body.y + 6, body.x + 12, body.y + 6, p);
-  canvas.drawLine(body.x + 12, body.y + 6, body.x + 8, body.y + 11, p);
+// The colours the Controls set's roles are drawn in. `ink` is the text role's: the ordinary text
+// colour, or the greyed one for a control that cannot be used.
+drawing::Palette palette(uint32_t ink) {
+  return drawing::Palette()
+      .set("text", drawing::opaque(ink))
+      .set("background", drawing::opaque(theme::background))
+      .set("accent", drawing::opaque(theme::accent));
 }
 
-// The power sign: a ring with a gap at the top and a stem standing in it.
-void power(SkCanvas &canvas, Rect r, uint32_t color) {
-  SkPaint p;
-  p.setAntiAlias(true);
-  p.setStyle(SkPaint::kStroke_Style);
-  p.setStrokeWidth(2);
-  p.setColor(drawing::opaque(color));
+// Moves the canvas so an icon at its own size in logical units is centred in `r`.
+void centre(SkCanvas &canvas, const drawing::Icon &icon, Rect r) {
+  canvas.translate(r.x + (r.width - icon.size().width()) / 2,
+                   r.y + (r.height - icon.size().height()) / 2);
+}
 
-  // Degrees from three o'clock, clockwise, so the gap is centred on twelve: a ring that began at
-  // the top would have its ends where the stem is.
-  auto ring = SkRect::MakeXYWH(r.x + 8, r.y + 8, 16, 16);
-  canvas.drawArc(ring, -60, 300, false, p);
+void picture(SkCanvas &canvas, const drawing::Icon &icon, Rect r, const drawing::Palette &colors) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  centre(canvas, icon, r);
+  icon.draw(canvas, colors);
+}
 
-  canvas.drawLine(r.x + 16, r.y + 6, r.x + 16, r.y + 15, p);
+// A battery, filled in proportion to `level` across the rectangle its picture leaves for that. A
+// negative level leaves it empty: the firmware would not say how full it is, which is a different
+// machine from one that is flat and must not look like it. The charging bolt shares the battery's
+// cell and goes over the fill, so that it reads over the filled part and the empty one alike.
+void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, bool charging,
+             uint32_t color) {
+  if (!pictures.battery) {
+    return;
+  }
+  auto colors = palette(color);
+  SkAutoCanvasRestore restore(&canvas, true);
+  centre(canvas, *pictures.battery, r);
+  pictures.battery->draw(canvas, colors);
+
+  auto area = pictures.battery->anchor(icons::controls::anchors::kLevel);
+  if (area && level > 0) {
+    auto filled = *area;
+    filled.fRight = filled.fLeft + std::min(level, 1.0f) * area->width();
+    SkPaint p;
+    p.setColor(drawing::opaque(color));
+    canvas.drawRect(filled, p);
+  }
+
+  if (charging && pictures.charging) {
+    pictures.charging->draw(canvas, colors);
+  }
 }
 
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Text &text,
-              float scale) {
+              const Pictures &pictures, float scale) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   const auto &e = node.element;
@@ -113,12 +115,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   case Role::Checkbox: {
     box(canvas, {b.x + 2, b.y + 8, 16, 16}, theme::background);
     well(canvas, {b.x + 2, b.y + 8, 16, 16}, raised);
-    if (e.checked.get()) {
-      SkPaint p;
-      p.setColor(drawing::opaque(color));
-      p.setStrokeWidth(2);
-      canvas.drawLine(b.x + 5, b.y + 15, b.x + 9, b.y + 20, p);
-      canvas.drawLine(b.x + 9, b.y + 20, b.x + 15, b.y + 11, p);
+    if (e.checked.get() && pictures.check) {
+      picture(canvas, *pictures.check, {b.x + 2, b.y + 8, 16, 16}, palette(color));
     }
     drawText(e.label, b.x + 28, b.y + 21, color);
     break;
@@ -154,9 +152,9 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
 
     auto tint = (e.action.valid() && !e.enabled) ? theme::shadow : theme::text;
     if (e.icon == Icon::Battery) {
-      battery(canvas, b, e.value, e.checked.get(), tint);
-    } else if (e.icon == Icon::Power) {
-      power(canvas, b, tint);
+      battery(canvas, pictures, b, e.value, e.checked.get(), tint);
+    } else if (e.icon == Icon::Power && pictures.power) {
+      picture(canvas, *pictures.power, b, palette(tint));
     }
 
     break;
@@ -165,7 +163,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   case Role::Column:
   case Role::Scroll:
     for (const auto &child : node.children) {
-      drawNode(canvas, tree, child, text, scale);
+      drawNode(canvas, tree, child, text, pictures, scale);
     }
     if (e.role == Role::Scroll && node.contentHeight > b.height && b.height > 0) {
       float height = std::min(b.height, std::max(16.0f, b.height * b.height / node.contentHeight));
@@ -181,14 +179,20 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   }
 }
 } // namespace
-bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, float scale) {
+
+Pictures::Pictures(const drawing::Icons &set)
+    : battery(set.find(icons::controls::kBattery)), charging(set.find(icons::controls::kCharging)),
+      check(set.find(icons::controls::kCheck)), power(set.find(icons::controls::kPower)) {}
+
+bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictures &pictures,
+           float scale) {
   if (scale <= 0) {
     return false;
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clear(drawing::opaque(theme::face));
   canvas.scale(scale, scale);
-  drawNode(canvas, tree, tree.root(), text, scale);
+  drawNode(canvas, tree, tree.root(), text, pictures, scale);
   return text.valid();
 }
 } // namespace desktop::ui

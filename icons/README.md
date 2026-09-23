@@ -1,16 +1,14 @@
 # Icons
 
-The system's vector pictures -- the pointer, a window frame's buttons and icon -- are authored as
-SVG here and compiled at build time into one bundle per set. The running system reads the bundles,
+The system's vector pictures -- the pointer, a window frame's buttons and icon, and the UI
+framework's icons -- are authored as SVG here and compiled at build time into one bundle per set. The running system reads the bundles,
 not the SVGs, so no XML is parsed and no SVG renderer is loaded by anything that draws.
 
 | Set | Manifest | Installed at | Used by |
 |---|---|---|---|
+| Controls | [controls.json](controls.json) | `/Desktop/Icons/Controls.icons` | the UI framework's checkbox tick, battery and power sign, through `ui::Pictures` |
 | Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer |
 | Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |
-
-The framework's own pictures -- the checkbox tick, battery and power sign in
-[paint.cpp](../library/ui/paint.cpp) -- are still drawn in code.
 
 ## Pipeline
 
@@ -56,14 +54,23 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
 {
   "colors": { "#000000": "text", "#ffffff": "background" },
   "icons": {
-    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] }
+    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] },
+    "battery": { "source": "controls/battery.svg", "anchors": ["level"] }
   }
 }
 ```
 
-- **icons**: lower-case hyphenated names, each with a `source` SVG relative to the manifest and an
-  optional `hotspot`: the point in viewBox units a caller positions the icon by, such as a cursor's
-  tip. It defaults to the origin. Any other key is an error.
+- **icons**: lower-case hyphenated names, each with a `source` SVG relative to the manifest and
+  optionally:
+  - `hotspot`: the point in viewBox units a caller positions the icon by, such as a cursor's tip. It
+    defaults to the origin.
+  - `anchors`: ids of shapes in the SVG that mark where code draws something the picture cannot
+    know, such as a battery's level. Each becomes a named rectangle, the bounds of the shape after
+    its transforms, read with `Icon::anchor`. The shape is not drawn, so it can be given any colour
+    to see it by while editing. The generated header declares the anchor names in a nested
+    `anchors` namespace.
+
+  Any other key is an error.
 - **colors**: authored colours that stand for theme roles. The compiler records the role on every
   layer painted in that colour, and a caller's `drawing::Palette` supplies the role's colour at draw
   time. The authored colour is kept too, so a role the palette does not name draws as authored.
@@ -103,13 +110,14 @@ shape and clip the stroke to the same shape; see [arrow.svg](cursors/arrow.svg).
 
 ## Bundle layout
 
-Little-endian, every table four-byte aligned. Offsets are from the start of the file. Version 1.
+Little-endian, every table four-byte aligned. Offsets are from the start of the file. Version 2.
 
 | Part | Contents |
 |---|---|
-| Header, 36 bytes | `DICN`, version, file size, icon count and offset, role count and offset, layer count and offset |
-| Icons, 32 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count; sorted by name bytes |
+| Header, 44 bytes | `DICN`, version, file size, icon count and offset, role count and offset, layer count and offset, anchor count and offset |
+| Icons, 40 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count, first anchor, anchor count; sorted by name bytes |
 | Roles, 8 bytes each | name offset and length |
+| Anchors, 24 bytes each | name offset and length, x, y, width, height (floats); each icon's sorted by name bytes |
 | Layers, 32 bytes each | style (fill or stroke), fill rule, cap, join; ARGB colour; role index or `0xffffffff`; stroke width; miter limit; path offset; clip offset or 0; clip rule |
 | Paths | verb count, point count, verbs (move, line, quad, cubic, close) padded to four bytes, then x/y float pairs |
 | Strings | UTF-8 names, unterminated |
@@ -120,12 +128,10 @@ Nothing outside this tree reads the format, so it changes with the compiler and 
 
 This is a proposal, in order:
 
-1. **Framework pictures.** Move the battery, power sign and checkbox tick into a UI set. The battery's
-   level needs a named anchor rectangle in the manifest that code fills.
-2. **Cursor set and protocol.** Text, resize and busy cursors. Window clients choose a cursor by name,
+1. **Cursor set and protocol.** Text, resize and busy cursors. Window clients choose a cursor by name,
    and the Compositor looks the name up in its set. Animated cursors need frames and an interval in
    the manifest. Pixels supplied by clients come later, as a shared buffer.
-3. **Sizes and themes.** Optional hand-tuned variants for small pixel sizes, selected by the size
+2. **Sizes and themes.** Optional hand-tuned variants for small pixel sizes, selected by the size
    drawn. A theme could supply a set of the same name that replaces the system's. Applications could
    ship their own sets.
 

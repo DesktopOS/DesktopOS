@@ -1,7 +1,8 @@
 ui_library = static_library(
   'ui',
-  files('controls.cpp', 'paint.cpp'),
-  cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + first_party_warning_flags,
+  files('controls.cpp', 'paint.cpp', 'pictures.cpp'),
+  sources: icon_headers,
+  cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,
 )
 ui_shared_library = custom_target(

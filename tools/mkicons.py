@@ -27,10 +27,11 @@ from pathlib import Path
 SVG = "http://www.w3.org/2000/svg"
 
 MAGIC = b"DICN"
-VERSION = 1
-HEADER = struct.Struct("<4s8I")
-ICON = struct.Struct("<2I4f2I")
+VERSION = 2
+HEADER = struct.Struct("<4s10I")
+ICON = struct.Struct("<2I4f4I")
 ROLE = struct.Struct("<2I")
+ANCHOR = struct.Struct("<2I4f")
 LAYER = struct.Struct("<4B2I2f2IB3x")
 NO_ROLE = 0xFFFFFFFF
 
@@ -589,6 +590,7 @@ class Icon:
     hotspot: tuple[float, float]
     layers: list[Layer] = field(default_factory=list)
     sources: list[Path] = field(default_factory=list)
+    anchors: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
 
 
 def encode_path(outline, where: str) -> bytes:
@@ -608,11 +610,16 @@ def encode_path(outline, where: str) -> bytes:
 
 
 class Compiler:
-    def __init__(self, source: Path, colours: dict[tuple[int, int, int], int]):
+    def __init__(self, source: Path, colours: dict[tuple[int, int, int], int], anchors: list[str] = ()):
         self.source = source
         self.colours = colours
         self.layers: list[Layer] = []
         self.clips: dict[str, ElementTree.Element] = {}
+
+        # Shapes named by the manifest as places code draws into, by id. Each is kept as the
+        # rectangle that bounds it and is not drawn, so it may be given a colour to see it by.
+        self.wanted = set(anchors)
+        self.anchors: dict[str, tuple[float, float, float, float]] = {}
 
     def where(self, element) -> str:
         _, tag = local_name(element.tag)
@@ -639,6 +646,9 @@ class Compiler:
         origin = (1.0, 0.0, 0.0, 1.0, -view[0], -view[1])
         properties = dict(DEFAULTS)
         self.visit_children(root, origin, properties, None)
+        missing = sorted(self.wanted - set(self.anchors))
+        if missing:
+            raise IconError(f"{self.source}: no shape has the anchor id {', '.join(repr(m) for m in missing)}")
         return view[2], view[3], self.layers
 
     def visit_children(self, element, matrix, properties, clip):
@@ -669,6 +679,18 @@ class Compiler:
             if clip is not None:
                 raise IconError(f"{where}: a clip inside a clip is not supported")
             clip = self.clip(reference, matrix, where)
+
+        identifier = element.get("id")
+        if identifier in self.wanted:
+            if tag == "g":
+                raise IconError(f"{where}: an anchor is a shape, not a group")
+            points = [p for _, ps in transform_outline(shape_outline(element, tag, where), matrix) for p in ps]
+            if not points:
+                raise IconError(f"{where}: an anchor has no extent")
+            xs = [x for x, _ in points]
+            ys = [y for _, y in points]
+            self.anchors[identifier] = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+            return
 
         alpha = opacity(own.get("opacity", "1"), where)
         if tag == "g":
@@ -827,8 +849,15 @@ def read_manifest(path: Path):
         where = f"{path}: icons.{name}"
         if not NAME.match(name):
             raise IconError(f"{where}: an icon name is lower case words joined by hyphens")
-        if not isinstance(entry, dict) or set(entry) - {"source", "hotspot"} or "source" not in entry:
-            raise IconError(f"{where}: an icon holds a 'source' and optionally a 'hotspot'")
+        if not isinstance(entry, dict) or set(entry) - {"source", "hotspot", "anchors"} or "source" not in entry:
+            raise IconError(f"{where}: an icon holds a 'source' and optionally a 'hotspot' and 'anchors'")
+        anchors = entry.get("anchors", [])
+        if (
+            not isinstance(anchors, list)
+            or not all(isinstance(a, str) and NAME.match(a) for a in anchors)
+            or len(set(anchors)) != len(anchors)
+        ):
+            raise IconError(f"{where}: anchors are a list of distinct lower-case hyphenated ids")
         hotspot = entry.get("hotspot", [0, 0])
         if (
             not isinstance(hotspot, list)
@@ -837,10 +866,13 @@ def read_manifest(path: Path):
         ):
             raise IconError(f"{where}: a hotspot is [x, y]")
         source = path.parent / entry["source"]
-        width, height, layers = Compiler(source, colours).compile()
+        compiler = Compiler(source, colours, anchors)
+        width, height, layers = compiler.compile()
         if not layers:
             raise IconError(f"{source}: draws nothing")
-        result.append(Icon(name, width, height, (float(hotspot[0]), float(hotspot[1])), layers, [source]))
+        result.append(
+            Icon(name, width, height, (float(hotspot[0]), float(hotspot[1])), layers, [source], compiler.anchors)
+        )
     return roles, result
 
 
@@ -848,9 +880,12 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
     icons = sorted(icons, key=lambda icon: icon.name.encode())
     layers = [layer for icon in icons for layer in icon.layers]
 
+    anchor_count = sum(len(icon.anchors) for icon in icons)
+
     icons_offset = HEADER.size
     roles_offset = icons_offset + ICON.size * len(icons)
-    layers_offset = roles_offset + ROLE.size * len(roles)
+    anchors_offset = roles_offset + ROLE.size * len(roles)
+    layers_offset = anchors_offset + ANCHOR.size * anchor_count
     paths_offset = layers_offset + LAYER.size * len(layers)
 
     # Every outline once, however many layers draw or clip with it.
@@ -872,11 +907,27 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
         return offset, len(encoded)
 
     icon_table = bytearray()
+    anchor_table = bytearray()
     first = 0
+    first_anchor = 0
     for icon in icons:
         offset, size = string(icon.name)
-        icon_table += ICON.pack(offset, size, icon.width, icon.height, *icon.hotspot, first, len(icon.layers))
+        icon_table += ICON.pack(
+            offset,
+            size,
+            icon.width,
+            icon.height,
+            *icon.hotspot,
+            first,
+            len(icon.layers),
+            first_anchor,
+            len(icon.anchors),
+        )
         first += len(icon.layers)
+        # Sorted by name within the icon, so the reader can search them as it does icons.
+        for anchor in sorted(icon.anchors, key=str.encode):
+            anchor_table += ANCHOR.pack(*string(anchor), *icon.anchors[anchor])
+        first_anchor += len(icon.anchors)
 
     role_table = bytearray()
     for role in roles:
@@ -900,9 +951,19 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
 
     total = strings_offset + len(strings)
     header = HEADER.pack(
-        MAGIC, VERSION, total, len(icons), icons_offset, len(roles), roles_offset, len(layers), layers_offset
+        MAGIC,
+        VERSION,
+        total,
+        len(icons),
+        icons_offset,
+        len(roles),
+        roles_offset,
+        len(layers),
+        layers_offset,
+        anchor_count,
+        anchors_offset,
     )
-    return header + icon_table + role_table + layer_table + path_data + strings
+    return header + icon_table + role_table + anchor_table + layer_table + path_data + strings
 
 
 def constant(name: str) -> str:
@@ -923,6 +984,12 @@ def build_header(manifest: Path, set_name: str, icons: list[Icon]) -> str:
     ]
     for icon in sorted(icons, key=lambda icon: icon.name):
         lines.append(f'inline constexpr std::string_view {constant(icon.name)} = "{icon.name}";')
+    anchors = sorted({anchor for icon in icons for anchor in icon.anchors})
+    if anchors:
+        lines += ["", "// The anchors the set's icons declare, for drawing::Icon::anchor.", "namespace anchors {"]
+        for anchor in anchors:
+            lines.append(f'inline constexpr std::string_view {constant(anchor)} = "{anchor}";')
+        lines.append("} // namespace anchors")
     lines.append(f"}} // namespace desktop::icons::{namespace}")
     return "\n".join(lines) + "\n"
 

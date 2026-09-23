@@ -349,6 +349,36 @@ class ManifestTest(CompilerTest):
             mkicons.read_manifest(self.work.manifest({"icon": {"source": "icon.svg"}}))
 
 
+class AnchorTest(CompilerTest):
+    def compile(self, body: str, anchors: list):
+        self.work.svg("icon.svg", body)
+        _, icons = mkicons.read_manifest(self.work.manifest({"icon": {"source": "icon.svg", "anchors": anchors}}))
+        return icons[0]
+
+    def test_an_anchor_is_its_bounds_and_is_not_drawn(self):
+        icon = self.compile(
+            '<rect width="9" height="9"/><g transform="translate(1 2)"><circle id="dot" cx="2" cy="2" r="1"/></g>',
+            ["dot"],
+        )
+        self.assertEqual(len(icon.layers), 1)
+        x, y, width, height = icon.anchors["dot"]
+        self.assertAlmostEqual(x, 2)
+        self.assertAlmostEqual(y, 3)
+        self.assertAlmostEqual(width, 2)
+        self.assertAlmostEqual(height, 2)
+
+    def test_bad_anchors_are_refused(self):
+        for body, anchors, fragment in [
+            ('<rect width="1" height="1"/>', ["missing"], "no shape"),
+            ('<rect width="1" height="1"/><g id="group"><rect width="1" height="1"/></g>', ["group"], "not a group"),
+            ('<rect width="1" height="1"/>', ["Bad"], "anchors are"),
+            ('<rect width="1" height="1" id="a"/><rect width="1" height="1"/>', ["a", "a"], "anchors are"),
+        ]:
+            with self.subTest(anchors=anchors), self.assertRaises(mkicons.IconError) as raised:
+                self.compile(body, anchors)
+            self.assertIn(fragment, str(raised.exception))
+
+
 class BundleTest(CompilerTest):
     def bundle(self):
         self.work.svg(
@@ -356,10 +386,14 @@ class BundleTest(CompilerTest):
             '<path d="M0 0 L1 1" stroke="#000" clip-path="url(#c)"/>'
             '<defs><clipPath id="c"><path d="M0 0 L1 1"/></clipPath></defs>',
         )
-        self.work.svg("a.svg", '<rect width="2" height="3"/>', view="0 0 2 3")
+        self.work.svg(
+            "a.svg",
+            '<rect width="2" height="3"/><rect id="spot" x="0.5" y="1" width="1" height="1.5"/>',
+            view="0 0 2 3",
+        )
         roles, icons = mkicons.read_manifest(
             self.work.manifest(
-                {"zeta": {"source": "b.svg", "hotspot": [1, 2]}, "alpha": {"source": "a.svg"}},
+                {"zeta": {"source": "b.svg", "hotspot": [1, 2]}, "alpha": {"source": "a.svg", "anchors": ["spot"]}},
                 {"#000000": "text"},
             )
         )
@@ -367,8 +401,14 @@ class BundleTest(CompilerTest):
 
     def test_layout(self):
         data, _ = self.bundle()
-        magic, version, size, icon_count, icons, role_count, _, layer_count, layers = mkicons.HEADER.unpack_from(data)
-        self.assertEqual((magic, version, size), (b"DICN", 1, len(data)))
+        magic, version, size, icon_count, icons, role_count, _, layer_count, layers, anchor_count, anchors = (
+            mkicons.HEADER.unpack_from(data)
+        )
+        self.assertEqual((magic, version, size), (b"DICN", 2, len(data)))
+        self.assertEqual(anchor_count, 1)
+        name, length, *rectangle = mkicons.ANCHOR.unpack_from(data, anchors)
+        self.assertEqual(data[name : name + length], b"spot")
+        self.assertEqual(rectangle, [0.5, 1.0, 1.0, 1.5])
         self.assertEqual((icon_count, role_count), (2, 1))
 
         # Sorted by name, so the reader can search.
@@ -378,6 +418,8 @@ class BundleTest(CompilerTest):
         self.assertEqual(entries[0][2:4], (2.0, 3.0))
         self.assertEqual(entries[1][4:6], (1.0, 2.0))
         self.assertEqual(sum(e[7] for e in entries), layer_count)
+        self.assertEqual((entries[0][8], entries[0][9]), (0, 1))
+        self.assertEqual(entries[1][9], 0)
 
         # The stroke and its clip are the same outline, stored once.
         layer = mkicons.LAYER.unpack_from(data, layers + entries[1][6] * mkicons.LAYER.size)
@@ -395,6 +437,8 @@ class BundleTest(CompilerTest):
         self.assertIn("namespace desktop::icons::my_set {", header)
         self.assertIn('kSet = "MySet"', header)
         self.assertIn('kAlpha = "alpha"', header)
+        self.assertIn("namespace anchors {", header)
+        self.assertIn('kSpot = "spot"', header)
         self.assertEqual(mkicons.constant("resize-ew"), "kResizeEw")
         self.assertEqual(mkicons.set_name(Path("text-cursors.json")), "TextCursors")
 

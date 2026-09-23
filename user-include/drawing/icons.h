@@ -37,6 +37,10 @@ public:
   // the manifest says otherwise.
   SkPoint hotspot() const { return hotspot_; }
 
+  // A rectangle the icon leaves for its caller to draw into -- a battery's level -- in the same
+  // units. Empty for a name the icon does not declare. See icons/README.md.
+  std::optional<SkRect> anchor(std::string_view name) const;
+
   // Draws in the icon's own units with its viewBox's corner at the canvas origin. The caller
   // translates and scales the canvas; nothing here clips to the icon's size.
   void draw(SkCanvas &canvas, const Palette &palette = {}) const;
@@ -54,6 +58,7 @@ private:
   SkSize size_ = SkSize::MakeEmpty();
   SkPoint hotspot_ = {0, 0};
   std::vector<Layer> layers_;
+  std::vector<std::pair<std::string, SkRect>> anchors_;
 };
 
 // A compiled set of icons: one file per set, produced from SVG by tools/mkicons.py. Everything in

@@ -6,6 +6,7 @@
 #include <drawing/raster.h>
 #include <fcntl.h>
 #include <fstream>
+#include <icons/controls.h>
 #include <iterator>
 #include <sys/stat.h>
 #include <ui/paint.h>
@@ -73,6 +74,19 @@ bool writeTree(const std::string &path, const char *text) {
   const auto length = std::strlen(text);
   const bool written = ::write(descriptor, text, length) == static_cast<ssize_t>(length);
   return ::close(descriptor) == 0 && written;
+}
+
+// The framework's pictures from the Controls set the build compiled, read once out of
+// ICON_DIRECTORY. Empty when it cannot be read, which the icon checks below then report.
+const ui::Pictures &controlPictures() {
+  static const auto pictures = [] {
+    std::ifstream file(std::string(ICON_DIRECTORY) + std::string(icons::controls::kSet) + ".icons",
+                       std::ios::binary);
+    std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
+    auto set = drawing::Icons::copy(bytes);
+    return set ? ui::Pictures(*set) : ui::Pictures();
+  }();
+  return pictures;
 }
 
 std::string scratchRoot() {
@@ -301,11 +315,11 @@ void controls() {
 }
 // The two icon glyphs, drawn into a raster and counted by colour.
 //
-// These are drawn in code rather than from an icon set, and there is no reference image to compare
-// against, so what is asserted is what the drawing has to be true of. Counting one colour rather
-// than every pixel that is not the background is the whole trick: the battery's body is opaque
-// either way, so a count of marked pixels cannot tell a full battery from an empty one, while a
-// count of the fill's own colour can.
+// They come from the Controls set as the build compiled it, and there is no reference image to
+// compare against, so what is asserted is what the drawing has to be true of. Counting one colour
+// rather than every pixel that is not the background is the whole trick: the battery's body is
+// opaque either way, so a count of marked pixels cannot tell a full battery from an empty one,
+// while a count of the fill's own colour can.
 void icons(const std::vector<unsigned char> &bytes) {
   constexpr uint32_t kExtent = 32;
 
@@ -329,7 +343,7 @@ void icons(const std::vector<unsigned char> &bytes) {
     ui::Tree tree;
     tree.update(ui::row("bar", {std::move(element)}));
     tree.layout(kExtent, kExtent, 0);
-    check(ui::paint(*target->getCanvas(), tree, text, 1.0f), "icon painted");
+    check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), 1.0f), "icon painted");
 
     size_t drawn = 0;
     for (auto pixel : pixels) {
@@ -396,10 +410,11 @@ void raster(const std::vector<unsigned char> &bytes, const char *output) {
           return;
         }
         drawing::Text text(*face);
-        check(ui::paint(*target->getCanvas(), tree, text, scale / 120.0f),
+        check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), scale / 120.0f),
               "Settings raster painted");
         SkPictureRecorder recorder;
-        check(ui::paint(*recorder.beginRecording(pw, ph), tree, text, scale / 120.0f),
+        check(ui::paint(*recorder.beginRecording(pw, ph), tree, text, controlPictures(),
+                        scale / 120.0f),
               "Settings recorded");
         picture = recorder.finishRecordingAsPicture();
       }

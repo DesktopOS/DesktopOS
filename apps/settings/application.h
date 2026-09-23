@@ -216,7 +216,7 @@ private:
       {
         auto raster =
             drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-        if (!raster || !ui::paint(*raster->getCanvas(), tree, *text_, scale_ / 120.0f)) {
+        if (!raster || !ui::paint(*raster->getCanvas(), tree, *text_, pictures_, scale_ / 120.0f)) {
           fail("Could not paint Settings.");
           break;
         }
@@ -280,6 +280,7 @@ private:
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> face_;
   std::unique_ptr<drawing::Text> text_;
+  ui::Pictures pictures_ = ui::Pictures::installed();
   uint32_t scale_ = 0;
   bool smoke_ = false, running_ = true, dirty_ = true;
 };

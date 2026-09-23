@@ -20,12 +20,13 @@ namespace desktop::drawing {
 namespace {
 
 constexpr char kMagic[4] = {'D', 'I', 'C', 'N'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr uint32_t kNoRole = 0xffffffff;
 
-constexpr size_t kHeaderSize = 36;
-constexpr size_t kIconSize = 32;
+constexpr size_t kHeaderSize = 44;
+constexpr size_t kIconSize = 40;
 constexpr size_t kRoleSize = 8;
+constexpr size_t kAnchorSize = 24;
 constexpr size_t kLayerSize = 32;
 constexpr size_t kPathHeaderSize = 8;
 
@@ -40,6 +41,8 @@ struct Header {
   uint32_t roles;
   uint32_t layerCount;
   uint32_t layers;
+  uint32_t anchorCount;
+  uint32_t anchors;
 };
 
 struct IconRecord {
@@ -51,6 +54,8 @@ struct IconRecord {
   float hotspotY;
   uint32_t firstLayer;
   uint32_t layerCount;
+  uint32_t firstAnchor;
+  uint32_t anchorCount;
 };
 
 struct LayerRecord {
@@ -81,7 +86,7 @@ bool fits(std::span<const uint8_t> bytes, uint64_t offset, uint64_t length) {
 Header header(std::span<const uint8_t> bytes) {
   return {read<uint32_t>(bytes, 8),  read<uint32_t>(bytes, 12), read<uint32_t>(bytes, 16),
           read<uint32_t>(bytes, 20), read<uint32_t>(bytes, 24), read<uint32_t>(bytes, 28),
-          read<uint32_t>(bytes, 32)};
+          read<uint32_t>(bytes, 32), read<uint32_t>(bytes, 36), read<uint32_t>(bytes, 40)};
 }
 
 IconRecord icon(std::span<const uint8_t> bytes, const Header &top, size_t index) {
@@ -89,7 +94,8 @@ IconRecord icon(std::span<const uint8_t> bytes, const Header &top, size_t index)
   return {read<uint32_t>(bytes, at),      read<uint32_t>(bytes, at + 4),
           read<float>(bytes, at + 8),     read<float>(bytes, at + 12),
           read<float>(bytes, at + 16),    read<float>(bytes, at + 20),
-          read<uint32_t>(bytes, at + 24), read<uint32_t>(bytes, at + 28)};
+          read<uint32_t>(bytes, at + 24), read<uint32_t>(bytes, at + 28),
+          read<uint32_t>(bytes, at + 32), read<uint32_t>(bytes, at + 36)};
 }
 
 LayerRecord layer(std::span<const uint8_t> bytes, const Header &top, size_t index) {
@@ -207,6 +213,15 @@ std::optional<SkColor> Palette::find(std::string_view role) const {
   return std::nullopt;
 }
 
+std::optional<SkRect> Icon::anchor(std::string_view name) const {
+  for (const auto &[named, rectangle] : anchors_) {
+    if (named == name) {
+      return rectangle;
+    }
+  }
+  return std::nullopt;
+}
+
 void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
   for (const auto &layer : layers_) {
     SkAutoCanvasRestore restore(&canvas, layer.clip.has_value());
@@ -259,8 +274,25 @@ bool Icons::check() {
   auto top = header(bytes_);
   if (top.size != bytes_.size() || !fits(bytes_, top.icons, uint64_t{top.iconCount} * kIconSize) ||
       !fits(bytes_, top.roles, uint64_t{top.roleCount} * kRoleSize) ||
-      !fits(bytes_, top.layers, uint64_t{top.layerCount} * kLayerSize)) {
+      !fits(bytes_, top.layers, uint64_t{top.layerCount} * kLayerSize) ||
+      !fits(bytes_, top.anchors, uint64_t{top.anchorCount} * kAnchorSize)) {
     return false;
+  }
+
+  // Each icon's anchors are sorted by name, like the icons are; a rectangle is finite and not
+  // inside out.
+  for (uint32_t index = 0; index < top.anchorCount; ++index) {
+    auto at = top.anchors + index * kAnchorSize;
+    auto length = read<uint32_t>(bytes_, at + 4);
+    if (length == 0 || !fits(bytes_, read<uint32_t>(bytes_, at), length)) {
+      return false;
+    }
+    for (size_t field = 8; field < kAnchorSize; field += 4) {
+      auto value = read<float>(bytes_, at + field);
+      if (!finite(value) || (field >= 16 && value < 0)) {
+        return false;
+      }
+    }
   }
 
   for (uint32_t index = 0; index < top.roleCount; ++index) {
@@ -287,8 +319,18 @@ bool Icons::check() {
     if (record.nameLength == 0 || !fits(bytes_, record.name, record.nameLength) ||
         !finite(record.width) || !finite(record.height) || record.width <= 0 ||
         record.height <= 0 || !finite(record.hotspotX) || !finite(record.hotspotY) ||
-        uint64_t{record.firstLayer} + record.layerCount > top.layerCount) {
+        uint64_t{record.firstLayer} + record.layerCount > top.layerCount ||
+        uint64_t{record.firstAnchor} + record.anchorCount > top.anchorCount) {
       return false;
+    }
+    std::string_view previousAnchor;
+    for (uint32_t anchor = 0; anchor < record.anchorCount; ++anchor) {
+      auto at = top.anchors + (record.firstAnchor + anchor) * kAnchorSize;
+      auto named = text(bytes_, read<uint32_t>(bytes_, at), read<uint32_t>(bytes_, at + 4));
+      if (anchor > 0 && !(previousAnchor < named)) {
+        return false;
+      }
+      previousAnchor = named;
     }
     auto name = text(bytes_, record.name, record.nameLength);
     if (index > 0 && !(previous < name)) {
@@ -359,6 +401,14 @@ std::optional<Icon> Icons::find(std::string_view wanted) const {
       built.paint.setStrokeJoin(static_cast<SkPaint::Join>(source.join));
     }
     result.layers_.push_back(std::move(built));
+  }
+
+  for (uint32_t index = 0; index < record.anchorCount; ++index) {
+    auto at = top.anchors + (record.firstAnchor + index) * kAnchorSize;
+    result.anchors_.emplace_back(
+        text(bytes_, read<uint32_t>(bytes_, at), read<uint32_t>(bytes_, at + 4)),
+        SkRect::MakeXYWH(read<float>(bytes_, at + 8), read<float>(bytes_, at + 12),
+                         read<float>(bytes_, at + 16), read<float>(bytes_, at + 20)));
   }
   return result;
 }

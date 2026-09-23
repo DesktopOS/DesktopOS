@@ -5,6 +5,7 @@
 mkicons_tool = files('../tools/mkicons.py')
 
 icon_sets = {
+  'Controls': 'controls',
   'Cursors': 'cursors',
   'Window': 'window',
 }

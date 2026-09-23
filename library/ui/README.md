@@ -64,8 +64,10 @@ is no pressed appearance, because a press activates immediately.
 pictures share is a fixed 32-unit square that is hit-tested, raises under the
 pointer and activates on a press. Two of them exist: a battery, filled in
 proportion to `Element::value` with a bolt across it when `checked` is set, and a
-power sign. Both are Skia paths beside the checkbox's tick; there are no icon
-assets in this tree.
+power sign. They and the checkbox's tick come from the Controls
+[icon set](../../icons/README.md), which callers load once with `ui::Pictures::installed()` and
+pass to `ui::paint`. The battery's level is filled by code across the `level` anchor its picture
+declares. A picture the set lacks is not drawn.
 
 An icon with an action is a control and wears a button's raised ring; one without
 is a reading, wears nothing and is drawn in the ordinary colour rather than the
@@ -98,8 +100,8 @@ accessibility provider and semantic change delivery remain future work.
 
 ## Drawing and shutdown
 
-`ui::paint` takes a caller-owned `SkCanvas` and `drawing::Text` sized for the window
-scale. It requires no pixel mapping or presentation API. Settings separately wraps
+`ui::paint` takes a caller-owned `SkCanvas`, a `drawing::Text` sized for the window
+scale and the `ui::Pictures` it draws icons with. It requires no pixel mapping or presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle. Shared
 [theme colors](../../user-include/ui/theme.h) supply controls and compositor chrome.

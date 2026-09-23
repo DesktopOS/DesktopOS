@@ -685,9 +685,10 @@ ui_test = executable(
     '../library/settings/json.cpp',
     '../library/settings/registry.cpp',
   ),
+  sources: icon_headers,
   native: true,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
-  cpp_args: skia_flags + font_native_flags + boost_include + toml_include + first_party_warning_flags,
+  cpp_args: skia_flags + font_native_flags + boost_include + toml_include + icon_native_flags + first_party_warning_flags,
 )
 test('declarative controls', ui_test)
 

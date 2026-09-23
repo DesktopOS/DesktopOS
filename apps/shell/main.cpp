@@ -483,7 +483,7 @@ private:
         // of the same colour as the panel with nothing saying where it ends.
         canvas.clear(drawing::opaque(ui::theme::face));
         surfaceTree_.layout(configuration.width, configuration.height, 8);
-        if (!ui::paint(canvas, surfaceTree_, *text_, scale_ / 120.0f)) {
+        if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, scale_ / 120.0f)) {
           break;
         }
 
@@ -581,7 +581,7 @@ private:
         // then the clock and the icons against the right edge. Nothing here is placed by hand any
         // more, which is what gives the icons hit testing.
         tree_.layout(configuration.width, configuration.height, 4);
-        if (!ui::paint(canvas, tree_, *text_, scale)) {
+        if (!ui::paint(canvas, tree_, *text_, pictures_, scale)) {
           fail("Could not paint the bar");
           break;
         }
@@ -647,6 +647,7 @@ private:
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> face_;
   std::unique_ptr<drawing::Text> text_;
+  ui::Pictures pictures_ = ui::Pictures::installed();
   uint32_t scale_ = 0;
   Model model_;
   ui::Tree tree_;

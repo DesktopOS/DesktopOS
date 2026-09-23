@@ -7,6 +7,7 @@
  **********************************************************/
 #include <drawing/icons.h>
 #include <drawing/raster.h>
+#include <icons/controls.h>
 #include <icons/cursors.h>
 #include <icons/window.h>
 
@@ -109,7 +110,8 @@ bool inkOutside(const Drawn &drawn) {
 }
 
 void everyInstalledIcon() {
-  for (auto set : {desktop::icons::cursors::kSet, desktop::icons::window::kSet}) {
+  for (auto set : {desktop::icons::controls::kSet, desktop::icons::cursors::kSet,
+                   desktop::icons::window::kSet}) {
     auto icons = Icons::copy(readSet(set));
     check(std::string(set) + " opens", icons != nullptr);
     if (!icons) {
@@ -216,6 +218,31 @@ void palettes() {
   check("a palette of the authored colours changes nothing", plain.pixels == themed.pixels);
 }
 
+void anchors() {
+  auto controls = Icons::copy(readSet(desktop::icons::controls::kSet));
+  if (!controls) {
+    check("the Controls set opens", false);
+    return;
+  }
+
+  // The battery leaves its level to code: a rectangle inside the body, which the body's own
+  // drawing does not cover, since the anchor's shape is not drawn.
+  auto battery = *controls->find(desktop::icons::controls::kBattery);
+  auto level = battery.anchor(desktop::icons::controls::anchors::kLevel);
+  check("the battery declares its level", level.has_value());
+  if (level) {
+    check("the level is where battery.svg puts it", *level == SkRect::MakeXYWH(6, 12, 16, 8));
+    auto drawn = draw(battery, 1.0f);
+    auto middle = drawn.at(kMargin + 14, kMargin + 16);
+    check("the level's shape is not drawn", middle == 0xffffffff);
+  }
+  check("an undeclared anchor is not found", !battery.anchor("nothing").has_value());
+  check("nor is one on an icon without any",
+        !controls->find(desktop::icons::controls::kPower)
+             ->anchor(desktop::icons::controls::anchors::kLevel)
+             .has_value());
+}
+
 void refusals() {
   auto good = readSet(desktop::icons::window::kSet);
   if (good.empty()) {
@@ -240,7 +267,7 @@ void refusals() {
   refused("nothing", [](auto &bytes) { bytes.clear(); });
   refused("a short header", [](auto &bytes) { bytes.resize(20); });
   refused("another magic", [](auto &bytes) { bytes[0] = 'X'; });
-  refused("another version", [&](auto &bytes) { put(bytes, 4, 2); });
+  refused("another version", [&](auto &bytes) { put(bytes, 4, 3); });
   refused("a truncated file", [](auto &bytes) { bytes.pop_back(); });
   refused("a longer file", [](auto &bytes) { bytes.push_back(0); });
 
@@ -254,10 +281,10 @@ void refusals() {
     // Swap the first two icons' names.
     auto first = get(bytes, icons);
     auto firstLength = get(bytes, icons + 4);
-    put(bytes, icons, get(bytes, icons + 32));
-    put(bytes, icons + 4, get(bytes, icons + 36));
-    put(bytes, icons + 32, first);
-    put(bytes, icons + 36, firstLength);
+    put(bytes, icons, get(bytes, icons + 40));
+    put(bytes, icons + 4, get(bytes, icons + 44));
+    put(bytes, icons + 40, first);
+    put(bytes, icons + 44, firstLength);
   });
   refused("a zero width", [&](auto &bytes) { put(bytes, icons + 8, 0); });
   refused("layers past the table", [&](auto &bytes) { put(bytes, icons + 28, layerCount + 1); });
@@ -265,6 +292,22 @@ void refusals() {
   refused("a role that is not declared", [&](auto &bytes) { put(bytes, layers + 8, 99); });
   refused("a path inside the header", [&](auto &bytes) { put(bytes, layers + 20, 4); });
   refused("a path past the end", [&](auto &bytes) { put(bytes, layers + 20, 0xfffffff0); });
+
+  // And the anchors, which only the Controls set has.
+  auto controls = readSet(desktop::icons::controls::kSet);
+  auto anchors = get(controls, 40);
+  auto refusedControls = [&](const char *what, auto &&change) {
+    auto bytes = controls;
+    change(bytes);
+    check(std::string("refuses ") + what, Icons::copy(bytes) == nullptr);
+  };
+  check("accepts the Controls set unchanged", Icons::copy(controls) != nullptr);
+  refusedControls("an anchor table past the end", [&](auto &bytes) { put(bytes, 36, 1u << 28); });
+  refusedControls("an anchor name past the end",
+                  [&](auto &bytes) { put(bytes, anchors, 0xfffffff0); });
+  refusedControls("a negative anchor width",
+                  [&](auto &bytes) { put(bytes, anchors + 16, 0xbf800000); });
+  refusedControls("a non-finite anchor", [&](auto &bytes) { put(bytes, anchors + 8, 0x7f800000); });
 
   auto path = get(good, layers + 20);
   refused("a path that does not begin by moving", [&](auto &bytes) { bytes[path + 8] = 1; });
@@ -282,6 +325,7 @@ int main() {
   names();
   arrow();
   palettes();
+  anchors();
   refusals();
 
   if (failures) {
