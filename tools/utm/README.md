@@ -1,9 +1,10 @@
 # UTM graphics runtime
 
-DesktopOS can use the QEMU and graphics libraries bundled with UTM 5.0.5 on
+DesktopOS can use the QEMU and graphics libraries bundled with UTM on
 macOS. It builds its own small QEMU launcher, render-server
 copy and CocoaSpice viewer in the selected build directory. It does not modify the
-installed application.
+installed application. The build-local render-server copy tracks the bundled
+binary's content so an application upgrade refreshes it.
 
 The host path uses `virtio-gpu-gl-pci` with Venus, blob resources and a 1 GiB host
 memory aperture. QEMU sends display updates through a local SPICE socket. The
@@ -11,8 +12,9 @@ viewer imports CocoaSpice's IOSurface updates and presents them with Metal. A
 headless run starts the same GPU and renderer but omits the viewer.
 
 The runtime sets UTM's MoltenVK ICD, ANGLE Metal backend, framework search path and
-render-server path explicitly. Startup validates the UTM version, required files,
-a hardware Vulkan 1.1 device and the QEMU Venus property before the VM starts.
+render-server path explicitly. Startup checks the required files, a hardware
+Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties
+before the VM starts. It does not require a particular UTM version.
 The guest presentation path is not ready, so `auto` and `cpu` currently use
 ordinary QEMU and the existing framebuffer drivers. `vulkan` fails before boot
 with the missing guest capability. Once accelerated presentation is available,
@@ -21,6 +23,14 @@ with the missing guest capability. Once accelerated presentation is available,
 
 The accelerated QEMU device remains compatible with the existing virtio-gpu 2D
 driver, so the CPU desktop can boot and scan out while the guest Vulkan stack is
-unavailable. The UTM path currently requires the installed 5.0.5 bundle at
-`/Applications/UTM.app`; `--utm` can select another location containing that exact
-version.
+unavailable. The default bundle is `/Applications/UTM.app`; `--utm` can select
+another location.
+
+On 2026-09-25, the installed UTM 5.0.6 bundle passed the host Vulkan and QEMU
+property probes for aarch64 and x86_64. Both production guests reached the
+desktop with the virtio GPU and CPU drawing through that runtime. The CocoaSpice
+viewer displayed the aarch64 desktop. These checks verify host presentation of
+CPU-rendered frames, not guest Vulkan drawing or GPU image scanout.
+QMP `screendump` returned a black frame on that UTM GL display, while the
+ordinary CPU QEMU path produced a nonblack frame; use the viewer to inspect the
+UTM display until GL readback is available.

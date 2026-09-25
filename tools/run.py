@@ -651,7 +651,7 @@ def main() -> int:
         "--utm",
         default="/Applications/UTM.app",
         metavar="APP",
-        help="UTM 5.0.5 bundle supplying the Mac Vulkan host runtime",
+        help="UTM bundle supplying the Mac Vulkan host runtime",
     )
     parser.add_argument(
         "--hardware",

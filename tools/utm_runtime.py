@@ -1,7 +1,8 @@
-"""Build local host helpers and launch the pinned UTM Vulkan runtime."""
+"""Build local host helpers and launch a validated UTM Vulkan runtime."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import plistlib
 import shutil
@@ -32,13 +33,6 @@ class Runtime:
     def validate(self) -> None:
         if sys.platform != "darwin":
             raise Unavailable("The UTM runtime requires macOS")
-        try:
-            with (self.contents / "Info.plist").open("rb") as source:
-                version = plistlib.load(source)["CFBundleShortVersionString"]
-        except (OSError, KeyError, plistlib.InvalidFileException) as error:
-            raise Unavailable(f"Cannot read UTM at {self.app}: {error}") from error
-        if version != "5.0.5":
-            raise Unavailable(f"UTM {version} has not been validated; this runtime requires 5.0.5")
         for path in (self.library, self.icd, self.bundled_renderer):
             if not path.is_file():
                 raise Unavailable(f"UTM runtime component is missing: {path}")
@@ -89,12 +83,19 @@ class Runtime:
                 check=True,
                 capture_output=True,
             )
-        if outdated(self.renderer, [self.bundled_renderer]):
+        renderer_digest = hashlib.sha256(self.bundled_renderer.read_bytes()).hexdigest()
+        renderer_stamp = self.directory / "desktop-render-server.source-sha256"
+        if (
+            not self.renderer.is_file()
+            or not renderer_stamp.is_file()
+            or renderer_stamp.read_text().strip() != renderer_digest
+        ):
             # UTM's helper links private renderer entry points unavailable in its shared library.
             # This build-local copy has standalone signing; the installed bundle is never changed.
             shutil.copyfile(self.bundled_renderer, self.renderer)
             self.renderer.chmod(0o755)
             subprocess.run(["codesign", "--force", "--sign", "-", str(self.renderer)], check=True, capture_output=True)
+            renderer_stamp.write_text(renderer_digest + "\n")
         if viewer:
             self.build_viewer()
 
@@ -111,8 +112,12 @@ class Runtime:
             text=True,
             timeout=20,
         )
-        if result_device.returncode or "venus=<bool>" not in result_device.stdout + result_device.stderr:
-            raise Unavailable("UTM's QEMU library does not support Venus")
+        properties = result_device.stdout + result_device.stderr
+        available = {line.strip().partition("=")[0] for line in properties.splitlines() if "=" in line}
+        required = {"venus": "Venus", "blob": "blob resources", "hostmem": "host memory"}
+        missing = [name for property_name, name in required.items() if property_name not in available]
+        if result_device.returncode or missing:
+            raise Unavailable("UTM's QEMU library lacks " + ", ".join(missing or ["virtio-gpu-gl-pci"]))
         return result.stdout.strip()
 
     def command(self, original: list[str], socket: str) -> list[str]:
@@ -136,7 +141,7 @@ class Runtime:
                 index += 2
                 continue
             if self.architecture == "aarch64" and argument.startswith("virt,"):
-                # UTM 5.0.5 predates the virt machine's msi selector. Its board
+                # UTM's virt machine predates the msi selector. Its board
                 # still routes PCI INTx interrupts, which virtio-gpu can use.
                 argument = argument.replace(",msi=gicv2m", "")
             arguments.append(argument)
@@ -165,14 +170,17 @@ class Runtime:
         renderer = ROOT / "external/cocoaspice/Sources/CocoaSpiceRenderer"
         sources = [ROOT / "tools/utm/viewer.m", renderer / "CSMetalRenderer.m"]
         sources += sorted(p for p in cocoa.glob("*.m") if not p.name.startswith("CSUSB") and p.name != "gst_ios_init.m")
+        resources = self.viewer / "Contents/Resources"
+        resources.mkdir(parents=True, exist_ok=True)
+        shaders = self.contents / "Resources/CocoaSpice_CocoaSpiceRenderer.bundle"
+        shader_copy = resources / shaders.name
+        if shader_copy.exists():
+            shutil.rmtree(shader_copy)
+        shutil.copytree(shaders, shader_copy)
         executable = self.viewer / "Contents/MacOS/DesktopViewer"
         if not outdated(executable, sources + list(cocoa.rglob("*.h")) + [Path(__file__)]):
             return
         executable.parent.mkdir(parents=True, exist_ok=True)
-        resources = self.viewer / "Contents/Resources"
-        resources.mkdir(exist_ok=True)
-        shaders = self.contents / "Resources/CocoaSpice_CocoaSpiceRenderer.bundle"
-        shutil.copytree(shaders, resources / shaders.name, dirs_exist_ok=True)
         with (self.viewer / "Contents/Info.plist").open("wb") as into:
             plistlib.dump(
                 {

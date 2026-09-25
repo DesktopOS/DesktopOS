@@ -19,9 +19,10 @@ The resulting `libvulkan_virtio.so` and ICD manifest are installed on the system
 volume. The Khronos loader opens the ICD only when an application requests
 Vulkan; CPU drawing does not load it.
 
-This port has not passed a guest Vulkan instance smoke test on the UTM 5.0.5
-runtime. On aarch64, command submission reached the host MoltenVK instance
-creation, but the guest did not receive the Venus reply. The compositor does not
-load the ICD during startup. GPU drawing and scanout require that transport
-issue to be resolved and the image sharing and presentation contracts to be
-implemented.
+This port has not passed a guest Vulkan instance smoke test. On the UTM 5.0.5
+runtime, aarch64 command submission reached host MoltenVK instance creation, but
+the guest did not receive the Venus reply. UTM 5.0.6 passed host capability
+probes and CPU guest boots; the guest Vulkan instance has not been retested on
+that version. The compositor does not load the ICD during startup. GPU drawing
+and scanout require the transport issue to be resolved and the image sharing
+and presentation contracts to be implemented.
