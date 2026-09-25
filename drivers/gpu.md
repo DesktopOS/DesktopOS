@@ -17,8 +17,13 @@ The returned pageset covers only that range and enforces the cache mode returned
 `RESOURCE_MAP_BLOB`. Before `UNMAP_BLOB`, resource destruction or client teardown can make
 the range reusable, the driver permanently revokes every mapping of the pageset. A failed
 unmap leaves the range quarantined.
+On cacheable mappings, clients write back dirty lines before host access and
+invalidate lines after host writes are complete. They must coordinate ownership
+of each affected cache line; the cache operations do not synchronize GPU work.
 
 The compositor currently runs an allocation, mapping and revocation probe when this service
-is present, then continues with CPU drawing and 2D presentation. Venus userspace, Vulkan
-rendering, shared application images and accelerated compositor scanout are the remaining
-steps before `--graphics=vulkan` can pass its guest presentation check.
+is present, then continues with CPU drawing and 2D presentation. The optional
+[Mesa Venus ICD](../ports/mesa/README.md) uses this service, but Vulkan rendering,
+shared application images and accelerated compositor scanout are not available yet.
+`--graphics=auto` therefore selects the CPU QEMU path and `--graphics=vulkan`
+reports that guest presentation is unavailable.

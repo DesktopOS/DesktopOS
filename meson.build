@@ -1085,6 +1085,8 @@ system_libraries = {
   'libtestplugin.so': test_plugin_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
+  'libvulkan_virtio.so': mesa_venus_icd[0],
+  'vulkan/icd.d/virtio_icd.json': mesa_venus_icd[1],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],

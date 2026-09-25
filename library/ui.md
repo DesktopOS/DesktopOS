@@ -128,7 +128,9 @@ when clients ship different rendering libraries.
 GPU rendering remains incomplete. The virtio-gpu driver now exposes the
 [native GPU service](../drivers/gpu.md), including Venus capabilities, fenced submission,
 host-visible blob mappings and direct blob scanout. The compositor validates allocation and
-mapping at startup but still draws and presents through the CPU framebuffer. Keep scene
+mapping at startup but still draws and presents through the CPU framebuffer. The
+[Mesa Venus ICD](../ports/mesa/README.md) is installed as an optional driver; it has
+not passed guest instance creation on the UTM runtime. Keep scene
 commands independent of CPU pixel mappings and window transport. Scene
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See

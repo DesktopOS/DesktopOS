@@ -19,6 +19,7 @@ subdir('base-rpc')
 subdir('base-cpp')
 subdir('gpu')
 subdir('vulkan')
+subdir('mesa')
 subdir('settings')
 
 # Libraries above the base system, which link against it and the interfaces they use. A program
