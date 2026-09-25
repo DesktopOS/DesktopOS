@@ -17,6 +17,24 @@
 // check pointers.
 namespace desktop::kernel::syscall {
 
+SystemCallError cacheWriteback(const void *address, size_t size) {
+  auto &space = currentProcess()->addressSpace();
+  if (size && !isReadable(space, address, size)) {
+    return SystemCallError::kAccess;
+  }
+  writebackDataCache(address, size);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError cacheInvalidate(void *address, size_t size) {
+  auto &space = currentProcess()->addressSpace();
+  if (size && !isReadable(space, address, size)) {
+    return SystemCallError::kAccess;
+  }
+  invalidateDataCache(address, size);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintptr_t *start,
                             VmarHandle *vmar) {
   if (!size) {

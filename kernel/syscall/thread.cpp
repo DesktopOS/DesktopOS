@@ -6,9 +6,15 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
+#include <kernel/processor.h>
 
 // The kernel side of common-include/base/system/thread.h.
 namespace desktop::kernel::syscall {
+
+SystemCallError threadYield() {
+  sleep(1);
+  return SystemCallError::kSuccess;
+}
 
 void exitThread(long) {
   // Ends this thread only. If it is the process's last thread, the reaper still tears the process

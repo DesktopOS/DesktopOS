@@ -353,6 +353,12 @@ void invalidateTlb(void *address = nullptr);
 // Invalidates a run of addresses at once. Above a threshold it flushes everything instead.
 void invalidateTlbRange(void *address, size_t pages);
 
+// Makes CPU writes visible outside the cache hierarchy, or discards cached copies after an
+// external writer has finished. Each architecture supplies the maintenance its coherency model
+// requires.
+void writebackDataCache(const void *address, size_t size);
+void invalidateDataCache(void *address, size_t size);
+
 // Moves every processor off `root` and onto `replacement` before the tables behind `root` are
 // freed. A processor still using freed tables would fault on its next instruction, and again while
 // pushing the fault frame.

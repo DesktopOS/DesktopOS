@@ -23,10 +23,10 @@
 
 extern "C" {
 
-// sleep(0) waits on a zero-length timer, the kernel's cheapest deschedule-and-requeue. The
-// contended paths in pthread.cpp use the same primitive.
+// A one-microsecond timer wait lets another runnable thread run. The contended paths in
+// pthread.cpp use the same primitive.
 int sched_yield(void) noexcept {
-  desktop::kernel::sleep(0);
+  desktop::kernel::sleep(1);
   return 0;
 }
 

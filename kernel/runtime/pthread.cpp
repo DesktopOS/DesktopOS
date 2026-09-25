@@ -18,9 +18,8 @@
  * libc++ being initialized. Everything is a plain word plus atomic builtins, which also keeps the
  *   PTHREAD_*_INITIALIZER aggregates valid.
  *
- *   Contended waits yield to the scheduler rather than spin. sleep(0) waits on a zero-length timer,
- *   which deschedules the caller and requeues it, the cheapest real block available. Spinning would
- *   livelock a uniprocessor boot, where the lock holder cannot run until the spinner yields.
+ *   Contended waits yield to the scheduler rather than spin. A one-microsecond timer wait
+ *   lets a lock holder run on a uniprocessor boot.
  */
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -29,7 +28,7 @@
 namespace {
 
 // Hand the CPU back while waiting for another thread to make progress.
-void yield() { desktop::kernel::sleep(0); }
+void yield() { desktop::kernel::sleep(1); }
 
 unsigned long currentThreadId() {
   // Thread::current() is null before the process manager starts, and static initializers that take

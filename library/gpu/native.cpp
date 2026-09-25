@@ -2,6 +2,7 @@
 
 #include <base/channel.h>
 #include <base/executor.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -74,6 +75,8 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
   openDevices.setName("devices");
   auto devices = co_await openDevices.send();
   if (!devices.ok()) {
+    desktop::base::logWarning("Opening the device registry for GPU access failed with %ld.",
+                              static_cast<long>(devices.status()));
     registryTransport.stop();
     gpu.executor.stop();
     co_return;
@@ -89,6 +92,8 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
   openDisplay.setName("display/0");
   auto display = co_await openDisplay.send();
   if (!display.ok()) {
+    desktop::base::logWarning("Opening display/0 for GPU access failed with %ld.",
+                              static_cast<long>(display.status()));
     devicesTransport.stop();
     registryTransport.stop();
     gpu.executor.stop();
@@ -127,6 +132,9 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
     gpu.maxTimelines = capabilities.results().getMaxTimelines();
     gpu.apertureSize = capabilities.results().getApertureSize();
     okay = true;
+  } else {
+    desktop::base::logWarning("Reading GPU capabilities failed with %ld.",
+                              static_cast<long>(capabilities.status()));
   }
 
   displayTransport.stop();
@@ -151,6 +159,9 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
     context->client = std::make_unique<desktop::rpc::GpuContext::Client>(*context->transport);
     context->transport->start();
     result = context.release();
+  } else {
+    desktop::base::logWarning("Creating GPU context %s failed with %ld.", name,
+                              static_cast<long>(created.status()));
   }
   gpu.executor.stop();
 }
@@ -158,6 +169,10 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
 desktop::base::Task destroyContext(desktop_gpu_context &context, bool &okay) {
   auto destroyed = co_await context.client->destroyRequest().send();
   okay = destroyed.ok();
+  if (!okay) {
+    desktop::base::logWarning("Destroying a GPU context failed with %ld.",
+                              static_cast<long>(destroyed.status()));
+  }
   context.gpu->executor.stop();
 }
 
@@ -175,6 +190,10 @@ desktop::base::Task submit(desktop_gpu_context &context, const void *command, si
   if (submitted.ok()) {
     completion = submitted.results().getCompletion();
     okay = true;
+  } else {
+    desktop::base::logWarning("Submitting %llu GPU command bytes on timeline %u failed with %ld.",
+                              static_cast<unsigned long long>(size), timeline,
+                              static_cast<long>(submitted.status()));
   }
   context.gpu->executor.stop();
 }
@@ -188,6 +207,9 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
   request.setSize(size);
   auto created = co_await request.send();
   if (!created.ok()) {
+    desktop::base::logWarning("Creating a %llu-byte GPU blob in memory class %u failed with %ld.",
+                              static_cast<unsigned long long>(size), memory,
+                              static_cast<long>(created.status()));
     context.gpu->executor.stop();
     co_return;
   }
@@ -207,6 +229,12 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     resource->commandId = information.results().getCommandId();
     result = resource.release();
   } else {
+    if (!information.ok()) {
+      desktop::base::logWarning("Reading GPU blob information failed with %ld.",
+                                static_cast<long>(information.status()));
+    } else {
+      desktop::base::logWarning("The GPU blob service returned an unsupported size.");
+    }
     resource->transport->stop();
   }
   context.gpu->executor.stop();
@@ -215,6 +243,10 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
 desktop::base::Task destroyResource(desktop_gpu_resource &resource, bool &okay) {
   auto destroyed = co_await resource.client->destroyRequest().send();
   okay = destroyed.ok();
+  if (!okay) {
+    desktop::base::logWarning("Destroying a GPU blob failed with %ld.",
+                              static_cast<long>(destroyed.status()));
+  }
   resource.context->gpu->executor.stop();
 }
 
@@ -231,11 +263,17 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
           static_cast<desktop::MemoryCache>(mapped.results().getCache()), 0,
           resource.mapping.start()));
       okay = true;
-    } catch (const std::exception &) {
+    } catch (const std::exception &error) {
+      desktop::base::logWarning("Mapping a GPU blob failed: %s", error.what());
       resource.address = nullptr;
       resource.mapping = {};
       resource.pages = {};
     }
+  } else if (!mapped.ok()) {
+    desktop::base::logWarning("Requesting a GPU blob mapping failed with %ld.",
+                              static_cast<long>(mapped.status()));
+  } else {
+    desktop::base::logWarning("The GPU blob mapping has the wrong size.");
   }
   resource.context->gpu->executor.stop();
 }
@@ -243,6 +281,10 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
 desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay) {
   auto unmapped = co_await resource.client->unmapRequest().send();
   okay = unmapped.ok();
+  if (!okay) {
+    desktop::base::logWarning("Revoking a GPU blob mapping failed with %ld.",
+                              static_cast<long>(unmapped.status()));
+  }
   resource.context->gpu->executor.stop();
 }
 
@@ -399,4 +441,24 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   gpu.executor.spawn(unmapResource(*resource, okay));
   gpu.executor.run();
   return okay ? 0 : -1;
+}
+
+int desktop_gpu_mapping_writeback(const void *address, size_t size) {
+  auto result = desktop::base::cacheWriteback(address, size);
+  if (result != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Writing back a GPU mapping failed with %ld.",
+                              static_cast<long>(result));
+    return -1;
+  }
+  return 0;
+}
+
+int desktop_gpu_mapping_invalidate(void *address, size_t size) {
+  auto result = desktop::base::cacheInvalidate(address, size);
+  if (result != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Invalidating a GPU mapping failed with %ld.",
+                              static_cast<long>(result));
+    return -1;
+  }
+  return 0;
 }

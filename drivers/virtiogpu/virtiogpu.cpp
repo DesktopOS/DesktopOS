@@ -604,17 +604,19 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
       continue;
     }
 
-    if (!info.maximumSize ||
-        (info.maximumSize > kResponseExtent - sizeof(desktop::virtiogpu::Header))) {
+    const auto capsetId = info.id;
+    const auto capsetVersion = info.maximumVersion;
+    const auto capsetSize = info.maximumSize;
+    if (!capsetSize || (capsetSize > kResponseExtent - sizeof(desktop::virtiogpu::Header))) {
       desktop::base::logWarning("%s's Venus capset is an unsupported size (%u bytes).",
-                                device.name.c_str(), info.maximumSize);
+                                device.name.c_str(), capsetSize);
       co_return false;
     }
 
     auto &get = commands.as<desktop::virtiogpu::GetCapset>(desktop::virtiogpu::kCmdGetCapset);
-    get.id = info.id;
-    get.version = info.maximumVersion;
-    auto responseSize = sizeof(desktop::virtiogpu::Header) + info.maximumSize;
+    get.id = capsetId;
+    get.version = capsetVersion;
+    auto responseSize = sizeof(desktop::virtiogpu::Header) + capsetSize;
     if (!co_await commands.send(sizeof(get), responseSize)) {
       co_return false;
     }
@@ -624,8 +626,8 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
       co_return false;
     }
 
-    device.capsetVersion = info.maximumVersion;
-    device.venusCapset.assign(capset.data, capset.data + info.maximumSize);
+    device.capsetVersion = capsetVersion;
+    device.venusCapset.assign(capset.data, capset.data + capsetSize);
     device.blobAlignment = (device.negotiatedFeatures & (uint64_t{1} << kFeatureBlobAlignment))
                                ? device.transport->readConfiguration(
                                      offsetof(desktop::virtiogpu::Configuration, blobAlignment))

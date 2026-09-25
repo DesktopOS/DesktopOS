@@ -19,6 +19,9 @@
 
 namespace desktop::kernel {
 
+void writebackDataCache(const void *, size_t) {}
+void invalidateDataCache(void *, size_t) {}
+
 // constinit for the same reason as the boot tables in memory/init.cpp: boot.asm uses them before
 // any C++ runs (level 4 entry 510 points at DirectMap3 and CR3 at Initial4), so they must be
 // statically initialized. A dynamic initializer would run later and wipe them.

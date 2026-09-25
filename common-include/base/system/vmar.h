@@ -82,6 +82,14 @@ SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *sta
 // kAlloc. Adjacent mappings may be covered; any validation failure leaves all unchanged.
 SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
                                        long protection);
+
+// Writes dirty cache lines in a user range to the point of coherency. A device or another address
+// space may read the range after this returns.
+SystemCall SystemCallError cacheWriteback(const void *address, size_t size);
+
+// Discards cache lines in a user range after an external writer has finished. The caller must own
+// every cache line covered by the range while this runs.
+SystemCall SystemCallError cacheInvalidate(void *address, size_t size);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

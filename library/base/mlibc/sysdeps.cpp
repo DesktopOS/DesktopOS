@@ -176,6 +176,16 @@ int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *group) {
 
 int Sysdeps<SetPgid>::operator()(pid_t, pid_t) { return 0; }
 
+void Sysdeps<Yield>::operator()() { desktop::base::threadYield(); }
+
+int Sysdeps<GetPriority>::operator()(int which, id_t, int *value) {
+  if ((which != PRIO_PROCESS) && (which != PRIO_PGRP) && (which != PRIO_USER)) {
+    return EINVAL;
+  }
+  *value = 0;
+  return 0;
+}
+
 int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
   *usage = {};
   return 0;

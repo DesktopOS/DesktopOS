@@ -41,6 +41,10 @@ Export uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *reso
 Export void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size);
 Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 
+// Transfers ownership of cache lines between the guest CPU and an external GPU renderer.
+Export int desktop_gpu_mapping_writeback(const void *address, size_t size);
+Export int desktop_gpu_mapping_invalidate(void *address, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

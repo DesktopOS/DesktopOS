@@ -27,6 +27,10 @@ SystemCall SystemCallError threadCreate(ProcessHandle process, void *entryPoint,
 // Starts a thread created by threadCreate. Starting one already started returns kInvalid.
 SystemCall SystemCallError threadStart(ThreadHandle thread);
 
+// Gives the processor to another runnable thread. The caller remains runnable and may be selected
+// again immediately when nothing else can run.
+SystemCall SystemCallError threadYield();
+
 // The thread's ID. Unique among existing threads; an exited thread's ID may be reused.
 //
 // Needs no right beyond the handle, as with processGetExitCode.

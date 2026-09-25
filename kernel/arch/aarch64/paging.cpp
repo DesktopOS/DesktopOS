@@ -24,6 +24,49 @@
 
 namespace desktop::kernel {
 
+namespace {
+size_t dataCacheLineSize() {
+  uint64_t cacheType;
+  asm volatile("mrs %0, ctr_el0" : "=r"(cacheType));
+  return size_t{4} << ((cacheType >> 16) & 0xf);
+}
+
+template <typename Operation>
+void forEachDataCacheLine(const void *address, size_t size, Operation operation) {
+  if (!size) {
+    return;
+  }
+
+  auto firstAddress = reinterpret_cast<uintptr_t>(address);
+  assert(size - 1 <= UINTPTR_MAX - firstAddress);
+  const auto lineSize = dataCacheLineSize();
+  auto line = firstAddress & ~(lineSize - 1);
+  const auto lastLine = (firstAddress + size - 1) & ~(lineSize - 1);
+
+  while (true) {
+    operation(line);
+    if (line == lastLine) {
+      break;
+    }
+    line += lineSize;
+  }
+}
+} // namespace
+
+void writebackDataCache(const void *address, size_t size) {
+  forEachDataCacheLine(address, size, [](uintptr_t line) {
+    asm volatile("dc cvac, %0" : : "r"(line) : "memory");
+  });
+  asm volatile("dsb sy" ::: "memory");
+}
+
+void invalidateDataCache(void *address, size_t size) {
+  forEachDataCacheLine(address, size, [](uintptr_t line) {
+    asm volatile("dc civac, %0" : : "r"(line) : "memory");
+  });
+  asm volatile("dsb sy" ::: "memory");
+}
+
 // Above this many pages, invalidateTlbRange flushes everything instead of invalidating each
 // address. Same value as the x86-64 port.
 static constexpr size_t kTlbFlushThreshold = 33;
