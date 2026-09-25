@@ -23,13 +23,13 @@
 #include <kernel/runtime.h>
 
 namespace desktop::kernel::boot {
-// The virt board's memory map, so far as it is fixed. RAM always starts here, and the kernel is
-// linked a couple of megabytes above it; everything else this machine has -- how much RAM, where
-// the interrupt controller and the timer are -- comes out of the devicetree.
+// The fixed part of the virt board's memory map: RAM always starts here, and the kernel is linked a
+// few megabytes above it. Everything else (RAM size, interrupt controller, timer) comes from the
+// devicetree.
 constexpr physaddr_t kRamBase = 0x40000000;
 
-// The flattened devicetree header, which is all of the format this needs so far. Every field is
-// big-endian regardless of the machine, so nothing here may be read without swapping.
+// The flattened devicetree header, the only part of the format needed so far. Every field is
+// big-endian, so all reads must swap.
 struct FdtHeader {
   uint32_t magic;
   uint32_t totalSize;
@@ -43,59 +43,54 @@ struct FdtHeader {
   uint32_t structureSize;
 } Packed(4);
 
-// Physical memory as start.S's block descriptors present it, which is the only way to reach it
-// before the memory manager exists. Valid for the first gigabyte of RAM, which is where anything
-// the firmware left behind is.
+// Physical memory through start.S's block descriptors, the only way to reach it before the memory
+// manager exists. Valid for the first gigabyte of RAM, where anything the firmware left is.
 inline const void *physicalToBootVirtual(physaddr_t address) {
   return reinterpret_cast<const void *>(address + 0xffffffff80000000UL);
 }
 
 const FdtHeader *findDevicetree(uintptr_t fromRegister);
 
-// The /memory nodes, and the ranges the firmware has asked not be touched. Both write into the
-// caller's array and return how many they found, which is more than `capacity` if there were more
-// than would fit -- a memory map that does not fit is something to report, not to silently
-// truncate.
+// The /memory nodes, and the ranges the firmware reserved. Both fill the caller's array and return
+// how many were found, which exceeds `capacity` if they did not fit: a memory map that does not fit
+// should be reported, not silently truncated.
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 
-// Where the boot archive is, from /chosen. False when this machine was started without one.
+// The boot archive's range, from /chosen. False if the machine was started without one.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
 
-// What the firmware was told to pass, from /chosen. What comes back points into the blob and is not
-// necessarily terminated; the caller copies it before the tree stops being reachable. False when
-// this machine was started without a command line.
+// The command line from /chosen. The result points into the blob and is not necessarily terminated;
+// the caller must copy it before the tree becomes unreachable. False if there is no command line.
 bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length);
 
-// The bytes of /chosen/rng-seed, pointing into the blob. False when the firmware left none.
+// The bytes of /chosen/rng-seed, pointing into the blob. False if the firmware provided none.
 bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length);
 
-// The affinity of every processor, from /cpus, in the order the tree lists them -- which puts the
-// one this kernel booted on first. Returns how many there are, more than `capacity` if there were
-// more than would fit.
+// Every processor's affinity from /cpus, in tree order, which puts the boot processor first.
+// Returns the count, which exceeds `capacity` if they did not fit.
 size_t devicetreeProcessors(const FdtHeader *fdt, uint64_t *affinities, size_t capacity);
 
-// How a processor is turned on: whether the PSCI conduit is hvc or smc, and the function identifier
-// to ask CPU_ON by. False when the tree describes no PSCI at all, which is a board whose secondary
-// cores are started some other way.
+// How to start processors: whether the PSCI conduit is hvc or smc, and the CPU_ON function ID.
+// False if the tree describes no PSCI, meaning secondary cores are started some other way.
 bool devicetreePsci(const FdtHeader *fdt, bool &hypervisorCall, uint32_t &cpuOn);
 
-// The register windows of the node whose compatible list contains `compatible`, in the order the
-// node's reg property gives them. Returns how many it found, or zero if there is no such node.
+// The register windows of the node whose compatible list contains `compatible`, in reg order.
+// Returns how many were found, or zero if there is no such node.
 size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
                            size_t capacity);
 
-// The interrupt identifiers of the node whose compatible list contains `compatible`, decoded from
-// its interrupts property into the numbers the GIC uses.
+// The interrupt IDs of the node whose compatible list contains `compatible`, converted from its
+// interrupts property to GIC numbers.
 size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
                             size_t capacity);
 
-// Whichever message interrupt controller the PCI host's msi-map points at, and, for an ITS, the
-// requester-ID translation that feeds it. False means this board describes neither; wired
-// interrupts remain available.
+// Whichever message interrupt controller the PCI host's msi-map refers to, and for an ITS, the
+// requester ID translation that feeds it. False if the board describes neither; wired interrupts
+// still work.
 //
-// A GICv2m frame needs nothing but its registers: it translates nothing, so there is no requester
-// to map and no device table to size.
+// A GICv2m frame only needs its registers: it translates nothing, so there is no requester mapping
+// and no device table to size.
 enum class MessageInterruptKind { kNone, kIts, kV2m };
 
 struct MessageInterruptDescription {
@@ -109,9 +104,9 @@ struct MessageInterruptDescription {
 
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
 
-// Every device the tree describes, added to the builder. Returns how many, which is how many nodes
-// carried a compatible property, were not disabled, and sit where their addresses are the
-// processor's. See the definition for what that last one leaves out.
+// Adds every device the tree describes to the builder, and returns how many: nodes with a
+// compatible property that are not disabled and whose addresses are processor addresses. See the
+// definition for what that last condition excludes.
 size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder);
 
 void parseMemoryMap();

@@ -11,24 +11,20 @@
 #include <kernel/kernel.h>
 #include <kernel/syscall.h>
 
-// The whole of what an architecture has to supply for system calls: taking the number and the
-// arguments out of the trap frame and putting the result back. Everything past this point is
-// portable -- which call a number names and what type each argument register holds are generated
-// from common-include/base/system by tools/syscalls.py, and the handlers themselves are in
+// The architecture-specific part of system calls: reading the number and arguments from the trap
+// frame and writing the result back. The rest is portable: call numbers and argument types are
+// generated from common-include/base/system by tools/syscalls.py, and the handlers are in
 // kernel/syscall.
 //
-// A call arrives as an svc, which is an ordinary synchronous exception from a lower exception
-// level, so the frame it builds is the one every exception builds and exceptionDispatch is what
-// reaches here. There is no separate entry path and no gate to give a privilege level to: what
-// makes svc legal from EL0 is that it is the instruction for asking, and the exception class in
-// ESR_EL1 is what distinguishes it from a fault.
+// A call arrives as an svc, an ordinary synchronous exception from a lower exception level, so it
+// uses the common exception frame and arrives through exceptionDispatch. There is no separate entry
+// path or gate; ESR_EL1's exception class distinguishes it from a fault.
 namespace desktop::kernel {
 
 void systemCallHandler(TrapFrame *frame) {
-  // AAPCS64 argument order, with the call number in x8 rather than in an argument register --
-  // Linux's arrangement, and the reason for it is the same: eight arguments and a number would not
-  // otherwise fit in the registers a call may use. Registers past what the call takes are not read,
-  // so a caller that left them alone is not doing anything wrong.
+  // AAPCS64 argument order, with the call number in x8 as on Linux, since eight arguments and a
+  // number would not otherwise fit in the available registers. Unused argument registers are not
+  // read.
   const uint64_t arguments[] = {frame->x[0], frame->x[1], frame->x[2],
                                 frame->x[3], frame->x[4], frame->x[5]};
 

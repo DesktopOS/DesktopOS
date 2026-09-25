@@ -26,20 +26,19 @@
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
 
-// What the machine says about itself.
+// Machine statistics.
 //
-// One place that knows where each answer lives, so that a program printing one screen is written
-// against one schema rather than four. See services/stats.md for why this is a service and not a
+// One place that knows where each answer lives, so a program printing one screen is written against
+// one schema rather than four. See services/stats.md for why this is a service rather than a
 // mounted tree of generated files.
 //
-// **The correction for the quantum in flight is done here.** The kernel charges a thread when it
-// gives a processor up, so a program alone on a machine with nothing to preempt it is charged
-// nothing however long it runs. Every caller would otherwise have to know that and undo it, which
-// is exactly the kind of arithmetic a single place for an answer exists to hold.
+// The correction for in-flight quanta is done here. The kernel charges a thread when it gives up a
+// processor, so a program running unpreempted on an idle machine is charged nothing however long it
+// runs. Correcting for that here saves every caller from doing it.
 namespace desktop::stats {
 namespace {
 
-// What one call to the kernel about the processors came back with, and the moment it describes.
+// The result of one kernel query about the processors, and when it was taken.
 struct Processors {
   desktop::SystemProcessorInfo entries[desktop::kMaxProcessorInfoCount];
   size_t count = 0;
@@ -57,13 +56,13 @@ bool readProcessors(Processors &into) {
   return true;
 }
 
-// How long the quantum a processor is in the middle of has been running.
+// How long a processor's current quantum has been running.
 uint64_t inFlight(const Processors &processors, size_t index) {
   auto start = processors.entries[index].quantumStart;
   return (processors.upMicroseconds > start) ? (processors.upMicroseconds - start) : 0;
 }
 
-// What a process is running now and has not been charged for.
+// What a process is running now and has not yet been charged for.
 uint64_t uncharged(const Processors &processors, uint64_t id) {
   uint64_t total = 0;
   for (size_t index = 0; index < processors.count; ++index) {
@@ -167,9 +166,9 @@ public:
       listed[index].setIdle(idle);
       listed[index].setRunningProcessId(idle ? 0 : entry.runningProcessId);
 
-      // A processor idle now has been accumulating idle time it has not been charged for, in
-      // exactly the way a running thread has. An idle machine is the common case, so leaving this
-      // out would understate idle time precisely when it is largest.
+      // An idle processor accumulates uncharged idle time just as a running thread accumulates run
+      // time. An idle machine is the common case, so omitting this would understate idle time
+      // exactly when it is largest.
       listed[index].setIdleMicroseconds(entry.idleMicroseconds +
                                         (idle ? inFlight(read, index) : 0));
     }
@@ -189,9 +188,8 @@ public:
       co_return;
     }
 
-    // Read after the list rather than before it, so that the correction is never larger than the
-    // interval it is correcting: a quantum that began after the list was taken is one whose process
-    // had not been charged for it either.
+    // Read after the list rather than before, so the correction never exceeds the interval it
+    // corrects: a quantum that began after the list was taken was not charged either.
     Processors read;
     if (!readProcessors(read)) {
       context.fail(SystemCallError::kUnexpected);
@@ -216,8 +214,8 @@ public:
       listed[index].setTablePages(entry.tablePages);
     }
 
-    // One past the last identity reported, because zero is a real identity here -- it is the kernel
-    // -- so a cursor meaning "after this one" could not name the start.
+    // One past the last identity reported, since zero is a real identity (the kernel), so a cursor
+    // meaning "after this one" could not express the start.
     context.results().setNext(reported ? (entries[reported - 1].id + 1) : 0);
     context.results().setMore(reported == desktop::kMaxProcessListBatch);
     context.reply();
@@ -267,10 +265,9 @@ public:
       co_return;
     }
 
-    // The same correction a process gets, and the same reason for it: a thread nothing preempts is
-    // never charged. A processor's identity names the process, so what is in flight there belongs
-    // to whichever of its threads is the one running -- which is the thread the processor's
-    // quantum is for, and there is exactly one per processor.
+    // The same correction as for a process, for the same reason: an unpreempted thread is never
+    // charged. A processor's identity names the process, so its in-flight time belongs to whichever
+    // thread it is running; there is exactly one per processor.
     Processors read;
     if (!readProcessors(read)) {
       context.fail(SystemCallError::kUnexpected);
@@ -289,9 +286,8 @@ public:
       listed[index].setServicingPager(entry.servicingPager);
       listed[index].setState(threadStateOf(entry.state));
 
-      // Charged to the running thread and to no other. A process may have several threads and only
-      // the running one is in the middle of a quantum; giving every thread the process's in-flight
-      // time would report the same microseconds several times over.
+      // Charged only to the running thread. Of a process's threads only the running one is
+      // mid-quantum, and charging every thread would count the same microseconds several times.
       auto running = entry.state == desktop::ThreadListState::kRunning;
       listed[index].setProcessorMicroseconds(entry.processorMicroseconds +
                                              (running ? inFlightForProcess : 0));
@@ -417,7 +413,7 @@ public:
   }
 
 private:
-  // The Device Manager, opened and kept for the reason the namespace is.
+  // The Device Manager connection, opened and kept like the namespace connection.
   base::Async<rpc::DeviceRegistry::Client *> reachDevices() {
     if (devicesReached_) {
       co_return devicesClient_.get();
@@ -441,10 +437,10 @@ private:
     co_return devicesClient_.get();
   }
 
-  // The namespace, opened on the first call that needs it and kept afterwards.
+  // The namespace connection, opened on first use and kept.
   //
-  // Kept because a channel is a connection and reopening one per question would be a message to the
-  // Loader per question. What is *not* kept is the answer: see the note at the top of the schema.
+  // Kept because reopening a channel per query would cost a message to the Loader each time.
+  // Answers are not cached; see the note at the top of the schema.
   base::Async<rpc::Vfs::Client *> reachNamespace() {
     if (namespaceReached_) {
       co_return namespaceClient_.get();
@@ -508,13 +504,13 @@ int main(int, char *argv[], char *[]) {
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -530,6 +526,6 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::base::logError("Stopped answering, which should not have happened.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -52,14 +52,14 @@ bool Observer::watches(const Object *candidate) const {
 }
 
 void Observer::rearm() {
-  // Read before the source is, because cancelling is what lets go of the source and this is the
-  // only thing said about it that does not need the source's lock to read.
+  // Checked before reading the source: cancelling releases the source, and this flag is the only
+  // state readable without the source's lock.
   if (cancelled.load(std::memory_order_acquire)) {
     return;
   }
 
-  // Held for the rest of this, which is what makes it safe to take the lock below: a binding given
-  // up on another processor between the two reads has already let go of what it watched.
+  // Hold a reference for the rest of this, which makes taking the lock below safe: a binding
+  // released on another processor between the two reads has already dropped its source.
   auto watched = source();
   if (!watched) {
     return;
@@ -70,9 +70,8 @@ void Observer::rearm() {
   {
     Spinlock::Region lock(watched->lock_);
 
-    // Off its source already, which is either a broadcast source that has said the one thing it had
-    // to say, or a binding somebody gave up while this was being asked. Either way there is nothing
-    // left to offer.
+    // Already removed from its source: either a broadcast source has delivered its one event, or
+    // the binding was released concurrently. Nothing left to offer.
     if (cancelled.load(std::memory_order_relaxed) || !ObserverHook::is_linked()) {
       return;
     }
@@ -88,10 +87,10 @@ void Observer::rearm() {
 }
 
 void Observer::detachFromSource() {
-  // Taken out from under the leaf lock and kept alive for the rest of this. Letting go here rather
-  // than in the destructor is what makes closing a handle enough: the last packet this queues may
-  // never be read -- a program that stops running its loop never takes it, and a process being torn
-  // down has nobody left to -- and a source held until then is a source held forever.
+  // Removed under the leaf lock and kept alive until the end of this function. Releasing the source
+  // here rather than in the destructor is what makes closing a handle sufficient: the last packet
+  // may never be read (a program may stop running its loop, and a dying process reads nothing), so
+  // a source held until then could be held forever.
   ObjectRef watched;
 
   {
@@ -116,23 +115,21 @@ bool Observer::detach() {
   ObserverRef self(this);
   detachFromSource();
 
-  // Claiming is how this finds out whether a packet is already queued, and holding the claim is
-  // what stops one being queued after it: nothing else can deliver while this holds it, and it is
-  // never given back, because the binding is over.
+  // Claiming reveals whether a packet is already queued, and holding the claim prevents one being
+  // queued later: nothing else can deliver while it is held, and it is never returned because the
+  // binding is over.
   return claim();
 }
 
 void Observer::cancel(SystemCallError reason) {
-  // A reference of its own, because what follows drops the one the source held and this must still
-  // be here afterwards to say so.
+  // Keep a reference, since what follows drops the source's and this must survive to report it.
   ObserverRef self(this);
   Object::Notifications pending;
 
   detachFromSource();
 
-  // Set whether or not a packet can be claimed below. A packet already queued has not been read
-  // yet, and what it says is read off this when it is taken, so the news reaches the waiter either
-  // way rather than only when there is room to say it twice.
+  // Set whether or not a packet can be claimed below. A queued packet reads its status when taken,
+  // so the waiter learns of the cancellation either way.
   status = reason;
 
   if (claim()) {

@@ -2,7 +2,7 @@
 
 Run `Settings` from the DesktopOS shell.
 
-**The window is generated from the installed schemas.** [The form](form.h) walks
+The window is generated from the installed schemas. [The form](form.h) walks
 every domain in `/Desktop/Settings` and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). The schema chooses the control:
 
@@ -15,16 +15,14 @@ every domain in `/Desktop/Settings` and builds one control per leaf key using th
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 
-A field's caption is the schema's `title` followed by whatever `minimum`,
-`maximum` and `x-ui-unit` it declares, so a range is visible before it is
-enforced. Adding a setting to this window is adding a property to a schema;
-nothing in `form.h` names one.
+A field's caption is the schema's `title` followed by any `minimum`, `maximum`
+and `x-ui-unit` it declares, so the range is visible before it is enforced. Adding
+a property to a schema adds a setting to this window; `form.h` names none.
 
-The only setting the window can change so far is `system.display.scale`; the
-`system.boot` and `system.log` domains are read only and are shown as labels.
-The table above is what the generator supports; the shapes no installed schema
-uses yet are covered by [the host test](controls_test.cpp) against fixtures of
-its own.
+The only setting the window can currently change is `system.display.scale`; the
+`system.boot` and `system.log` domains are read-only and shown as labels. Schema
+shapes no installed schema uses yet are covered by
+[the host test](controls_test.cpp) with its own fixtures.
 
 Domains are ordered with `system` first, then the rest, each alphabetically.
 Values are loaded from the installed domains and saved under `/Home/Settings`.
@@ -65,8 +63,8 @@ change is noticed.
 
 - A control that has not been edited shows the new value, and the status line
   says the window was updated.
-- **A control being edited keeps the edit.** Its caption names the new stored
-  value -- `Display scaling (0.5-4 x) [changed elsewhere to 1.25]` -- until the
+- A control being edited keeps the edit. Its caption names the new stored
+  value (`Display scaling (0.5-4 x) [changed elsewhere to 1.25]`) until the
   edit is changed to match it or applied, and the status line says Apply keeps
   the edits. Applying writes the edit over the other change.
 - A read-only key always shows the new value.

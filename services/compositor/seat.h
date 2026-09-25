@@ -13,9 +13,9 @@
 
 namespace desktop::compositor {
 
-// What a window is told. The same set services/compositor/window.capnp carries, named again here
-// because this class has no schema in it -- which is what lets every routing rule below be a test
-// on the build machine, the way Input and Escape are testable without a screen.
+// Window input kinds, mirroring services/compositor/window.capnp. Repeated here so this class does
+// not depend on the schema, which lets its routing rules be tested on the build machine, as Input
+// and Escape are tested without a screen.
 enum class Input {
   kKey,
   kMotion,
@@ -26,29 +26,26 @@ enum class Input {
   kFocused,
   kUnfocused,
 
-  // And the one thing on this queue that is neither the keyboard nor the pointer: a request that
-  // the window go away, which is what pressing close on its frame amounts to. It arrives here
-  // rather than on a call of its own because the queue is already what has happened to a window,
-  // and a close that overtook the keys before it would be a close out of order.
+  // A close request, sent when the user presses the frame's close button. Delivered on this queue
+  // so it stays ordered after keys typed before it.
   kClose,
 
   // Queued input was lost; clear held keys, buttons and transient interaction.
   kReset,
 };
 
-// One thing that happened, in the coordinates of whichever window it is going to.
+// One input event, in the coordinates of the window receiving it.
 //
-// `code` is the ordinal of the Key or the Button the device class named, carried as a number so
-// that this file needs neither enum. The compositor casts it back on the way to the wire, which is
-// the one place the two spellings meet.
+// `code` is the ordinal of the device class's Key or Button, carried as a number so this file needs
+// neither enum. The compositor converts it back when sending.
 struct Event {
   Input kind = Input::kMotion;
   int32_t x = 0;
   int32_t y = 0;
   uint16_t code = 0;
 
-  // The ordinal of the KeyAction or the ButtonAction, carried rather than collapsed to a flag: a
-  // key has three of them and autorepeat is one, which a line editor tells apart from a press.
+  // The ordinal of the KeyAction or ButtonAction. Not a flag, since keys have three actions
+  // including autorepeat, which a line editor treats differently from a press.
   uint8_t action = 0;
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
@@ -59,39 +56,36 @@ struct Delivery {
   Event event;
 };
 
-// What one pointer report asked a window's frame for.
+// What one pointer report did to a window's frame.
 //
-// A frame is the compositor's, so a press on one is not something any client hears about. It comes
-// back here instead, as the two things a caller can act on: an edge that has been pulled somewhere,
-// and a completed click on a caption button. What the frame should look like is not here; that
-// outlives any one report, and is Pointing below.
+// Frames belong to the compositor, so clients never hear about presses on them. The result comes
+// back here as the two actionable outcomes: an edge dragged somewhere, and a completed click on a
+// caption button. The frame's appearance persists across reports and is in Pointing below.
 struct Gesture {
   uint32_t window = 0;
 
-  // A drag on an edge or a corner of the frame. `grip` says which edges are being pulled and so
-  // which of `x` and `y` means anything; both are in the output's pixels, and each is where that
-  // edge has reached -- the pointer less the offset it took hold of the edge at, so the edge stays
-  // under the finger.
+  // A drag on a frame edge or corner. `grip` says which edges are being pulled, and so which of `x`
+  // and `y` apply; both are in output pixels and give where the edge has reached (the pointer minus
+  // the offset at which it grabbed the edge, so the edge stays under the pointer).
   //
   // Where the window ends up is not decided here. Windows are tiled, so an edge is either a divider
-  // between two of them or the screen's own, and only the Layout knows which.
+  // between two windows or the screen edge, and only the Layout knows which.
   bool dragged = false;
   Part grip = Part::kNone;
   int32_t x = 0;
   int32_t y = 0;
 
-  // A press and a release on the same caption button, which is what a click on one is.
+  // A press and release on the same caption button.
   bool closed = false;
 };
 
-// What the pointer is doing to a frame, which is what a frame has to be drawn as.
+// The pointer's effect on a frame, which determines how the frame is drawn.
 //
-// Standing state rather than one report's answer, which is why it is not in the Gesture: a button
-// stays raised for as long as the pointer is on it, and the report that moved the pointer there is
-// long over. `window` is whose frame the pointer is in, `hovered` the caption button under it and
-// `pressed` the one being held down. Never both at once: a button being pressed is not also merely
-// pointed at. `pressed` holds only while the pointer is over that same button, so dragging off a
-// held button lets it back up and coming back presses it again.
+// Persistent state rather than one report's result, so it is not in Gesture: a button stays raised
+// while the pointer is over it. `window` is the frame the pointer is in, `hovered` the caption
+// button under it, and `pressed` the button held down; never both. `pressed` applies only while the
+// pointer is over that same button, so dragging off a held button releases it visually and
+// returning presses it again.
 struct Pointing {
   uint32_t window = 0;
   Part hovered = Part::kNone;
@@ -100,19 +94,18 @@ struct Pointing {
   bool operator==(const Pointing &) const = default;
 };
 
-// The cursor a part of a frame shows, by its name in the Cursors set: a resize arrow along the
-// edges a drag on that part moves, and the arrow on the caption and its buttons. Empty for
-// kContent, whose cursor is its client's. A caller asks the Layout which edges really move first --
-// an edge of the screen is not a divider, and a resize arrow on one would be a promise nothing
-// keeps.
+// The cursor for a part of a frame, by name in the Cursors set: a resize arrow along edges a drag
+// on that part moves, and the arrow on the caption and buttons. Empty for kContent, whose cursor
+// the client chooses. Callers first ask the Layout which edges actually move, since a screen edge
+// is not a divider and should not show a resize arrow.
 std::string_view cursorFor(Part part);
 
-// A window and where it is, in the output's pixels, with the scale it was given.
+// A window's position in output pixels, and its scale.
 //
-// Two rectangles, because a window is two things to a pointer. `frame` is the whole of it, chrome
-// included, and is what decides which window is under the pointer -- the caption is part of the
-// window even though nothing of the client is there. `content` is what a client's coordinates are
-// measured against, and it is the only part of a window an event ever reaches it from.
+// Two rectangles: `frame` includes the chrome and decides which window is under the pointer, since
+// the caption belongs to the window even though the client draws nothing there. `content` is what
+// client coordinates are relative to, and the only part of a window that delivers events to its
+// client.
 struct Placement {
   uint32_t window = 0;
   Rectangle frame;
@@ -122,91 +115,87 @@ struct Placement {
 
 // One pointer, one keyboard, one focus.
 //
-// There is one of each device and one screen, so there is one of these -- the same arrangement the
-// console's Input has, for the same reason. What it owns is the cursor: a driver reports what its
-// device reported and nothing more, because turning motion into a position needs to know how large
-// the screen is and only this knows that.
+// One per program, since there is one of each device and one screen, like the console's Input. It
+// owns the cursor position: drivers report raw device data, and converting motion into a position
+// needs the screen size, which only this class knows.
 //
-// Two focuses, not one. The keyboard's is clicked on and the pointer's follows the pointer: a press
-// anywhere on a window makes it the one being typed at, and it stays that until another one is
-// pressed or it goes away. They are different questions -- a pointer crossing a window is not
-// somebody choosing it -- and a system with only one of them would have to grow the other.
+// There are two focuses. Keyboard focus follows clicks: pressing anywhere on a window focuses it
+// until another window is pressed or it goes away. Pointer focus follows the pointer. A pointer
+// crossing a window is not a user choosing it, so the two are kept separate.
 class Seat {
 public:
-  // The screen, in the output's pixels, and how dense it is. The cursor is kept inside it; the
-  // scale is what says how wide a border is to aim at.
+  // The screen size in output pixels, and its density. The cursor is kept within the screen; the
+  // scale determines border widths for hit-testing.
   void attach(uint32_t width, uint32_t height, uint32_t scale);
 
-  // What the pointer device counts in. An absolute device's range is scaled onto the screen; a
-  // relative one moves the cursor by what it reports and has no range to give.
+  // The pointer device's coordinate system. An absolute device's range is scaled to the screen; a
+  // relative device moves the cursor by its reported deltas and has no range.
   void axes(bool absolute, uint32_t width, uint32_t height);
   bool absolute() const { return absolute_; }
 
-  // The windows, bottom to top. Called after every layout, and it is what can change which window
-  // is being typed at or pointed at -- so it answers deliveries like everything else here.
+  // The windows, bottom to top. Called after every layout; it can change which window is focused or
+  // under the pointer, so it produces deliveries.
   void place(std::vector<Placement> windows, std::vector<Delivery> &into);
 
   // One pointer report, as drivers/pointer.capnp describes it. `motion` is none, absolute or
-  // relative in that order, matching the wire enum.
+  // relative, matching the wire enum.
   //
-  // The answer is what the report meant to a frame, and `into` is what it meant to a client. A
-  // report is one or the other and never both: the chrome around a window is not the window.
+  // The return value is the report's effect on a frame, and `into` its effect on clients. A report
+  // affects one or the other, never both, since a window's chrome is not part of the client.
   Gesture pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                   int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into);
 
-  // One key, which goes to whichever window is being typed at and nowhere when that is nobody.
+  // One key, delivered to the focused window, or dropped if none is focused.
   void key(uint16_t code, uint8_t action, std::vector<Delivery> &into);
 
-  // Says who is being typed at, which is what a window arriving asks for. A press does the same
-  // thing without being asked; this is for the windows nobody has clicked on yet.
+  // Focuses a window, as when one is created. A press does the same thing implicitly; this is for
+  // windows no one has clicked yet.
   void focusOn(uint32_t window, std::vector<Delivery> &into);
 
-  // Where the cursor is, in the output's pixels.
+  // The cursor position in output pixels.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
 
-  // Whether the pointer has ever said where it is. Nothing draws a cursor before it has: a pointer
-  // that has not moved is a pointer whose position would be a guess.
+  // Whether the pointer has reported a position yet. No cursor is drawn before then, since the
+  // position would be a guess.
   bool placed() const { return placed_; }
 
-  // Who is being typed at, and whose content is being pointed at. Zero is nobody.
+  // The focused window, and the window whose content is under the pointer. Zero means none.
   uint32_t focus() const { return focus_; }
   uint32_t over() const { return over_; }
 
-  // And whose frame is, which is the other question: the caption of a window is that window even
-  // though nothing of the client is there.
+  // The window whose frame is under the pointer, which includes its caption even though the client
+  // draws nothing there.
   uint32_t under() const { return pointing_.window; }
 
-  // And what that frame has to look like. A caller redraws when this changes and not on every
-  // report, which is what keeps a pointer crossing a caption from repainting it.
+  // The current frame state. Callers redraw when it changes rather than on every report, so a
+  // pointer crossing a caption does not repaint it.
   const Pointing &pointing() const { return pointing_; }
 
-  // The part of under()'s frame the pointer is on, which is what decides the cursor. While a button
-  // is held it is the part the press took hold of, wherever the pointer has gone since: an edge
-  // being dragged keeps its resize arrow, and a drag that began in content keeps its client's.
+  // The part of under()'s frame the pointer is on, which determines the cursor. While a button is
+  // held it is the part the press grabbed, wherever the pointer has moved: a dragged edge keeps its
+  // resize arrow, and a drag starting in content keeps the client's cursor.
   Part part() const;
 
 private:
-  // The window whose frame a point is in, or zero. Topmost first, because that is what is seen.
+  // The window whose frame contains a point, or zero. Searches topmost first.
   uint32_t windowAt(int32_t x, int32_t y) const;
 
-  // And the one whose content it is in, which is the only window an event ever reaches a client
-  // from. A point on a caption is over a window and inside nothing.
+  // The window whose content contains a point, the only window that can deliver events to its
+  // client. A point on a caption is over a window but inside no content.
   uint32_t insideOf(int32_t x, int32_t y) const;
 
   const Placement *placementOf(uint32_t window) const;
 
-  // The part of a window's frame a point is in. An undecorated window is all content: there is no
-  // chrome on it to be in.
+  // The frame part containing a point. An undecorated window is all content.
   Part partAt(uint32_t window, int32_t x, int32_t y) const;
 
-  // Where the pointer is on the chrome now. Not called while a button is held: a grab holds both
-  // the window and the hover where they were, because a drag belongs to what it started on.
+  // Updates the chrome part under the pointer. Not called while a button is held: a grab keeps both
+  // the window and hover state fixed, since a drag belongs to where it started.
   void repoint();
 
-  // The point, in a window's own logical units. A window is measured in those, so what it is
-  // pointed at is in those too -- damage is in pixels because it describes memory, and this
-  // describes a place in a picture.
+  // Converts a point to a window's logical units, which the window measures itself in. Damage is in
+  // pixels because it describes memory; this describes a position in the layout.
   void localTo(const Placement &placement, int32_t &x, int32_t &y) const;
 
   void enter(uint32_t window, std::vector<Delivery> &into);
@@ -229,13 +218,12 @@ private:
   uint32_t over_ = 0;
   Pointing pointing_;
 
-  // How wide a border is and where the buttons are, which follows the output's scale.
+  // Border widths and button positions, which follow the output scale.
   Frame chrome_{kUnitScale};
 
-  // A held button locks the pointer to the window it went down in and to the part of it that was
-  // under it. That is what makes a drag that leaves a window still that window's drag -- and it is
-  // the whole of what an edge resize needs, because the pointer is outside the window for most of
-  // one.
+  // A held button locks the pointer to the window and part it went down on, so a drag leaving the
+  // window remains that window's drag. This is all an edge resize needs, since the pointer is
+  // outside the window for most of one.
   uint32_t grabbed_ = 0;
   Part grab_ = Part::kNone;
   int32_t grabX_ = 0;

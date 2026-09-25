@@ -44,8 +44,8 @@ JOINS = {"miter": 0, "round": 1, "bevel": 2}
 NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 ROLE_NAME = re.compile(r"^[a-z][A-Za-z0-9]*$")
 
-# Presentation properties this compiler understands, and the ones it accepts only at the value that
-# changes nothing -- editors write "stroke-dasharray:none" into every style they touch.
+# Presentation properties this compiler supports, and those accepted only at their no-op value; editors write
+# "stroke-dasharray:none" into every style they touch.
 PROPERTIES = {
     "fill",
     "fill-opacity",
@@ -107,7 +107,7 @@ NAMED_COLOURS = {"black": "#000000", "white": "#ffffff"}
 SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
 IGNORED = {"title", "desc", "metadata"}
 
-# The distance a cubic's control points sit along the tangent to follow a quarter circle.
+# How far along the tangent a cubic's control points sit to approximate a quarter circle.
 KAPPA = 4 * (math.sqrt(2) - 1) / 3
 
 
@@ -136,8 +136,9 @@ def apply(m, point):
 
 
 def similarity(m) -> float | None:
-    """The uniform scale m applies, or None when it stretches or skews: a stroke width is one
-    number, and only a transform that scales every direction alike keeps it one."""
+    """The uniform scale m applies, or None if it stretches or skews: a stroke width is a single number, and only a
+    uniform scale keeps it one.
+    """
     a, b, c, d, _, _ = m
     first = a * a + b * b
     second = c * c + d * d
@@ -192,8 +193,9 @@ def parse_transform(text: str, where: str):
 
 
 def arc_to_cubics(start, rx, ry, rotation, large, sweep, end):
-    """SVG's endpoint arc, as the cubics that follow it. The conversion is the one in the SVG
-    specification's implementation notes (F.6.5), split into pieces of at most a quarter turn."""
+    """SVG's endpoint arc as cubics, using the conversion in the SVG specification's implementation notes (F.6.5), split
+    into pieces of at most a quarter turn.
+    """
     x1, y1 = start
     x2, y2 = end
     if (x1, y1) == (x2, y2):
@@ -208,7 +210,7 @@ def arc_to_cubics(start, rx, ry, rotation, large, sweep, end):
     x1p = cos * dx + sin * dy
     y1p = -sin * dx + cos * dy
 
-    # Scale up radii too small to reach, which the specification says to do rather than refuse.
+    # Scale up radii too small to reach the endpoint, as the specification requires, rather than rejecting them.
     scale = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
     if scale > 1:
         rx *= math.sqrt(scale)
@@ -358,9 +360,10 @@ def parse_path(data: str, where: str):
 
 
 def path_tokens(data: str, where: str):
-    """Commands as strings and arguments as floats. An arc's two flags are one character each and
-    may run straight into the number after them -- 'a1 1 0 015 5' is legal -- so they are read as
-    characters rather than handed to the number pattern, which would read '015' as fifteen."""
+    """Commands as strings and arguments as floats. An arc's two flags are one character each and may run into the
+    following number ('a1 1 0 015 5' is legal), so they are read as characters rather than by the number pattern,
+    which would read '015' as fifteen.
+    """
     position = 0
     command = None
     argument = 0
@@ -513,8 +516,9 @@ def local_name(tag: str) -> tuple[str | None, str]:
 
 
 def declared(element, where: str) -> dict[str, str]:
-    """The properties an element sets itself, from its attributes and its style attribute; the style
-    attribute wins, as it does in a browser."""
+    """The properties an element sets itself, from its attributes and style attribute; the style attribute wins, as in a
+    browser.
+    """
     result = {}
     for key, value in element.attrib.items():
         namespace, name = local_name(key)
@@ -616,8 +620,8 @@ class Compiler:
         self.layers: list[Layer] = []
         self.clips: dict[str, ElementTree.Element] = {}
 
-        # Shapes named by the manifest as places code draws into, by id. Each is kept as the
-        # rectangle that bounds it and is not drawn, so it may be given a colour to see it by.
+        # Shapes the manifest names, by ID, as places code draws into. Each is recorded as its bounding rectangle and
+        # not drawn, so it can be given any color for visibility while authoring.
         self.wanted = set(anchors)
         self.anchors: dict[str, tuple[float, float, float, float]] = {}
 
@@ -714,7 +718,7 @@ class Compiler:
         if fill is not None and stroke is not None and width > 0 and alpha < 1:
             raise IconError(f"{where}: opacity on a shape both filled and stroked is not supported")
 
-        # A line has no inside. Anything else is filled, open subpaths included, as SVG fills them.
+        # A line has no interior. Everything else is filled, including open subpaths, as SVG fills them.
         if fill is not None and tag != "line":
             self.layers.append(
                 Layer(
@@ -888,7 +892,7 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
     layers_offset = anchors_offset + ANCHOR.size * anchor_count
     paths_offset = layers_offset + LAYER.size * len(layers)
 
-    # Every outline once, however many layers draw or clip with it.
+    # Each outline once, however many layers draw or clip with it.
     paths: dict[bytes, int] = {}
     path_data = bytearray()
     for layer in layers:
@@ -924,7 +928,7 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
             len(icon.anchors),
         )
         first += len(icon.layers)
-        # Sorted by name within the icon, so the reader can search them as it does icons.
+        # Sorted by name within the icon, so the reader can binary search them as it does icons.
         for anchor in sorted(icon.anchors, key=str.encode):
             anchor_table += ANCHOR.pack(*string(anchor), *icon.anchors[anchor])
         first_anchor += len(icon.anchors)

@@ -17,13 +17,9 @@ namespace desktop::base {
 // Destroying the last pager handle detaches every pageset it created and wakes their faulters.
 SystemCall SystemCallError pagerCreate(PortHandle port, PagerHandle *pager);
 
-// Creates a pageset whose pages are supplied by `pager`. Every offset exists logically, but
-// consumes no physical memory until it is supplied. Missing pages produce kPager/kRead packets
-// carrying `key` and their pageset offset.
-//
-// The handle carries every right, because the pager owns what it made: it is what duplicates a
-// weaker handle for whoever it hands the pages to, and a file system that will not allow writing
-// hands out one without kWrite.
+// The handle has every right, since the pager owns the pageset and duplicates weaker handles for
+// whoever it gives the pages to; a file system for a read-only volume gives out handles without
+// kWrite.
 SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size,
                                               PagesetHandle *pageset);
 
@@ -39,20 +35,20 @@ SystemCall SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle tar
 SystemCall SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset,
                                           size_t size, long error);
 
-// Says the pager has found somewhere for the bytes of a page-aligned range to go, so that writes to
-// it may proceed. Every write waiting on the range wakes, and the pages become writable in the
-// mappings that ask for them again.
+// Grants write permission for a page-aligned range once the pager has allocated space for it.
+// Writers waiting on the range wake, and the pages become writable in mappings that fault on them
+// again.
 //
-// The answer to a kPager/kWrite packet. Pages of the range that went away between the request and
-// this are skipped: what comes back in their place asks again.
+// The answer to a kPager/kWrite packet. Pages dropped between the request and this are skipped;
+// they will ask again when they return.
 SystemCall SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle target, size_t offset,
                                             size_t size);
 
-// And that it has not -- a volume with no room left, or one that may not be written at all. Every
-// write waiting on the range wakes with `error`, which must name a non-success SystemCallError.
+// Refuses write permission, for a full or read-only volume. Writers waiting on the range wake with
+// `error`, which must not be success.
 //
-// Nothing is retained. A refusal is the answer to one request rather than a property of the page,
-// so a later write asks again; a volume that is full now may not be later.
+// Nothing is recorded on the pages: the refusal answers one request, and a full volume may have
+// space later.
 SystemCall SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size, long error);
 
@@ -64,13 +60,11 @@ SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle so
                                              size_t sourceOffset, PagesetHandle into, size_t size,
                                              uint64_t *dirty);
 
-// Throws away what a page-aligned range of a pageset holds, so that the next thing to touch it asks
-// for the range again.
+// Discards a page-aligned range's contents so the next access requests them again.
 //
-// What a file that got shorter needs: a length is the pager's to say and the pages are the
-// kernel's, so a file cut short and grown again would otherwise read back what it held before.
-// Dirty pages go with the rest -- the bytes belong to a part of the file that no longer exists, and
-// writing them back would be writing them where they no longer belong.
+// Used when a file is truncated: the pager tracks the length but the kernel holds the pages, so a
+// file truncated and grown again would otherwise read back its old contents. Dirty pages are
+// discarded too, since they belong to a part of the file that no longer exists.
 SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size);
 

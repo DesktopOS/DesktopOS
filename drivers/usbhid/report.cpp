@@ -11,8 +11,8 @@
 
 namespace desktop::usb_hid {
 namespace {
-// A report descriptor is a stream of items: a one byte prefix saying what the item is and how many
-// data bytes follow, and then those bytes.
+// A report descriptor is a stream of items: a one-byte prefix giving the item type and data size,
+// followed by the data bytes.
 constexpr uint8_t kLongItem = 0xfe;
 
 constexpr unsigned kTypeMain = 0;
@@ -40,8 +40,8 @@ constexpr uint32_t kInputConstant = 1 << 0;
 constexpr uint32_t kInputVariable = 1 << 1;
 constexpr uint32_t kInputRelative = 1 << 2;
 
-// What one descriptor may describe. Both are far past any keyboard or mouse and are here so that a
-// device cannot spend this driver's memory by describing itself at length.
+// Limits on what one descriptor may describe. Both are far beyond any keyboard or mouse; they keep
+// a device from exhausting this driver's memory with a huge descriptor.
 constexpr size_t kMaximumDescriptor = 4096;
 constexpr size_t kMaximumFields = 512;
 constexpr unsigned kMaximumReportBits = 8 * 1024;
@@ -113,7 +113,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
   for (size_t at = 0; at < length;) {
     auto prefix = bytes[at];
     if (prefix == kLongItem) {
-      // Long items carry their own size and are defined for nothing this reads.
+      // Long items carry their own size and are not defined for anything read here.
       if (at + 2 > length) {
         return false;
       }
@@ -150,8 +150,8 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
         global.logicalMinimum = signedItem(value, size);
         break;
       case kGlobalLogicalMaximum:
-        // Unsigned where the minimum is not negative: a byte-wide field whose range is 0 to 255
-        // writes its maximum as 0xff, which read as a signed item would be -1.
+        // Unsigned when the minimum is not negative: a byte-wide field with range 0 to 255 encodes
+        // its maximum as 0xff, which read as signed would be -1.
         global.logicalMaximum =
             global.logicalMinimum < 0 ? signedItem(value, size) : static_cast<int32_t>(value);
         break;
@@ -188,7 +188,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       if (local.usages.size() >= kMaximumUsages) {
         return false;
       }
-      // A four byte usage carries its page in the top half; a shorter one takes the page in force.
+      // A four-byte usage carries its page in the top half; shorter ones use the current page.
       switch (tag) {
       case kLocalUsage:
         local.usages.push_back(size == 4 ? value : ((uint32_t{global.usagePage} << 16) | value));
@@ -211,15 +211,15 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       continue;
     }
 
-    // Every main item ends the local state, whether or not this one used it.
+    // Every main item resets the local state, whether or not it used it.
     if ((tag == kMainCollection) || (tag == kMainEndCollection)) {
       local.clear();
       continue;
     }
 
     if (tag != kMainInput) {
-      // Output and feature items occupy their own reports, so they move nothing here. The local
-      // state still ends with them.
+      // Output and feature items belong to their own reports, so they do not advance the offset
+      // here, but they still reset the local state.
       local.clear();
       continue;
     }
@@ -245,8 +245,8 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       field.size = global.reportSize;
 
       if (field.variable) {
-        // One control per slot. Where the descriptor named fewer usages than there are slots, the
-        // last one it named covers the rest, which is what the specification says to do.
+        // One control per slot. Where the descriptor lists fewer usages than slots, the last one
+        // covers the rest, as the specification requires.
         for (unsigned i = 0; i < global.reportCount; ++i) {
           if (fields_.size() >= kMaximumFields) {
             return false;
@@ -268,7 +268,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
           fields_.push_back(one);
         }
       } else if (fields_.size() < kMaximumFields) {
-        // An array: every slot holds the usage of something that is on.
+        // An array: each slot holds the usage of something active.
         field.usagePage = static_cast<uint16_t>(local.usageMinimum >> 16);
         field.usageMinimum = local.usageMinimum & 0xffff;
         field.usageMaximum = local.usageMaximum & 0xffff;

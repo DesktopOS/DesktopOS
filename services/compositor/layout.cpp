@@ -11,9 +11,9 @@
 namespace desktop::compositor {
 namespace {
 
-// What the whole screen is worth while a window is being placed. Shares are compared rather than
-// rectangles so that which window is halved next does not depend on how large the screen is, or on
-// whether it has a size yet. Large enough that halving it thirty times still tells two tiles apart.
+// The whole screen's share while placing windows. Shares are compared rather than rectangles, so
+// which window is halved next does not depend on the screen's size or whether it has one. Large
+// enough that thirty halvings still distinguish two tiles.
 constexpr uint64_t kShare = 1ull << 32;
 
 Split across(Split split) {
@@ -74,8 +74,8 @@ uint32_t Layout::allow(const Node &node, uint32_t extent) {
   auto most = extent - other;
   auto share = static_cast<uint32_t>((static_cast<uint64_t>(extent) * node.ratio) / kRatioUnit);
   if (share >= least && share <= most) {
-    // Left exactly as it is rather than recomputed from the share it implies, so that repeated
-    // resizing does not walk a divider away from where somebody put it.
+    // Kept as stored rather than recomputed from the share it implies, so repeated resizing does
+    // not drift a divider away from where the user put it.
     return node.ratio;
   }
 
@@ -161,8 +161,8 @@ Layout::Node *Layout::largest(Split &direction) {
     Split parent = Split::kHorizontal;
   };
 
-  // Recursive without a member of its own: this is the one walk that carries three things down and
-  // one back, and naming it in the header would put the Choice there too.
+  // A recursive local rather than a member, since this walk carries three values down and one up,
+  // and declaring it in the header would expose Choice as well.
   auto consider = [](auto &&self, Node &node, uint64_t share, Split parent, Choice &best) -> void {
     if (node.leaf()) {
       if (best.node == nullptr || share > best.share ||
@@ -181,9 +181,9 @@ Layout::Node *Layout::largest(Split &direction) {
   Choice best;
   consider(consider, *root_, kShare, Split::kHorizontal, best);
 
-  // Across whatever the chosen window was last split by, which is what alternates the direction.
-  // The root counts as horizontal so that the first split of all comes out vertical: two windows
-  // are side by side rather than stacked.
+  // Split across the direction of the chosen window's last split, so directions alternate. The root
+  // counts as horizontal, so the first split is vertical: two windows are side by side rather than
+  // stacked.
   direction = across(best.parent);
   return best.node;
 }
@@ -213,8 +213,8 @@ void Layout::add(uint32_t window) {
   added->window = window;
   added->sequence = sequence;
 
-  // The window already there keeps the first half, so a new one arrives on the right of what it
-  // split or below it rather than displacing what somebody was looking at.
+  // The existing window keeps the first half, so a new one appears to the right of or below what it
+  // split rather than displacing what the user was looking at.
   host->window = 0;
   host->sequence = 0;
   host->split = direction;
@@ -238,8 +238,8 @@ void Layout::remove(uint32_t window) {
     return;
   }
 
-  // The split above the window becomes its other child, which hands the area back to whatever the
-  // window was split from and leaves the rest of the screen exactly as it was.
+  // The split above the window is replaced by its other child, returning the area to whatever the
+  // window was split from and leaving the rest of the screen unchanged.
   auto prune = [](auto &&self, std::unique_ptr<Node> &node, uint32_t leaving) -> bool {
     if (node->leaf()) {
       return node->window == leaving;
@@ -300,8 +300,8 @@ void Layout::steer(const std::vector<Step> &path, Split split, bool side, int32_
       return;
     }
 
-    // The path is walked as const because it describes where the windows are; this is the one place
-    // that changes a split, and it changes only the ratio it found by walking there.
+    // The path is const because it describes window positions; this is the only place that changes
+    // a split, and only the ratio of the split found.
     auto &node = *const_cast<Node *>(step->node);
     auto origin = static_cast<int32_t>(split == Split::kVertical ? step->area.x : step->area.y);
     auto reached = to <= origin ? 0u : static_cast<uint32_t>(to - origin);
@@ -331,7 +331,7 @@ Part Layout::reach(uint32_t window, Part grip) const {
     return Part::kNone;
   }
 
-  // The same edges divide() would steer, asked rather than moved.
+  // The same edges divide() would move, queried instead of moved.
   auto left = movesLeftEdge(grip) && divides(path, Split::kVertical, false);
   auto right = movesRightEdge(grip) && divides(path, Split::kVertical, true);
   auto top = movesTopEdge(grip) && divides(path, Split::kHorizontal, false);
@@ -357,9 +357,9 @@ void Layout::divide(uint32_t window, Part grip, int32_t x, int32_t y) {
     return;
   }
 
-  // A window's left edge is a divider it is on the second side of, and its right edge one it is on
-  // the first side of. An edge with no such split above it is the screen's own, and steer() finds
-  // nothing to move.
+  // A window's left edge is a divider it is on the second side of; its right edge, one it is on the
+  // first side of. An edge with no such split above it is the screen's, and steer() finds nothing
+  // to move.
   if (movesLeftEdge(grip)) {
     steer(path, Split::kVertical, false, x);
   } else if (movesRightEdge(grip)) {

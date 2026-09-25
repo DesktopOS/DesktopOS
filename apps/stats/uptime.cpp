@@ -12,17 +12,17 @@
 #include <cstdio>
 #include <vector>
 
-// How long the machine has been up, and how much of its processors it has used.
+// Shows uptime and processor utilization.
 //
-// Utilisation is one minus idle over uptime, per processor, which is why there is no busy counter
-// anywhere: the two would be one number recorded twice and a machine where they disagreed would
-// have no way to say which was right.
+// Utilization is one minus idle over uptime, per processor; there is deliberately no busy counter,
+// since the two would record one number twice with no way to tell which was right if they
+// disagreed.
 int main(int, char *[], char *[]) {
   std::vector<desktop::stats::Processor> processors;
   uint64_t upMicroseconds = 0;
 
   if (!desktop::stats::readProcessors(processors, upMicroseconds)) {
-    fprintf(stderr, "uptime: could not read the machine's processors.\n");
+    fprintf(stderr, "uptime: could not read processor statistics.\n");
     return 1;
   }
 

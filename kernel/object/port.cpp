@@ -16,15 +16,14 @@ Port::Port(std::vector<PortPacket> packets)
     : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0), nextQueue_(0) {}
 
 Port::~Port() {
-  // Nothing is done for ready_, and it is never non-empty here: a watcher that fired holds this
-  // port, so a packet nobody reads keeps the two alive in a cycle rather than reaching this. That
-  // cycle is what a process torn down with its loop stopped leaves behind -- a watcher and a port
-  // apiece -- and it is a leak of two small objects and nothing else, because cancelling a binding
-  // is what lets go of the object it watched.
+  // ready_ needs no cleanup and is always empty here: a fired watcher holds this port, so an unread
+  // packet keeps both alive in a cycle instead. A process torn down with its loop stopped leaves
+  // such a cycle (a watcher and a port each), leaking two small objects and nothing more, since
+  // cancelling the binding already released the watched object.
   //
-  // Pager requests do not hold the port after they have been queued, so the last port handle can
-  // disappear with unread requests still here. Give back the queue's references before the
-  // intrusive list checks that it is empty.
+  // Pager requests do not hold the port once queued, so the last port handle can go with unread
+  // requests still here. Drop the queue's references before the intrusive list checks that it is
+  // empty.
   while (!pagerReady_.empty()) {
     auto &request = pagerReady_.front();
     pagerReady_.pop_front();
@@ -32,15 +31,14 @@ Port::~Port() {
   }
 }
 
-// No cap on the count. What bounds the ring is the check send makes against kMaxPackets while it
-// holds the queue lock, and the packets bindings produce are not in the ring at all -- so a cap of
-// the ring's size here is one the watchers of a busy port would run a signal straight past.
+// No cap on the count. The ring is bounded by send's check against kMaxPackets under the queue
+// lock, and binding packets are not in the ring, so a cap at the ring's size would be exceeded by a
+// busy port's watchers.
 void Port::announce() { signal(1); }
 
 PortRef Port::create() {
-  // Built before the object is, because the constructor must not be able to throw. It is also the
-  // only thing here that can, so a request that runs the kernel out of memory has created nothing
-  // by the time it says so.
+  // Built before the object because the constructor must not throw. This is the only allocation
+  // that can, so running out of memory creates nothing.
   std::vector<PortPacket> packets(kMaxPackets);
 
   return (new Port(std::move(packets)))->makeShared<Port>();
@@ -53,9 +51,8 @@ void Port::post(Observer &observer, Object::Notifications &pending) {
     ready_.push_back(observer);
   }
 
-  // Outside the lock, and after the watcher is in the queue, for the reason send announces outside
-  // its own: a waiter woken by this claims one signal and takes one packet, so the claim can never
-  // run ahead of what is there.
+  // Signal after the watcher is queued, as send does: a woken waiter claims one signal and takes
+  // one packet, so claims never run ahead of packets.
   signal(1, INT_MAX, pending);
 }
 
@@ -76,9 +73,8 @@ size_t Port::claimPackets(size_t max, int64_t timeout) {
     return 0;
   }
 
-  // One claim came from the wait itself, and the rest are whatever else is already there. Asking
-  // for them together is the whole of what a batch saves: the signal is one lock, not one per
-  // packet, and a waiter with a queue in front of it pays for a single call.
+  // One claim came from the wait; claim the rest of what is queued in one lock acquisition, which
+  // is the point of batching.
   return 1 + static_cast<size_t>(claimSignals(static_cast<int>(max - 1)));
 }
 
@@ -87,7 +83,7 @@ void Port::take(Delivery *deliveries, size_t number) {
     Spinlock::Region lock(packetsLock_);
 
     for (size_t i = 0; i < number; ++i) {
-      // Every claim stands for a packet queued before it was made, so there is one here for each.
+      // Every claim corresponds to a packet queued before it, so there is one for each.
       assert(count_ || !ready_.empty() || !pagerReady_.empty());
 
       auto &delivery = deliveries[i];
@@ -109,7 +105,7 @@ void Port::take(Delivery *deliveries, size_t number) {
         auto &observer = ready_.front();
         ready_.pop_front();
 
-        // The reference the queue held, taken without adding one.
+        // Adopt the queue's reference.
         delivery.observer.reset(&observer, false);
 
         delivery.packet.key = observer.key;
@@ -139,9 +135,9 @@ void Port::rearm(Delivery *deliveries, size_t number) {
       continue;
     }
 
-    // Giving the claim back has to follow the unlink take did, so that whoever claims next finds a
-    // hook nobody is holding. Offering the source again takes that source's lock, which is why
-    // neither happens where the packets came off.
+    // Releasing the claim must follow take's unlink, so the next claimer finds a free hook.
+    // Rearming takes the source's lock, which is why neither happens where the packets were
+    // dequeued.
     observer->release();
     observer->rearm();
   }
@@ -158,8 +154,8 @@ bool Port::send(const PortPacket &packet) {
     ++count_;
   }
 
-  // Outside the lock, and after the packet is in the queue. A waiter woken by this claims one
-  // signal and takes one packet, so the claim can never run ahead of what was queued.
+  // After the packet is queued: a woken waiter claims one signal and takes one packet, so claims
+  // never run ahead of packets.
   announce();
   return true;
 }

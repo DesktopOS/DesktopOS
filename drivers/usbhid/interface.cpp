@@ -14,7 +14,7 @@ namespace desktop::usb_hid {
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// The buffer transfers copy through, split so that a control request and a report never share it.
+// The buffer transfers copy through, split so control requests and reports never share it.
 constexpr size_t kControlOffset = 0;
 constexpr size_t kControlSize = 4 * kPageSize;
 constexpr size_t kReportOffset = kControlSize;
@@ -82,8 +82,8 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
   auto response = co_await message.send();
   copy.release();
   if (!response.ok()) {
-    // A canceled transfer is the device saying it has gone: the controller ends what was pending
-    // on a device it no longer has, and nothing this driver does will bring it back.
+    // A canceled transfer means the device is gone: the controller ends pending transfers for a
+    // detached device.
     auto status = response.status();
     if ((status == SystemCallError::kCanceled) || (status == SystemCallError::kNotFound)) {
       online_ = false;
@@ -101,9 +101,9 @@ base::Async<bool> Interface::clearHalt() {
 }
 
 base::Async<size_t> Interface::reportDescriptorLength() {
-  // The interface itself does not say how long its report descriptor is: the HID descriptor does,
-  // and that is a class descriptor inside the configuration, which is not among what the xHCI
-  // driver publishes. So the configuration is read again here, and walked to this interface.
+  // The interface does not give its report descriptor's length; the HID descriptor does, as a class
+  // descriptor inside the configuration, which the xHCI driver does not publish. So the
+  // configuration is read again here and walked to this interface.
   auto header = co_await control(0x80, kRequestGetDescriptor, kDescriptorConfiguration << 8, 0,
                                  kControlOffset, 4);
   if (!header.ok() || (header.transferred < 4)) {
@@ -193,9 +193,9 @@ base::Async<bool> Interface::open(std::string name, ChannelHandle transport) {
     }
   }
 
-  // A HID interface with nothing to report on is one there is no way to read: reports arrive on an
-  // interrupt endpoint, and the control endpoint's Get_Report is for the state of a device rather
-  // than for waiting on it.
+  // A HID interface without an interrupt IN endpoint cannot be read: reports arrive on an interrupt
+  // endpoint, and the control endpoint's Get_Report returns current state rather than waiting for
+  // changes.
   if (!endpoint_ || !packet_) {
     co_return false;
   }
@@ -213,20 +213,20 @@ base::Async<bool> Interface::open(std::string name, ChannelHandle transport) {
 
   auto described = co_await reportDescriptorLength();
   if (!described || !(co_await readReportDescriptor(described))) {
-    base::logWarning("%s says nothing this driver can read reports by.", name_.c_str());
+    base::logWarning("%s has no interrupt IN endpoint for reports.", name_.c_str());
     co_return false;
   }
 
-  // Report protocol, because the report descriptor just read is what describes it. A boot capable
-  // interface may have been left in boot protocol by whatever ran before this system, and a device
-  // in the wrong protocol answers with a layout nothing here expects.
+  // Report protocol, since the report descriptor just read describes it. A boot-capable interface
+  // may have been left in boot protocol by earlier software, and a device in the wrong protocol
+  // sends an unexpected layout.
   if (subclass_ == kSubclassBoot) {
     (void)co_await control(0x21, kRequestSetProtocol, kProtocolReport, number_, 0, 0);
   }
 
-  // Only when something changes, rather than the same report over and over at whatever rate the
-  // endpoint's interval sets. Devices that do not implement Set_Idle stall it, which is why the
-  // answer is not checked: the default for those is to report on change anyway.
+  // Report only on change, rather than repeating the same report at the endpoint's interval.
+  // Devices without Set_Idle stall it, so the result is not checked; those devices report on change
+  // by default.
   (void)co_await control(0x21, kRequestSetIdle, 0, number_, 0, 0);
   co_return true;
 }
@@ -235,8 +235,8 @@ base::Async<size_t> Interface::read() {
   auto wanted = std::min<size_t>(packet_, kReportSize);
   auto got = co_await transfer(endpoint_, kReportOffset, wanted);
   if (got.status == SystemCallError::kNotReady) {
-    // The endpoint halted. Clearing it is what lets the device speak again; a device that halts it
-    // straight back leaves the caller waiting, which is what a keyboard nobody can type on is.
+    // The endpoint halted. Clearing it lets the device send again; a device that halts again
+    // immediately leaves the caller waiting, and the keyboard unusable.
     (void)co_await clearHalt();
     co_return 0;
   }
@@ -244,7 +244,7 @@ base::Async<size_t> Interface::read() {
     co_return 0;
   }
 
-  // Where the descriptor declares report ids, the first byte is the id and the body follows it.
+  // Where the descriptor declares report IDs, the first byte is the ID and the body follows.
   auto identified = reports_.identified() ? 1u : 0u;
   identifier_ = identified ? memory_[kReportOffset] : 0;
   co_return got.transferred - identified;

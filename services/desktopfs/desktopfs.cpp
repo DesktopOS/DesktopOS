@@ -12,8 +12,8 @@
 namespace desktop::filesystem::desktopfs {
 namespace {
 
-// Everything on this volume is little-endian and read a byte at a time, which is what makes the
-// reads independent of this machine's own order and of any alignment the buffer happens to have.
+// Everything on the volume is little-endian and read a byte at a time, independent of this
+// machine's byte order and of buffer alignment.
 uint16_t read16(const uint8_t *at) {
   return static_cast<uint16_t>(at[0]) | static_cast<uint16_t>(static_cast<uint16_t>(at[1]) << 8);
 }
@@ -45,8 +45,8 @@ uint64_t merge(uint64_t accumulator, uint64_t lane) {
   return (accumulator ^ mix(0, lane)) * kPrime1 + kPrime4;
 }
 
-// Where the fields are. Written out rather than declared as a packed struct so that the layout is
-// one list that can be read against tools/desktopfs.py rather than something a compiler decides.
+// Field offsets, written out rather than as a packed struct so the layout is one list that can be
+// compared with tools/desktopfs.py rather than something the compiler decides.
 constexpr size_t kSuperMagic = 0;
 constexpr size_t kSuperVersion = 8;
 constexpr size_t kSuperBlockSize = 12;
@@ -90,8 +90,8 @@ constexpr size_t kRecordNameLength = 12;
 constexpr size_t kRecordType = 14;
 constexpr size_t kRecordFlags = 15;
 
-// The hash of a block with one eight-byte field taken to be zero, which is how a structure that
-// carries its own checksum is checked.
+// The hash of a block with one 8-byte field treated as zero, for checking structures that contain
+// their own checksum.
 uint64_t checksumExcept(const uint8_t *block, size_t at) {
   uint8_t copy[kBlockSize];
   memcpy(copy, block, kBlockSize);
@@ -99,8 +99,8 @@ uint64_t checksumExcept(const uint8_t *block, size_t at) {
   return checksum(copy, kBlockSize);
 }
 
-// A hexadecimal rendering of the volume's UUID, which is what identifier() answers with. Formatted
-// here rather than with a printf so that this file keeps to bytes.
+// The volume UUID in hexadecimal, as identifier() returns it. Formatted here rather than with
+// printf so this file only deals in bytes.
 std::string formatUuid(const uint8_t *at) {
   static constexpr char kDigits[] = "0123456789abcdef";
   static constexpr unsigned kDashes[] = {4, 6, 8, 10};
@@ -125,8 +125,8 @@ std::string formatUuid(const uint8_t *at) {
 
 namespace {
 
-// The round constants SHA-256 is defined with: the first thirty-two bits of the fractional parts of
-// the cube roots of the first sixty-four primes.
+// The SHA-256 round constants: the first 32 bits of the fractional parts of the cube roots of the
+// first 64 primes.
 constexpr uint32_t kRounds[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -147,8 +147,7 @@ Digest::Digest()
 void Digest::block(const uint8_t *at) {
   uint32_t words[64];
   for (unsigned index = 0; index < 16; ++index) {
-    // Big-endian, unlike everything else here: it is what the specification says and what every
-    // other implementation of it agrees on.
+    // Big-endian, unlike everything else here, as the specification requires.
     words[index] = (static_cast<uint32_t>(at[index * 4]) << 24) |
                    (static_cast<uint32_t>(at[index * 4 + 1]) << 16) |
                    (static_cast<uint32_t>(at[index * 4 + 2]) << 8) |
@@ -204,7 +203,8 @@ void Digest::add(const uint8_t *data, size_t length) {
   length_ += length;
 
   while (length) {
-    // Whole blocks straight out of the caller's buffer, and only a partial one is ever held.
+    // Whole blocks are processed directly from the caller's buffer; only a partial block is
+    // buffered.
     if (!holding_ && (length >= sizeof(held_))) {
       block(data);
       data += sizeof(held_);
@@ -229,7 +229,7 @@ void Digest::add(const uint8_t *data, size_t length) {
 void Digest::finish(uint8_t into[kDigestSize]) {
   auto bits = length_ * 8;
 
-  // A one bit, then zeroes, then the length. Two blocks when the length will not fit in this one.
+  // A one bit, then zeros, then the length; two blocks when the length does not fit in this one.
   held_[holding_++] = 0x80;
   if (holding_ > sizeof(held_) - 8) {
     memset(held_ + holding_, 0, sizeof(held_) - holding_);
@@ -320,8 +320,8 @@ bool levelsHold(uint32_t levels, uint64_t blocks) {
     return blocks <= 1;
   }
 
-  // Written as a shift with a ceiling rather than as a product, because the product overflows at
-  // the depth this refuses and would then compare as though it fitted.
+  // A shift with a ceiling rather than a product, since the product overflows at the maximum depth
+  // and would then compare as if it fit.
   unsigned shift = kFanoutShift * levels;
   if (shift >= 64) {
     return true;
@@ -352,8 +352,8 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
     return false;
   }
 
-  // The slots have to be inside the volume and past the superblock, since a mount reads them by
-  // these numbers before it has anything else to check them against.
+  // The slots must be inside the volume and after the superblock, since a mount reads them by these
+  // numbers before it has anything to check them against.
   if ((into.checkpointFirst == kSuperblockBlock) ||
       (into.checkpointCount > into.blockCount - into.checkpointFirst)) {
     return false;
@@ -394,8 +394,7 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
 bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
   into.generation = read64(block + kCheckGeneration);
 
-  // A slot that was never written, which is not a fault: a fresh volume has one checkpoint and
-  // three of these.
+  // A never-written slot, which is normal: a fresh volume has one checkpoint and three of these.
   if (!into.generation) {
     return false;
   }
@@ -454,7 +453,7 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckSnapshots, from.snapshotTable);
   write64(block + kCheckTime, from.time);
 
-  // Over the block with the field itself zero, which is where it already is.
+  // Over the block with the checksum field zeroed, as it already is.
   write64(block + kCheckChecksum, checksum(block, kBlockSize));
 }
 

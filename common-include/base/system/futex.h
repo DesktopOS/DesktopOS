@@ -20,9 +20,8 @@ namespace desktop::base {
 // spurious, so callers must recheck their condition.
 SystemCall SystemCallError futexWait(int *address, int expected, int64_t timeout);
 
-// Wakes up to `count` threads parked on the word, and says nothing about how many there were: a
-// waker holds the lock rather than the waiters, and how many were waiting is not a question it can
-// act on. Waking nobody is success.
+// Wakes up to `count` threads waiting on the word. Does not report how many there were, since the
+// waker cannot act on it. Waking nobody succeeds.
 SystemCall SystemCallError futexWake(int *address, size_t count);
 } // namespace desktop::base
 

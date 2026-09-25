@@ -9,24 +9,22 @@
 #include <cstdint>
 #include <kernel/processor.h>
 
-// What wall time read at boot, and how the counter relates to microseconds. getRealtimeClock() is
-// declared with the rest of the processor's services, in <kernel/processor.h>; these are the state
-// arch/aarch64/time.cpp answers it from.
+// Boot-time wall clock and the counter-to-microseconds conversion, used by arch/aarch64/time.cpp to
+// implement getRealtimeClock() (declared in <kernel/processor.h>).
 //
-// Unlike the x86-64 port there is nothing to calibrate: CNTFRQ_EL0 states the counter's frequency,
-// so the only reason to keep the divisor is to avoid dividing by a register read every time.
+// Unlike x86-64 there is nothing to calibrate: CNTFRQ_EL0 gives the frequency, and the divisor is
+// only kept to avoid reading the register for every division.
 namespace desktop::kernel {
 extern uint64_t RealtimeClockOffset;
 extern uint64_t CounterTicksInOneMicrosecond;
 
-// Starts the generic timer on the interrupt the board's devicetree gave for it, which is what makes
-// this the only piece of timekeeping the machine layer has to supply.
+// Starts the generic timer on the interrupt the devicetree specifies. The only timekeeping the
+// machine layer supplies.
 void initializeTimer(unsigned interrupt);
 
-// The half of it that belongs to one processor, which every processor the kernel starts has to do
-// for itself.
+// The per-processor part, which each processor the kernel starts performs itself.
 void initializeProcessorTimer();
 
-// How many times the timer has fired, for showing that the interrupt arrives at all.
+// Timer interrupt count, to show the interrupt arrives.
 uint64_t timerTickCount();
 } // namespace desktop::kernel

@@ -11,15 +11,15 @@
 #include <base/log.h>
 #include <pthread.h>
 
-// The one device ACPICA does not drive itself.
+// The only device ACPICA does not drive itself.
 //
-// An Embedded Controller is a microcontroller on the far side of two I/O ports, and AML reaches it
-// through an operation region in the EmbeddedControl address space. ACPICA knows how to parse such
-// a region and nothing about how to satisfy one, so the transaction below is the operating system's
-// to provide -- which is why this is inside the service rather than a driver of its own: a driver
-// bound to acpi:PNP0C09 would be on the wrong side of the interpreter that needs it.
+// An Embedded Controller is a microcontroller behind two I/O ports, and AML reaches it through an
+// operation region in the EmbeddedControl address space. ACPICA parses such regions but cannot
+// satisfy them, so the operating system provides the transaction below. It lives inside this
+// service rather than in a separate driver because a driver bound to acpi:PNP0C09 would be on the
+// wrong side of the interpreter that needs it.
 //
-// Laptops have one and it is how their battery, lid, thermal zones and hotkeys are read.
+// Laptops use one to expose their battery, lid, thermal zones and hotkeys.
 namespace desktop::acpi {
 namespace {
 
@@ -33,11 +33,11 @@ constexpr uint8_t kRead = 0x80;
 constexpr uint8_t kWrite = 0x81;
 constexpr uint8_t kQuery = 0x84;
 
-// How long to wait for the controller to answer, in microseconds.
+// How long to wait for the controller, in microseconds.
 //
-// The specification allows a transaction a long time and says nothing useful about the common case.
-// A controller that has not answered in a second is one that is not going to: giving up leaves the
-// method that asked with an error, where waiting forever would take the thread that asked with it.
+// The specification allows transactions a long time and says nothing useful about the common case.
+// A controller that has not answered in a second will not: giving up returns an error to the
+// calling method, while waiting forever would hang its thread.
 constexpr uint64_t kTimeout = 1000000;
 constexpr uint32_t kPollInterval = 10;
 
@@ -52,15 +52,15 @@ struct Controller {
 Controller Ec;
 bool Present;
 
-// One transaction at a time. The handler below is reached from whichever thread is running the
-// interpreter -- the command thread for an RPC, a worker for a queued query -- and two interleaved
-// transactions would each read the other's byte.
+// One transaction at a time. The handler below runs on whichever thread is running the interpreter
+// (the command thread for RPC, a worker for a queued query), and interleaved transactions would
+// read each other's bytes.
 pthread_mutex_t Lock = PTHREAD_MUTEX_INITIALIZER;
 
 uint8_t status() { return base::readPort8(Ec.command); }
 
-// Waits for a status bit to reach `wanted`. False on timeout, which is a controller that has
-// stopped answering rather than one that is busy.
+// Waits for a status bit to reach `wanted`. False on timeout, meaning the controller has stopped
+// responding rather than being busy.
 bool settle(uint8_t bit, bool wanted) {
   for (uint64_t waited = 0; waited < kTimeout; waited += kPollInterval) {
     if (static_cast<bool>(status() & bit) == wanted) {
@@ -115,8 +115,8 @@ bool writeRegister(uint8_t address, uint8_t value) {
   return settle(kInputFull, false);
 }
 
-// What AML reaches through an EmbeddedControl operation region. One byte at a time, whatever width
-// the region declared: the controller has an eight-bit address space and nothing wider to offer.
+// The handler for EmbeddedControl operation regions. One byte at a time regardless of the region's
+// declared width, since the controller has an 8-bit address space.
 ACPI_STATUS accessRegion(UINT32 function, ACPI_PHYSICAL_ADDRESS address, UINT32 bitWidth,
                          UINT64 *value, void *, void *) {
   if ((address > 0xff) || !value) {
@@ -158,9 +158,9 @@ ACPI_STATUS accessRegion(UINT32 function, ACPI_PHYSICAL_ADDRESS address, UINT32 
   return status;
 }
 
-// The controller saying it has something to report. Asking what it is takes a transaction, and
-// acting on the answer runs a control method that will very likely want another one -- so the query
-// is read under the lock and the method is run after it is dropped.
+// The controller has an event to report. Reading it takes a transaction, and handling it runs a
+// control method that will likely need another, so the query is read under the lock and the method
+// runs after the lock is dropped.
 void runQuery(void *) {
   uint8_t query = 0;
 
@@ -177,12 +177,12 @@ void runQuery(void *) {
 
   if (!asked || !query) {
     // Zero means the controller had nothing after all, which is not an error: the bit can be set
-    // and cleared between the interrupt and the question.
+    // and cleared between the interrupt and the query.
     return;
   }
 
-  // _Q00 through _QFF, one per thing the controller can report. Which is which is the firmware's
-  // to say, and what each does is its own AML.
+  // _Q00 through _QFF, one per event the controller can report. The firmware defines what each
+  // means and does.
   char method[] = "_Q00";
   const char digits[] = "0123456789ABCDEF";
   method[2] = digits[(query >> 4) & 0xf];
@@ -195,18 +195,18 @@ void runQuery(void *) {
 }
 
 UINT32 handleGpe(ACPI_HANDLE, UINT32, void *) {
-  // Queued rather than run: this is the general purpose event handler, and a transaction here would
-  // hold the event path for as long as the controller took to answer.
+  // Queued rather than run here: this is the general purpose event handler, and a transaction would
+  // hold the event path for as long as the controller takes.
   queueDeferred(runQuery, nullptr);
 
   return ACPI_REENABLE_GPE;
 }
 
-// The two port ranges out of the controller's _CRS, in the order the specification gives them: data
-// first and command second. A controller describing anything else is one this does not understand.
+// The two port ranges from the controller's _CRS, in the specification's order: data, then command.
+// Any other layout is not understood.
 bool readPorts(const Device &device) {
   if (device.ports.size() < 2) {
-    base::logError("%s describes %llu port range(s) rather than two.", device.name.c_str(),
+    base::logError("%s describes %llu port range(s), not two.", device.name.c_str(),
                    static_cast<unsigned long long>(device.ports.size()));
 
     return false;
@@ -218,17 +218,16 @@ bool readPorts(const Device &device) {
   return true;
 }
 
-// Which general purpose event the controller raises. An integer is the bit in the root block, which
-// is what every controller here would use; a package names a block device and a bit within it, and
-// nothing this runs on has more than one block.
+// The general purpose event the controller raises. An integer is a bit in the root block, as every
+// controller here would use; a package names a block device and a bit within it, which is not
+// supported since no machine this runs on has more than one block.
 void readGpe() {
   ACPI_OBJECT answer = {};
   ACPI_BUFFER buffer = {sizeof(answer), &answer};
   auto status =
       AcpiEvaluateObjectTyped(Ec.object, ACPI_STRING("_GPE"), nullptr, &buffer, ACPI_TYPE_INTEGER);
   if (ACPI_FAILURE(status)) {
-    base::logError("The Embedded Controller does not say which event it raises: %s",
-                   AcpiFormatException(status));
+    base::logError("The Embedded Controller has no usable _GPE: %s", AcpiFormatException(status));
 
     return;
   }
@@ -239,9 +238,8 @@ void readGpe() {
 
 ACPI_STATUS takeController(ACPI_HANDLE object, UINT32, void *, void **) {
   if (Present) {
-    // More than one is legal and rare, and which of them a region belongs to is decided by where
-    // the region is in the namespace rather than by anything here. Until something has two, the
-    // first is the one.
+    // More than one is legal but rare, and which one serves a region depends on the region's
+    // position in the namespace. Only the first is used until a machine with two appears.
     base::logInfo("A second Embedded Controller was found and is not used.");
 
     return AE_OK;
@@ -258,7 +256,7 @@ ACPI_STATUS takeController(ACPI_HANDLE object, UINT32, void *, void **) {
   auto status =
       AcpiInstallAddressSpaceHandler(object, ACPI_ADR_SPACE_EC, accessRegion, nullptr, nullptr);
   if (ACPI_FAILURE(status)) {
-    base::logError("The Embedded Controller's regions cannot be served: %s",
+    base::logError("Installing the Embedded Controller region handler failed: %s",
                    AcpiFormatException(status));
 
     return AE_OK;
@@ -269,7 +267,7 @@ ACPI_STATUS takeController(ACPI_HANDLE object, UINT32, void *, void **) {
   if (Ec.hasGpe) {
     status = AcpiInstallGpeHandler(nullptr, Ec.gpe, ACPI_GPE_EDGE_TRIGGERED, handleGpe, nullptr);
     if (ACPI_FAILURE(status)) {
-      base::logError("The Embedded Controller's event cannot be taken: %s",
+      base::logError("Installing the Embedded Controller event handler failed: %s",
                      AcpiFormatException(status));
     } else {
       AcpiEnableGpe(nullptr, Ec.gpe);
@@ -284,8 +282,8 @@ ACPI_STATUS takeController(ACPI_HANDLE object, UINT32, void *, void **) {
 } // namespace
 
 void installEmbeddedController() {
-  // By hardware identifier rather than by walking everything, because this runs before
-  // AcpiInitializeObjects and there is exactly one kind of object it wants.
+  // By hardware ID rather than walking everything, since this runs before AcpiInitializeObjects and
+  // only one kind of object is wanted.
   char id[] = "PNP0C09";
   AcpiGetDevices(id, takeController, nullptr, nullptr);
 }

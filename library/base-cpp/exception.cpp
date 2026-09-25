@@ -81,14 +81,13 @@ const char *UnresolvedSymbolException::what() const throw() {
 namespace desktop::base {
 namespace {
 
-// What an escaping exception says before the program ends.
+// Logs an escaping exception before the program ends.
 //
-// libc++'s own handler writes to stderr, which for a service is a stream nobody is reading and for
-// a program under a terminal is a line the screen loses to the next repaint. A program ending for
-// a reason it never said is the hardest kind of failure to place, so the reason goes in the log
-// with everything else the program says about itself.
+// libc++'s handler writes to stderr, which nobody reads for a service and which a terminal
+// program's next repaint may erase. An unexplained exit is hard to diagnose, so the reason goes to
+// the log.
 //
-// Reached from anywhere, including from a coroutine with no awaiting caller -- see the executor's
+// Reachable from anywhere, including a coroutine with no awaiting caller; see the executor's
 // unhandled_exception in <base/executor.h>.
 [[noreturn]] void reportAndAbort() {
   if (auto pending = std::current_exception()) {
@@ -106,8 +105,8 @@ namespace {
   abort();
 }
 
-// Installed before the program's own code runs, which is the arrangement log.cpp and files.cpp
-// beside it use to fill in a pointer at the same point.
+// Installed before the program's code runs, the same way log.cpp and files.cpp install their
+// pointers.
 struct Install {
   Install() noexcept { std::set_terminate(reportAndAbort); }
 };

@@ -11,40 +11,37 @@
 #include <string>
 #include <vector>
 
-// The on-disk format, and nothing else.
+// The on-disk format only.
 //
-// Not one function here reads a disk. Everything takes bytes that have already arrived and says
-// what they mean, because the reading is asynchronous and the format is not: keeping the two apart
-// is what lets the awaits live in the service's handlers and the format live in one file that can
-// be reasoned about without them.
+// Nothing here reads a disk. Functions take bytes already read and interpret them: reading is
+// asynchronous and the format is not, so the awaits live in the service's handlers and the format
+// in one file that can be understood without them.
 namespace desktop::filesystem::fat {
 
-// Cluster numbers zero and one are not clusters -- they are the two FAT entries that hold the media
-// descriptor and the dirty flags -- so the first cluster of the data area is number two.
+// Cluster numbers zero and one are not clusters (their FAT entries hold the media descriptor and
+// dirty flags), so the first data cluster is number two.
 constexpr uint32_t kFirstCluster = 2;
 
-// A FAT32 entry is 28 bits; the top four belong to whoever wrote it and must be preserved rather
-// than read. Everything at or above kEndOfChain marks the last cluster of a chain.
+// A FAT32 entry is 28 bits; the top four belong to the writer and must be preserved, not
+// interpreted. Any value at or above kEndOfChain marks the last cluster of a chain.
 constexpr uint32_t kEntryMask = 0x0fffffff;
 constexpr uint32_t kBadCluster = 0x0ffffff7;
 constexpr uint32_t kEndOfChain = 0x0ffffff8;
 
 constexpr size_t kRecordSize = 32;
 
-// How many long name records one name may be spread over. Thirteen characters apiece, so this is
-// the 255 characters the format allows rounded up.
+// The maximum number of long-name records per name: 13 characters each, covering the format's 255
+// characters.
 constexpr unsigned kMaximumOrder = 20;
 
-// The free cluster of a chain's last entry, and what a directory record holds where a cluster
-// number would be for a file of no length.
+// The free-cluster value, used for the last entry of a chain and as the cluster number of an empty
+// file's directory record.
 constexpr uint32_t kFreeCluster = 0;
 
-// How many records a directory holds per cluster is arithmetic, but a name needs a run of them, and
-// this is the longest run one name can want: nineteen long records and the short one they belong
-// to.
+// The longest run of records one name needs: nineteen long-name records plus the short one.
 constexpr unsigned kMaximumRecords = kMaximumOrder + 1;
 
-// What the BIOS parameter block says, reduced to the questions that get asked of it.
+// The BIOS parameter block, reduced to the values that are used.
 struct Geometry {
   uint32_t bytesPerBlock = 0;
   uint32_t blocksPerCluster = 0;
@@ -53,26 +50,23 @@ struct Geometry {
   uint64_t firstFatBlock = 0;
   uint64_t firstDataBlock = 0;
 
-  // How many copies of the table there are and how long each is. A volume carries more than one so
-  // that a torn write can be recovered from, which only works if every write reaches all of them --
-  // so a reader that never wrote could throw these away and a writer cannot.
+  // The number and size of FAT copies. Volumes keep several so a torn write can be recovered, which
+  // only works if every write reaches all of them, so a writer needs these even though a reader
+  // does not.
   uint32_t fatCount = 0;
   uint32_t blocksPerFat = 0;
 
-  // Where the free-cluster hints live, or zero for a volume that carries none. It is a cache and
-  // not an authority: what is really free is what the table says, and this only says where to start
-  // looking.
+  // The location of the free-cluster hints, or zero if the volume has none. A cache, not an
+  // authority: the FAT says what is free, and the hint only says where to start looking.
   uint64_t fsInfoBlock = 0;
 
-  // The formatter-assigned volume serial from the extended BIOS parameter block. Unlike the
-  // label, this is an identity rather than a display name and does not change when the volume is
-  // renamed.
+  // The volume serial the formatter assigned, from the extended BIOS parameter block. Unlike the
+  // label it is an identity, not a display name, and does not change when the volume is renamed.
   uint32_t volumeSerial = 0;
 
-  // What the boot block calls the volume, trailing spaces trimmed. The weaker of the two places a
-  // label is kept: the record in the root directory is what a rename updates and this is what was
-  // written when the volume was made. Empty when the field holds the "NO NAME" every formatter
-  // writes into it, which is a way of saying nothing rather than a label.
+  // The boot block's volume label, with trailing spaces trimmed. The less authoritative of the two
+  // labels: renaming updates the root directory record, while this reflects the label at format
+  // time. Empty when the field holds "NO NAME", which formatters write to mean no label.
   std::string bootLabel;
 
   uint32_t bytesPerCluster() const { return bytesPerBlock * blocksPerCluster; }
@@ -85,11 +79,10 @@ struct Geometry {
     return firstDataBlock + uint64_t{cluster - kFirstCluster} * blocksPerCluster;
   }
 
-  // How many entries of the first FAT one block holds, which is what turns a cluster number into a
-  // block to read.
+  // FAT entries per block, used to map a cluster number to the block to read.
   uint32_t entriesPerBlock() const { return bytesPerBlock / 4; }
 
-  // The same block of the nth copy of the table, which is what mirroring a write means.
+  // The same block in the nth FAT copy, for mirroring writes.
   uint64_t mirrorOf(uint64_t block, uint32_t copy) const {
     return block + uint64_t{copy} * blocksPerFat;
   }
@@ -97,11 +90,11 @@ struct Geometry {
   uint32_t recordsPerCluster() const { return bytesPerCluster() / kRecordSize; }
 };
 
-// The free-cluster hints, as the FSInfo block carries them.
+// The free-cluster hints, as stored in the FSInfo block.
 //
-// Both are advisory and either can be absent, which is what the sentinel means. A wrong count costs
-// a wrong answer to "how much room is left"; a wrong hint costs a search that starts in the wrong
-// place. Neither can lose a file, because the table is what actually says which clusters are taken.
+// Both are advisory and either may be absent (the sentinel). A wrong count gives a wrong free-space
+// figure and a wrong hint starts a search in the wrong place; neither can lose data, since the FAT
+// is authoritative.
 constexpr uint32_t kUnknownHint = 0xffffffff;
 
 struct FreeHints {
@@ -109,139 +102,131 @@ struct FreeHints {
   uint32_t nextFree = kUnknownHint;
 };
 
-// Reads and writes them. False for a block that carries no FSInfo signatures, which is a volume
-// whose hints are simply not there.
+// Reads or writes the hints. False for a block without FSInfo signatures, meaning the volume has no
+// hints.
 bool readFreeHints(const uint8_t *block, size_t size, FreeHints &hints);
 bool writeFreeHints(uint8_t *block, size_t size, const FreeHints &hints);
 
-// Reads the first block of a volume. False for anything that is not FAT32, with `error` set to why
-// -- including a volume too small to be FAT32 at all, which is the failure a shrunken image gives.
+// Reads a volume's first block. False for anything that is not FAT32, with `error` set to the
+// reason, including a volume too small for FAT32, which is what a shrunken image produces.
 bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, const char *&error);
 
-// Which block of the first FAT holds a cluster's entry, and where in that block it is.
+// The first FAT's block holding a cluster's entry, and the entry's offset in that block.
 void fatEntry(const Geometry &geometry, uint32_t cluster, uint64_t &block, uint32_t &offset);
 
-// The entry at `offset` in a FAT block that has been read.
+// Reads the entry at `offset` in a FAT block.
 uint32_t readEntry(const uint8_t *block, uint32_t offset);
 
-// And writing one, which is not the reverse of reading it: the top four bits belong to whoever
-// wrote them and are kept rather than replaced. `value` is the twenty-eight bit entry.
+// Writes an entry, preserving the top four bits rather than overwriting them. `value` is the 28-bit
+// entry.
 void writeEntry(uint8_t *block, uint32_t offset, uint32_t value);
 
-// One directory entry, decoded: a long name if it had one, the short name if it did not.
+// One decoded directory entry: the long name if present, otherwise the short name.
 struct Entry {
   std::string name;
   uint32_t cluster = 0;
   uint64_t size = 0;
   bool directory = false;
 
-  // When the record says it was last written, in seconds since the epoch, and whether it says it
-  // may not be. Zero is a record that carries no date, which is legal and which nothing should
-  // read as 1970.
+  // The record's last-write time in seconds since the epoch, and its read-only flag. Zero means the
+  // record has no date, which is legal and must not be read as 1970.
   //
-  // FAT keeps local time with no zone anywhere on the volume, so there is nothing to convert from
-  // and this is taken as UTC. A volume written in another zone reads that many hours out; the
-  // alternative is inventing a zone, which would be wrong in a way that looks right.
+  // FAT stores local time with no zone, so it is taken as UTC. A volume written in another zone
+  // reads off by that many hours; the alternative, guessing a zone, would be wrong in a less
+  // obvious way.
   uint64_t modified = 0;
   bool readOnly = false;
 
-  // Where this is written, counted in records from the start of the directory, and how many records
-  // it occupies. A name needs a run of them and the short one comes last, so the record that says
-  // how long the file is sits at `first + records - 1`.
+  // The entry's position in records from the start of the directory, and how many records it
+  // occupies. The short record comes last, so the record holding the file's length is at `first +
+  // records - 1`.
   //
-  // Which is what changing a file needs and reading one does not: a file's length lives in the
-  // entry its parent holds, so setting it means finding that entry again -- and finding it by
-  // walking the directory a second time would be finding it twice.
+  // Changing a file needs this and reading does not: a file's length is stored in its parent's
+  // entry, so setting it means finding that entry again without rewalking the directory.
   uint32_t first = 0;
   uint32_t records = 1;
 };
 
-// What a name is stored as: the eleven-byte short name every record carries, and the long records
-// that go in front of it when the short one is not the name.
+// How a name is stored: the 11-byte short name every record has, plus the long-name records before
+// it when the short name is not the name.
 //
-// A name that is already eight-and-three needs no long records at all -- with the two case bits, a
-// record can say "libbase.so" on its own -- so `records` is one for those and more for the rest.
-// That is worth having beyond saving space: a volume written here is then one an ordinary DOS
-// reader sees the same names on.
+// A name that already fits 8.3 needs no long records (with the two case bits a record can hold
+// "libbase.so" alone), so `records` is one for those. Besides saving space, this means DOS readers
+// see the same names.
 struct Name {
   uint8_t shortName[11] = {};
   unsigned records = 1;
 
-  // The name in the encoding the long records carry, empty when there are none.
+  // The name in the long records' encoding, empty when there are none.
   std::u16string longName;
 
-  // Which halves of the short name were meant lower case, for a name that needs no long records.
+  // Which halves of the short name are lowercase, for a name needing no long records.
   uint8_t caseBits = 0;
 };
 
-// Works out how `name` will be stored, given a `tail` to put after a "~" when the short name has to
-// be made up. False for a name this format cannot hold at all -- one that is empty, too long, or
-// made only of characters a record may not carry.
+// Computes how `name` will be stored, using `tail` after a "~" when a short name must be generated.
+// False for a name the format cannot hold: empty, too long, or made only of disallowed characters.
 //
-// `tail` is tried by the caller until it finds one no existing record uses, which is the whole of
-// how short name collisions are resolved. Zero means no tail, which is only ever accepted for a
-// name that was already eight-and-three.
+// The caller tries tails until one is unused, which is how short-name collisions are resolved. Zero
+// means no tail, which is accepted only for a name that already fits 8.3.
 bool encodeName(std::string_view name, unsigned tail, Name &into);
 
-// Whether a record's short name is this one, for the collision search above.
+// Whether a record's short name matches, for the collision search above.
 bool hasShortName(const uint8_t *record, const uint8_t *shortName);
 
-// Writes the run of records one name occupies: `into.records` of them, the long ones first and the
-// short one last. `size` is what the run has room for.
+// Writes the run of records for one name: `into.records` records, long ones first and the short one
+// last. `size` is the space available.
 //
-// `cluster` is where the file's data begins, or kFreeCluster for one with none; `modified` is
-// seconds since the epoch and zero for a record that should carry no date.
+// `cluster` is the file's first data cluster, or kFreeCluster if it has none; `modified` is seconds
+// since the epoch, or zero for no date.
 bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster, uint64_t length,
                   bool directory, uint64_t modified);
 
-// Changes what an existing record says about the file it names, leaving its name alone.
+// Updates an existing record's file information, leaving the name unchanged.
 void updateRecord(uint8_t *record, uint32_t cluster, uint64_t length, uint64_t modified);
 
-// Marks a run of records as no longer naming anything. The bytes stay where they are: a deleted
-// record is one whose first byte says so, which is what leaves room for the next name to reuse.
+// Marks a run of records as deleted. The bytes stay; a deleted record is marked by its first byte,
+// which leaves the slots for reuse.
 void deleteRecords(uint8_t *records, size_t size, unsigned count);
 
-// Whether a record is one nothing is using -- deleted, or past the end of the directory.
+// Whether a record is unused: deleted, or past the end of the directory.
 bool recordIsFree(const uint8_t *record);
 
-// Whether a record is the end-of-directory marker, past which nothing has been written.
+// Whether a record is the end-of-directory marker, after which nothing has been written.
 bool recordEndsDirectory(const uint8_t *record);
 
-// Decodes the 32-byte records of a directory, which arrive a cluster at a time.
+// Decodes a directory's 32-byte records, delivered a cluster at a time.
 //
-// One of these per directory rather than per cluster, because a long name is spread over several
-// records and a directory's records are spread over several clusters, so a name can straddle the
-// boundary between two reads.
+// One per directory rather than per cluster, since a long name spans several records and a
+// directory spans several clusters, so a name can straddle two reads.
 class Scanner {
 public:
-  // Appends what `records` holds to `into`, and returns false once the end-of-directory marker has
-  // been reached -- at which point nothing further need be read.
+  // Appends the entries in `records` to `into`, returning false once the end-of-directory marker is
+  // reached, after which nothing more needs reading.
   bool scan(const uint8_t *records, size_t size, std::vector<Entry> &into);
 
-  // The volume label, if a record of the root directory carried one. It is a record rather than a
-  // field because renaming a volume rewrites it, which is why this is the authoritative one -- and
-  // why it is only ever found by scanning the root, since no other directory may hold one.
+  // The volume label, if a root directory record holds one. Renaming a volume rewrites this record,
+  // so it is authoritative, and it appears only in the root directory.
   //
-  // Eleven raw bytes, space padded, and *not* an eight-and-three name: there is no extension and no
-  // dot goes in, so the short name decoder must not be pointed at it.
+  // Eleven space-padded raw bytes, not an 8.3 name: there is no extension or dot, so the short-name
+  // decoder must not be used on it.
   const std::string &label() const { return label_; }
 
 private:
   void forget();
 
-  // The name so far, in the encoding the records carry it in. Converted once, where the short entry
-  // that ends the run arrives, so that a surrogate pair split across two records still decodes.
+  // The name so far, in the records' encoding. Converted once, when the short entry ending the run
+  // arrives, so a surrogate pair split across records still decodes.
   std::u16string longName_;
   std::string label_;
   unsigned expected_ = 0;
   uint8_t checksum_ = 0;
 
-  // How many records have gone past, across every call. One of these reads a whole directory a
-  // buffer at a time, so a running count is what an entry's position in that directory is.
+  // Records consumed across all calls. A whole directory is read a buffer at a time, so this
+  // running count gives an entry's position in the directory.
   uint32_t position_ = 0;
 
-  // Where the run being assembled began, which is the first long record of a name rather than the
-  // short one that ends it.
+  // Where the current run began: the first long record, not the short one that ends it.
   uint32_t start_ = 0;
 };
 } // namespace desktop::filesystem::fat

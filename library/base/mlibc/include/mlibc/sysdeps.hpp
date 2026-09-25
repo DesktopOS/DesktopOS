@@ -8,19 +8,17 @@
 #pragma once
 #include <mlibc/sysdep-signatures.hpp>
 
-// This is the file mlibc includes to find out what this port implements. Every tag listed below has
-// a definition in sysdeps.cpp or thread.cpp; a tag that is not listed resolves to NoImpl, and mlibc
-// either returns ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
+// mlibc includes this file to learn what this port implements. Every tag listed below is defined in
+// sysdeps.cpp or thread.cpp; an unlisted tag resolves to NoImpl, and mlibc either returns ENOSYS
+// from the call that needs it or fails to compile if the call is mandatory.
 //
-// The sixteen mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is not
-// mandatory but is answered here because the C library asks it of every stream it opens, and the
-// default without it is a warning on the way to a value that is right anyway. Writev is present so
-// vectored output takes the same descriptor path as Write; mlibc's fallback logs on every call,
-// which turns a line-oriented producer into a serial-log flood. SetItimer is there for the same
-// reason: the shell's line editor arms and disarms an alarm around every line it reads.
+// The mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is optional but
+// implemented because the C library queries it for every stream it opens, and the fallback logs a
+// warning. Writev is present so vectored output takes the same descriptor path as Write; mlibc's
+// fallback logs on every call, flooding the serial log. SetItimer is present for the same reason:
+// the shell's line editor arms and disarms an alarm around every line it reads.
 //
-// The last five are thread creation, and none of them is mandatory either -- which is why a program
-// that never made a thread built and ran for as long as it did without them.
+// The last five implement thread creation, which is also optional.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -111,9 +109,8 @@ struct DesktopSysdepTags : LibcPanic,
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
 
 struct SysdepTraits {
-  // Netlink is a Linux interface for talking to its network stack. There is no network stack here,
-  // and the flag exists so that mlibc's resolver knows which way to ask rather than as a claim
-  // about the kernel.
+  // Netlink is Linux's interface to its network stack. There is no network stack here; the flag
+  // tells mlibc's resolver not to use it.
   static constexpr bool usesRtNetlink = false;
 };
 } // namespace mlibc

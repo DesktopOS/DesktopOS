@@ -12,9 +12,9 @@
 
 namespace desktop::acpi {
 namespace {
-// One MCFG entry: where a segment's configuration space is mapped, and which buses of it that
-// window covers. Read once, because AcpiOsReadPciConfiguration is called for every field of every
-// PCI_Config region and walking the table each time would be walking it thousands of times.
+// One MCFG entry: where a segment's configuration space is mapped, and which buses the window
+// covers. Cached, since AcpiOsReadPciConfiguration is called for every field of every PCI_Config
+// region.
 struct Window {
   uint64_t address;
   uint16_t segment;
@@ -25,8 +25,8 @@ struct Window {
 std::vector<Window> Windows;
 bool Read;
 
-// One MADT interrupt source override: a legacy line the firmware wired somewhere other than where
-// its number says, and how it idles there.
+// One MADT interrupt source override: a legacy line the firmware routed somewhere other than its
+// number, and its polarity and trigger mode there.
 struct Override {
   uint32_t source;
   uint32_t global;
@@ -56,8 +56,8 @@ void readMadt() {
     if (subheader->Type == ACPI_MADT_TYPE_INTERRUPT_OVERRIDE) {
       auto entry = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(subheader);
 
-      // Both fields state the deviation from what the bus normally does, and in both the value
-      // meaning "whatever that is" is zero -- so only the explicit setting is acted on.
+      // Both fields describe deviations from the bus default, and zero means "bus default" in both,
+      // so only explicit settings are applied.
       Overrides.push_back({.source = entry->SourceIrq,
                            .global = entry->GlobalIrq,
                            .level = (entry->IntiFlags & 0xc) == 0xc,
@@ -76,7 +76,7 @@ void readMcfg() {
   ACPI_TABLE_HEADER *table = nullptr;
   char signature[] = ACPI_SIG_MCFG;
   if (ACPI_FAILURE(AcpiGetTable(signature, 1, &table))) {
-    base::logInfo("No MCFG, so AML cannot reach configuration space on this machine.");
+    base::logInfo("No MCFG; AML cannot reach PCI configuration space.");
 
     return;
   }

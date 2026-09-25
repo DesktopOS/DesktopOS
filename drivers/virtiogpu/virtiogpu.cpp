@@ -35,51 +35,50 @@
 #include <string_view>
 #include <vector>
 
-// A display, which on both machines is the same virtio device on a different bus -- virtio-gpu-pci
-// on the PC and virtio-gpu-device on the virt board, exactly as the block and entropy drivers span
-// the two. It always serves <drivers/display.capnp>'s CPU framebuffer. A PCI function with the
-// complete Venus feature set also serves <drivers/gpu.capnp> without changing that fallback.
+// A display: the same virtio device on both machines on different buses (virtio-gpu-pci on the PC,
+// virtio-gpu-device on the virt board), as with the block and entropy drivers. It always serves
+// <drivers/display.capnp>'s CPU framebuffer. A PCI function with the complete Venus feature set
+// also serves <drivers/gpu.capnp> without changing that fallback.
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The control queue, which is the only one this uses. The cursor queue is queue one and needs a
-// cursor to put on it.
+// The control queue, the only one used. The cursor queue is queue one and would need a hardware
+// cursor.
 constexpr uint16_t kControlQueue = 0;
 
-// Bounded well below what any device offers. One command is outstanding at a time here -- every one
-// of them is a round trip the caller waits for -- so the ring exists to be a ring.
+// Well below any device's maximum. Only one command is outstanding at a time, since each is a round
+// trip the caller waits for.
 constexpr uint16_t kQueueSize = 8;
 
-// Allocate the framebuffer once at the maximum supported mode. Resizes reuse it
-// because clients may retain mapped frame handles. Scattered pages avoid the
-// physical allocator's 4 MiB contiguous-allocation limit.
+// Allocate the framebuffer once at the maximum supported mode. Resizes reuse it because clients may
+// retain mapped frame handles. Scattered pages avoid the physical allocator's 4 MiB contiguous
+// allocation limit.
 constexpr uint32_t kMaxWidth = 3840;
 constexpr uint32_t kMaxHeight = 2160;
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr size_t kFrameSize = static_cast<size_t>(kMaxWidth) * kMaxHeight * kBytesPerPixel;
 constexpr size_t kFramePages = (kFrameSize + kPageSize - 1) / kPageSize;
 
-// What to show when the device says nothing is enabled, which is not the same as a device that is
-// showing something small: the mode is what everything above this is laid out against, and it
-// cannot be nothing.
+// The mode used when the device reports no enabled scanout. Everything above this driver lays out
+// against the mode, so it cannot be empty.
 constexpr uint32_t kFallbackWidth = 1024;
 constexpr uint32_t kFallbackHeight = 768;
 
-// And the smallest mode this will pass on. A console divides the mode by its font cell, so a
-// window dragged down to nothing would otherwise become a screen of no rows.
+// The smallest mode passed on. A console divides the mode by its font cell, so a window dragged to
+// nothing would otherwise produce a screen with no rows.
 constexpr uint32_t kMinWidth = 320;
 constexpr uint32_t kMinHeight = 200;
 constexpr unsigned kFeatureBlobAlignment = 5;
 
-// A virtio-gpu 2D resource has no stride: it is tightly packed, and a transfer's offset is an
-// offset into that packing. So the mode is a prefix of the framebuffer rather than a sub-rectangle
-// of it, and how far apart its rows are is not a free choice.
+// A virtio-gpu 2D resource has no stride: it is tightly packed, and a transfer's offset indexes
+// that packing. So the mode is a prefix of the framebuffer, not a sub-rectangle, and its row pitch
+// is fixed.
 constexpr uint32_t strideFor(uint32_t width) { return width * kBytesPerPixel; }
 
-// Where in the DMA pool the rings stop and the command buffers begin. Most commands fit in their
-// header, but attach-backing carries one entry per physical run. Reserving for the worst case --
-// every framebuffer page separate -- keeps fragmentation from changing whether the command fits.
+// Where the rings end and the command buffers begin in the DMA pool. Most commands fit in their
+// header, but attach-backing carries one entry per physical run. Reserving for the worst case
+// (every framebuffer page separate) keeps fragmentation from affecting whether the command fits.
 constexpr size_t kAttachCommandSize = sizeof(desktop::virtiogpu::ResourceAttachBacking) +
                                       kFramePages * sizeof(desktop::virtiogpu::MemoryEntry);
 constexpr size_t kRequestOffset = kPageSize;
@@ -89,10 +88,9 @@ constexpr size_t kResponseExtent = 16 * kPageSize;
 
 static_assert(kFrameSize % kPageSize == 0);
 
-// The two resources this alternates between. A resize creates the one the scanout is not pointed
-// at, shows it, and only then drops the old one, so the screen is never pointed at nothing.
-// Resource zero is reserved by the protocol to mean exactly that, and is what a device with no
-// picture yet has.
+// The two resources used alternately. A resize creates the one the scanout does not show, shows it,
+// and only then destroys the old one, so the scanout is never unset. Resource zero is reserved by
+// the protocol to mean no resource, as on a device with no picture yet.
 constexpr uint32_t kNoResource = 0;
 constexpr uint32_t kFirstResourceId = 1;
 constexpr uint32_t kSecondResourceId = 2;
@@ -121,24 +119,24 @@ struct BoundDevice {
   desktop::base::Pageset dma;
   desktop::base::Vmar dmaMapping;
 
-  // Where a command is written and where its answer lands, in memory the device can reach.
+  // Where commands are written and responses land, in device-reachable memory.
   uint8_t *request = nullptr;
   uint64_t requestAddress = 0;
   uint8_t *response = nullptr;
   uint64_t responseAddress = 0;
 
-  // The framebuffer, which is this driver's own rather than a share of the pool.
+  // The framebuffer, owned by this driver rather than carved from the pool.
   //
-  // Unlike the command pool, it need not be contiguous: attach-backing accepts a list of physical
-  // runs. It is minted here against the scatter-memory right the manifest declares. The runs are
-  // kept rather than rebuilt, because a resize attaches this same memory to a new resource.
+  // Unlike the command pool it need not be contiguous, since attach-backing accepts a list of
+  // physical runs. It is created here using the scatter-memory right the manifest declares. The
+  // runs are kept, since a resize attaches the same memory to a new resource.
   desktop::base::Pageset frame;
   desktop::base::Vmar frameMapping;
   uint8_t *pixels = nullptr;
   std::vector<desktop::virtiogpu::MemoryEntry> runs;
 
-  // What the device is showing, and how many times it has been changed. A caller passes the
-  // generation it last saw back to watch(), which is what makes a change impossible to miss.
+  // The current mode and a change count. Callers pass the generation they last saw to watch(), so
+  // no change can be missed.
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t stride = 0;
@@ -146,7 +144,7 @@ struct BoundDevice {
   uint32_t resourceId = kNoResource;
 
   // Present only when the PCI function negotiated the complete Venus transport. The aperture is
-  // never mapped wholesale: each blob receives a bounded pageset for its allocated subrange.
+  // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
   bool accelerated = false;
   uint64_t negotiatedFeatures = 0;
   uintptr_t apertureAddress = 0;
@@ -163,15 +161,15 @@ struct BoundDevice {
   };
   std::vector<ApertureRange> apertureFree;
 
-  // The one request buffer, and whoever has it. Every command in this driver is built in the same
-  // memory, so a flush and a resize take turns; idleWrite says it has been let go.
+  // The single request buffer and its current holder. Every command is built in the same memory, so
+  // flushes and resizes take turns; idleWrite signals release.
   bool busy = false;
   desktop::base::Channel idleRead;
   desktop::base::Channel idleWrite;
 
-  // What the pump has to say. A command the device finished, and a configuration change it raised
-  // -- a flag for what happened and a channel to wake whoever is waiting for it, which is what this
-  // tree uses in place of a condition variable. See drivers/virtiokeyboard/virtiokeyboard.cpp.
+  // What the pump reports: a completed command and a configuration change, each a flag plus a
+  // channel to wake the waiter, which this tree uses instead of a condition variable. See
+  // drivers/virtiokeyboard/virtiokeyboard.cpp.
   bool completed = false;
   uint32_t completedBytes = 0;
   desktop::base::Channel doneRead;
@@ -198,19 +196,19 @@ uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
   return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
 }
 
-// A zero-byte message to whoever is waiting on the other end. A full channel is not a failure: the
-// signal is a transition and one already queued says the same thing this one would.
+// Sends a zero-byte message to the waiter. A full channel is not a failure: the signal marks a
+// transition, and one already queued means the same.
 void signal(BoundDevice &device, desktop::base::Channel &end, const char *what) {
   auto status = desktop::base::channelWrite(end.handle(), nullptr, 0, nullptr, 0);
   if ((status != desktop::SystemCallError::kSuccess) &&
       (status != desktop::SystemCallError::kNotReady)) {
-    desktop::base::logWarning("%s could not signal %s: %ld.", device.name.c_str(), what,
+    desktop::base::logWarning("%s failed to signal %s: %ld.", device.name.c_str(), what,
                               static_cast<long>(status));
   }
 }
 
-// Takes back every signal on a channel, because what is being waited on is a flag and these are
-// only the wake-ups for it. A signal left behind is the next wait returning at once.
+// Drains every signal on a channel, since the waited-on state is a flag and these are only
+// wake-ups; a leftover signal would make the next wait return immediately.
 void drain(desktop::base::Channel &end) {
   for (;;) {
     size_t bytes = 0;
@@ -223,22 +221,21 @@ void drain(desktop::base::Channel &end) {
 }
 } // namespace
 
-// One command, sent and waited for.
+// Sends one command and waits for it.
 //
-// Every one of these is a round trip: a request buffer the device reads and a response buffer it
-// writes, chained as one descriptor pair. That is slower than it could be and it is what the
-// commands here are -- a mode is set once, and a flush is one command per frame rather than per
-// pixel.
+// Each command is a round trip: a request buffer the device reads and a response buffer it writes,
+// chained as one descriptor pair. Not the fastest possible, but adequate: a mode is set once, and a
+// flush is one command per frame.
 class Commands {
 public:
   Commands(desktop::base::Executor &executor, BoundDevice &device)
       : executor_(executor), device_(device) {}
 
-  // Sends `length` bytes of the request buffer and waits for `expected` bytes of answer. False when
-  // the device refused, said something else, or the queue would not take the chain.
+  // Sends `length` bytes of the request buffer and waits for `expected` bytes of response. False if
+  // the device refused, responded unexpectedly, or the queue rejected the chain.
   desktop::base::Async<bool> send(size_t length, size_t expected) {
     if ((length > kRequestExtent) || (expected > kResponseExtent)) {
-      desktop::base::logError("%s's command buffers are too small for a request.",
+      desktop::base::logError("%s's command buffers are too small for the request.",
                               device_.name.c_str());
       co_return false;
     }
@@ -248,12 +245,12 @@ public:
         {device_.responseAddress, static_cast<uint32_t>(expected), true},
     };
 
-    // The answer is cleared before the device is asked, so that a response type read back is one
-    // the device wrote rather than what the last command left there.
+    // The response is cleared before sending, so a response type read back was written by the
+    // device, not left by the previous command.
     __builtin_memset(device_.response, 0, expected);
 
-    // Both before the descriptor is offered, which is the one moment nothing is outstanding: any
-    // flag or signal found here is the last command's and cannot be this one's.
+    // Both cleared before offering the descriptor, the one moment nothing is outstanding: any flag
+    // or signal present belongs to the previous command.
     device_.completed = false;
     device_.completedBytes = 0;
     drain(device_.doneRead);
@@ -265,9 +262,9 @@ public:
 
     device_.transport->notify(kControlQueue);
 
-    // The interrupt belongs to pump(), not to this. A configuration change shares the line with a
-    // finished command, and a wait here would be a resize acknowledged and thrown away in order to
-    // find out that a flush had completed.
+    // The interrupt belongs to pump(). A configuration change shares the line with command
+    // completion, and waiting here would consume and lose a resize notification to learn that a
+    // flush had completed.
     while (!device_.completed) {
       auto status = co_await desktop::base::Awaitable(executor_, device_.doneRead.handle());
       if (status != desktop::SystemCallError::kSuccess) {
@@ -280,7 +277,7 @@ public:
     device_.completed = false;
 
     if (device_.completedBytes < expected) {
-      desktop::base::logError("%s returned a %u-byte answer where %llu were required.",
+      desktop::base::logError("%s returned a %u-byte response; %llu were required.",
                               device_.name.c_str(), device_.completedBytes,
                               static_cast<unsigned long long>(expected));
       co_return false;
@@ -288,14 +285,14 @@ public:
 
     auto type = reinterpret_cast<const desktop::virtiogpu::Header *>(device_.response)->type;
     if (!desktop::virtiogpu::succeeded(type)) {
-      desktop::base::logError("%s refused command with %x.", device_.name.c_str(), type);
+      desktop::base::logError("%s rejected the command with %x.", device_.name.c_str(), type);
       co_return false;
     }
 
     co_return true;
   }
 
-  // The request buffer, as whatever command is being built in it.
+  // The request buffer, typed as the command being built.
   template <typename T> T &as(uint32_t type) {
     auto &command = *reinterpret_cast<T *>(device_.request);
     __builtin_memset(&command, 0, sizeof(T));
@@ -303,7 +300,7 @@ public:
     return command;
   }
 
-  // A command whose whole body is its header, which get-display-info is.
+  // A command consisting only of its header, such as get-display-info.
   void bare(uint32_t type) {
     auto &header = *reinterpret_cast<desktop::virtiogpu::Header *>(device_.request);
     __builtin_memset(&header, 0, sizeof(header));
@@ -319,12 +316,11 @@ private:
 
 namespace {
 
-// The one thing that waits on the interrupt.
+// The only waiter on the interrupt.
 //
-// A virtio device raises one line for two unrelated things: a buffer it has finished with, and a
-// configuration space that now reads differently. Whoever waits on that line has to be prepared for
-// either, so it cannot be the coroutine that sent a command -- it would acknowledge a resize in
-// order to discover that the resize was not what it was waiting for, and the resize would be gone.
+// A virtio device raises one line for two unrelated events: a completed buffer and a configuration
+// change. The waiter must handle both, so it cannot be the coroutine that sent a command, which
+// would acknowledge and lose a resize while looking for its completion.
 desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device) {
   for (;;) {
     auto status = co_await desktop::base::Awaitable(executor, device.interrupt.handle());
@@ -334,9 +330,9 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
       co_return;
     }
 
-    // The device is told first and the kernel second. The device goes on asserting the line until
-    // its interrupt status is acknowledged, so acknowledging the object first would unmask a line
-    // that is still raised and arrive straight back here.
+    // The device first, then the kernel. The device keeps asserting the line until its interrupt
+    // status is acknowledged, so acknowledging the kernel object first would unmask a
+    // still-asserted line and immediately re-enter here.
     auto raised = device.transport->interruptStatus();
     if (raised) {
       device.transport->acknowledgeInterrupt(raised);
@@ -344,9 +340,9 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 
     device.interrupt.acknowledge();
 
-    // Whatever the queue holds, whatever the status said. Only one command is ever outstanding, so
-    // this takes at most one -- but taking is what makes the descriptor available again, and a ring
-    // read only when a bit was set is a ring that fills up over a status this driver misread.
+    // Drain the queue regardless of the status bits. At most one command is outstanding, but taking
+    // it is what frees the descriptor, and reading the ring only when a bit is set would fill it if
+    // the status were misread.
     uint16_t descriptor = 0;
     uint32_t written = 0;
     auto finished = false;
@@ -364,9 +360,9 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
       continue;
     }
 
-    // What the device says changed, and telling it that it has been seen. Cleared here rather than
-    // where it is acted on, because the bits are the device's record of what it raised: leaving
-    // them set is the same event arriving again.
+    // Read and acknowledge what the device reports changed. Cleared here rather than where it is
+    // handled, since the bits are the device's record of what it raised; leaving them set repeats
+    // the event.
     auto events = device.transport->readConfiguration(
         offsetof(desktop::virtiogpu::Configuration, eventsRead));
     if (!events) {
@@ -383,11 +379,10 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
   }
 }
 
-// Takes the request buffer, waiting for whoever has it.
+// Takes the request buffer, waiting for its holder.
 //
-// One waiter at a time by design: a flush that finds the buffer taken refuses rather than queues,
-// so the only coroutine that ever waits here is the one handling a resize. A second waiter would
-// need the signal to be counted rather than drained.
+// One waiter by design: a flush finding the buffer taken refuses rather than queues, so only the
+// resize handler ever waits here. A second waiter would need counted rather than drained signals.
 desktop::base::Async<bool> acquire(desktop::base::Executor &executor, BoundDevice &device) {
   while (device.busy) {
     auto status = co_await desktop::base::Awaitable(executor, device.idleRead.handle());
@@ -482,12 +477,12 @@ desktop::MemoryCache cacheFor(uint32_t mapInfo) {
   }
 }
 
-// What the device says it has.
+// The device's reported mode.
 //
-// Zero for a device that reports its scanout disabled, which is not the same as a small one: a
-// window that has gone away should leave the mode where it was rather than resize the screen to a
-// guess. What it does report is clamped at both ends, because the ceiling is the memory there is
-// and the floor is a screen that still holds characters.
+// Zero for a device reporting its scanout disabled, which differs from a small one: a closed host
+// window should leave the mode unchanged rather than resize the screen to a guess. Reported sizes
+// are clamped at both ends: the ceiling is the available memory and the floor keeps the screen able
+// to hold characters.
 desktop::base::Async<bool> readDisplayInfo(Commands &commands, BoundDevice &device, uint32_t &width,
                                            uint32_t &height) {
   commands.bare(desktop::virtiogpu::kCmdGetDisplayInfo);
@@ -518,12 +513,11 @@ desktop::base::Async<bool> readDisplayInfo(Commands &commands, BoundDevice &devi
   co_return true;
 }
 
-// The framebuffer, described to the device as the runs of physical pages it is.
+// Describes the framebuffer to the device as its runs of physical pages.
 //
-// The whole of it every time, even for a resource that covers only the front of it. A resource is
-// tightly packed and the device reads no further than its width times its height, so backing it
-// with more memory than it needs costs a longer command and nothing else -- and it means a resize
-// hands over exactly what the first attach did.
+// Always the whole framebuffer, even for a resource covering only its start. A resource is tightly
+// packed and the device reads only width times height, so extra backing costs only a longer
+// command, and a resize attaches exactly what the first attach did.
 desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device,
                                          uint32_t resourceId) {
   auto &attached = commands.as<desktop::virtiogpu::ResourceAttachBacking>(
@@ -541,10 +535,10 @@ desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device
                                    sizeof(desktop::virtiogpu::Header));
 }
 
-// Points the scanout at a resource of the given size over the framebuffer that is already there.
+// Points the scanout at a new resource of the given size over the existing framebuffer.
 //
-// The other resource identifier and not the current one: created, backed and shown before the old
-// one is dropped, so there is no moment when the scanout names nothing.
+// Uses the other resource ID: created, backed and shown before the old one is destroyed, so the
+// scanout never names nothing.
 desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint32_t width,
                                    uint32_t height) {
   auto wanted = (device.resourceId == kFirstResourceId) ? kSecondResourceId : kFirstResourceId;
@@ -573,8 +567,8 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
     co_return false;
   }
 
-  // Reported by send() and not fatal here. The screen is already showing the new resource, so a
-  // device that will not let go of the old one is memory left behind rather than a broken picture.
+  // Reported by send() but not fatal here. The screen already shows the new resource, so a failure
+  // to release the old one only leaks device memory.
   if (device.resourceId != kNoResource) {
     auto &dropped =
         commands.as<desktop::virtiogpu::ResourceUnref>(desktop::virtiogpu::kCmdResourceUnref);
@@ -639,8 +633,8 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
     if (!device.blobAlignment)
       device.blobAlignment = kPageSize;
 #if defined(__aarch64__)
-    // Apple Silicon's HVF memory slots use the host's 16 KiB page size. A smaller
-    // blob can make QEMU submit a slot that HVF cannot represent.
+    // Apple Silicon's HVF memory slots use the host's 16 KiB page size. A smaller blob can make
+    // QEMU submit a slot that HVF cannot represent.
     device.blobAlignment = std::max(device.blobAlignment, uint32_t{4 * kPageSize});
 #endif
     if (device.blobAlignment & (device.blobAlignment - 1)) {
@@ -910,7 +904,7 @@ private:
     }
 
     // Revocation is synchronous and precedes the device command. Even if UNMAP fails, no process
-    // can retain access and the range remains quarantined instead of being assigned again.
+    // can retain access, and the range stays quarantined rather than being reassigned.
     if (mappedView_.valid()) {
       mappedView_.revoke();
     }
@@ -1250,7 +1244,7 @@ private:
   bool closed_ = false;
 };
 
-// What a caller gets when it opens a display.
+// The service a caller gets when it opens a display.
 class DisplayService : public desktop::rpc::Display::Service {
 public:
   DisplayService(desktop::base::Executor &executor, BoundDevice &device)
@@ -1266,23 +1260,22 @@ public:
   }
 
   desktop::base::rpc::Handled watch(WatchContext context) override {
-    // A caller that is behind is told at once. The generation and not a subscription, because one
-    // display serves every caller through one of these: there is nowhere here to keep what a
-    // particular caller has already been told, and a call that hung because of that would be a
-    // console that never heard about the size it is already meant to be.
+    // A caller that is behind is answered immediately. Uses the generation rather than a
+    // subscription, since one service instance serves every caller and has nowhere to record what
+    // each was told; a call waiting forever for that reason would leave a console never learning
+    // its current size.
     if (context.params().getSince() != device_.generation) {
       answer(context);
       co_return;
     }
 
-    // Keeping the context is keeping the call pending, exactly as a console keeps a read.
+    // Keeping the context keeps the call pending, as a console keeps a read.
     watchers_.push_back(std::move(context));
     co_return;
   }
 
-  // Said by the resize task once the device is showing the new mode, and after it has let the
-  // request buffer go -- so a caller that draws the moment it hears is not a caller whose first
-  // flush is refused.
+  // Called by the resize task once the device shows the new mode and the request buffer is
+  // released, so a caller drawing immediately does not have its first flush refused.
   void changed() {
     auto waiting = std::move(watchers_);
     watchers_.clear();
@@ -1293,8 +1286,8 @@ public:
   }
 
   desktop::base::rpc::Handled frame(FrameContext context) override {
-    // A handle to the one pageset there is, duplicated per caller. There is one framebuffer and it
-    // is the device's; two programs mapping it are two programs writing to one screen.
+    // A duplicate handle to the single framebuffer pageset, per caller. There is one framebuffer,
+    // owned by the device; two programs mapping it write to the same screen.
     desktop::PagesetHandle copy;
     auto duplicated = desktop::base::handleDuplicate(
         device_.frame.handle(),
@@ -1314,10 +1307,9 @@ public:
   }
 
   desktop::base::rpc::Handled flush(FlushContext context) override {
-    // One command at a time. Every one of these is a round trip the caller waits for, and the
-    // request buffer is one buffer -- so a second flush arriving mid-flight would be writing over
-    // the command the device is reading. Taken before the rectangle is clipped, because what it is
-    // clipped against is the mode and the mode is what a resize changes.
+    // One command at a time: each is a round trip, and there is one request buffer, so a second
+    // flush mid-flight would overwrite the command the device is reading. Acquired before clipping,
+    // since the clip uses the mode, which a resize changes.
     if (device_.busy) {
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
@@ -1325,8 +1317,7 @@ public:
 
     device_.busy = true;
 
-    // Clipped rather than refused, so that a caller which rounded a rectangle outward does not have
-    // to have got the arithmetic exactly right.
+    // Clipped rather than rejected, so a caller that rounded outward need not be exact.
     auto x = context.params().getX();
     auto y = context.params().getY();
 
@@ -1347,9 +1338,9 @@ public:
       co_return;
     }
 
-    // Two commands and not one. The pixels this process wrote are in its own memory, and the
-    // device's copy of the resource is somewhere else -- transfer moves the rectangle across, and
-    // flush is what puts the resource on the screen. Skipping the first shows the previous frame.
+    // Two commands: the pixels are in this process's memory while the device's copy of the resource
+    // is elsewhere, so transfer copies the rectangle and flush displays the resource. Skipping the
+    // transfer would show the previous frame.
     auto &transfer = commands_.as<desktop::virtiogpu::TransferToHost2d>(
         desktop::virtiogpu::kCmdTransferToHost2d);
     transfer.rect = {x, y, width, height};
@@ -1423,11 +1414,11 @@ private:
 
 namespace {
 
-// Follows the device's idea of how big it is.
+// Follows the device's size.
 //
-// A window somebody drags is a stream of these, so the size is read after the wait rather than
-// carried by it: what arrives is the news that something changed, and what it changed to is
-// whatever the device says when this gets round to asking.
+// A window being dragged produces a stream of changes, so the size is read after the wait rather
+// than carried by it: the event only says something changed, and the current size is whatever the
+// device reports when asked.
 desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &device,
                             DisplayService &service) {
   Commands commands(executor, device);
@@ -1459,8 +1450,8 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
       moved = co_await reshape(commands, device, width, height);
     }
 
-    // Let go before anybody is told. A console repaints the moment it hears, and a flush that
-    // arrived while this still held the request buffer would be refused for no reason.
+    // Release the request buffer before notifying anyone. A console repaints as soon as it hears,
+    // and a flush arriving while this still held the buffer would be refused needlessly.
     release(device);
 
     if (moved) {
@@ -1471,7 +1462,7 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
 }
 } // namespace
 
-// The manager's end: one connect per caller, each getting a server of its own.
+// The manager's side: one server per connecting caller.
 class DeviceServer : public desktop::rpc::DeviceProvider::Service {
 public:
   DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
@@ -1487,7 +1478,7 @@ public:
     co_return;
   }
 
-  // The one service behind every caller of this device, which is what the resize task tells.
+  // The single service behind all of this device's callers, which the resize task notifies.
   DisplayService &display() { return service_; }
 
 private:
@@ -1505,7 +1496,7 @@ public:
     std::string name = description.getName().cStr();
     desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
 
-    // Claimed first, so that every way out of here closes them. A decline leaves nothing behind.
+    // Claimed first, so every exit path closes them; a decline leaves nothing behind.
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
     device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
@@ -1538,8 +1529,8 @@ public:
 
       if (!onPci) {
         if (!device->mmio.attach(registers, reason)) {
-          // An empty transport is the ordinary answer, not a fault: the virt board publishes
-          // thirty-two of them whatever is plugged in.
+          // An empty transport is normal, not a fault: the virt board publishes 32 regardless of
+          // what is attached.
           if (reason) {
             desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
           }
@@ -1601,7 +1592,7 @@ public:
 
         auto response = co_await request.send();
         if (!response.ok()) {
-          desktop::base::logWarning("Declining %s: register %u is not there.", name.c_str(), bar);
+          desktop::base::logWarning("Declining %s: register %u is missing.", name.c_str(), bar);
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
@@ -1678,10 +1669,9 @@ public:
       co_return;
     }
 
-    // The pump has to be running before anything is commanded, because every command waits for it.
-    // From here it holds a reference to the device, which outlives this call -- so a failure below
-    // keeps the device rather than freeing it out from under a coroutine. A device kept and failed
-    // is one nothing is bound to, which is what the manager is told either way.
+    // The pump must be running before any command, since every command waits on it. From here it
+    // holds a reference to the device that outlives this call, so a failure below keeps the device
+    // rather than freeing it under a coroutine. Either way the manager is told nothing is bound.
     auto &running = *device;
     devices_.push_back(std::move(device));
     executor_.spawn(pump(executor_, running));
@@ -1692,9 +1682,8 @@ public:
       running.venusCapset.clear();
     }
 
-    // Everything above is the device; everything below is the picture, and it needs the queue that
-    // start() built. A failure here is a device that answers nothing rather than one that answers
-    // wrongly.
+    // Above is device setup; below is the display setup, which needs the queue start() built. A
+    // failure here leaves a device that answers nothing rather than one that answers wrongly.
     if (!co_await present(running)) {
       running.transport->fail();
       context.fail(desktop::SystemCallError::kNotFound);
@@ -1709,7 +1698,7 @@ public:
         executor_, running.provider.handle(), *servers_.back());
     running.providerServer->start();
 
-    // After the service exists, because a resize is something to tell it about.
+    // After the service exists, since a resize must be reported to it.
     executor_.spawn(resizer(executor_, running, servers_.back()->display()));
 
     desktop::base::logInfo(
@@ -1730,12 +1719,12 @@ public:
   }
 
 private:
-  // Everything between reset and ready: features settled, the control queue laid out in memory the
-  // device can reach, and the two command buffers.
+  // Everything between reset and ready: feature negotiation, the control queue in device-reachable
+  // memory, and the two command buffers.
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
     if (extent < kResponseOffset + kResponseExtent) {
-      desktop::base::logError("%s was given too little memory to command it through.",
+      desktop::base::logError("%s was given too little memory for its command buffers.",
                               device.name.c_str());
       return false;
     }
@@ -1747,13 +1736,13 @@ private:
 
     device.transport->begin();
 
-    // After the reset and not before it: a device reset clears the MSI-X capability, so a function
-    // programmed before begin() quietly falls back to a pin nothing routes.
+    // After the reset, not before: a device reset clears the MSI-X capability, so a function
+    // programmed before begin() would silently fall back to an unrouted pin.
     if (device.onPci) {
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        desktop::base::logError("%s could not be given an interrupt: %s.", device.name.c_str(),
+        desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
                                 reason);
         return false;
       }
@@ -1769,7 +1758,7 @@ private:
     }
     uint64_t settled = 0;
     if (!device.transport->negotiate(wanted, settled)) {
-      desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
+      desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
       return false;
     }
     device.negotiatedFeatures = settled;
@@ -1783,8 +1772,7 @@ private:
 
     auto size = maximum < kQueueSize ? maximum : kQueueSize;
     if (!device.queue.create(size, base, description.getDmaAddress(), kRequestOffset)) {
-      desktop::base::logError("%s's queue does not fit in the memory it was given.",
-                              device.name.c_str());
+      desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
       return false;
     }
 
@@ -1793,8 +1781,8 @@ private:
     device.response = base + kResponseOffset;
     device.responseAddress = description.getDmaAddress() + kResponseOffset;
 
-    // The pump's two signals and the request buffer's one, each a channel whose ends this process
-    // holds both of. See signal() and drain().
+    // The pump's two signals and the request buffer's one, each a channel with both ends held by
+    // this process. See signal() and drain().
     auto done = desktop::base::Channel::create();
     device.doneRead = std::move(done.first);
     device.doneWrite = std::move(done.second);
@@ -1812,14 +1800,14 @@ private:
     return true;
   }
 
-  // The picture: a resource, the memory behind it, and a scanout showing it.
+  // The display: a resource, its backing memory, and a scanout showing it.
   desktop::base::Async<bool> present(BoundDevice &device) {
     Commands commands(executor_, device);
 
     auto scanouts = device.transport->readConfiguration(
         offsetof(desktop::virtiogpu::Configuration, scanoutCount));
     if (!scanouts) {
-      desktop::base::logError("%s has no scanout to show a picture on.", device.name.c_str());
+      desktop::base::logError("%s has no scanout.", device.name.c_str());
       co_return false;
     }
 
@@ -1830,18 +1818,18 @@ private:
     }
 
     if (!width || !height) {
-      desktop::base::logWarning("%s reports no enabled scanout, so it is given %ux%u.",
-                                device.name.c_str(), kFallbackWidth, kFallbackHeight);
+      desktop::base::logWarning("%s reports no enabled scanout; using %ux%u.", device.name.c_str(),
+                                kFallbackWidth, kFallbackHeight);
       width = kFallbackWidth;
       height = kFallbackHeight;
     }
 
     // A virtually contiguous framebuffer over individually allocated physical pages. The address
-    // array has one entry per page in logical order, which is exactly the order attach-backing
-    // describes to the device.
+    // array has one entry per page in logical order, the order attach-backing describes to the
+    // device.
     auto system = desktop::base::systemHandle();
     if (!system.isValid()) {
-      desktop::base::logError("Granted no system authority, so there is nowhere to put a picture.");
+      desktop::base::logError("No system authority handle; cannot allocate a framebuffer.");
       co_return false;
     }
 
@@ -1859,12 +1847,13 @@ private:
       co_return false;
     }
 
-    // Black rather than whatever the allocator handed over. A screen that has never been drawn to
-    // should be a screen and not the contents of somebody's freed memory.
+    // Cleared to black rather than left with whatever the allocator provided, which could be
+    // another process's freed memory.
     __builtin_memset(device.pixels, 0, kFrameSize);
 
-    // The protocol's scatter list, once, kept for every resource this memory will ever back. The
-    // kernel sorted the physical pages, so a free run becomes one entry rather than one per page.
+    // The protocol's scatter list, built once and reused for every resource this memory backs. The
+    // kernel sorted the physical pages, so each contiguous run becomes one entry rather than one
+    // per page.
     device.runs.reserve(addresses.size());
     for (auto address : addresses) {
       if (!device.runs.empty() &&
@@ -1884,7 +1873,7 @@ private:
   std::vector<std::unique_ptr<DeviceServer>> servers_;
 };
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, VirtioGpu &driver)
@@ -1909,13 +1898,13 @@ private:
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -1926,6 +1915,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

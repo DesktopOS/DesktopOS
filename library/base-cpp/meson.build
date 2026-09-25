@@ -31,8 +31,7 @@ base_cpp_library = static_library(
     'power.cpp',
     'vfs.cpp',
   ),
-  # The interface headers end with the generated calls.h, so it has to be
-  # written before anything that reaches one of them compiles.
+  # The interface headers include the generated calls.h, so it must be generated first.
   sources: system_call_generated_headers + base_cpp_schema_headers,
   c_args: base_cpp_library_flags + first_party_warning_flags,
   cpp_args: base_cpp_library_flags + user_cxx_flags + first_party_warning_flags,

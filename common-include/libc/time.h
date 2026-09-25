@@ -12,15 +12,14 @@
  *     #elif defined(__ELF__)                           baremetal/time-macros.h
  *     ...
  *
- * This build defines __ELF__, so it lands in the baremetal set -- which defines
- * CLOCKS_PER_SEC and nothing else. The CLOCK_* ids live only in the Linux set,
- * because on Linux they have to agree with the kernel's own numbering.
+ * This build defines __ELF__, so it gets the baremetal set, which only defines
+ * CLOCKS_PER_SEC. The CLOCK_* IDs are only in the Linux set, since on Linux they
+ * must match the kernel's numbering.
  *
- * They are still needed. kernel/kernel/interop.cpp implements clock_gettime and
- * switches on them, and libc++'s chrono.cpp reads the monotonic clock. Since
- * nothing outside this kernel consumes the values, the numbering is ours to
- * choose; it follows Linux's purely so that anything ported in later sees
- * familiar constants.
+ * They are still needed: kernel/kernel/interop.cpp implements clock_gettime and
+ * switches on them, and libc++'s chrono.cpp reads the monotonic clock. The
+ * values are only used here, so they follow Linux's numbering for
+ * familiarity.
  *
  * Everything else comes from the generated header via #include_next. This file
  * is found first because common-include/libc precedes the generated header

@@ -27,34 +27,31 @@
 #include <string_view>
 #include <vector>
 
-// Where everything the system says about itself arrives.
+// Receives every program's log lines.
 //
-// It is a service like any other and it is deliberately small. What it decides is two things: how
-// much of what it is told is kept, and where the kept part goes. Everything else -- the levels, the
-// tag, the formatting -- happened in the caller, because the arguments were the caller's and a
-// message that crossed a channel as a format string and a list of pointers would be a message whose
-// pointers mean nothing here.
+// A small, ordinary service that decides two things: how much of what it receives is kept, and
+// where kept lines go. Levels, tags and formatting are handled in the caller, since the arguments
+// belong to the caller, and a format string with pointers sent over a channel would mean nothing
+// here.
 //
-// **Nothing in this program may use printf.** It is a service, so what it has to say is a log line
-// like any other, and it says it through the same libbase fallback its callers use before they can
-// reach it -- which lands on the port that is this program's own target. A Logger that printed
-// would be a Logger writing to the console, which is a program, which logs.
+// Nothing in this program may use printf. Its own output is logged through the same libbase
+// fallback its callers use before they can reach it, which writes to this program's own target, the
+// debug port. Printing would write to the console, which is a program that logs.
 namespace {
 
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
 
 // Logger output target: the kernel debug port. File logging is unsupported.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
-  // logToPort and not logTagged, which would be a second filter on terms that are not this
-  // program's: by the time a line reaches here the filter above has already decided to keep it.
-  // Going back through the fallback is exactly how this dropped every debug line it had kept.
+  // logToPort rather than logTagged, which would apply a second filter with the wrong thresholds:
+  // the filter above has already decided to keep this line.
   desktop::base::logToPort(level, std::string(tag).c_str(), message.data(), message.size());
 }
 
 desktop::base::LogLevel toLogLevel(::Level level) {
-  // The two enumerations are written in the same order deliberately, and the cast is what says so.
-  // A value outside the range is a caller built against something else, and info is the answer that
-  // neither hides it nor floods the log with it.
+  // The two enumerations are in the same order by design, and the cast relies on it. An
+  // out-of-range value comes from a caller built against a different schema, and info neither hides
+  // it nor floods the log.
   auto value = static_cast<uint32_t>(level);
   return (value <= static_cast<uint32_t>(desktop::base::LogLevel::kFatal))
              ? static_cast<desktop::base::LogLevel>(value)
@@ -79,7 +76,7 @@ public:
       writeToPort(level, name, std::string_view(message.cStr(), message.size()));
     }
 
-    // No reply. It is $oneWay, and the context has nothing to send one with.
+    // No reply: the method is $oneWay.
     co_return;
   }
 
@@ -87,8 +84,7 @@ public:
     auto tag = context.params().getTag();
     auto level = toLogLevel(context.params().getLevel());
 
-    // An empty tag is the default rather than a tag whose name is nothing, which is the one
-    // spelling that cannot collide with a program's name.
+    // An empty tag means the default, which cannot collide with any program's name.
     if (tag.size() == 0) {
       filter_.setDefault(level);
     } else {
@@ -113,10 +109,8 @@ private:
   desktop::logger::Filter filter_;
 };
 
-// This program's own lines, which go through its own filter and its own target rather than through
-// the fallback. A Logger is a service, so what it says about itself is a log line like any other
-// and should be kept on the same terms as everything else it is told -- which the fallback, with a
-// threshold of its own, would not do.
+// This program's own lines, filtered and written like everything else it receives rather than
+// through the fallback, which has its own threshold.
 LoggerImplementation *Self = nullptr;
 
 void writeOwnLine(desktop::base::LogLevel level, const char *tag, const char *message,
@@ -130,8 +124,8 @@ bool keepsOwnLine(desktop::base::LogLevel level, const char *tag) {
 
 constexpr desktop::base::LogOperations kOwnOperations = {writeOwnLine, keepsOwnLine};
 
-// Each connect carries one caller's channel and nothing else. The channel is the identity, which is
-// also what makes a per-caller level meaningful later: this knows which channel a line came in on.
+// Each connect carries one caller's channel. The channel identifies the caller, which would allow
+// per-caller levels later.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, LoggerImplementation &service)
@@ -140,8 +134,8 @@ public:
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto channel = context.paramHandles.client;
 
-    // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
-    // collects them: this process ends when the machine has no further use for it.
+    // Kept, since the server reads the channel from a coroutine that outlives this call. Never
+    // collected; this process runs until shutdown.
     auto server = std::make_unique<desktop::rpc::Logger::Server>(executor_, channel, service_);
     server->start();
     callers_.push_back(std::move(server));
@@ -156,13 +150,11 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Logger::Server>> callers_;
 };
 
-// The system.log settings, out of the boot archive's copy of their schema rather than out of the
-// namespace.
+// The system.log settings, from the boot archive's copy of the schema rather than the namespace.
 //
-// It has to be the archive. Reaching the namespace means opening "vfs", which starts the Vfs
-// service, which logs -- so a Logger that read its configuration through the file system would be
-// waiting on a program that is waiting on it. The archive is already mapped by the time any program
-// runs and costs no message at all.
+// It must be the archive: reaching the namespace means opening "vfs", which starts the Vfs service,
+// which logs, so the Logger would wait on a program waiting on it. The archive is mapped before any
+// program runs and costs no messages.
 void readConfiguration(desktop::logger::Filter &filter) {
   size_t extent = 0;
   desktop::PagesetHandle pages;
@@ -184,7 +176,7 @@ void readConfiguration(desktop::logger::Filter &filter) {
 
   desktop::BootArchive::File file;
   if (!reader.find(kConfiguration, file)) {
-    // No file is not a mistake. It means the defaults, which are what a working boot looks like.
+    // No file is normal; it means the defaults, which a working boot uses.
     return;
   }
 
@@ -199,13 +191,13 @@ void readConfiguration(desktop::logger::Filter &filter) {
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  // Before anything else says anything. libbase-cpp installed the Logger client in this program as
-  // it does in every other, and this is the one program for which that is the wrong answer: its own
-  // lines would be a message to itself. What it installs below is the same port by another route.
+  // Before logging anything. libbase-cpp installed the Logger client here as in every program, but
+  // for this program that would mean sending messages to itself. This routes to the same port
+  // directly.
   desktop::base::logToDebugPort();
 
-  // The channel this was started to answer on. A program that finds nothing here was launched
-  // rather than declared, and has nobody to serve.
+  // The channel to serve on. A program without one was launched directly rather than declared, and
+  // has no callers.
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
     desktop::base::log(desktop::base::LogLevel::kError,
@@ -230,8 +222,8 @@ int main(int, char *argv[], char *[]) {
                        thrown.what());
   }
 
-  // And what this run asked for, over what the install keeps. The Loader puts the command line's
-  // `log=` in every process's environment, so this is where a person's request for one boot lands.
+  // The per-boot request, applied over the install's settings. The Loader puts the command line's
+  // `log=` in every process's environment.
   std::vector<std::string> ignored;
   desktop::logger::applySpecification(getenv("DESKTOP_LOG"), service.filter(), ignored);
   for (const auto &item : ignored) {

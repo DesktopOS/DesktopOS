@@ -28,37 +28,35 @@
 #include <utility>
 #include <vector>
 
-// The one file system that is already in memory.
+// The file system that is already in memory.
 //
-// It reads nothing and pages nothing: the kernel hands the archive over as a pageset before this
-// program starts, so a file of it is a window onto that one pageset rather than a cache of its own.
-// That is the degenerate case File.map exists in the shape it does for, and it is why none of
-// library/filesystem is here.
+// It neither reads nor pages: the kernel provides the archive as a pageset before this program
+// starts, so a file is a window onto that pageset rather than a separate cache. This is the
+// simplest case of File.map's design, and why library/filesystem is not used here.
 //
-// A service of its own rather than a branch of the FAT one, because what a program can read is
-// declared in its manifest and matched by asking it. This one answers to a source called "archive"
-// and to nothing else, which is the whole of its probe.
+// A separate service rather than part of the FAT service, since the file systems a program reads
+// are declared in its manifest and probed. This one accepts only the source "archive", which is its
+// whole probe.
 namespace desktop::filesystem {
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The name the archive is asked for by. It is a name rather than a flag because a mount is asked
-// for by name, and "archive" is what the thing is called everywhere else in the system.
+// The source name the archive is mounted by. A name rather than a flag, since mounts are requested
+// by name and "archive" is what it is called throughout the system.
 constexpr const char *kArchiveSource = "archive";
 
-// What the archive holds is the system's own files, and the namespace puts them at /Desktop by rule
-// rather than by label -- so this is for anything that prints what it mounted, and nothing else.
+// The archive holds the system's own files, and the namespace mounts them at /Desktop by rule
+// rather than by label, so this is only for display.
 constexpr const char *kArchiveLabel = "Desktop";
 
-// Where in the archive the system's files are. Its paths were written as absolute system paths, so
-// mounting its /Desktop at the namespace's /Desktop makes the two agree exactly rather than nesting
-// one inside the other. A real system volume would have these files at its own root, and this line
-// is what disappears when the ramdisk is replaced by one.
+// The archive directory holding the system's files. Its paths are absolute system paths, so
+// mounting its /Desktop at the namespace's /Desktop makes them match rather than nesting one inside
+// the other.
 constexpr std::string_view kArchiveRoot = "/Desktop";
 
-// A pageset mapped read only for as long as this holds it, which is how the archive is reached: the
-// kernel hands it over as a pageset and it is read in place rather than copied out.
+// A read-only pageset mapping held for the service's lifetime: the kernel provides the archive as a
+// pageset, and it is read in place rather than copied.
 struct Mapping {
   base::Pageset pageset;
   base::Vmar vmar;
@@ -78,11 +76,10 @@ Mapping mapRead(base::Pageset pageset) {
   return mapping;
 }
 
-// The archive's side, which is the whole of a file system that is already in memory.
+// The archive's Directory implementation.
 //
-// Nothing here waits and nothing here pages. The bytes are in a pageset before this program starts,
-// so a file of the archive is a window onto that one pageset rather than a cache of its own --
-// which is the degenerate case File.map exists in the shape it does for.
+// Nothing waits or pages. The bytes are in a pageset before this program starts, so a file is a
+// window onto it rather than a separate cache.
 class ArchiveVolume;
 
 class ArchiveDirectory : public rpc::Directory::Service {
@@ -93,9 +90,8 @@ public:
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
   base::rpc::Handled list(ListContext context) override;
 
-  // Answered rather than left to fail: the archive format records no times and no attributes, and
-  // "it does not know" is a different thing from "there is no such directory", which is what the
-  // unimplemented default would say.
+  // Answered rather than left to the default: the archive records no times or attributes, and
+  // "unknown" differs from "no such directory", which the unimplemented default would say.
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(archive::inodeOf(node_, true));
     context.results().setReadOnly(true);
@@ -103,7 +99,7 @@ public:
     co_return;
   }
 
-  // The archive is fixed when the machine starts, so there is never a change to wait for.
+  // The archive is fixed at boot, so there is never a change to wait for.
   base::rpc::Handled watch(WatchContext context) override {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -119,9 +115,9 @@ public:
   ArchiveFile(ArchiveVolume &volume, archive::File file) : volume_(volume), file_(file) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    // No modified time: the archive format records a path, an offset and a length and nothing else,
-    // and zero is what "unknown" is. An inode it does have, because the tree it builds numbers what
-    // it found -- and read-only it certainly is.
+    // No modification time: the archive records only a path, offset and length, and zero means
+    // unknown. It has an inode, since the tree built from it numbers what it found, and it is
+    // always read-only.
     context.results().setSize(file_.size);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
@@ -136,8 +132,8 @@ private:
   archive::File file_;
 };
 
-// One mounted archive and everything served out of it. Nothing here is ever destroyed, for the
-// reason library/filesystem's Volume gives.
+// One mounted archive and everything served from it. Nothing here is destroyed, for the reason
+// given by library/filesystem's Volume.
 class ArchiveVolume {
 public:
   ArchiveVolume(base::Executor &executor, Mapping mapping, std::string_view root)
@@ -145,7 +141,7 @@ public:
     built_ = tree_.build(reader_, root);
   }
 
-  // How large the archive is, which is the whole of what there is to say about its space.
+  // The archive's size, the only space information there is.
   uint64_t extent() const { return mapping_.size; }
 
   bool built() const { return built_; }
@@ -198,16 +194,16 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
   const auto &mapping = volume_.mapping();
   auto at = static_cast<const uint8_t *>(file_.data) - static_cast<const uint8_t *>(mapping.base);
 
-  // tools/mkbootarchive.py starts every payload on a page boundary, which is what makes a file of
-  // the archive something a caller can map directly rather than a window it would have to copy out
-  // of. A build that stopped doing that would break this rather than quietly hand out a bad offset.
+  // tools/mkbootarchive.py starts every payload on a page boundary, so a caller can map an archive
+  // file directly rather than copying it. A build that stopped doing so would fail here rather than
+  // produce a bad offset.
   if (at % kPageSize) {
     context.fail(SystemCallError::kBadFormat);
     co_return;
   }
 
-  // Read and execute and nothing else: every caller gets a handle to the one pageset the kernel
-  // read at boot, and a writable mapping of it would change what every other reader sees.
+  // Read and execute only: every caller shares the pageset the kernel loaded at boot, and a
+  // writable mapping would change it for every other reader.
   auto shared = mapping.pageset.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                           PagesetRights::kRead | PagesetRights::kExecute);
 
@@ -223,8 +219,8 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
 }
 
 base::rpc::Handled ArchiveDirectory::list(ListContext context) {
-  // Read-only, always: the archive is memory the kernel placed before anything ran, and the handle
-  // to it carries no write right at all.
+  // Always read-only: the archive is memory the kernel placed before anything ran, and its handle
+  // has no write right.
   if (!listEntries(context.results(), volume_.tree().node(node_).entries,
                    context.params().getCursor(), true)) {
     context.fail(SystemCallError::kOutOfBounds);
@@ -265,8 +261,8 @@ class Mounter : public rpc::FileSystem::Service {
 public:
   explicit Mounter(base::Executor &executor) : executor_(executor) {}
 
-  // Maps the archive and builds the tree its paths imply. Once: every later mount of it serves
-  // another Directory out of the same tree.
+  // Maps the archive and builds the tree its paths imply, once; later mounts serve another
+  // Directory from the same tree.
   bool mountArchive() {
     if (archive_) {
       return true;
@@ -283,7 +279,7 @@ public:
 
       archive_ = std::move(volume);
     } catch (const std::exception &thrown) {
-      desktop::base::logError("The boot archive could not be mounted: %s.", thrown.what());
+      desktop::base::logError("Mounting the boot archive failed: %s.", thrown.what());
       return false;
     }
 
@@ -314,9 +310,8 @@ public:
     context.results().setIdentifier("archive");
     context.results().setFormat("archive");
 
-    // Always, whatever was asked for. The archive is one pageset over memory the kernel placed
-    // before anything ran, and the handle to it carries no write right at all -- so this is what is
-    // true rather than a policy this service has.
+    // Always read-only regardless of the request. The archive's handle has no write right, so this
+    // is a fact rather than a policy.
     context.results().setReadOnly(true);
     context.reply();
     co_return;
@@ -329,8 +324,8 @@ public:
       co_return;
     }
 
-    // Nothing to put anywhere. The archive is a read-only pageset the boot loader left in memory,
-    // so there is no device under it and never anything dirty above it.
+    // Nothing to flush. The archive is a read-only pageset the boot loader left in memory, so there
+    // is no device below it and nothing dirty above it.
     context.reply();
     co_return;
   }
@@ -342,9 +337,9 @@ public:
       co_return;
     }
 
-    // Every byte of it is in use and none of it can ever be given back, which is what a read-only
-    // image already in memory is. Answering rather than refusing, because "none free" is the true
-    // answer here and kNoCall would mean this format cannot say.
+    // Every byte is in use and none can be freed, as for any read-only image in memory. Answered
+    // rather than refused, since "none free" is accurate and kNoCall would mean the format cannot
+    // report space.
     context.results().setBlockSize(1);
     context.results().setTotalBlocks(archive_->extent());
     context.results().setFreeBlocks(0);
@@ -383,13 +378,13 @@ private:
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -405,6 +400,6 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::base::logError("The archive file system's loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

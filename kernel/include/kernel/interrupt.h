@@ -29,28 +29,27 @@ public:
 
   ObjectType type() const override { return ObjectType::kInterrupt; }
 
-  // Takes the line, programs how it is signalled, and enables it. `flags` are the device table's
+  // Claims a wired line, configures its signalling, and enables it. `flags` are the device table's
   // kInterruptLevel and kInterruptActiveLow.
   //
-  // AlreadyExistsException when something already holds this line, InvalidParameterException when
-  // the number is not one of this machine's wired lines -- a message vector is not claimable by
-  // number, because the allocator is free to hand the same one to a device that asks for one.
+  // Throws AlreadyExistsException if the line is held, and InvalidParameterException if the number
+  // is not a wired line on this machine: message vectors cannot be claimed by number, since the
+  // allocator may give the same one to a device.
   static InterruptRef create(unsigned number, uint32_t flags);
 
-  // Takes one of the lines nothing is wired to, for a device that raises its interrupt by writing a
-  // message, and says what it has to write and where.
+  // Allocates an unwired line for a device that signals by writing a message, and returns the
+  // address and data it must write.
   //
-  // The caller programs the device with those two values. Nothing here can: the address and the
-  // data live in the device's own registers, which belong to whoever was handed them, and a kernel
-  // that reached in to write them would need to know what kind of device it was.
+  // The caller programs the device with them. The kernel cannot: the address and data registers
+  // belong to the device's owner, and writing them would require knowing what kind of device it is.
   //
-  // NotImplementedException on a machine with no message interrupts.
+  // Throws NotImplementedException on machines without message interrupts.
   static InterruptRef createMessage(uint32_t requester, uint64_t &address, uint32_t &data);
 
-  // The driver saying it has dealt with everything the device has ready. Consumes the accumulated
-  // arrivals before unmasking the line, so an asynchronous observer does not report the same work
-  // again. Harmless on a line that is not masked: a driver that was woken by something else and
-  // looked anyway is not an error.
+  // Called by the driver once it has handled everything the device has ready. Consumes the
+  // accumulated arrivals before unmasking, so an asynchronous observer does not report the same
+  // work again. Harmless on an unmasked line, so a driver may acknowledge after being woken by
+  // something else.
   void acknowledge();
 
   unsigned number() const { return number_; }
@@ -58,36 +57,33 @@ public:
 private:
   explicit Interrupt(unsigned number);
 
-  // What both of the above are: everything from taking the line to enabling it, for a number that
-  // has already been found to be one this holder may have.
+  // Shared by both of the above: claims the line and enables it, for a number already validated.
   static InterruptRef claim(unsigned number, uint32_t flags);
 
-  // What the controller calls, at kDevice. Masks the line, counts the arrival and queues the
-  // deferred call, and touches nothing that belongs to this object.
+  // Called by the controller at kDevice. Masks the line, counts the arrival and queues the DPC,
+  // touching nothing that belongs to the object.
   //
-  // That last part is the whole of how teardown is safe. Everything reachable from interrupt
-  // context is indexed by line number and outlives every object that ever held that line, so a
-  // handler still in flight when the last handle closes cannot be looking at freed memory and
-  // cannot resurrect an object whose count has already reached zero. What the deferred call needs
-  // in order to find the object again is the registry, which it reads under a lock the destructor
-  // also takes.
+  // That is what makes teardown safe. Everything reachable from interrupt context is indexed by
+  // line number and outlives every object that holds the line, so a handler still running when the
+  // last handle closes cannot touch freed memory or revive an object whose count reached zero. The
+  // DPC finds the object through the registry, under a lock the destructor also takes.
   static bool handler(void *context);
 
-  // What the deferred call runs, at kDispatch, where signalling is allowed.
+  // The DPC's body, at kDispatch, where signalling is allowed.
   static void deliver(void *context);
 
   const unsigned number_;
 
-  // Whether the line came out of the message pool and has to go back to it. A wired line belongs to
-  // the board and is claimed by its number; a message line has no number until one is handed out.
+  // Whether the line came from the message pool and must be returned to it. Wired lines are claimed
+  // by number; message lines have no number until allocated.
   bool message_ = false;
   uint32_t messageRequester_ = 0xffffffffu;
 };
 
 #ifdef DBG
-// The delivery path, checked where it can be: aarch64 raises a spare line from software and follows
-// it all the way to a signal, and the PC checks that masking reaches its controller. Needs the
-// scheduler, so it runs from the machine's initialization thread rather than from initializeMemory.
+// Tests the delivery path as far as possible: aarch64 raises a spare line from software and follows
+// it to a signal, and the PC checks that masking reaches its controller. Needs the scheduler, so it
+// runs from the initialization thread rather than initializeMemory.
 void interruptSelfTest();
 #endif
 } // namespace desktop::kernel

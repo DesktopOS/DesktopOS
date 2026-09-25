@@ -10,22 +10,19 @@
 #include <cstdint>
 #include <string_view>
 
-// Header only, so it is a rule rather than a library, the way <filesystem/name.h> is: what a
-// sequence of bytes means is arithmetic, and the two callers reach it without linking anything.
+// Header-only, like <filesystem/name.h>: decoding bytes is pure arithmetic, and callers need not
+// link anything.
 namespace desktop::font {
 
-// What a byte that begins no valid sequence is drawn as. U+FFFD, which every font that covers Latin
-// has, and which shows as a marked box rather than as nothing -- a byte nobody expected takes a
-// column and is visible as a gap instead of vanishing. That rule is older than this file; it is
-// what the bitmap tables did by clamping to a space.
+// What a byte that starts no valid sequence is drawn as: U+FFFD, which every font covering Latin
+// has. It shows as a marked box, so an unexpected byte takes a visible column instead of vanishing.
 inline constexpr char32_t kReplacement = 0xfffd;
 
-// The next codepoint in `text`, advancing `offset` past the bytes it took.
+// The next codepoint in `text`, advancing `offset` past it.
 //
-// A malformed sequence consumes exactly one byte and yields the replacement. Consuming one rather
-// than the length the lead byte claimed is what stops a truncated sequence at the end of a string
-// from swallowing whatever follows it, and it is what lets a decoder resynchronise on the next
-// lead byte instead of on the next valid string.
+// A malformed sequence consumes exactly one byte and yields the replacement. Consuming one byte
+// rather than the length the lead byte claims keeps a truncated sequence at the end of a string
+// from swallowing what follows, and lets decoding resynchronize at the next lead byte.
 constexpr char32_t next(std::string_view text, size_t &offset) {
   auto byte = [&](size_t at) { return static_cast<uint8_t>(text[at]); };
 
@@ -41,7 +38,7 @@ constexpr char32_t next(std::string_view text, size_t &offset) {
     return lead;
   }
 
-  // How many continuation bytes the lead promises, and the bits it contributes itself.
+  // Continuation bytes the lead byte promises, and the bits it contributes.
   uint32_t following = 0;
   char32_t value = 0;
   if ((lead & 0xe0) == 0xc0) {
@@ -69,9 +66,8 @@ constexpr char32_t next(std::string_view text, size_t &offset) {
     value = (value << 6) | (continuation & 0x3f);
   }
 
-  // An overlong sequence encodes a small value in more bytes than it needs, and two encodings of
-  // one character is one more than anything above should have to compare. The surrogate range is
-  // not a character at all, and anything past U+10FFFF is not one either.
+  // Rejected: overlong encodings (a small value in more bytes than needed, giving two encodings for
+  // one character), the surrogate range (not characters), and anything above U+10FFFF.
   static constexpr char32_t kSmallest[] = {0, 0x80, 0x800, 0x10000};
   if (value < kSmallest[following] || (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) {
     return kReplacement;
@@ -81,7 +77,7 @@ constexpr char32_t next(std::string_view text, size_t &offset) {
   return value;
 }
 
-// How many codepoints `text` holds, counting a malformed byte as one.
+// The number of codepoints in `text`, counting each malformed byte as one.
 constexpr size_t count(std::string_view text) {
   size_t found = 0;
   for (size_t offset = 0; offset < text.size(); ++found) {

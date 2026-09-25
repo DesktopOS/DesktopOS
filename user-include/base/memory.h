@@ -13,32 +13,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// The reservation is process wide, so the one thing here that cannot be inline is the function that
-// makes it: a copy of that state per caller would be a second terabyte of addresses and a heap that
-// disagreed with the C library's about where memory comes from. It is exported with C linkage for
-// the reason the system calls are.
+// The reservation is process-wide, so the function creating it cannot be inline: a copy per caller
+// would reserve a second terabyte and give a heap that disagrees with the C library's. C linkage,
+// like the system calls.
 extern "C" Export long __desktop_processVmar(void *vmar);
 
 namespace desktop::base {
 
-// The reservation this process allocates out of.
+// The reservation this process allocates from.
 //
-// It is made on the first call rather than at startup. The C library asks for memory before a
-// program's own code runs, so there is no earlier point to make it from, and a program that never
-// allocates never reserves anything.
+// Created on first use rather than at startup: the C library requests memory before a program's
+// code runs, so there is no earlier point, and a program that never allocates reserves nothing.
 //
-// One reservation is shared by everything in the process, so the handle belongs to the base library
-// and must not be closed. A program wanting a reservation of its own -- to place something at a
-// known address, or to release the whole of it at once -- reserves one with vmarReserve.
+// Shared by the whole process, so the handle belongs to the base library and must not be closed.
+// Programs wanting their own reservation (at a known address, or to release at once) use
+// vmarReserve.
 inline SystemCallError processVmar(VmarHandle *vmar) {
   return static_cast<SystemCallError>(__desktop_processVmar(vmar));
 }
 
-// The same reservation as a VmarRef, for a program working in the convention of <base/object.h>.
+// The same reservation as a VmarRef, for the <base/object.h> conventions.
 //
-// A reference and never a Vmar, for the reason kCurrentProcess is never a Process: the handle is
-// the base library's and closing it would take the C library's heap with it. It carries no extent,
-// the call reporting none.
+// Always a reference, never an owning Vmar (as kCurrentProcess is never a Process): closing it
+// would take the C library's heap with it. It has no extent, since the call reports none.
 inline VmarRef processVmar() {
   VmarHandle vmar;
   check(processVmar(&vmar));
@@ -46,13 +43,12 @@ inline VmarRef processVmar() {
   return VmarRef(vmar);
 }
 
-// Anonymous, zeroed memory out of that reservation, which is where the C library's heap and every
-// thread control block come from. Protection is both how the new memory may be reached and the
-// immutable ceiling for later calls to protect.
+// Allocates zeroed anonymous memory from that reservation, where the C library heap and thread
+// control blocks come from. `protection` is both the initial protection and the permanent ceiling
+// for later protect calls.
 //
-// requestedStart is a page aligned address to place it at, or zero to let the system choose. Pages
-// are produced as they are touched, so a region larger than the memory behind it costs only the
-// addresses until it is used.
+// `requestedStart` is a page-aligned address, or zero to let the system choose. Pages are produced
+// as touched, so an oversized region only costs addresses until used.
 inline SystemCallError allocate(uintptr_t requestedStart, size_t size, MemoryPermissions protection,
                                 uintptr_t *start) {
   VmarHandle vmar;
@@ -63,7 +59,7 @@ inline SystemCallError allocate(uintptr_t requestedStart, size_t size, MemoryPer
              : vmarAlloc(vmar, requestedStart, size, static_cast<long>(protection), start);
 }
 
-// Gives a range from allocate back. Part of it that is already free is not an error.
+// Releases a range from allocate. Already free parts are not an error.
 inline SystemCallError release(uintptr_t start, size_t size) {
   VmarHandle vmar;
   auto result = processVmar(&vmar);
@@ -71,8 +67,7 @@ inline SystemCallError release(uintptr_t start, size_t size) {
   return result != SystemCallError::kSuccess ? result : vmarFree(vmar, start, size);
 }
 
-// Changes the protection of memory returned by allocate without exceeding the protection it was
-// allocated with.
+// Changes the protection of memory from allocate, within the protection it was allocated with.
 inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions protection) {
   VmarHandle vmar;
   auto result = processVmar(&vmar);

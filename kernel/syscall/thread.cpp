@@ -11,16 +11,15 @@
 namespace desktop::kernel::syscall {
 
 void exitThread(long) {
-  // This thread only. A process whose last thread leaves this way is torn down by the reaper all
-  // the same, but with an exit code of zero: the code belongs to the thread, and there is
-  // nowhere to read a thread's back from. A program that wants its own code reported exits through
-  // processExit, which is where the C library's exit goes.
+  // Ends this thread only. If it is the process's last thread, the reaper still tears the process
+  // down, but with exit code zero: there is no way to read a thread's code. Programs that want
+  // their exit code reported use processExit, as the C library's exit does.
   terminateCurrentThread();
 }
 
 SystemCallError setThreadPointer(void *address) {
-  // A zero length range is still checked, so that a thread pointer at the very top of user space is
-  // refused rather than accepted and then faulting on the first access through it.
+  // A zero-length range is still checked, so a thread pointer at the very top of user space is
+  // refused rather than faulting on first use.
   if (!isUserRange(address, 1)) {
     return SystemCallError::kAccess;
   }
@@ -31,8 +30,8 @@ SystemCallError setThreadPointer(void *address) {
 
 SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stackTop,
                              void *argument, ThreadHandle *handle) {
-  // The argument is opaque and is not checked at all: it lands in a register, and what it means is
-  // between the caller and the thread it is creating.
+  // The argument is opaque and not checked: it is placed in a register, and its meaning is up to
+  // the caller and the thread.
   (void)argument;
 
   auto &creator = *currentProcess();
@@ -41,23 +40,23 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
     return SystemCallError::kAccess;
   }
 
-  // kCurrentProcess is what a program putting a thread in itself passes, and is what the C
-  // library's thread creation reaches this with.
+  // kCurrentProcess for a program creating a thread in itself, which is how the C library calls
+  // this.
   ProcessRights rights;
   auto target = resolve(creator, process, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }
 
-  // A process handle without this is a name for a process rather than a way into it. It is the
-  // strongest thing this handle permits: a thread of a process reaches everything that process has,
-  // so whoever may put one there may do whatever the process may do.
+  // Without this right, a process handle only names the process. It is the handle's strongest
+  // right: a thread in a process can reach everything the process has, so creating one is
+  // equivalent to acting as the process.
   if (!hasRights(rights, ProcessRights::kCreateThread)) {
     return SystemCallError::kAccess;
   }
 
-  // Thread::create refuses an entry point or stack outside user space, along with the system
-  // process, and throws InvalidParameterException -- which the dispatcher reports as kInvalid.
+  // Thread::create rejects an entry point or stack outside user space, and the system process, with
+  // InvalidParameterException, which the dispatcher reports as kInvalid.
   auto thread = Thread::create(target, entryPoint, stackTop, argument);
   auto value = ThreadHandle(creator.handles().add(thread, ThreadRights::kAll));
   space.copyIn(handle, &value, sizeof(value));
@@ -71,14 +70,13 @@ SystemCallError threadStart(ThreadHandle value) {
     return SystemCallError::kBadFile;
   }
 
-  // Separating the handle that names a thread from the one that may run it is what lets a caller
-  // prepare a thread and hand out a name for it that cannot start it.
+  // A separate right, so a caller can prepare a thread and hand out a handle that names it but
+  // cannot start it.
   if (!hasRights(rights, ThreadRights::kStart)) {
     return SystemCallError::kAccess;
   }
 
-  // A thread that is not suspended is InvalidOperationException, which the dispatcher reports as
-  // kInvalid.
+  // Starting a thread that is not suspended throws InvalidOperationException, reported as kInvalid.
   thread->start();
   return SystemCallError::kSuccess;
 }
@@ -91,16 +89,15 @@ SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
     return SystemCallError::kAccess;
   }
 
-  // kCurrentThread is the whole of what the C library asks this, filling in a control block for a
-  // thread that does not have one yet.
+  // The C library only calls this with kCurrentThread, to fill in the control block of a new
+  // thread.
   ThreadRights rights;
   auto thread = resolve(caller, value, rights);
   if (!thread) {
     return SystemCallError::kBadFile;
   }
 
-  // Widened here rather than in the interface: the identifier is register width across the call
-  // like every other value that comes back, and the kernel's own counter is narrower than that.
+  // Widened here: return values are register-width, and the kernel's counter is narrower.
   uint64_t identifier = thread->getId();
   space.copyIn(id, &identifier, sizeof(identifier));
   return SystemCallError::kSuccess;

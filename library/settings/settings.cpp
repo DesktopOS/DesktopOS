@@ -513,10 +513,9 @@ bool readTextFile(const std::string &path, std::string &text, bool &missing, Dia
   return true;
 }
 
-// Makes the directories a file's path needs, as `mkdir -p` does. The user layer is a tree whose
-// interior directories nothing else creates, so the first save of a domain is what brings them into
-// being. An existing directory is success; anything else is left for the open below to report,
-// which keeps one diagnostic for one failure.
+// Creates the directories in a file's path, like `mkdir -p`. Nothing else creates the user layer's
+// interior directories, so the first save of a domain does. An existing directory is fine; any
+// other failure is left for the open below to report, so one failure yields one diagnostic.
 void ensureDirectories(const std::string &path) {
   for (size_t position = path.find('/', 1); position != std::string::npos;
        position = path.find('/', position + 1)) {
@@ -531,11 +530,10 @@ bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &e
   }
   ensureDirectories(path);
 
-  // The temporary is named for this process so that two writers never share one. It is removed
-  // before it is created because the name only identifies a live writer: a process that died
-  // between creating it and renaming it leaves the name behind, and a later process that the system
-  // gives the same identifier would otherwise find its own temporary already there and never be
-  // able to save again. O_EXCL still stands, so a writer that really is live is not clobbered.
+  // The temporary file is named for this process so two writers never share one. It is removed
+  // before being created because a process that died between creating and renaming it leaves the
+  // file behind, and a later process given the same ID would otherwise never be able to save.
+  // O_EXCL still prevents clobbering a live writer.
   const auto temporary = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
   ::unlink(temporary.c_str());
   const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -574,8 +572,8 @@ bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &e
   return true;
 }
 
-// The first path a layer sets beneath a readOnly node, or false when it sets none. An empty object
-// sets nothing, which is what lets a read-only domain load with its files absent.
+// The first path a layer sets beneath a readOnly node, or false if none. An empty object sets
+// nothing, which lets a read-only domain load when its files are absent.
 bool findReadOnly(const Value &schema, const Value &value, const std::string &path,
                   std::string &found) {
   const auto *flag = schema.find("readOnly");

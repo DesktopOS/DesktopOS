@@ -14,17 +14,16 @@ namespace desktop::kernel {
 
 uintptr_t PanicStackBsp[0x600] Aligned(kPageSize);
 
-// The TSS limit is not the segment's 104-byte header: it reaches the end of the I/O permission
-// bitmap, because the processor reads a base at or past the limit as no bitmap at all.
+// The TSS limit covers the I/O permission bitmap, not just the 104-byte header, since the processor
+// treats a bitmap base at or past the limit as no bitmap.
 //
-// The order is not a preference. syscall loads ss from the descriptor eight bytes past the one
-// star names for kernel cs, and sysretq takes user ss and cs from eight and sixteen bytes past the
-// one it names for the return -- so kernel data has to follow kernel code, and user data and user
-// code have to follow the 32-bit user code descriptor in that order. Nothing ever loads the 32-bit
-// one; it exists to be the base sysretq counts from.
+// The order is required. syscall loads ss from the descriptor eight bytes after the kernel cs STAR
+// names, and sysretq loads user ss and cs from eight and sixteen bytes after the selector it names.
+// So kernel data must follow kernel code, and user data then user code must follow the 32-bit user
+// code descriptor, which is never loaded and only serves as sysretq's base.
 //
-// The application processor startup path patches the TSS descriptor by index (see startProcessor),
-// and boot.S and startup.S name the kernel selectors numerically, so the TSS may not move either.
+// startProcessor patches the TSS descriptor by index, and boot.S and startup.S use the kernel
+// selectors numerically, so the TSS must not move either.
 uint32_t GdtBsp[18] Aligned(16) = {
     0,          0,
     0,          // Kernel code (kKernelCodeSelector)
@@ -49,9 +48,9 @@ IdtEntry Idt[256] Aligned(8);
 
 Tss TssBsp = {.ist1 = PanicStackBsp + 0x5fe};
 
-// Both, because the two ways into the kernel from ring three read different ones. An interrupt or
-// an exception has the processor load rsp0 out of the task state segment; the system call entry
-// stub has nothing loaded for it and reads the control block itself.
+// Both, because the two entry paths from ring three read different ones: interrupts and exceptions
+// have the processor load rsp0 from the TSS, while the system call entry stub reads the control
+// block itself.
 void setKernelStack(void *top) {
   reinterpret_cast<Tss *>(currentPcb()->tss)->rsp0 = top;
   currentPcb()->kernelStack = top;
@@ -64,7 +63,7 @@ void initializeIoMap(Tss &tss) {
 }
 
 namespace {
-// A clear bit permits the port, which is why this reads backwards from what it is called with.
+// A clear bit permits the port, so `allow` clears bits.
 void openPorts(Tss &tss, const IoPortRange &range, bool allow) {
   auto last = uint64_t{range.base} + range.count;
   for (auto port = uint64_t{range.base}; (port < last) && (port < kIoPortCount); ++port) {
@@ -78,9 +77,8 @@ void openPorts(Tss &tss, const IoPortRange &range, bool allow) {
 }
 } // namespace
 
-// Closed first and then opened, rather than compared against what is already there. The two lists
-// are a handful of entries and the ports in them a handful of bits, and the common case -- neither
-// the outgoing process nor the incoming one holds any -- is two loads and a return.
+// Closes the previous process's ports and opens the next's, without comparing. The lists are a few
+// entries each, and the common case (neither process holds ports) is two loads and a return.
 void setIoPortPermissions(Process *process) {
   auto block = currentPcb();
   auto wanted = process ? process->ioPortRangeCount() : 0u;

@@ -45,17 +45,16 @@
 #include <termios.h>
 #include <unistd.h>
 
-// The bottom of mlibc. Every one of these is reached through mlibc::sysdep<Tag>, and each returns
-// zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
-// Results come back through out parameters.
+// mlibc's system dependencies. Each is called through mlibc::sysdep<Tag> and returns zero or a
+// positive errno, never setting errno itself (mlibc does that from the return value). Results come
+// back through out parameters.
 //
-// The system calls underneath have the same shape: SystemCallError is an errno, and a result is an
-// out parameter there too. So each of these is the cast below and a pointer handed one level down.
-// That is the whole reason common-include/base/system numbers its errors the way mlibc does rather
-// than inventing codes of its own.
+// The system calls have the same shape: SystemCallError is an errno and results are out parameters,
+// so most of these are a cast and a pointer passed down. That is why common-include/base/system
+// uses mlibc's error numbers.
 //
-// The calls are qualified in full because this file is inside namespace mlibc, where an unqualified
-// name would find mlibc's own before reaching for the enclosing scope.
+// Calls are fully qualified because this file is inside namespace mlibc, where unqualified names
+// would find mlibc's own first.
 namespace {
 
 using desktop::SystemCallError;
@@ -64,12 +63,12 @@ bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; 
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
 
-// What a program's exit status is when a signal ended it, which is the shell's convention and the
-// only one anything here reports a signal through.
+// The exit status of a program ended by a signal is 128 plus the signal, the shell convention and
+// the only way signals are reported here.
 constexpr int kSignalExitBase = 128;
 
-// The signals whose default action is to do nothing. Everything else defaults to ending the
-// program, which is what Kill below takes an unhandled signal to mean.
+// Signals whose default action is to do nothing. The rest default to ending the program, which is
+// what Kill does for an unhandled signal.
 bool ignoredByDefault(int signal) {
   switch (signal) {
   case SIGCHLD:
@@ -114,21 +113,19 @@ void Sysdeps<LibcPanic>::operator()() {
 }
 
 void Sysdeps<LibcLog>::operator()(const char *message) {
-  // Straight to the debug port rather than through Write and whatever a descriptor turns out to be.
-  // This is mlibc talking about itself, which is a log line by every part of the definition in
-  // services/output.md -- and it is reached from panics and from the allocator, where a table of
-  // function pointers into the RPC stack is the last thing that should be trusted to work.
+  // Straight to the debug port rather than through Write and whatever the descriptor is: this is
+  // mlibc reporting on itself, which is a log line (see services/output.md), and it runs from
+  // panics and the allocator, where calling into the RPC stack is the least trustworthy option.
   //
-  // Formatted like every other line rather than written raw, because a panic that does not say
-  // which program panicked is a panic nobody can act on. logToPort consults no filter, so a line
-  // mlibc decided to print is printed.
+  // Formatted like every other line, since a panic that does not name the program cannot be acted
+  // on. logToPort applies no filter, so everything mlibc prints appears.
   desktop::base::logToPort(desktop::base::LogLevel::kFatal, desktop::base::logTag(), message,
                            strlen(message));
 }
 
-// The process and not only the calling thread. This is where the C library's exit ends up, and
-// exit ends a program: a process left running with its C library shut down under it could do
-// nothing useful, and returning from main is the ordinary way a program reaches here.
+// Ends the whole process, not just the calling thread. This is where exit() ends up, including
+// returning from main, and a process running on with its C library shut down could do nothing
+// useful.
 void Sysdeps<Exit>::operator()(int status) { desktop::base::processExit(status); }
 
 pid_t Sysdeps<GetPid>::operator()() {
@@ -184,24 +181,22 @@ int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
   return 0;
 }
 
-// waitpid(), over what library/base-cpp/spawn.cpp started.
+// waitpid() for children started by library/base-cpp/spawn.cpp.
 //
-// Only a child this process launched, and only by its own id: there is no process tree to walk
-// here and no group to wait on, so -1 -- "any child" -- is not answerable and neither is a
-// negative group. That is enough for what asks: subprocess waits for the pid fork_exec gave it.
+// Only by the child's own ID: there is no process tree or process group, so -1 ("any child") and
+// negative group IDs cannot be answered. That suffices for subprocess waiting on the pid fork_exec
+// returned.
 //
-// A child is collected once. The second wait on the same one is ECHILD, which is what tells a
-// caller it has already reaped it rather than leaving it waiting for an end that has been and
-// gone.
+// Each child is collected once; waiting again returns ECHILD rather than waiting forever for an
+// exit that already happened.
 int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *usage,
                                  pid_t *ended) {
   if (pid <= 0) {
     return ECHILD;
   }
 
-  // WUNTRACED and WCONTINUED report a child that stopped or resumed, and nothing here stops one.
-  // Refused rather than ignored: a caller asking to be told about something that cannot happen is
-  // a caller whose wait would never return for the reason it expected.
+  // WUNTRACED and WCONTINUED report stopped or resumed children, which cannot happen here. Refused
+  // rather than ignored, since a caller asking for them would wait for a reason that never comes.
   if (flags & ~WNOHANG) {
     return EINVAL;
   }
@@ -229,11 +224,9 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
 }
 
 int Sysdeps<Pipe>::operator()(int *descriptors, int flags) {
-  // O_CLOEXEC is the only flag pipe2() is asked for that means anything, and it means nothing
-  // here: nothing execs, so there is no moment at which a descriptor would be closed. Accepted
-  // and ignored rather than refused, since a caller asking for it is asking for the behaviour it
-  // already has. O_NONBLOCK is refused instead, because a pipe that a caller believes will not
-  // block and that does is worse than one it was told it could not have.
+  // O_CLOEXEC is accepted and ignored: nothing execs, so it describes the existing behavior.
+  // O_NONBLOCK is refused, since a pipe the caller believes will not block but does is worse than
+  // an error.
   if (flags & ~O_CLOEXEC) {
     return EINVAL;
   }
@@ -322,23 +315,21 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
   }
 }
 
-// select(), which is poll() with the descriptors written down as bitmaps rather than as a list.
+// select(): poll() with descriptors given as bitmaps rather than a list.
 //
-// Implemented over the sysdep above rather than beside it: the waiting, the timeout arithmetic and
-// the readiness question are all one loop, and a second copy of them is a second thing to get
-// wrong. What is left here is the conversion, which is what the two calls actually differ by.
+// Implemented on the Poll sysdep, which holds the waiting, timeout and readiness logic in one loop;
+// this only converts between the two forms.
 //
-// The signal mask is ignored. Nothing here delivers a signal asynchronously -- see
-// user-include/base/signal.h -- so there is no window between unblocking and waiting for one to
-// arrive in, which is the whole reason pselect takes a mask.
+// The signal mask is ignored. Nothing delivers signals asynchronously (see
+// user-include/base/signal.h), so there is no window between unblocking and waiting, which is what
+// pselect's mask is for.
 int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, fd_set *exceptSet,
                                  const struct timespec *timeout, const sigset_t *, int *numEvents) {
   if ((count < 0) || (count > FD_SETSIZE)) {
     return EINVAL;
   }
 
-  // One entry per descriptor named in any of the three sets. Bounded by FD_SETSIZE, which is what
-  // an fd_set can hold, so this cannot be asked for more than it has room for.
+  // One entry per descriptor in any of the sets. Bounded by FD_SETSIZE, what an fd_set can hold.
   struct pollfd entries[FD_SETSIZE];
   int descriptors[FD_SETSIZE];
   nfds_t used = 0;
@@ -352,9 +343,8 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
       events |= POLLOUT;
     }
 
-    // An exception is something no file here can report, so a descriptor named only in the third
-    // set is watched for nothing and simply never fires. Being in the set still has to make it a
-    // descriptor that exists, though, which is what POLLNVAL below answers.
+    // No file here reports exceptions, so a descriptor only in the exception set never fires. It
+    // must still exist, which POLLNVAL below checks.
     if (!events && !(exceptSet && FD_ISSET(descriptor, exceptSet))) {
       continue;
     }
@@ -364,8 +354,8 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
     ++used;
   }
 
-  // poll() counts in milliseconds and rounds a shorter wait up to one, so that a timeout small
-  // enough to truncate to zero does not silently become a poll that never waits.
+  // poll() takes milliseconds; round sub-millisecond waits up to one so a small timeout does not
+  // truncate to zero and stop waiting.
   int milliseconds = -1;
   if (timeout) {
     if ((timeout->tv_sec < 0) || (timeout->tv_nsec < 0) || (timeout->tv_nsec >= 1000000000l)) {
@@ -384,8 +374,8 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
     return error;
   }
 
-  // Rebuilt rather than cleared in place: select reports by leaving only the ready descriptors
-  // set, and a caller's sets are its input as well as its output.
+  // Built separately rather than cleared in place: select reports by leaving only ready descriptors
+  // set, and the caller's sets are both input and output.
   fd_set readReady;
   fd_set writeReady;
   fd_set exceptReady;
@@ -399,8 +389,8 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
     auto descriptor = descriptors[index];
     bool counted = false;
 
-    // POLLHUP and POLLERR are readable as far as select is concerned: a caller told a descriptor
-    // has ended has to read it to find that out.
+    // For select, POLLHUP and POLLERR count as readable: the caller must read to learn the
+    // descriptor ended.
     if (readSet && FD_ISSET(descriptor, readSet) && (revents & (POLLIN | POLLHUP | POLLERR))) {
       FD_SET(descriptor, &readReady);
       counted = true;
@@ -410,8 +400,8 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
       counted = true;
     }
 
-    // A descriptor that is not one is an error for select rather than a report about it, which is
-    // the one place the two calls disagree about more than spelling.
+    // An invalid descriptor is an error for select rather than a per-descriptor report, the one
+    // real difference between the calls.
     if (revents & POLLNVAL) {
       return EBADF;
     }
@@ -435,21 +425,18 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
   return 0;
 }
 
-// What sysconf() answers, for the numbers this system knows better than mlibc's table does.
+// sysconf() values the system knows better than mlibc's table.
 //
-// EINVAL is not a failure here: mlibc reads it as "the sysdep has nothing to say about this one"
-// and falls through to its own static values. So this answers the few questions the kernel can
-// answer properly and leaves the rest alone, rather than reimplementing a table that already
-// exists.
+// EINVAL means "no answer" to mlibc, which then uses its static table. So this answers the few
+// values the kernel knows and leaves the rest.
 //
-// Without it mlibc says one processor and logs a warning in red for every call, on a machine that
-// may be running four.
+// Without it mlibc reports one processor, and logs a warning for every call.
 int Sysdeps<Sysconf>::operator()(int number, long *result) {
   switch (number) {
   case _SC_NPROCESSORS_CONF:
   case _SC_NPROCESSORS_ONLN: {
-    // The whole array, because `reported` comes back capped at `count`: asking about one processor
-    // is answered with one however many there are.
+    // The full array, because `reported` is capped at `count`: asking about one processor would
+    // report one.
     desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
     uint64_t upMicroseconds = 0;
     size_t reported = 0;
@@ -464,11 +451,9 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
   }
 
   case _SC_CLK_TCK:
-    // What the unit of times() is. The kernel counts in microseconds -- getMonotonicTicks and
-    // every uptime beside it -- so this is the machine's rate rather than a number picked to fill
-    // the gap, which is what mlibc's own table calls it while logging a warning in red for each
-    // call. Python asks once per process_time(), so a prompt sitting in a loop makes a wall of
-    // them.
+    // The unit of times(). The kernel counts in microseconds (getMonotonicTicks and the uptimes),
+    // so this is the real rate; mlibc's table has a placeholder and logs a warning per call, which
+    // Python's process_time() triggers on every call.
     *result = 1000000;
     return 0;
 
@@ -490,7 +475,8 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
 }
 
 int Sysdeps<Sigprocmask>::operator()(int, const sigset_t *, sigset_t *oldMask) {
-  // Signal delivery is not present yet, so the effective mask is always empty.
+  // Signals are only delivered synchronously, so there is no mask; the effective mask is always
+  // empty.
   if (oldMask) {
     *oldMask = {};
   }
@@ -532,12 +518,10 @@ int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t 
     return error;
   }
 
-  // No file library linked, so there is no descriptor table and nothing that could be a console.
-  // The debug port is what is left, and it is the honest destination: a program that cannot reach a
-  // console is a program whose output is only ever going to be read as part of the log.
+  // No file library is linked, so there is no descriptor table or console. The debug port is what
+  // remains; such a program's output can only end up in the log.
   //
-  // A local rather than the caller's pointer: mlibc counts in ssize_t and the call counts in
-  // size_t, and the kernel is not writing through a pointer of a width it was not given.
+  // A local count because mlibc uses ssize_t and the call size_t.
   size_t count = 0;
   auto result = desktop::base::debugWrite(buffer, size, &count);
 
@@ -554,8 +538,8 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
     return EINVAL;
   }
 
-  // Totalled before anything is written, because writev() is one operation to its caller and a
-  // length that overflows a return value must not leave the earlier vectors written.
+  // Totaled before writing anything: writev() is one operation, and a total that overflows the
+  // return value must not leave earlier vectors written.
   size_t total = 0;
   for (int index = 0; index < count; ++index) {
     if (vectors[index].iov_len > static_cast<size_t>(SSIZE_MAX) - total) {
@@ -564,9 +548,9 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
     total += vectors[index].iov_len;
   }
 
-  // Gathered into one buffer rather than written a vector at a time. A write here is a round trip
-  // to whoever serves the descriptor, and a caller with many short vectors -- toybox's yes(1) hands
-  // over 256 of six bytes -- would turn one pipe write into hundreds of them.
+  // Gathered into one buffer rather than written per vector: each write is a round trip to whoever
+  // serves the descriptor, and a caller with many short vectors (toybox's yes(1) passes 256 of six
+  // bytes) would make one pipe write into hundreds.
   char gathered[4096];
   size_t filled = 0;
   *written = 0;
@@ -575,7 +559,7 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
     const auto *source = static_cast<const char *>(vectors[index].iov_base);
     auto remaining = vectors[index].iov_len;
 
-    // Once around even for an empty vector, so that a trailing one still writes what is held.
+    // At least one pass even for an empty vector, so buffered data is still written.
     do {
       auto room = sizeof(gathered) - filled;
       auto taken = (remaining < room) ? remaining : room;
@@ -589,13 +573,13 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
       if (filled && ((filled == sizeof(gathered)) || ((index + 1 == count) && !remaining))) {
         ssize_t moved = 0;
         if (auto error = sysdep<Write>(fd, gathered, filled, &moved)) {
-          // POSIX reports bytes already transferred instead of an error discovered afterwards.
+          // POSIX reports bytes already written rather than an error found afterwards.
           return *written ? 0 : error;
         }
 
         *written += moved;
 
-        // A short write is where the operation stops: what follows it was never offered.
+        // The operation stops at a short write; later data was never offered.
         if (static_cast<size_t>(moved) < filled) {
           return 0;
         }
@@ -612,9 +596,8 @@ int Sysdeps<Isatty>::operator()(int fd) {
   const auto *files = desktop::base::fileOperations();
 
   if (!files) {
-    // The debug port everything falls back to is not seekable and is written a line at a time, so
-    // saying it is a terminal is what gets stdio to line buffer rather than hold a program's output
-    // until it exits.
+    // The fallback debug port is not seekable and is written a line at a time, so reporting it as a
+    // terminal makes stdio line buffer instead of holding output until exit.
     return ((fd == 1) || (fd == 2)) ? 0 : ENOTTY;
   }
 
@@ -627,9 +610,9 @@ int Sysdeps<Isatty>::operator()(int fd) {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
-  // mlibc hands this the control block, not the thread pointer. Which of the two the register holds
-  // is the architecture's business -- the same address on variant II, sizeof(Tcb) past it less the
-  // reserved header on variant I -- and arch/<cpu_family>/tcb.h is where that is decided.
+  // mlibc passes the control block, not the thread pointer. Which one the register holds depends on
+  // the architecture (the same address for TLS variant II; sizeof(Tcb) past it minus the reserved
+  // header for variant I), decided in arch/<cpu_family>/tcb.h.
   auto result =
       desktop::base::setThreadPointer(desktop::base::threadPointerFor(static_cast<Tcb *>(pointer)));
 
@@ -644,10 +627,9 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-  // The kernel backs the range with freshly zeroed pages, which mlibc requires: the thread control
-  // block, the dynamic thread vector and the .tbss part of thread local storage are all allocated
-  // through here and are never written before they are read. A page is produced when it is first
-  // touched rather than now, and it is zero when it arrives either way.
+  // The kernel provides zeroed pages, as mlibc requires: the thread control block, dynamic thread
+  // vector and .tbss are allocated here and read before being written. Pages are produced on first
+  // touch, zeroed either way.
   uintptr_t start = 0;
   auto result = desktop::base::allocate(0, size, desktop::MemoryPermissions::kReadWrite, &start);
   if (failed(result)) {
@@ -664,9 +646,8 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
   return failed(result) ? errorOf(result) : 0;
 }
 
-// A file descriptor's pages, placed. `offset` is where in the file the mapping begins, which the
-// pageset's own window has to be added to: a file of the boot archive is a window onto the one
-// pageset every file of it shares.
+// Maps a file descriptor's pages. `offset` is relative to the file, and the pageset window is added
+// to it: boot archive files are windows onto one shared pageset.
 static int mapFile(int fd, void *hint, size_t size, off_t offset,
                    desktop::MemoryPermissions permissions, int flags, void **window) {
   constexpr size_t kPageSize = 0x1000;
@@ -687,8 +668,8 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
     return error;
   }
 
-  // Closed however this ends. The table handed over a duplicate precisely so that a mapping and the
-  // descriptor it came from can outlive one another.
+  // Closed on every path. The table provided a duplicate so the mapping and descriptor can outlive
+  // each other.
   desktop::base::Pageset owned(desktop::base::PagesetRef(pages, 0));
 
   auto rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
@@ -704,13 +685,12 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
   request.requestedStart = (flags & MAP_FIXED) ? reinterpret_cast<uintptr_t>(hint) : 0;
   request.size = rounded;
 
-  // Read-only however the caller asked, for a private mapping: the copy-on-write below is what
-  // makes it writable, and a private mapping of a writable window is refused -- a copy of something
-  // else can still write to would quietly stop showing those writes.
+  // Private mappings are mapped read-only regardless of the request; the copy-on-write below makes
+  // them writable. A private mapping of a writable window is refused, since a copy would stop
+  // showing writes made through the original.
   //
-  // A shared mapping asks for what the caller asked for. Where that is writable, the pages are the
-  // cache and there is nothing else for it to be: a write through it is a write to the file, which
-  // the file system is asked about at the first store to each page.
+  // Shared mappings get what was requested. A writable shared mapping writes the file directly,
+  // since the pages are the cache; the file system is consulted at the first store to each page.
   auto isPrivate = (flags & MAP_PRIVATE) != 0;
   request.protection =
       static_cast<long>(isPrivate ? desktop::MemoryPermissions::kRead : permissions);
@@ -745,10 +725,9 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return EINVAL;
   }
 
-  // A file, which is a pageset: what mmap has to do is place that pageset's pages at some
-  // addresses, and that is what vmarMap is. MAP_PRIVATE goes one step further and allocates over
-  // the mapping, which is the copy-on-write that vmarAlloc documents and that the Loader already
-  // uses to place a writable segment of an image.
+  // A file is a pageset, so mmap places its pages with vmarMap. MAP_PRIVATE additionally allocates
+  // over the mapping, which is the copy-on-write vmarAlloc provides and the Loader uses for
+  // writable segments.
   if (!(flags & MAP_ANONYMOUS) && (fd >= 0)) {
     return mapFile(fd, hint, size, offset, permissions, flags, window);
   }
@@ -764,9 +743,9 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
       return EINVAL;
     }
 
-    // MAP_FIXED replaces whatever occupies the exact range. vmarAlloc deliberately preserves
-    // existing local mappings, so make these addresses free before asking it to place the new
-    // mapping. Protection was validated above so an invalid value never destroys the old range.
+    // MAP_FIXED replaces whatever occupies the range. vmarAlloc preserves existing local mappings,
+    // so free the range first. Protection was validated above, so an invalid value never destroys
+    // the old range.
     auto released = desktop::base::release(requested, size);
     if (failed(released)) {
       return errorOf(released);
@@ -776,9 +755,8 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
   uintptr_t start = 0;
   auto result = desktop::base::allocate(requested, size, permissions, &start);
 
-  // The hint is what mmap says it is: a preference, unless MAP_FIXED makes it a requirement. It can
-  // only ever be met when it lands inside the reservation this process allocates from, so a hint
-  // that came from somewhere else is dropped rather than turned into a failure.
+  // The hint is a preference unless MAP_FIXED makes it a requirement. It can only be honored within
+  // this process's reservation, so a hint outside it is dropped rather than failing.
   if (failed(result) && requested && !(flags & MAP_FIXED)) {
     result = desktop::base::allocate(0, size, permissions, &start);
   }
@@ -844,8 +822,7 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
     return 0;
   }
 
-  // The monotonic clock rather than the real time one: a sleep is a duration, and nothing about it
-  // should change if somebody sets the date.
+  // The monotonic clock: a sleep is a duration and should not change if the date is set.
   struct timespec start = {};
   if (clock_gettime(CLOCK_MONOTONIC, &start)) {
     return EINVAL;
@@ -878,25 +855,23 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
   }
 }
 
-// Everything below goes through the table in <base/files.h>, which whichever library provides files
-// installs before a program's own code runs.
+// Everything below goes through the <base/files.h> table, which the file library installs before
+// the program's code runs.
 //
-// It has to be a table rather than a call. Reaching a file system means a Cap'n Proto client on an
-// executor, and both are linked above this library rather than in it -- so a program that links no
-// file library leaves the table empty and gets the ENOSYS these used to return outright. Write is
-// not among them, the console not being reached through a descriptor.
+// A table rather than direct calls because reaching a file system needs a Cap'n Proto client and
+// executor, linked above this library; a program without a file library gets ENOSYS. Write is not
+// among these, since the console is not reached through a descriptor table here.
 int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
-  // The mode is ignored, and will be until there are file system permissions for it to set. A file
-  // created here is as writable as the volume it is on.
+  // The mode is ignored until file systems have permissions; a created file is as writable as its
+  // volume.
   (void)mode;
 
   const auto *files = desktop::base::fileOperations();
   return files ? files->open(pathname, flags, fd) : ENOSYS;
 }
 
-// openat(), which is how anything that walks a tree opens what it is about to descend into --
-// toybox's lib/dirtree.c is the caller that matters. The mode is ignored for the reason Open
-// ignores it.
+// openat(), used by tree walkers to open what they descend into (toybox's lib/dirtree.c in
+// particular). The mode is ignored, as for Open.
 int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
   (void)mode;
 
@@ -947,7 +922,7 @@ int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
   for (int index = 0; index < count; ++index) {
     ssize_t moved = 0;
     if (auto error = sysdep<Read>(fd, vectors[index].iov_base, vectors[index].iov_len, &moved)) {
-      // Like writev(), report a successful partial operation if an error follows transferred data.
+      // As with writev(), report a partial transfer rather than an error that follows it.
       return *transferred ? 0 : error;
     }
 
@@ -982,9 +957,8 @@ int Sysdeps<Close>::operator()(int fd) {
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *position) {
   const auto *files = desktop::base::fileOperations();
 
-  // ESPIPE rather than ENOSYS for a program with no file library: the console is then the only
-  // thing open and it is not seekable, and mlibc's stdio asks this of every stream to decide
-  // whether it can be buffered by position.
+  // ESPIPE rather than ENOSYS without a file library: only the console is open and it is not
+  // seekable, and mlibc's stdio asks every stream this to choose buffering.
   if (!files) {
     return ESPIPE;
   }
@@ -1005,9 +979,8 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return ENOSYS;
   }
 
-  // Three of the four targets. `path` is a path on its own, `fd` is a descriptor on its own, and
-  // `fd_path` is a path resolved against a descriptor -- which is fstatat(), and what a directory
-  // walk calls once per entry. `none` names nothing and has no answer.
+  // Three of the four target forms: `path` alone, `fd` alone, and `fd_path` (a path relative to a
+  // descriptor: fstatat(), called once per entry in a directory walk). `none` names nothing.
   desktop::base::FileInformation information;
   int error = ENOSYS;
   auto follow = !(flags & AT_SYMLINK_NOFOLLOW);
@@ -1033,14 +1006,12 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return error;
   }
 
-  // What there is to say. There are still no owners, so the fields that would carry them are left
-  // as zero rather than invented -- a program that reads one gets a value that is obviously
-  // nothing rather than one that looks like an answer.
+  // There are no owners, so ownership fields stay zero rather than being invented.
   *statbuf = {};
   statbuf->st_dev = static_cast<dev_t>(information.device);
 
-  // The write bit follows what the format said, and the rest does not: there is no ownership here,
-  // so the mode is what anybody may do rather than what somebody may.
+  // Write bits follow the format's read-only flag. With no ownership, the mode describes what
+  // anyone may do.
   auto writable = information.readOnly ? 0u : 0222u;
 
   switch (information.kind) {
@@ -1060,28 +1031,25 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     statbuf->st_mode = static_cast<mode_t>(S_IFLNK | 0777);
     break;
 
-  // A stream that is not a terminal: a pipe, or one end of something somebody else is holding.
-  // S_IFIFO rather than S_IFCHR is what stops isatty() saying yes to a pipe.
+  // A stream that is not a terminal: a pipe, or an end held elsewhere. S_IFIFO rather than S_IFCHR,
+  // so isatty() says no.
   case desktop::base::FileKind::kFifo:
     statbuf->st_mode = static_cast<mode_t>(S_IFIFO | 0666);
     break;
   }
 
-  // One time in three fields. FAT records when a file was written, and separately the date it was
-  // last read and the time it was created; the read date has no time of day and neither is what a
-  // caller asking for st_mtim wants, so the written time answers for all three rather than two of
-  // them being made up. A format that records none leaves these zero, which is "unknown" and not
-  // 1970 -- ls prints an epoch date for it either way, and that is the format's fault rather than
-  // something to invent a value over.
+  // One time for all three fields. FAT records the write time, plus a last-read date without a time
+  // of day and a creation time, neither of which is what st_mtim callers want, so the write time is
+  // used for all three rather than inventing two. A format recording none leaves them zero, meaning
+  // unknown (ls prints the epoch either way).
   auto seconds = static_cast<time_t>(information.modified);
   statbuf->st_mtim = {seconds, 0};
   statbuf->st_atim = {seconds, 0};
   statbuf->st_ctim = {seconds, 0};
 
-  // The number that says two names are the same thing. Zero for a format that does not number
-  // what it holds -- and a caller comparing two zeroes concludes they are the same file, which is
-  // the failure this stayed zero long enough to cause: zsh works out its own working directory by
-  // comparing stat(".") against stat($HOME).
+  // The inode number, which identifies two names as the same file. Zero from formats without
+  // numbering would make any two such files compare equal; zsh finds its working directory by
+  // comparing stat(".") with stat($HOME).
   statbuf->st_ino = static_cast<ino_t>(information.inode);
 
   statbuf->st_size = static_cast<off_t>(information.size);
@@ -1091,15 +1059,13 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   return 0;
 }
 
-// How much room the volume holding a name has, which is what df reads.
+// Space on the volume holding a name, as df reads it.
 //
-// mlibc declares these and falls through to ENOSYS without them, so this is the whole of what
-// statvfs() needed. The file library answers, because which volume a path is on is a question only
-// the mount table answers and reaching it means an RPC client -- see the note on FileOperations.
+// mlibc returns ENOSYS without these. The file library answers, since only the mount table knows
+// which volume a path is on, which needs an RPC client (see FileOperations).
 //
-// f_bavail equals f_bfree: there is no reserve here, so what is free and what an unprivileged
-// caller may use are the same number. f_ffree is zero rather than invented -- no format here has a
-// fixed number of objects to have any left.
+// f_bavail equals f_bfree since there is no reserved space. f_ffree is zero rather than invented:
+// no format here has a fixed number of objects.
 static int fillStatvfs(const desktop::base::FileSpace &from, struct statvfs *out) {
   *out = {};
   out->f_bsize = from.blockSize;
@@ -1175,7 +1141,7 @@ int Sysdeps<Access>::operator()(const char *path, int mode) {
   return files ? files->access(path, mode) : ENOSYS;
 }
 
-// Changing what is there, all of it through the same table. See services/files.md.
+// Modifications, all through the same table. See services/files.md.
 int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->resize(fd, nullptr, size) : ENOSYS;
@@ -1190,8 +1156,8 @@ int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
   return files ? files->resize(-1, path, static_cast<uint64_t>(length)) : ENOSYS;
 }
 
-// unlink() and unlinkat(), which are one call: the flag says which of the two things a name may be
-// is expected, and rmdir() comes through here as well as through Rmdir below.
+// unlink() and unlinkat(): the flag says which kind the name is expected to be; rmdir() also
+// arrives here as well as through Rmdir.
 int Sysdeps<Unlinkat>::operator()(int dirfd, const char *path, int flags) {
   const auto *files = desktop::base::fileOperations();
   if (!files) {
@@ -1240,9 +1206,9 @@ int Sysdeps<Fsync>::operator()(int fd) {
   return files ? files->sync(fd) : ENOSYS;
 }
 
-// The mounted formats do not store Unix ownership or permission bits. These calls therefore
-// validate their target and otherwise succeed without recording anything, which lets preservation
-// code copy ordinary files without pretending a value will be recovered later.
+// Mounted formats store no Unix ownership or permission bits. These calls validate the target and
+// otherwise succeed without recording anything, so copying tools work without suggesting the values
+// will be kept.
 int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
   (void)mode;
 
@@ -1315,9 +1281,8 @@ int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int fl
     return ENOSYS;
   }
 
-  // Against the working directory only, because access() takes a path and there is no slot in the
-  // table that resolves one against a descriptor for it. A walk that checks permissions relative to
-  // a directory it holds is the caller this would need, and nothing does that yet.
+  // Relative to the working directory only: the table has no entry resolving access() against a
+  // descriptor, and nothing needs one yet.
   if ((dirfd != AT_FDCWD) && path && (path[0] != '/')) {
     return ENOSYS;
   }
@@ -1339,8 +1304,8 @@ int Sysdeps<Utimensat>::operator()(int dirfd, const char *path, const struct tim
     return ENOSYS;
   }
 
-  // Both values are validated even though access time is not stored. UTIME_NOW and UTIME_OMIT are
-  // values of tv_nsec; tv_sec is deliberately ignored for either one.
+  // Both values are validated though access time is not stored. UTIME_NOW and UTIME_OMIT are
+  // tv_nsec values; tv_sec is ignored for either.
   if (times) {
     for (unsigned index = 0; index < 2; ++index) {
       auto nanoseconds = times[index].tv_nsec;
@@ -1437,9 +1402,9 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
     return ENOTTY;
   }
 
-  // The three flags the console implements, asked of the console. Everything else is what a
-  // terminal here always is, and a program that reads the mode, changes one of the three and writes
-  // it back gets exactly the change it asked for -- see services/terminal.md.
+  // The three flags the console implements, read from the console. Everything else is fixed, so a
+  // program that reads the mode, changes one of the three and writes it back gets exactly that
+  // change. See services/terminal.md.
   desktop::base::TerminalSettings mode;
   const auto *files = desktop::base::fileOperations();
   if (files && files->terminalMode) {
@@ -1470,8 +1435,7 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
 
   const auto *files = desktop::base::fileOperations();
   if (!files || !files->setTerminalMode) {
-    // Answered rather than refused, as it was before there was anything to set: a program with no
-    // file table has no terminal to change and nothing depending on the change.
+    // Succeeds: a program without a file table has no terminal to change.
     return 0;
   }
 
@@ -1510,9 +1474,8 @@ int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *window) {
     return 0;
   }
 
-  // A stream that is a terminal to the C library but has no screen behind it -- a captured stream
-  // in a test. Something has to be said, and a line editor dividing by a width of zero is worse
-  // than one drawing to the wrong width.
+  // A stream that claims to be a terminal but has no screen, such as a test capture. Report some
+  // width, since a line editor dividing by zero is worse than one drawing at the wrong width.
   window->ws_col = 80;
   window->ws_row = 25;
   return 0;
@@ -1540,14 +1503,12 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
 
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
                                    struct sigaction *oldAction) {
-  // Recorded rather than armed. The kernel raises no signals, so what the record is for is the two
-  // that something here does deliver: a terminal event, which the descriptor table in
-  // library/base-cpp turns into SIGWINCH or SIGINT out of the read that returned it, and a signal
-  // the program raises at itself. See <base/signal.h>.
+  // Recorded rather than armed. The kernel raises no signals; only two things deliver them here:
+  // terminal events, which library/base-cpp's descriptor table turns into SIGWINCH or SIGINT from
+  // the read that returned them, and signals a program raises at itself. See <base/signal.h>.
   //
-  // Everything else a program installs is accepted, and runs only where the program raises it at
-  // itself -- see Kill below. Nothing else raises one, which is why the minimal zsh port rejects
-  // the background and job-control constructs that would depend on one.
+  // Other handlers are accepted but only run when the program raises the signal itself (see Kill
+  // below), which is why the minimal zsh port rejects background jobs and job control.
   if (!desktop::base::setSignalAction(signal, action, oldAction)) {
     return EINVAL;
   }
@@ -1555,14 +1516,12 @@ int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
   return 0;
 }
 
-// Signals this process raises at itself, which is the whole of what kill can mean here: there is no
-// way to reach another program's C library, and the kernel raises nothing of its own. raise() and
-// abort() are what arrive.
+// Signals a process raises at itself, the only meaning kill has here: there is no way to reach
+// another program's C library, and the kernel raises no signals. raise() and abort() arrive here.
 //
-// A recorded handler runs, on this thread and before the call returns, exactly as a terminal
-// event's does. Anything else takes the default action, and the two defaults that matter are to
-// ignore the signal and to end the program -- there is no core to write, and no parent to report a
-// status to beyond the one exit() already carries.
+// A recorded handler runs on this thread before the call returns, as for terminal events. Otherwise
+// the default applies, which is to ignore the signal or end the program; there is no core file and
+// no parent to report to beyond the exit status.
 int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   if (pid != sysdep<GetPid>()) {
     return ESRCH;
@@ -1581,8 +1540,8 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
     return 0;
   }
 
-  // Straight to the port, for the reason LibcLog is: abort() is one of the callers, and the
-  // allocator and the RPC stack are what an aborting program is least able to trust.
+  // Straight to the port, as for LibcLog: abort() calls this, and an aborting program cannot trust
+  // the allocator or the RPC stack.
   char line[64];
   auto used = snprintf(line, sizeof(line), "Ended by signal %d.", signal);
   if (used > 0) {
@@ -1596,14 +1555,13 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   return 0;
 }
 
-// Interval timers, which are the same promise the handler above makes: accepted, recorded nowhere,
-// and never kept. Every one of them expires by raising a signal -- SIGALRM, SIGVTALRM or SIGPROF
-// -- so a timer armed while signal delivery is missing is a timer that cannot go off, and counting
-// one down would only make the silence look like a bug.
+// Interval timers: accepted, not recorded, never fired. Every one would expire by raising a signal
+// (SIGALRM, SIGVTALRM or SIGPROF), which nothing can deliver asynchronously, so counting down would
+// only make the silence look like a bug.
 //
-// It is answered rather than left out because zsh's line editor arms an alarm before every line it
-// reads and disarms it afterwards, and an unimplemented sysdep logs a line on each of those calls.
-// The old value is the zeroes of a timer that was never running, which is the truth here.
+// Implemented rather than omitted because zsh's line editor arms and disarms an alarm around every
+// line it reads, and an unimplemented sysdep logs a message each time. The old value is zero, a
+// timer that was never running.
 int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct itimerval *old) {
   if (which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF) {
     return EINVAL;
@@ -1615,13 +1573,12 @@ int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct i
   return 0;
 }
 
-// The contended path of every lock mlibc has. The uncontended one is a compare and exchange that
-// never reaches these; a thread arriving here has already lost that exchange and is parking on the
-// word it lost it on.
+// The contended path of every mlibc lock. The uncontended path is a compare-and-exchange that never
+// gets here; a thread arriving here lost it and parks on the word.
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
-  // A null deadline is a wait with no end. mlibc passes an absolute one, and the kernel counts
-  // microseconds from now, so what goes across is the difference -- and a deadline already past is
-  // a wait of no length rather than one of a length that wrapped.
+  // A null deadline waits forever. mlibc passes an absolute deadline and the kernel takes
+  // microseconds from now, so pass the difference; a deadline already passed is a zero wait rather
+  // than a wrapped value.
   int64_t timeout = -1;
   if (time) {
     struct timespec now = {};
@@ -1645,9 +1602,9 @@ int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
 }
 } // namespace mlibc
 
-// ioctl normally belongs to mlibc's optional glibc surface, which DesktopOS does not otherwise
-// build. Terminal window sizing is POSIX-facing functionality zsh uses directly, so provide the
-// small public entry point beside its sysdep instead of enabling that whole option.
+// ioctl belongs to mlibc's optional glibc layer, which is not built here. zsh uses terminal window
+// sizing directly, so this provides the one entry point beside its sysdep rather than enabling that
+// whole layer.
 extern "C" int ioctl(int fd, unsigned long request, ...) {
   va_list arguments;
   va_start(arguments, request);

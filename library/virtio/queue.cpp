@@ -13,9 +13,9 @@
 namespace desktop::virtio {
 namespace {
 
-// What the specification requires of each ring's address in the modern transport. The three are
-// separate registers, so each is placed on its own alignment rather than the whole queue being one
-// contiguous block with padding between the parts, which is what the legacy layout wanted.
+// The alignment the modern transport requires of each ring. The three have separate address
+// registers, so each is aligned independently rather than laid out as one padded block as in the
+// legacy layout.
 constexpr size_t kDescriptorAlignment = 16;
 constexpr size_t kDriverAlignment = 2;
 constexpr size_t kDeviceAlignment = 4;
@@ -32,15 +32,15 @@ bool Queue::create(uint16_t size, void *memory, uint64_t physical, size_t extent
 
   auto base = static_cast<uint8_t *>(memory);
 
-  // Descriptor table, then the driver's ring, then the device's, each on its own alignment.
-  // Flags and index are the first two halfwords of both rings, and the entries follow.
+  // Descriptor table, then the driver ring, then the device ring, each aligned. Flags and index are
+  // the first two halfwords of both rings, followed by the entries.
   size_t descriptors = 0;
   size_t driver = alignUp(descriptors + size_t{size} * sizeof(Descriptor), kDriverAlignment);
   size_t device = alignUp(driver + 4 + size_t{size} * sizeof(uint16_t), kDeviceAlignment);
   size_t end = device + 4 + size_t{size} * sizeof(UsedElement);
 
-  // The two bytes past each ring are its event suppression field, which this does not use but the
-  // device may read: they are part of the ring and have to be inside the memory.
+  // The two bytes past each ring hold its event suppression field. This driver does not use it, but
+  // the device may read it, so it must be inside the allocation.
   end += 2 * sizeof(uint16_t);
   if (end > extent) {
     return false;
@@ -65,9 +65,9 @@ bool Queue::create(uint16_t size, void *memory, uint64_t physical, size_t extent
   static_assert(sizeof(UsedElement) == 8);
   static_assert(kDescriptorAlignment == 16);
 
-  // Every descriptor free, chained through the field the device uses for chaining. The device never
-  // sees this: a descriptor is only its while it is outstanding, and it is on this list only when
-  // it is not.
+  // Every descriptor starts free, chained through the `next` field. The device never sees this
+  // list: a descriptor belongs to the device only while it is outstanding, and is on this list only
+  // when it is not.
   for (uint16_t i = 0; i < size; ++i) {
     descriptors_[i].next = static_cast<uint16_t>(i + 1);
   }
@@ -81,8 +81,8 @@ bool Queue::create(uint16_t size, void *memory, uint64_t physical, size_t extent
 }
 
 bool Queue::offer(const Buffer *buffers, size_t count, uint16_t &head) {
-  // Checked before anything is taken, so that a chain that does not fit leaves the queue exactly as
-  // it was rather than half built out of descriptors nothing will ever give back.
+  // Checked before taking anything, so a chain that does not fit leaves the queue unchanged rather
+  // than leaking a partly built chain.
   if (!count || (count > available_)) {
     return false;
   }
@@ -100,8 +100,8 @@ bool Queue::offer(const Buffer *buffers, size_t count, uint16_t &head) {
     descriptors_[index].flags = buffers[i].deviceWritable ? kDescriptorWrite : 0;
     descriptors_[index].next = 0;
 
-    // Linked backwards, once the next one is known. The chain flag belongs to the descriptor
-    // pointing on rather than to the one pointed at.
+    // Linked backward once the next descriptor is known. The chain flag goes on the descriptor that
+    // points onward, not the one pointed at.
     if (i) {
       descriptors_[previous].flags |= kDescriptorNext;
       descriptors_[previous].next = index;
@@ -112,8 +112,7 @@ bool Queue::offer(const Buffer *buffers, size_t count, uint16_t &head) {
 
   driverRing_[offered_ % size_] = first;
 
-  // The descriptors and the ring entry all have to be visible before the index that says they are
-  // there. This is the fence that makes the ring a queue rather than a race.
+  // The descriptors and ring entry must be visible before the index that publishes them.
   std::atomic_thread_fence(std::memory_order_seq_cst);
 
   ++offered_;
@@ -129,8 +128,8 @@ bool Queue::offer(uint64_t address, uint32_t length, bool deviceWritable, uint16
 }
 
 bool Queue::take(uint16_t &head, uint32_t &length) {
-  // Read once and fenced after, so that what is read out of the ring below is what the device wrote
-  // before it moved the index rather than whatever the ring holds by the time this looks.
+  // Read once and fenced, so the ring entries read below are those the device wrote before
+  // advancing the index.
   auto used = *deviceIndex_;
   if (used == taken_) {
     return false;
@@ -148,8 +147,8 @@ bool Queue::take(uint16_t &head, uint32_t &length) {
 
   ++taken_;
 
-  // The whole chain, walked before anything is relinked: the free list runs through the same `next`
-  // field the chain does, so writing one would lose the other.
+  // Walk the whole chain before relinking anything: the free list uses the same `next` field, so
+  // writing one would lose the other.
   auto current = index;
   for (;;) {
     auto chained = (descriptors_[current].flags & kDescriptorNext) != 0;

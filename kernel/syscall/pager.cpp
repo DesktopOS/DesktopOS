@@ -65,17 +65,16 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
 
   auto created = Pageset::createPaged(owner->state(), key, size);
 
-  // Everything, because the pager owns what it just made. What a reader of these pages gets is a
-  // duplicate the pager narrows, and a file system serving a volume that may not be written is what
-  // leaves kWrite out of it -- see services/files.md.
+  // All rights, since the pager owns what it created. Readers get a duplicate the pager narrows; a
+  // file system serving a read-only volume leaves out kWrite (see services/files.md).
   auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
   created->publish();
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 
-// The pageset a handle names, if it is one this pager made. A pager may only act on its own, which
-// is the whole of what the handle checks below are for.
+// The pageset a handle refers to, if this pager created it. A pager may only act on its own
+// pagesets, which is what the checks below enforce.
 static PagesetRef managedPageset(Process &caller, Pager &pager, PagesetHandle value) {
   auto slot = slotOf(value);
   if (!slot) {
@@ -183,8 +182,7 @@ SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t o
   return SystemCallError::kSuccess;
 }
 
-// The pager and the pageset it names, checked the way every call below does it. The two lookups and
-// the two rights checks are the same in all of them and are worth writing once.
+// Resolves and checks the pager and pageset handles, as every call below needs.
 static SystemCallError managing(PagerHandle pager, PagesetHandle target, PagesetRef &into) {
   auto pagerSlot = slotOf(pager);
   if (!pagerSlot || !slotOf(target)) {
@@ -281,8 +279,7 @@ SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_
     return SystemCallError::kInvalid;
   }
 
-  // Written into and grown into, because a buffer nothing has touched yet has no pages and the copy
-  // is what first puts one there.
+  // Requires kWrite and kAlloc, since an untouched buffer has no pages and the copy creates them.
   if (!hasRights(intoRights, PagesetRights::kWrite | PagesetRights::kAlloc)) {
     return SystemCallError::kAccess;
   }

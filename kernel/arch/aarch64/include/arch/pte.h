@@ -13,9 +13,9 @@
 #include <kernel/memory.h>
 
 namespace desktop::kernel {
-// The MAIR_EL1 attribute indices this kernel installs, and the register value that defines them.
-// An entry names one of these in its AttrIndx field rather than describing its own cacheability,
-// which is the whole of the difference between the ARM encoding and the x86 one.
+// The MAIR_EL1 attribute indices this kernel installs, and the register value defining them. An
+// entry selects one through its AttrIndx field instead of encoding cacheability itself; this is the
+// main difference from the x86 encoding.
 constexpr uint64_t kMairNormal = 0; // Normal, inner and outer write-back read/write-allocate
 constexpr uint64_t kMairNormalUncached = 1; // Normal, non-cacheable
 constexpr uint64_t kMairDevice = 2;         // Device-nGnRnE
@@ -24,20 +24,19 @@ constexpr uint64_t kMairValue = 0xbb0044ff;
 
 class Pte {
 public:
-  // The numeric values are load bearing, and they are the same values the x86-64 port uses because
-  // the two hardware encodings agree on the low two bits by luck: bit 0 is the ARM valid bit, so
-  // only a type the hardware should walk may have it set, and kReserved's bit 1 lands in the
-  // block/table selector, which the hardware never reads on an invalid entry. Do not add an
-  // odd-valued type that is not a real hardware mapping.
+  // The numeric values matter, and match the x86-64 port because the two encodings happen to agree
+  // on the low two bits: bit 0 is ARM's valid bit, so only types the hardware should walk may set
+  // it, and kReserved's bit 1 falls in the block/table selector, which is ignored on an invalid
+  // entry. Do not add an odd-valued type that is not a real hardware mapping.
   //
-  // kCompressed exhausts the even values three bits can hold. A fifth software type has to widen
-  // mType to four, which is free on both ports -- bit 3 is AttrIndx[0] here and PWT on x86-64, and
-  // neither is read on an entry the hardware does not walk.
+  // kCompressed uses the last even value three bits can hold. A fifth software type needs mType
+  // widened to four bits, which is free on both ports: bit 3 is AttrIndx[0] here and PWT on x86-64,
+  // and neither is read on an entry the hardware does not walk.
   enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4, kCompressed = 6 };
 
-  // Produces an invalid entry, and is constexpr so that the page table arrays boot fills from
-  // assembly can be declared constinit. Those arrays are written before any C++ runs, so a dynamic
-  // initializer would run afterwards from .init_array and wipe live page tables.
+  // Produces an invalid entry. constexpr so the page table arrays boot fills from assembly can be
+  // constinit; they are written before any C++ runs, and a dynamic initializer would run later from
+  // .init_array and wipe them.
   constexpr Pte() : mAsInt(0) {}
 
   // Constructs a table or level-3 page descriptor (bits 1:0 = 0b11).
@@ -65,19 +64,18 @@ public:
     hardware.mValid = 1;
     hardware.mNotBlock = 1;
 
-    // Without the access flag the first touch of the page faults so that software can maintain it,
-    // and nothing here wants to. The kernel never ages a page this way.
+    // Set the access flag, or the first touch faults so software can maintain it. The kernel does
+    // not age pages this way.
     hardware.mAccessFlag = 1;
     hardware.mShareability = kInnerShareable;
 
-    // ARM spells this bit not-global, so an entry that has not been asked to be global has to say
-    // so explicitly -- the cleared state means the opposite of what it means on x86-64. Getting
-    // this wrong makes every user mapping global, which is to say it survives the TTBR0 write that
-    // switches address spaces and stays visible to the next process.
+    // ARM's bit is not-global, so non-global must be set explicitly; the cleared state means the
+    // opposite of x86-64's. Getting this wrong makes user mappings global, surviving the TTBR0
+    // switch and staying visible to the next process.
     hardware.mNotGlobal = 1;
 
-    // Not executable and not writable until asked, so that a partly built entry denies rather than
-    // grants. permissions() below sets what is actually wanted.
+    // Not executable or writable until requested, so a partly built entry denies rather than
+    // grants. permissions() below sets the requested access.
     hardware.mPxn = 1;
     hardware.mUxn = 1;
 
@@ -86,12 +84,12 @@ public:
     cache(cacheType);
   }
 
-  // A level 1 entry that maps kLargePageSize bytes directly rather than pointing at a level 2
-  // table -- a block descriptor, bits [1:0] = 0b01.
+  // A level 1 block descriptor (bits [1:0] = 0b01) mapping kLargePageSize bytes directly instead of
+  // pointing at a level 2 table.
   //
-  // Unlike x86-64 there is no bit whose meaning changes between a block and a page, so this takes
-  // any cache type. The signature keeps the write-combining parameter the other port's does only so
-  // that the portable callers in kernel/memory/ read the same on both.
+  // Unlike x86-64, no bit changes meaning between blocks and pages, so any cache type is allowed.
+  // The write-combining parameter only matches the other port's signature for the callers in
+  // kernel/memory/.
   static constexpr Pte largePage(physaddr_t address, MemoryPermissions permissions,
                                  MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kLargePageSize == 0);
@@ -102,9 +100,8 @@ public:
     return pte;
   }
 
-  // A level 2 block descriptor, mapping kMediumPageSize rather than naming a level 3 table. The
-  // only difference from largePage is the level it is installed at and the alignment that implies;
-  // the descriptor encoding is the same at both, so this takes any cache type too.
+  // A level 2 block descriptor mapping kMediumPageSize. Same encoding as largePage, differing only
+  // in the level and alignment.
   static constexpr Pte mediumPage(physaddr_t address, MemoryPermissions permissions,
                                   MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kMediumPageSize == 0);
@@ -127,9 +124,8 @@ public:
       hardware.mAttrIndex = kMairNormalWriteThrough;
       break;
 
-    // ARM has no write-combining memory type. Normal non-cacheable is the closest: writes may be
-    // merged and reordered, which is what a caller asking for write-combining wants, and unlike
-    // Device memory it permits unaligned and speculative access.
+    // ARM has no write-combining type. Normal non-cacheable is closest: writes may be merged and
+    // reordered, and unlike Device memory it allows unaligned and speculative access.
     case MemoryCache::kUncacheable:
     case MemoryCache::kWriteCombining:
       hardware.mAttrIndex = kMairNormalUncached;
@@ -138,8 +134,8 @@ public:
     case MemoryCache::kStrongUncacheable:
       hardware.mAttrIndex = kMairDevice;
 
-      // Shareability is ignored for Device memory, and the architecture asks that it be programmed
-      // as outer shareable there rather than left at whatever normal memory wanted.
+      // Shareability is ignored for Device memory, and the architecture recommends programming it
+      // as outer shareable.
       hardware.mShareability = kOuterShareable;
       break;
     }
@@ -147,8 +143,8 @@ public:
     return *this;
   }
 
-  // ARM says not-global, so the sense is inverted. Everything else about the meaning matches x86's
-  // global bit: the entry survives an address space switch.
+  // ARM's bit is not-global, so the sense is inverted. Otherwise it matches x86's global bit: the
+  // entry survives an address space switch.
   constexpr Pte &global(bool global) {
     assert(present());
     hardware.mNotGlobal = !global;
@@ -229,41 +225,37 @@ public:
     return *this;
   }
 
-  // The hardware's valid bit. Named for what the portable code asks of it rather than for what ARM
-  // calls it, because kernel/memory/ asks the same question of both ports.
+  // The hardware valid bit, named for what the portable code in kernel/memory/ asks of both ports.
   constexpr bool present() const { return hardware.mValid; }
 
-  // A physical page retained behind kNoAccess. Its invalid descriptor faults in hardware while
-  // keeping the page frame and software ownership where the kernel can recover them.
+  // A physical page kept behind kNoAccess. The invalid descriptor faults in hardware while keeping
+  // the frame and ownership recoverable by the kernel.
   constexpr bool protectedPage() const {
     return software.mType == static_cast<uint64_t>(Type::kProtected);
   }
 
-  // Whether a write through this entry is allowed. The permissions setter above is not readable
-  // back -- kRead and kNoAccess share an encoding -- so this asks the one question a caller
-  // reaching a page some other way has to ask for itself.
-  // Takes away the right to write through this entry, leaving everything else about it -- the
-  // frame, the cache type, the execute permission and whether the page was copied -- exactly as it
-  // was.
+  // Removes write permission, leaving the frame, cache type, execute permission and copied bit as
+  // they were.
   //
-  // Separate from permissions() because that one is told what a mapping allows, and this is told
-  // what one page of it is allowed right now: a page of the file cache is mapped read-only in a
-  // writable window until its first write has been asked about, and goes back to being so every
-  // time it is written back. See services/files.md.
+  // Separate from permissions(), which sets what a mapping allows; this sets what one page
+  // currently allows. A file cache page is mapped read-only in a writable mapping until its first
+  // write is approved, and again each time it is written back. See services/files.md.
   constexpr Pte &readOnly() {
     assert(present());
     hardware.mReadOnly = 1;
     return *this;
   }
 
+  // Whether writes through this entry are allowed. permissions() cannot be read back (kRead and
+  // kNoAccess share an encoding), so this answers the one question callers need.
   constexpr bool writable() const { return present() && !hardware.mReadOnly; }
 
   constexpr bool reserved() const {
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
 
-  // Whether this entry points at another table rather than mapping memory. Only meaningful at
-  // levels 0 to 2; at level 3 the same encoding means a page.
+  // Whether this entry points at another table. Only meaningful at levels 0 to 2; the same encoding
+  // means a page at level 3.
   constexpr bool table() const { return present() && hardware.mNotBlock; }
 
   // Encodes a 36-bit compressed handle in an invalid entry's frame field.
@@ -278,9 +270,9 @@ public:
     return pte;
   }
 
-  // Whether this names a compressed page. The processor sees an invalid entry either way; what
-  // separates this from kProtected is that there is no frame, so physicalAddress() must not be
-  // asked and every walk that frees what an entry names has to check this first.
+  // Whether this is a compressed page. The hardware sees an invalid entry either way; unlike
+  // kProtected there is no frame, so physicalAddress() must not be called and any walk that frees
+  // what an entry refers to must check this first.
   constexpr bool compressed() const {
     return software.mType == static_cast<uint64_t>(Type::kCompressed);
   }
@@ -331,9 +323,9 @@ private:
       uint64_t mIgnored3 : 8;
     } protectedEntry;
 
-    // The handle is exactly the frame number field above, bits 12 to 47, which on x86-64 is the
-    // low thirty-six of a forty bit field. The copied bit is where hardware.mCopied is, so that
-    // copied() reads the same bit whatever kind of entry it is looking at.
+    // The handle occupies exactly the frame number field above, bits 12 to 47 (on x86-64, the low
+    // 36 bits of a 40-bit field). The copied bit is at the same position as hardware.mCopied, so
+    // copied() reads it from any kind of entry.
     struct {
       uint64_t mType : 3;
       uint64_t mIgnored : 9;
@@ -347,13 +339,12 @@ private:
   };
 } Packed(8);
 
-// The whole class is a view onto one hardware page table entry. Anything that changes the size
-// silently corrupts every page table in the system.
+// This class is a view onto one hardware entry. Changing its size would corrupt every page table.
 static_assert(sizeof(Pte) == sizeof(uint64_t));
 
-// Constant-evaluate the constructor, which is what lets boot build page tables at compile time
-// rather than poking them from assembly. These also pin down the encoding: a hardware type must set
-// the valid bit, a software type must not, and the frame number has to survive a round trip.
+// Constant-evaluate the constructor, which lets boot build page tables at compile time. These also
+// pin down the encoding: hardware types set the valid bit, software types do not, and the frame
+// number round-trips.
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).present());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).physicalAddress() ==
               0x1000);
@@ -361,17 +352,18 @@ static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 
-// What pins the compressed encoding is a run-time check in kernel/memory/compress_test.cpp and not
-// a static_assert here. Every assertion above reads back the same union member its constructor
-// wrote; a compressed entry is written through one member and read through two others, and reading
-// across a union is not something a constant expression may do. The checks are the same ones.
-// A mapping is local unless asked to be global, which is what the inverted hardware bit makes easy
-// to get backwards, and a user mapping may never be global.
+// The compressed encoding is checked at run time in kernel/memory/compress_test.cpp rather than
+// here: every assertion above reads back the union member its constructor wrote, but a compressed
+// entry is written through one member and read through two others, which a constant expression
+// cannot do.
+//
+// Mappings are local unless requested global (easy to get backwards with the inverted bit), and
+// user mappings are never global.
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).global());
 static_assert(
     Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).global(true).global());
 
-// The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
+// The user bit is off by default, and setting it leaves the rest of the entry unchanged.
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());
 static_assert(
@@ -386,15 +378,14 @@ static_assert(Pte::largePage(kLargePageSize, MemoryPermissions::kReadWrite).phys
               kLargePageSize);
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kRead).table());
 
-// Walks `root` -- the physical address of a level 0 table, which need not be the loaded one -- to
-// the level 3 entry covering `address`, or nullptr if no table on the way exists. The walk goes
-// through the direct map, which is how every walk on this port is done: there is no recursive self
-// map, because TTBR1 keeps the kernel's tables in a root of their own.
+// Walks `root` (the physical address of a level 0 table, not necessarily the loaded one) to the
+// level 3 entry covering `address`, or nullptr if an intermediate table is missing. Walks go
+// through the direct map; there is no recursive self map because TTBR1 keeps the kernel's tables in
+// a separate root.
 Pte *findUserPte(physaddr_t root, void *address);
 
-// The kernel's translation root, which is TTBR1 and is not what currentPageDirectory() answers --
-// that is TTBR0, the process half. Read by the path that starts a processor, since a processor
-// coming up has to be told the root the kernel replaced its boot one with.
+// The kernel's translation root (TTBR1). currentPageDirectory() returns TTBR0, the process half.
+// Read when starting a processor, which must be given the root that replaced the boot one.
 physaddr_t kernelPageDirectory();
 
 void freePte(void *address);
@@ -402,14 +393,14 @@ Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
 void reservePte(void *address);
 
-// Where the kernel is mapped, and what virtualAddressToPhysical() subtracts. The gigabyte starting
-// here is the Device block start.S installs over everything below RAM; the gigabyte after it is the
-// one the image was loaded into.
+// Where the kernel is mapped; virtualAddressToPhysical() subtracts it. The first gigabyte here is
+// the Device block start.S installs over everything below RAM; the next is where the image was
+// loaded.
 constexpr uintptr_t kKernelMappingBase = 0xffffffff80000000;
 
-// Anything in the gigabyte of Device memory below RAM, by its physical address. Usable from the
-// instruction after the MMU comes on and unaffected by the address space the kernel later builds
-// for itself, because that carries the same block descriptor over.
+// A device address in the gigabyte below RAM, by physical address. Usable from the instruction
+// after the MMU is enabled, and unaffected by the kernel's later address space, which keeps the
+// same block descriptor.
 inline void *deviceAddress(physaddr_t address) {
   assert(address < kLargePageSize);
   return reinterpret_cast<void *>(kKernelMappingBase + address);

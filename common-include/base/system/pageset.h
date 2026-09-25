@@ -13,28 +13,25 @@
 
 namespace desktop::base {
 
-// Creates a pageset, which is a container of memory pages that can be shared and mapped.
+// Creates a pageset, a container of memory pages that can be shared and mapped.
 //
-// The operating system may round the specified size up. On return, pageset will contain a handle to
-// the container. A pageset is not mapped anywhere and so has no address until vmarMap places it in
-// a virtual memory address range.
+// The size may be rounded up. On return, `pageset` holds a handle to it. A pageset has no address
+// until vmarMap maps it.
 //
-// A new pageset is empty. Nothing in it is allocated until pagesetAlloc says which pages, and an
-// allocated page is produced the first time something touches it through a mapping, so a pageset
-// larger than the memory that ends up in it costs only what it takes to describe.
+// A new pageset is empty: pages are allocated by pagesetAlloc and produced on first touch through a
+// mapping, so an oversized pageset only costs its description.
 SystemCall SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset);
 
 // Allocates pages within a pageset.
 //
-// The offset must be a multiple of the page size and the operating system may round the size up.
-// The entire range must lie within the pageset.
+// The offset must be page aligned and the size may be rounded up. The whole range must be within
+// the pageset.
 //
-// A page is produced when it is first touched through a mapping rather than here, so a range larger
-// than the memory that ends up in it costs nothing until it is used. A page that is already
-// allocated is left as it is, which is what makes allocating over what is already allocated free of
-// charge, and is also why this says nothing about which pages within the range it produced.
+// Pages are produced on first touch through a mapping, not here, so a large range costs nothing
+// until used. Already allocated pages are left alone, so reallocating is free, and the call does
+// not report which pages it produced.
 //
-// If any part of the operation fails, the entire call fails and the pageset remains unchanged.
+// If any part fails, the whole call fails and the pageset is unchanged.
 SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size);
 
 // Grows a pageset to a page-rounded size; shrinking and resizing fixed ranges are refused.
@@ -87,16 +84,14 @@ SystemCall SystemCallError pagesetCreateScatter(SystemHandle system, size_t size
                                                 uintptr_t addressLimit, PagesetHandle *pageset,
                                                 uintptr_t *addresses);
 
-// The archive the system booted from, which is where the first program's own image came from.
+// Returns the archive the system booted from, which contains the first program's image.
 //
-// On return, pageset will contain a handle to a pageset over it and size will contain its extent,
-// rounded up to whole pages. tools/mkbootarchive.py writes the format and
-// <desktop/boot_archive.h> reads it.
+// On return, `pageset` holds a handle to a pageset over it and `size` its size, rounded up to whole
+// pages. tools/mkbootarchive.py writes the format and <desktop/boot_archive.h> reads it.
 //
-// It is the same memory the kernel read at boot rather than a copy, so every caller gets a handle
-// to one pageset. The handle therefore carries neither kWrite nor kAlloc: a writable mapping would
-// change what every other reader sees, and there is nothing to allocate into a pageset whose pages
-// all exist already.
+// It is the memory the kernel read at boot, not a copy, so every caller gets a handle to the same
+// pageset. The handle therefore lacks kWrite and kAlloc: a writable mapping would change what every
+// other reader sees, and every page already exists.
 SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
 
 // Returns the boot device table described by <desktop/device_table.h>.

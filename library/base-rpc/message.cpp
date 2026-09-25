@@ -13,8 +13,8 @@ namespace desktop::base::rpc {
 
 namespace {
 
-// Words needed to hold a byte count, rounded up. A message is read into words so that the payload
-// behind the header lands word aligned.
+// Words needed to hold a byte count, rounded up. Messages are read into words so the payload after
+// the header is word-aligned.
 size_t wordsFor(size_t bytes) { return (bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t); }
 } // namespace
 
@@ -25,7 +25,7 @@ Message::Message(Message &&other) noexcept
       header_(other.header_) {
   memcpy(handles_, other.handles_, sizeof(handles_));
 
-  // The handles are this one's now. Leaving them named on both would close them twice.
+  // This object now owns the handles; leaving them in both would close them twice.
   other.size_ = 0;
   other.handleCount_ = 0;
 }
@@ -72,8 +72,8 @@ SystemCallError Message::receive(ChannelHandle channel) {
   size_t count = 0;
   auto status = attempt(size, count);
 
-  // Too large leaves the message where it is and reports what it would take, so growing and asking
-  // again reads the same message rather than the next one.
+  // When the buffer is too small, the message stays queued and the required size is reported, so
+  // growing the buffer and retrying reads the same message.
   if (status == SystemCallError::kOutOfBounds) {
     if (size > kMaxMessageSize) {
       return SystemCallError::kOutOfBounds;
@@ -101,8 +101,8 @@ kj::ArrayPtr<const capnp::word> Message::payload() const {
     return {};
   }
 
-  // Whole words only. A payload is written as words and a trailing part-word is not something
-  // capnp could read anyway.
+  // Whole words only: payloads are written as words, and capnp could not read a trailing partial
+  // word.
   auto words = (size_ - sizeof(MessageHeader)) / sizeof(capnp::word);
   auto *begin = reinterpret_cast<const capnp::word *>(
       reinterpret_cast<const uint8_t *>(words_.data()) + sizeof(MessageHeader));
@@ -119,8 +119,8 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
     return SystemCallError::kOutOfBounds;
   }
 
-  // One buffer because a channel message is the unit of delivery. Words rather than bytes so the
-  // payload is copied in already aligned, which is what the receiver reads it as.
+  // One buffer, since a channel message is the unit of delivery. Words rather than bytes so the
+  // payload is copied in already aligned, as the receiver reads it.
   std::vector<uint64_t> buffer(wordsFor(sizeof(header) + payloadSize));
   memcpy(buffer.data(), &header, sizeof(header));
   memcpy(reinterpret_cast<uint8_t *>(buffer.data()) + sizeof(header), flat.begin(), payloadSize);

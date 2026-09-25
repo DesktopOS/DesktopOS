@@ -28,7 +28,7 @@
 #include <base/timer.h>
 #include <base/trace.h>
 #include <base/vfs.h>
-// For the declaration of main. A program cannot just define one: see the comment on it there.
+// For the declaration of main. A program cannot simply define one; see the comment there.
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/envelope.h>
@@ -132,10 +132,10 @@ int testRuntimeObjects();
 // System integration tests, running in a dynamically linked process built by Loader.
 // Failures and suite results use the captured debug console.
 
-// The checks below say considerably more than a person watching a test run needs to see. Keep that
-// detail available when Test's debug logging is enabled without turning the program's output into
-// a transcript of every system call. Unlike the logging entry points, the old printf calls include
-// their own newline, so remove the trailing one before handing the message to the logger.
+// The checks report far more than someone watching a test run needs. That detail is available with
+// the test's debug logging enabled, without turning normal output into a transcript of every system
+// call. debugf messages carry their own newline, which is removed before passing the message to the
+// logger.
 static void debugf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 static void debugf(const char *format, ...) {
@@ -161,10 +161,10 @@ static void debugf(const char *format, ...) {
   desktop::base::logDebug("%.*s", static_cast<int>(length), message);
 }
 
-// Storage the linker puts in PT_GNU_RELRO. That range is writable while the loader applies its
-// relocations and has to be read-only by the time main runs. Naming the section explicitly keeps
-// this a direct test of that contract rather than an incidental test of whichever variables the
-// toolchain currently chooses to put there.
+// Storage the linker places in PT_GNU_RELRO, which is writable while the loader applies relocations
+// and must be read-only by the time main runs. Naming the section explicitly makes this a direct
+// test of that contract rather than depending on which variables the toolchain happens to put
+// there.
 [[gnu::used, gnu::section(".data.rel.ro")]] static size_t RelroProbe = 0x52454c524f;
 
 static int protectRelocations() {
@@ -177,12 +177,11 @@ static int protectRelocations() {
   return result == desktop::SystemCallError::kAccess ? 0 : 1;
 }
 
-// Exercises reservations and the memory that comes out of them.
+// Exercises reservations and the memory allocated from them.
 //
-// The interesting property is that none of it is backed until it is read or written: vmarAlloc
-// records what the addresses are for and the page fault handler produces the pages. So the first
-// read below is the demand path running, and it has to see zeroes -- which is what the C library
-// depends on for a thread control block it reads before it writes.
+// None of it is backed until read or written: vmarAlloc records what the addresses are for, and the
+// page fault handler produces the pages. So the first read below runs the demand path and must see
+// zeros, which the C library relies on for a thread control block it reads before writing.
 static int useMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kRegionSize = 4 * kPageSize;
@@ -197,8 +196,8 @@ static int useMemory() {
   debugf("The C library allocates out of reservation %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(libraryVmar)));
 
-  // A reservation of this program's own, in its own address space. The handle has to be closed: the
-  // one processVmar hands back belongs to the base library, this one does not.
+  // A reservation in this program's own address space. The handle must be closed: the one
+  // processVmar returns belongs to the base library, but this one does not.
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
   error =
@@ -219,8 +218,8 @@ static int useMemory() {
     return 1;
   }
 
-  // Read before write. Nothing is mapped here yet, so this is a page fault the kernel resolves, and
-  // the value proves the page it produced was a fresh one rather than somebody's old contents.
+  // Read before write. Nothing is mapped yet, so this is a page fault the kernel resolves, and the
+  // value proves the page is fresh rather than someone's old contents.
   auto memory = reinterpret_cast<unsigned char *>(start);
   debugf("Allocated %p, which reads as %u before anything writes to it.\n",
          reinterpret_cast<void *>(start), memory[0]);
@@ -228,9 +227,8 @@ static int useMemory() {
   strcpy(reinterpret_cast<char *>(memory + kPageSize), "Written to demand paged memory.");
   debugf("%s\n", reinterpret_cast<char *>(memory + kPageSize));
 
-  // Allocating over memory that is already allocated is not an error and does not disturb it: the
-  // pages already spoken for are skipped rather than replaced, which is what the second page below
-  // still holding its string shows.
+  // Allocating over already-allocated memory is not an error and does not disturb it: existing
+  // pages are skipped rather than replaced, as the second page still holding its string shows.
   uintptr_t again = 0;
   error =
       desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize,
@@ -239,8 +237,8 @@ static int useMemory() {
          static_cast<long>(error), reinterpret_cast<void *>(again),
          reinterpret_cast<char *>(memory + kPageSize));
 
-  // A start outside the reservation is kOutOfBounds, which is ERANGE, which is 34; one that is not
-  // page aligned is kInvalid, which is EINVAL, which is 22.
+  // A start outside the reservation is kOutOfBounds (ERANGE, 34); one not page-aligned is kInvalid
+  // (EINVAL, 22).
   uintptr_t rejected = 0;
   debugf("Allocating outside the reservation: %ld. Unaligned: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
@@ -250,9 +248,9 @@ static int useMemory() {
              vmar, start + 1, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
              &rejected)));
 
-  // Protection belongs to the allocation from the beginning, and is also its immutable ceiling.
-  // A kernel write through a read-only address is refused, and neither it nor an inaccessible
-  // allocation can later be raised above what it began with.
+  // Protection belongs to the allocation from the start and is its permanent ceiling. A kernel
+  // write through a read-only address is refused, and neither it nor an inaccessible allocation can
+  // later be raised above its initial protection.
   uintptr_t readOnly = 0;
   error = desktop::base::vmarAlloc(vmar, reserved + 32 * kPageSize, kPageSize,
                                    static_cast<long>(desktop::MemoryPermissions::kRead), &readOnly);
@@ -287,8 +285,8 @@ static int useMemory() {
     return 1;
   }
 
-  // kNoAccess conveys no way to reach memory, so a VMAR handle carrying only kAlloc is enough to
-  // create it. The same handle cannot create a readable mapping.
+  // kNoAccess grants no access to memory, so a VMAR handle with only kAlloc can create it. The same
+  // handle cannot create a readable mapping.
   desktop::VmarHandle allocator;
   error = desktop::base::handleDuplicate(vmar, desktop::VmarRights::kAlloc, &allocator);
   uintptr_t guard = 0;
@@ -308,18 +306,18 @@ static int useMemory() {
   }
   desktop::base::handleClose(allocator);
 
-  // A pointer into memory that has never been touched, handed to the kernel as somewhere to put a
-  // result. The kernel reaches user memory through its own mapping of the page rather than through
-  // this address space, so it has to take the fault the program would have taken; without that this
-  // is an unmapped page and the call is EFAULT.
+  // A pointer to untouched memory, passed to the kernel as a result location. The kernel accesses
+  // user memory through its own mapping of the page rather than this address space, so it must take
+  // the fault the program would have taken; otherwise the page is unmapped and the call fails with
+  // EFAULT.
   auto written = reinterpret_cast<size_t *>(start + 2 * kPageSize);
   const char message[] = "A result written into a page nothing has touched.\n";
   error = desktop::base::debugWrite(message, sizeof(message) - 1, written);
   debugf("Writing through an untouched page: %ld, %llu bytes.\n", static_cast<long>(error),
          static_cast<unsigned long long>(*written));
 
-  // Releasing gives the addresses back rather than only the pages, so the next allocation of the
-  // same size lands in the same place.
+  // Releasing returns the addresses as well as the pages, so the next allocation of the same size
+  // lands in the same place.
   debugf("Releasing it: %ld.\n",
          static_cast<long>(desktop::base::vmarFree(vmar, start, 5 * kPageSize)));
 
@@ -329,14 +327,14 @@ static int useMemory() {
   debugf("Allocating again: %ld, at %p, which is %s the first address.\n", static_cast<long>(error),
          reinterpret_cast<void *>(reused), (reused == start) ? "the same as" : "different from");
 
-  // And the page is zero again, because releasing it released the page behind it too.
+  // The page is zero again, since releasing it freed the page behind it.
   debugf("It reads as %u.\n", *reinterpret_cast<unsigned char *>(reused));
 
   debugf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
-  // The handle named the only reference to the reservation, so it names nothing now and neither
-  // does the memory that came out of it. Touching that memory would kill this thread, which is
-  // correct and not something a program that wants to keep running should demonstrate.
+  // The handle was the only reference to the reservation, so both it and the memory allocated from
+  // it are gone. Touching that memory would kill this thread, which is correct but not worth
+  // demonstrating here.
   debugf("Allocating from the closed reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, 0, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
@@ -345,7 +343,7 @@ static int useMemory() {
   return 0;
 }
 
-// What the system says about its own memory.
+// The system's reports about its own memory.
 static int useMemoryInfo() {
   int failures = 0;
 
@@ -368,31 +366,31 @@ static int useMemoryInfo() {
   failures += !info.freePages;
   failures += info.freePages > info.totalPages;
 
-  // The kernel has an address space of its own and never gives all of it back, so this is never
-  // zero and never more than there is.
+  // The kernel keeps its own address space and never releases all of it, so this is never zero and
+  // never exceeds the total.
   failures += !info.kernelPages;
   failures += info.kernelPages > info.totalPages;
 
-  // What is held compressed and what holds it. Neither can exceed the machine, and the second can
-  // never exceed the first: a store page holds at least two pages' worth by construction, which is
-  // what the largest size class being the largest that fits twice is for.
+  // Compressed memory and its storage. Neither can exceed the machine's memory, and storage never
+  // exceeds the compressed amount: a store page holds at least two pages' worth by construction,
+  // since the largest size class is the largest that fits twice.
   failures += info.compressedPages > info.totalPages;
   failures += info.storePages > info.totalPages;
   failures += info.storePages > info.compressedPages;
 
-  // The out pointer is proved writable before anything is reported through it, so a bad one is
-  // refused rather than half written.
+  // The out pointer is checked for writability before anything is written through it, so a bad one
+  // is rejected rather than partially written.
   failures += desktop::base::systemMemoryInfo(nullptr) != desktop::SystemCallError::kAccess;
 
   return failures;
 }
 
-// What the boot loader was told to hand the kernel, which is where somebody who is not the author
-// says what this run should do.
+// The kernel command line the boot loader passed, which is how someone other than the author
+// configures a run.
 static int useCommandLine() {
   int failures = 0;
 
-  // Nothing but the length, which is how a caller finds out how much to ask for.
+  // Length only, which is how a caller learns how much to request.
   size_t length = 0;
   if (auto error = desktop::base::systemCommandLine(nullptr, 0, &length);
       error != desktop::SystemCallError::kSuccess) {
@@ -408,15 +406,15 @@ static int useCommandLine() {
     return 1;
   }
 
-  // The whole line, terminated, and the same length as the call that reported nothing else.
+  // The whole line, terminated, and the same length the previous call reported.
   failures += reported != length;
   failures += strlen(line.c_str()) != length;
   line.resize(length);
 
   desktop::base::logInfo("The command line is \"%s\".", line.c_str());
 
-  // A buffer smaller than the line is filled and terminated rather than refused, and the length
-  // still says how much there was -- which is what tells the caller it saw only part of it.
+  // A buffer smaller than the line is filled and terminated rather than rejected, and the length
+  // still gives the full size, telling the caller it saw only part.
   if (length) {
     char narrow[2] = {'\x7f', '\x7f'};
     failures += desktop::base::systemCommandLine(narrow, sizeof(narrow), &reported) !=
@@ -426,16 +424,16 @@ static int useCommandLine() {
     failures += narrow[1] != '\0';
   }
 
-  // The out pointer is proved writable before anything is reported through it, so a bad one is
-  // refused rather than half written.
+  // The out pointer is checked for writability before anything is written through it, so a bad one
+  // is rejected rather than partially written.
   failures +=
       desktop::base::systemCommandLine(nullptr, 0, nullptr) != desktop::SystemCallError::kAccess;
 
   return failures;
 }
 
-// Creates and fills a pageset with a recognizable pattern. Reuses the reservation
-// on subsequent calls so the caller can release all mappings together.
+// Creates and fills a pageset with a recognizable pattern. Reuses the reservation on subsequent
+// calls so the caller can release all mappings together.
 static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
                                                   desktop::PagesetHandle *pageset,
                                                   desktop::VmarHandle *vmar, uintptr_t *at,
@@ -479,7 +477,7 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
     return error;
   }
 
-  // Every page, because a page nothing wrote holds no pattern to lose.
+  // Every page, since an unwritten page has no pattern to lose.
   auto bytes = reinterpret_cast<volatile char *>(*at);
   for (size_t page = 0; page < pages; ++page) {
     bytes[page * kPageSize] = pattern;
@@ -488,11 +486,11 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   return desktop::SystemCallError::kSuccess;
 }
 
-// What offering memory to the system means while the system does not need it.
+// Offering volatile memory while the system does not need it.
 //
-// Volatile memory is memory a program is holding only because it was cheaper to keep than to
-// rebuild. Offering it puts its pages among what the system counts as available; taking the offer
-// back says whether they are still there. Nothing has asked for them here, so they are.
+// Volatile memory is memory a program keeps only because keeping it is cheaper than rebuilding it.
+// Offering it counts its pages as available to the system; withdrawing the offer reports whether
+// they are still there. Nothing requests them here, so they are.
 static int offersVolatileMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kCachePages = 64;
@@ -531,8 +529,8 @@ static int offersVolatileMemory() {
     ++failures;
   }
 
-  // Taken back, with nothing having needed it in between: the pages are the program's again, and
-  // they still say what was written into them.
+  // Withdrawn with nothing having needed it: the pages belong to the program again and still hold
+  // what was written.
   failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
               desktop::SystemCallError::kSuccess;
   if (!retained) {
@@ -567,27 +565,24 @@ static int offersVolatileMemory() {
   return failures;
 }
 
-// And what it means when the system does need it.
+// Offering volatile memory when the system does need it.
 //
-// The machine is told to believe it has no memory left rather than actually being emptied. Every
-// path this came for reads one number -- free pages, plus the cache for the level -- and
+// The kernel is told to simulate having no memory left rather than actually being emptied. Every
+// path under test reads one number (free pages, plus the cache for the pressure level), and
 // systemSimulateShortage is subtracted from it, so the sweep compresses and reclaims and the level
-// moves exactly as they would against a real shortage. See kernel/memory/memory.md.
+// moves exactly as under a real shortage. See kernel/memory/memory.md.
 //
-// Taking the memory for real is what this used to do, and it was the least reliable test in the
-// suite. Emptying the machine refuses allocations in every other process at the same time --
-// DesktopFs, Volumes, the Compositor -- across paths that are not all hardened for it, so a failure
-// here was as likely to be a service dying as anything about reclamation. It also took minutes,
-// because it faulted in every page the machine had one at a time.
+// Real exhaustion would make allocations fail in every other process at the same time (DesktopFs,
+// Volumes, the Compositor), on paths not all hardened for it, so a failure would as likely be a
+// service crashing as a reclamation bug, and faulting in every page takes minutes.
 //
-// What is given up: nothing here proves that an allocation which genuinely cannot be answered
-// reclaims a page. That path is endsAProcessOverItsLimit's, which reaches it with a bounded process
-// rather than a bounded machine.
+// Not covered: that an allocation which genuinely cannot be satisfied reclaims a page.
+// endsAProcessOverItsLimit covers that path with a bounded process rather than a bounded machine.
 static int purgesVolatileUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
 
-  // How long to wait for the sweep, which looks every 250 ms. Generous: what is being waited for is
-  // one tick, and a machine that has not managed one in five seconds has something else wrong.
+  // How long to wait for the sweep, which runs every 250 ms. Generous, since only one tick is
+  // needed; a machine that manages none in five seconds has another problem.
   constexpr int kSweepAttempts = 100;
   constexpr long kSweepPause = 50 * 1000 * 1000;
 
@@ -601,12 +596,12 @@ static int purgesVolatileUnderPressure() {
     return 1;
   }
 
-  // At rest, with the machine having read a great many files by now.
+  // At rest, after the machine has read many files.
   failures += before.pressure != desktop::MemoryPressure::kNormal;
   failures += !before.cachedPages;
 
-  // Two caches of the same size: one offered to the system and one not. What separates them by the
-  // end is the whole of what volatile memory means.
+  // Two caches of the same size, one offered to the system and one not; the difference between them
+  // by the end is what volatile memory means.
   constexpr size_t kCachePages = 64;
   constexpr char kPattern = 0x5a;
   desktop::PagesetHandle offered;
@@ -629,8 +624,8 @@ static int purgesVolatileUnderPressure() {
               desktop::SystemCallError::kSuccess;
   failures += !retained;
 
-  // Watching the level rather than asking for it. Bound before anything is pretended away, so that
-  // the binding is in place for the first move and not made after it.
+  // Watching the level rather than polling it, bound before the shortage is simulated so the
+  // binding catches the first change.
   constexpr uintptr_t kPressureKey = 0x9e55;
   desktop::PressureHandle pressure;
   desktop::PortHandle port;
@@ -646,13 +641,11 @@ static int purgesVolatileUnderPressure() {
     return 1;
   }
 
-  // Everything the level counts as available, so that whatever the thresholds are the machine is
-  // below all of them. Asking for a shortage that lands exactly on one would be testing arithmetic
-  // this has no business knowing; asking for all of it cannot land anywhere but the bottom.
+  // Everything the level counts as available, so the machine is below every threshold whatever they
+  // are. A shortage landing exactly on one would test arithmetic this test should not depend on.
   //
-  // It also means the sweep skips compression, which it does below half its mark. That is the same
-  // choice a real severe shortage gets, and compression has its own test in
-  // kernel/memory/compress_test.cpp.
+  // It also makes the sweep skip compression, which it does below half its mark, as a real severe
+  // shortage would. Compression has its own test in kernel/memory/compress_test.cpp.
   auto shortage = before.freePages + before.cachedPages;
   uint64_t restored = 0;
   if (auto told = desktop::base::systemSimulateShortage(shortage, &restored);
@@ -663,8 +656,8 @@ static int purgesVolatileUnderPressure() {
   }
   failures += restored != 0;
 
-  // The level moves on the same call, so this is already true; read rather than waited for, because
-  // a wait here would pass whether or not it was.
+  // The level changes in the same call, so this is already true; read rather than waited for, since
+  // a wait would pass either way.
   desktop::SystemMemoryInfo during = {};
   desktop::base::systemMemoryInfo(&during);
   auto highest = during.pressure;
@@ -674,8 +667,8 @@ static int purgesVolatileUnderPressure() {
     ++failures;
   }
 
-  // And the sweep takes the offer. Repeating the current volatility state reports retention without
-  // withdrawing the offer, which is how this asks without changing the answer.
+  // The sweep takes the offer. Repeating the current volatility state reports retention without
+  // withdrawing the offer.
   int sweeps = 0;
   for (; retained && (sweeps < kSweepAttempts); ++sweeps) {
     timespec pause = {0, kSweepPause};
@@ -689,15 +682,14 @@ static int purgesVolatileUnderPressure() {
     ++failures;
   }
 
-  // Given back, whatever happened above. Leaving the machine pretending would leave every test
-  // after this one running against a kernel that thinks it is out of memory.
+  // Restored regardless of what happened above; otherwise every later test would run against a
+  // kernel that believes it is out of memory.
   uint64_t stillPretending = 0;
   failures += desktop::base::systemSimulateShortage(0, &stillPretending) !=
               desktop::SystemCallError::kSuccess;
   failures += stillPretending != shortage;
 
-  // And giving it back has to be noticed too, which is the looser threshold a level is left at
-  // doing its job.
+  // The recovery must also be reported, which the level's looser exit threshold governs.
   desktop::MemoryPressure settled = highest;
   for (int attempt = 0; (attempt < kSweepAttempts) && (settled != desktop::MemoryPressure::kNormal);
        ++attempt) {
@@ -717,8 +709,8 @@ static int purgesVolatileUnderPressure() {
     ++failures;
   }
 
-  // The offer taken back. Under the pressure above the system will have taken these pages, which is
-  // what retained says and what nothing in the memory itself would have.
+  // Withdrawing the offer. Under the pressure above the system will have taken these pages, which
+  // only retained reports; the memory itself would not show it.
   failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
               desktop::SystemCallError::kSuccess;
   if (retained) {
@@ -726,7 +718,7 @@ static int purgesVolatileUnderPressure() {
     ++failures;
   }
 
-  // And what a purged page reads as, which is a page of zeroes rather than a fault.
+  // A purged page reads as zeros rather than faulting.
   auto offeredBytes = reinterpret_cast<const volatile char *>(offeredAt);
   size_t survivors = 0;
   for (size_t page = 0; page < kCachePages; ++page) {
@@ -735,7 +727,7 @@ static int purgesVolatileUnderPressure() {
     failures += value != 0;
   }
 
-  // The one that was never offered is untouched, whatever the machine went through.
+  // The page that was never offered is untouched.
   auto keptBytes = reinterpret_cast<const volatile char *>(keptAt);
   for (size_t page = 0; page < kCachePages; ++page) {
     if (keptBytes[page * kPageSize] != kPattern) {
@@ -753,9 +745,9 @@ static int purgesVolatileUnderPressure() {
   failures += desktop::base::handleClose(offered) != desktop::SystemCallError::kSuccess;
   failures += desktop::base::handleClose(kept) != desktop::SystemCallError::kSuccess;
 
-  // And the watcher was told. The level moved at least twice -- up and back down -- and a binding
-  // to a level object survives being fired, so there is a packet waiting whether or not this got
-  // here before the second one.
+  // The watcher was notified. The level changed at least twice (up and back down), and a binding to
+  // a level object survives firing, so a packet is waiting whether or not this ran before the
+  // second change.
   desktop::PortPacket moved{};
   size_t delivered = 1;
   if (auto told = desktop::base::portWait(port, &moved, &delivered, 0);
@@ -779,16 +771,15 @@ static int purgesVolatileUnderPressure() {
   return failures;
 }
 
-// The copy-on-write half of useProcessMemoryInfo below, attempted once. Non-zero is how many of its
-// checks failed, and `complain` is whether to say so: an attempt that is about to be retried has
-// nothing to report.
+// The copy-on-write part of useProcessMemoryInfo below, attempted once. Returns the number of
+// failed checks, and `complain` says whether to report them, since an attempt about to be retried
+// has nothing to report.
 //
-// Its own function because it is retried. These are process-wide counts, and this process gives
-// pages back for reasons that have nothing to do with the mapping under test -- deferred work from
-// a mapping released earlier, an allocator returning what it no longer needs. One of those landing
-// between two of the samples moves them by more than the sixty-four pages being measured, so a
-// tolerance wide enough to absorb it would not be measuring anything. Throwing the attempt away
-// keeps the check exact.
+// A separate function because it is retried. These are process-wide counts, and this process
+// releases pages for unrelated reasons (deferred work from an earlier released mapping, an
+// allocator returning memory). One of those landing between two samples moves them by more than the
+// 64 pages measured, and a tolerance wide enough to absorb it would measure nothing. Discarding the
+// attempt keeps the check exact.
 static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   int failures = 0;
 
@@ -798,8 +789,8 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
     return 1;
   }
 
-  // Copy-on-write, where a private copy replaces a page the mapping was only looking at. Both are
-  // resident in this address space, so the count must not move when one becomes the other.
+  // Copy-on-write, where a private copy replaces a page the mapping was only reading. Both are
+  // resident in this address space, so the count must not change when one replaces the other.
   desktop::PagesetHandle pageset;
   desktop::VmarHandle vmar;
   uintptr_t reserved = 0;
@@ -817,8 +808,8 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
     return failures + 1;
   }
 
-  // Read-only, because that is what vmarAlloc turns copy-on-write; a writable window would be
-  // refused rather than copied.
+  // Read-only, since vmarAlloc makes that copy-on-write; a writable window would be refused rather
+  // than copied.
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = kPages * kPageSize;
@@ -842,8 +833,8 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &showing);
   failures += showing.residentPages != baseline.residentPages + kPages;
 
-  // Resident here and not this process's own: they are the pageset's pages, and ending this process
-  // would give the machine back none of them. This is the whole of why the two counts are separate.
+  // Resident here but not this process's own: they are the pageset's pages, and ending this process
+  // would free none of them. This is why the two counts are separate.
   if (showing.privatePages != baseline.privatePages) {
     if (complain)
       desktop::base::logError("Showing %zu pageset page(s) moved private pages from %llu to %llu.",
@@ -852,7 +843,7 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
     ++failures;
   }
 
-  // Writing takes the copy. One page goes in as the other comes out, so nothing moves.
+  // Writing makes the copy. One page replaces the other, so nothing changes.
   for (size_t page = 0; page < kPages; ++page) {
     shown[page * kPageSize] = 2;
   }
@@ -867,8 +858,8 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
     ++failures;
   }
 
-  // And now they are this process's own, which is the other half of the same point: the copy is
-  // memory ending this process would give back, where the page it replaced was not.
+  // Now they are this process's own: the copy is memory ending this process would free, while the
+  // page it replaced was not.
   if (copied.privatePages != showing.privatePages + kPages) {
     if (complain)
       desktop::base::logError("Copying %zu page(s) moved private pages from %llu to %llu.", kPages,
@@ -889,13 +880,11 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   return failures;
 }
 
-// What a process is using, counted as its tables are built and taken down.
+// A process's memory use, counted as its page tables are built and removed.
 //
-// The count is the address space's rather than the process's, so it follows the pages themselves:
-// touching a page adds one, giving the range back takes it away again, and a copy-on-write page
-// that replaces a shared one with a private copy moves nothing, because one went out as the other
-// came in.
-//
+// The count belongs to the address space rather than the process, so it follows the pages
+// themselves: touching a page adds one, releasing the range removes it, and a copy-on-write page
+// replacing a shared one changes nothing, since one page replaces another.
 static int useProcessMemoryInfo() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 64;
@@ -909,9 +898,8 @@ static int useProcessMemoryInfo() {
     return 1;
   }
 
-  // A running process has memory and the tables to reach it, so neither can be zero. Some of what
-  // it has is its own and some is the image it is shown, so the private count is neither zero nor
-  // all of it.
+  // A running process has memory and page tables, so neither can be zero. Some of its memory is its
+  // own and some is the image, so the private count is neither zero nor all of it.
   failures += !before.residentPages;
   failures += !before.tablePages;
   failures += !before.privatePages;
@@ -923,8 +911,8 @@ static int useProcessMemoryInfo() {
     return 1;
   }
 
-  // Nothing yet. The mapping claims the addresses and produces no page until one is touched, which
-  // is the whole of what makes this system overcommit.
+  // Nothing yet. The mapping reserves addresses without producing pages until touched, which is
+  // what makes this system overcommit.
   desktop::ProcessMemoryInfo mapped = {};
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mapped);
   failures += mapped.residentPages != before.residentPages;
@@ -939,13 +927,13 @@ static int useProcessMemoryInfo() {
   failures += touched.residentPages != before.residentPages + kPages;
   failures += touched.tablePages < before.tablePages;
 
-  // Memory this process produced, so every page of it is its own.
+  // Memory this process produced, so every page is its own.
   failures += touched.privatePages != before.privatePages + kPages;
 
   failures += munmap(region, kPages * kPageSize) != 0;
 
-  // And exactly back. The tables stay: they are the address space's own and are given back only
-  // when it is, so that the next mapping near these addresses reuses them.
+  // Exactly back. The page tables remain: they belong to the address space and are released only
+  // with it, so later mappings near these addresses reuse them.
   desktop::ProcessMemoryInfo released = {};
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
   failures += released.residentPages != before.residentPages;
@@ -960,8 +948,8 @@ static int useProcessMemoryInfo() {
                             static_cast<unsigned long long>(released.residentPages), kPages);
   }
 
-  // Retried, for the reason copyOnWriteCounts gives. Only a run in which every attempt saw the
-  // process move pages underneath it is a failure.
+  // Retried, for the reason copyOnWriteCounts gives. Only a run where every attempt saw pages move
+  // is a failure.
   constexpr unsigned kAttempts = 4;
   int copied = 0;
   for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
@@ -973,23 +961,22 @@ static int useProcessMemoryInfo() {
 
   failures += copied;
 
-  // A handle has to carry kObserve to be asked, and a bad out pointer is refused before anything is
-  // resolved through it.
+  // A handle must carry kObserve to be queried, and a bad out pointer is rejected before anything
+  // is resolved through it.
   failures += desktop::base::processMemoryInfo(desktop::kCurrentProcess, nullptr) !=
               desktop::SystemCallError::kAccess;
 
   return failures;
 }
 
-// This process's counters through both processList and processMemoryInfo, compared once. Non-zero
-// is how many of the three comparisons failed, and `complain` whether to say so.
+// This process's counters through both processList and processMemoryInfo, compared once. Returns
+// how many of the three comparisons failed, and `complain` says whether to report them.
 //
-// Retried by its caller, for the reason copyOnWriteCounts is retried: the two calls read a moment
-// apart, and what moves in between is not only this thread. A pager collecting pages of a pageset
-// mapped into this address space takes them back whenever it is scheduled to, which shifts these
-// counters by far more than two reads a moment apart should have to allow for. The slack stays
-// small and the attempt is thrown away instead, because widening it is giving up the thing under
-// test -- that these are two ways of reaching one set of counters rather than two answers.
+// Retried by the caller, like copyOnWriteCounts: the two calls read a moment apart, and more than
+// this thread changes in between. A pager collecting pages of a pageset mapped here takes them
+// whenever it runs, moving these counters far more than two nearby reads should need to allow for.
+// The tolerance stays small and the attempt is discarded instead, since widening it would give up
+// what is tested: that these are two views of one set of counters.
 static int processListCounters(uint64_t id, bool complain) {
   constexpr size_t kBatch = desktop::kMaxProcessListBatch;
 
@@ -1055,11 +1042,10 @@ static int processListCounters(uint64_t id, bool complain) {
   return failures;
 }
 
-// Reads every process on the machine, in batches, and cross-checks what it says about this one.
+// Reads every process in batches, and cross-checks what it reports about this one.
 //
-// The claim under test is that this and processMemoryInfo are two ways of reaching one set of
-// counters rather than two answers. So the interesting assertions are the ones that compare the
-// two, and the ones that check the walk resumes where it said it would.
+// The claim under test is that this and processMemoryInfo are two views of one set of counters, so
+// the key assertions compare the two and check that the walk resumes where it said it would.
 static int useProcessList() {
   constexpr size_t kBatch = desktop::kMaxProcessListBatch;
   int failures = 0;
@@ -1087,16 +1073,16 @@ static int useProcessList() {
     after = entries[reported - 1].id + 1;
   }
 
-  // A machine running this test has a kernel, a Loader, a namespace and a good deal else.
+  // A machine running this test has a kernel, a Loader, a namespace and much else.
   failures += all.size() < 4;
 
-  // Ascending, each identity once. This is what makes resuming from one of them well defined.
+  // Ascending, each identity once, which makes resuming from one well-defined.
   for (size_t index = 1; index < all.size(); ++index) {
     failures += all[index].id <= all[index - 1].id;
   }
 
-  // The kernel is first and is identity zero, and it is not on the live list -- so its being here
-  // at all is what says the walk does not simply report that list.
+  // The kernel is first, with identity zero, and is not on the live list, so its presence shows the
+  // walk does not just report that list.
   failures += all.empty() || all.front().id || !all.front().system;
 
   uint64_t id = 0;
@@ -1141,9 +1127,9 @@ static int useProcessList() {
 
   failures += counters;
 
-  // One at a time reaches the same set. A process could start or end while this runs, so the
-  // identities it finds are compared as a subset rather than for equality -- what is being tested
-  // is that the cursor advances and repeats nothing, not that the machine held still.
+  // One at a time reaches the same set. A process may start or end meanwhile, so identities are
+  // compared as a subset rather than for equality: the test is that the cursor advances without
+  // repeating, not that the machine is static.
   std::vector<uint64_t> paged;
   after = 0;
   for (;;) {
@@ -1169,8 +1155,8 @@ static int useProcessList() {
     failures += paged[index] <= paged[index - 1];
   }
 
-  // Every process the batched walk found and that is still running has to have been found by the
-  // single-entry walk as well.
+  // Every process the batched walk found that is still running must also be found by the
+  // single-entry walk.
   for (const auto &entry : all) {
     if (entry.state != desktop::ProcessListState::kRunning) {
       continue;
@@ -1181,9 +1167,8 @@ static int useProcessList() {
     }
   }
 
-  // What the call refuses. A batch of nothing and a batch past the bound are both kInvalid, and a
-  // buffer the caller does not own is kAccess -- checked before anything is walked, so a refused
-  // call has written nothing.
+  // What the call rejects: a zero-sized batch and one past the limit are kInvalid, and a buffer the
+  // caller does not own is kAccess, checked before walking, so a rejected call writes nothing.
   desktop::ProcessListEntry scratch[kBatch];
   size_t reported = 1;
   failures +=
@@ -1195,8 +1180,8 @@ static int useProcessList() {
   failures +=
       desktop::base::processList(0, scratch, 1, nullptr) != desktop::SystemCallError::kAccess;
 
-  // An identity past everything on the machine is an empty answer rather than a failure, which is
-  // what a caller resuming from the end of the list gets.
+  // An identity past every process returns an empty result rather than failing, which is what a
+  // caller resuming from the end of the list sees.
   reported = 1;
   failures += desktop::base::processList(all.back().id + 1000, scratch, kBatch, &reported) !=
               desktop::SystemCallError::kSuccess;
@@ -1212,11 +1197,11 @@ static uint64_t sinceMicroseconds(const timespec &from, const timespec &to) {
   return (seconds * 1000000) + static_cast<uint64_t>(nanoseconds / 1000);
 }
 
-// What a process has had a processor for, including the quantum it is in the middle of.
+// A process's processor time, including the quantum in progress.
 //
-// The correction is the whole point of this being a helper. Time is charged where a thread gives a
-// processor up, so a program alone on a machine with nothing to preempt it is charged nothing at
-// all however long it runs -- and reading the charged total on its own would say so.
+// The correction is the reason for this helper. Time is charged when a thread gives up a processor,
+// so a program running unpreempted on an idle machine is charged nothing however long it runs, and
+// the charged total alone would say so.
 static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures) {
   constexpr size_t kBatch = desktop::kMaxProcessListBatch;
   uint64_t charged = 0;
@@ -1279,10 +1264,9 @@ static int useProcessorTime() {
   constexpr uint64_t kSpin = 200000;
   int failures = 0;
 
-  // Every check below says what it was when it fails. There are a dozen of them sharing one
-  // counter, and the one line this used to print carried neither the check nor its numbers, so an
-  // intermittent failure here said only that something in a page of assertions had gone wrong. See
-  // README.md on what a failing suite owes its reader.
+  // Every check below reports what it was when it fails. A dozen checks share one counter, so each
+  // must identify itself for an intermittent failure to be diagnosable. See README.md on what a
+  // failing suite should report.
   auto check = [&failures](bool held, const char *what, unsigned long long left,
                            unsigned long long right) {
     if (!held) {
@@ -1310,17 +1294,16 @@ static int useProcessorTime() {
     check(processors[index].number == index, "a processor is numbered out of order",
           processors[index].number, index);
 
-    // Nothing can have spent more time than the machine has been running, and no quantum can have
-    // begun after the moment the uptime was read. The uptime is read after the processors are, and
-    // a start later than it is clamped to it, so both are guarantees rather than near-certainties;
-    // see systemProcessorInfo.
+    // Nothing can have used more time than the machine has been up, and no quantum can have started
+    // after the uptime was read. The uptime is read after the processors, and a later start is
+    // clamped to it, so both hold exactly; see systemProcessorInfo.
     check(processors[index].idleMicroseconds <= uptime, "a processor idled longer than the uptime",
           processors[index].idleMicroseconds, uptime);
     check(processors[index].quantumStart <= uptime, "a quantum began after the uptime was read",
           processors[index].quantumStart, uptime);
   }
 
-  // Time moves, and no counter goes backwards.
+  // Time advances, and no counter goes backward.
   desktop::SystemProcessorInfo again[desktop::kMaxProcessorInfoCount];
   uint64_t later = 0;
   size_t againCount = 0;
@@ -1338,9 +1321,9 @@ static int useProcessorTime() {
   uint64_t parentId = 0;
   desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
 
-  // A compute-bound stretch, measured both ways. This is the assertion the whole phase turns on:
-  // with nothing else runnable this thread is never preempted, so it is never charged, and only
-  // the in-flight correction makes the answer anything but zero.
+  // A compute-bound interval, measured both ways. This is the key assertion: with nothing else
+  // runnable, this thread is never preempted and so never charged, and only the in-flight
+  // correction makes the result nonzero.
   timespec begin = {};
   timespec end = {};
   if (clock_gettime(CLOCK_MONOTONIC, &begin)) {
@@ -1364,12 +1347,12 @@ static int useProcessorTime() {
   auto wall = sinceMicroseconds(begin, end);
   auto spent = (after > before) ? (after - before) : 0;
 
-  // Most of the wall time, because the loop above asks for a processor and nothing else here is
-  // asking. Half is a wide margin against a machine that was busy with something of its own.
+  // Most of the wall time, since the loop wants a processor and nothing else here does. Half is a
+  // wide margin for a machine busy with its own work.
   check(spent >= (wall / 2), "the spin was charged less than half its wall time", spent, wall);
 
-  // And not more than the machine had to give. One processor's worth of slack, because the two
-  // readings that bracket this are taken a little outside the loop.
+  // And no more than the machine could provide, with one processor's worth of slack, since the
+  // bracketing readings are taken slightly outside the loop.
   check(spent <= ((wall * count) + kSpin), "the spin was charged more than the machine had to give",
         spent, (wall * count) + kSpin);
 
@@ -1380,7 +1363,7 @@ static int useProcessorTime() {
         static_cast<unsigned long long>(wall), count);
   }
 
-  // What the call refuses.
+  // What the call rejects.
   size_t reported = 1;
   check(desktop::base::systemProcessorInfo(processors, 0, &uptime, &reported) ==
             desktop::SystemCallError::kInvalid,
@@ -1399,11 +1382,11 @@ static int useProcessorTime() {
   return failures;
 }
 
-// The page allocator's own accounting, which has an exact invariant nothing else here has.
+// The page allocator's accounting, which has an exact invariant.
 //
-// For each region, the free blocks of each order add up -- weighted by the size of that order -- to
-// exactly the pages that region has free. That is the same relation the kernel's own self test
-// compares, reachable from user mode and true in a production build.
+// For each region, the free blocks of each order, weighted by the order's size, sum to exactly the
+// region's free pages. This is the relation the kernel's own self test checks, verified from user
+// mode in a production build.
 static int useAllocatorInfo() {
   int failures = 0;
 
@@ -1428,7 +1411,7 @@ static int useAllocatorInfo() {
     failures += region.freePages > region.pages;
     failures += region.reservedPages > region.pages;
 
-    // The invariant. A block of order N is 2^N pages, and every free page is in exactly one block.
+    // The invariant: a block of order N is 2^N pages, and every free page is in exactly one block.
     uint64_t fromBlocks = 0;
     for (unsigned order = 0; order < desktop::kAllocatorOrderCount; ++order) {
       fromBlocks += uint64_t{region.freeBlocks[order]} << order;
@@ -1445,7 +1428,7 @@ static int useAllocatorInfo() {
     totalAcrossRegions += region.pages;
   }
 
-  // Ascending and non-overlapping, which is what makes findRegion's arithmetic sound.
+  // Ascending and non-overlapping, which findRegion's arithmetic depends on.
   for (size_t index = 1; index < count; ++index) {
     failures += regions[index].base <= regions[index - 1].base;
     failures += regions[index - 1].base + (regions[index - 1].pages * 0x1000) > regions[index].base;
@@ -1454,7 +1437,7 @@ static int useAllocatorInfo() {
   desktop::SystemMemoryInfo memory = {};
   desktop::base::systemMemoryInfo(&memory);
 
-  // The regions are the page database, so their total is the machine's total exactly.
+  // The regions are the page database, so their total is exactly the machine's total.
   failures += totalAcrossRegions != memory.totalPages;
 
   desktop::SystemPoolInfo pool = {};
@@ -1474,11 +1457,12 @@ static int useAllocatorInfo() {
   }
   failures += fromPoolBlocks != pool.freePages;
 
-  // The free count and the sum over regions differ by exactly what the processors have parked.
+  // The free count and the sum over regions differ by exactly the pages parked in processor
+  // magazines.
   //
-  // Both are read a moment apart on a running machine, so this is checked as a bound rather than
-  // an equality -- but it is the bound that says the magazine figure means what it claims: without
-  // it, the two numbers would differ by an amount nothing accounts for.
+  // They are read a moment apart on a running machine, so this is checked as a bound rather than
+  // equality, but the bound shows the magazine figure means what it claims: without it the two
+  // numbers would differ unaccountably.
   auto parked = pool.magazinePages;
   auto spread = (freeAcrossRegions > memory.freePages) ? (freeAcrossRegions - memory.freePages)
                                                        : (memory.freePages - freeAcrossRegions);
@@ -1493,7 +1477,7 @@ static int useAllocatorInfo() {
                             static_cast<unsigned long long>(parked));
   }
 
-  // What the calls refuse.
+  // What the calls reject.
   size_t reported = 1;
   failures +=
       desktop::base::systemRegionInfo(regions, 0, &reported) != desktop::SystemCallError::kInvalid;
@@ -1519,8 +1503,8 @@ static int mapAnonymousMemory() {
   }
   strcpy(writable, "Written through anonymous mmap.");
 
-  // mprotect is the C library path to the same protection operation. No access has to refuse both
-  // directions through a system call, and restoring the mapping has to uncover the same bytes.
+  // mprotect is the C library path to the same protection operation. No access must refuse both
+  // directions through a system call, and restoring the mapping must reveal the same bytes.
   failures += mprotect(writable, kPageSize, PROT_NONE) != 0;
   const char protectedOutput[] = "A write into protected mmap memory must fail.\n";
   size_t accessed = 0;
@@ -1549,8 +1533,8 @@ static int mapAnonymousMemory() {
   failures += refusedWrite != desktop::SystemCallError::kAccess;
   failures += munmap(readOnly, kPageSize) != 0;
 
-  // Reserve three inaccessible pages and replace only the middle one. The two guard pages remain
-  // claimed and inaccessible while MAP_FIXED creates a fresh read/write mapping between them.
+  // Reserve three inaccessible pages and replace only the middle one. The two guard pages stay
+  // reserved and inaccessible while MAP_FIXED creates a fresh read/write mapping between them.
   auto guarded = static_cast<char *>(mmap(nullptr, 3 * kPageSize, PROT_NONE, kAnonymous, -1, 0));
   if (guarded == MAP_FAILED) {
     debugf("Mapping inaccessible anonymous memory failed with %d.\n", errno);
@@ -1589,8 +1573,8 @@ static int mapAnonymousMemory() {
   failures += strcmp(preserved, "Preserved after an invalid replacement.") != 0;
   failures += munmap(preserved, kPageSize) != 0;
 
-  // Every combination not represented by MemoryPermissions is rejected rather than silently
-  // granting read access, including execute-only and unknown bits.
+  // Every combination MemoryPermissions cannot represent is rejected rather than silently granting
+  // read access, including execute-only and unknown bits.
   constexpr int kInvalidProtections[] = {PROT_WRITE, PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
   for (auto protection : kInvalidProtections) {
     errno = 0;
@@ -1601,8 +1585,8 @@ static int mapAnonymousMemory() {
     }
   }
 
-  // A non-fixed hint remains a preference. This one is outside the process VMAR, so a successful
-  // mapping must have fallen back to an address chosen by the kernel.
+  // A non-fixed hint is only a preference. This one is outside the process VMAR, so a successful
+  // mapping must have used an address the kernel chose.
   auto hinted = mmap(reinterpret_cast<void *>(kPageSize), kPageSize, PROT_READ | PROT_EXEC,
                      kAnonymous, -1, 0);
   failures += hinted == MAP_FAILED || hinted == reinterpret_cast<void *>(kPageSize);
@@ -1614,10 +1598,10 @@ static int mapAnonymousMemory() {
   return failures;
 }
 
-// Exercises changing the protection of existing memory. A protection is both a live page-table
-// property and a promise bounded by the mapping that created it: removing access must preserve the
-// pages, restoring access must not exceed that original promise, and a range that cannot be changed
-// in full must not be changed at all.
+// Changing the protection of existing memory. A protection is both a live page-table property and a
+// promise bounded by the mapping that created it: removing access must preserve the pages,
+// restoring it must not exceed the original promise, and a range that cannot be changed in full
+// must not be changed at all.
 static int protectMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kReservationSize = 8 * kPageSize;
@@ -1726,8 +1710,8 @@ static int protectMemory() {
     return 1;
   }
 
-  // A page with no PTE yet remains demand-paged while inaccessible. Restoring it must produce the
-  // same fresh zero page its first access would otherwise have produced.
+  // A page with no PTE stays demand-paged while inaccessible. Restoring it must produce the same
+  // fresh zero page its first access would have.
   error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
                                      static_cast<long>(desktop::MemoryPermissions::kNoAccess));
   if (!expect("Protecting an untouched page", error, desktop::SystemCallError::kSuccess)) {
@@ -1740,7 +1724,7 @@ static int protectMemory() {
     return 1;
   }
 
-  // The fifth page is a hole. The fourth is mapped, but it must remain writable when a request
+  // The fifth page is a hole. The fourth is mapped, and must remain writable when a request
   // covering both is rejected.
   error = desktop::base::vmarProtect(vmar, allocated + 3 * kPageSize, 2 * kPageSize,
                                      static_cast<long>(desktop::MemoryPermissions::kRead));
@@ -1848,8 +1832,8 @@ static int protectMemory() {
     return 1;
   }
 
-  // Leave one resident page protected while closing the VMAR, exercising the ownership path that
-  // frees an inaccessible page without first making it present again.
+  // Leave one resident page protected while closing the VMAR, exercising the path that frees an
+  // inaccessible page without making it present again.
   error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
                                      static_cast<long>(desktop::MemoryPermissions::kNoAccess));
   if (!expect("Leaving a resident page inaccessible", error, desktop::SystemCallError::kSuccess)) {
@@ -1863,14 +1847,13 @@ static int protectMemory() {
   return 0;
 }
 
-// Exercises mapping a pageset, which is the first memory in this system that is not one process's
-// own private pages at one address.
+// Mapping a pageset: memory that is not one process's private pages at one address.
 //
-// Three things are worth watching for, and none of them can be shown by a call's result. The same
-// pageset mapped twice is the same memory, so a write through one mapping is readable through the
-// other. Releasing a mapping takes the mapping and leaves the memory, so the pages are still there
-// through whatever else shows them. And a pageset outlives the handle it was made with for as long
-// as anything maps it, so closing that handle mid-way changes nothing that follows.
+// Three properties matter, none visible in a call's result. The same pageset mapped twice is the
+// same memory, so a write through one mapping is readable through the other. Releasing a mapping
+// removes the mapping but not the memory, so the pages remain visible through other mappings. And a
+// pageset outlives its creating handle while anything maps it, so closing that handle midway
+// changes nothing afterward.
 static int mapPageset() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 4;
@@ -1887,8 +1870,7 @@ static int mapPageset() {
     return 1;
   }
 
-  // Somewhere to show it. A reservation of this process's own, large enough for several mappings of
-  // the pageset at once.
+  // A reservation in this process, large enough for several mappings of the pageset at once.
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
   error =
@@ -1912,24 +1894,23 @@ static int mapPageset() {
     return 1;
   }
 
-  // Nothing is behind these addresses yet. The read is the demand path running through a pageset
-  // rather than through the reservation, and it has to see zeroes for the same reason anonymous
-  // memory does.
+  // Nothing is behind these addresses yet. The read runs the demand path through a pageset rather
+  // than the reservation, and must see zeros, as anonymous memory does.
   auto memory = reinterpret_cast<char *>(first);
   debugf("Mapped the pageset at %p, which reads as %u before anything writes to it.\n",
          reinterpret_cast<void *>(first), static_cast<unsigned char>(memory[0]));
 
   strcpy(memory, "Written through the first mapping.");
 
-  // The same pageset again, elsewhere in the same reservation. The kernel chooses the address, and
-  // what turns up there is not a copy: the pages are the pageset's and both mappings show them.
+  // The same pageset mapped again elsewhere in the reservation, at an address the kernel chooses.
+  // It is not a copy: both mappings show the pageset's pages.
   uintptr_t second = 0;
   error = desktop::base::vmarMap(&request, &second);
   debugf("Mapped it again at %p: %ld, and it says \"%s\".\n", reinterpret_cast<void *>(second),
          static_cast<long>(error), reinterpret_cast<char *>(second));
 
-  // A window onto part of it: the last two pages and nothing else. Writing two pages into the first
-  // mapping and reading the window's own first byte is what says the offset arithmetic is right.
+  // A window onto part of it: only the last two pages. Writing two pages into the first mapping and
+  // reading the window's first byte checks the offset arithmetic.
   strcpy(memory + 2 * kPageSize, "Written two pages in.");
 
   auto window = request;
@@ -1942,10 +1923,9 @@ static int mapPageset() {
          reinterpret_cast<void *>(third), static_cast<long>(error),
          reinterpret_cast<char *>(third));
 
-  // An offset that is not page aligned and a cache attribute that would contradict the one the
-  // kernel already has these pages under are kInvalid, which is 22. A window running off the end
-  // of the pageset is kOutOfBounds, which is 34. A pageset handle that names a reservation instead
-  // is kBadFile, which is 9.
+  // An unaligned offset, and a cache attribute contradicting the one the kernel already uses for
+  // these pages, are kInvalid (22). A window extending past the end of the pageset is kOutOfBounds
+  // (34). A reservation handle passed as a pageset is kBadFile (9).
   auto rejected = request;
   uintptr_t nowhere = 0;
   rejected.pagesetOffset = 1;
@@ -1974,9 +1954,9 @@ static int mapPageset() {
     return 1;
   }
 
-  // Ordinary memory is in the kernel's direct map as write-back, and a second view of it with
-  // another cache type is two views that need not agree. What the attribute is for is memory that
-  // is not RAM, which this pageset is not.
+  // Ordinary memory is in the kernel's direct map as write-back, and a second view with another
+  // cache type could disagree with it. The attribute is for memory that is not RAM, which this
+  // pageset is not.
   rejected = request;
   rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
   auto refusedCache = desktop::base::vmarMap(&rejected, &nowhere);
@@ -1985,8 +1965,8 @@ static int mapPageset() {
     return 1;
   }
 
-  // Taking a device's interrupt line is authority a program either was granted or can never have.
-  // Test receives no System handle, so it has nothing even to present.
+  // Claiming a device's interrupt line requires authority a program must be granted. The test suite
+  // has no System handle, so it has nothing to present.
   desktop::InterruptHandle line;
   auto refusedInterrupt = desktop::base::interruptCreate(desktop::SystemHandle(), 0, 0, &line);
   debugf("Taking an interrupt line: %ld.\n", static_cast<long>(refusedInterrupt));
@@ -1994,17 +1974,17 @@ static int mapPageset() {
     return 1;
   }
 
-  // And the I/O ports, which are the same rule about a different space: reaching one takes a System
-  // handle carrying the right, and an ordinary program holds no System handle at all. Whether a
-  // handle that does carry it works is the test service's to say; see testServiceCaller.
+  // I/O ports follow the same rule in a different space: access requires a System handle with the
+  // right, and an ordinary program has none. Whether a handle with the right works is tested by the
+  // test service; see testServiceCaller.
   auto refusedPorts = desktop::base::ioPortsGrant(desktop::SystemHandle(), 0x3f8, 8);
   debugf("Taking a range of I/O ports: %ld.\n", static_cast<long>(refusedPorts));
   if (refusedPorts != desktop::SystemCallError::kBadFile) {
     return 1;
   }
 
-  // Reading the kernel's generator is every program's; crediting it is a driver's. Two reads that
-  // agree would mean the key never moved. See kernel/random.md.
+  // Any program may read the kernel's generator; only a driver may credit it. Two identical reads
+  // would mean the key never changed. See kernel/random.md.
   uint8_t randomBytes[2][32] = {};
   desktop::base::logInfo("Reading random bytes with a five-second seed timeout.");
   auto firstRandom = desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), 5000000);
@@ -2032,10 +2012,9 @@ static int mapPageset() {
     return 1;
   }
 
-  // Stopping the machine is authority for the same reason crediting the generator is, and this
-  // program was given none: an ordinary program holds no System handle at all, so the call cannot
-  // even reach the rights check. Running it here is safe precisely because it is refused -- see
-  // services/power.md for what is allowed to ask.
+  // Stopping the machine requires authority, like crediting the generator, and this program has
+  // none: with no System handle the call cannot even reach the rights check. Running it here is
+  // safe because it is refused; see services/power.md for what may request it.
   auto refusedPower =
       desktop::base::systemPower(desktop::SystemHandle(), desktop::SystemPowerAction::kOff);
   debugf("Asking the machine to stop: %ld.\n", static_cast<long>(refusedPower));
@@ -2043,8 +2022,8 @@ static int mapPageset() {
     return 1;
   }
 
-  // Contiguous memory is the one call that says where memory is, which is half of what pointing a
-  // device at a buffer takes. An ordinary program receives no System handle and cannot ask.
+  // Contiguous allocation is the one call that reveals physical addresses, half of what directing a
+  // device at a buffer requires. An ordinary program has no System handle and cannot request it.
   desktop::PagesetHandle contiguous;
   uintptr_t physical = 0;
   auto system = desktop::base::systemHandle();
@@ -2070,31 +2049,30 @@ static int mapPageset() {
   debugf("A pageset handle that names the reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
 
-  // Closing the handle the pageset was created with, while three mappings still show it. The
-  // mappings hold it up, so everything below still works -- including producing a page that has
-  // never been touched, which nothing but the pageset could do.
+  // Closing the pageset's creating handle while three mappings still show it. The mappings keep it
+  // alive, so everything below still works, including producing a never-touched page, which only
+  // the pageset can do.
   debugf("Closing the pageset handle while it is mapped: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)));
 
   debugf("The first mapping still says \"%s\", and its untouched last page reads as %u.\n", memory,
          static_cast<unsigned char>(memory[3 * kPageSize]));
 
-  // Releasing one mapping takes the addresses and the entries, and leaves the pages: they are the
-  // pageset's, and something else still shows them. Anonymous memory would be gone here.
+  // Releasing one mapping removes the addresses and entries but leaves the pages, which belong to
+  // the pageset and are still shown elsewhere. Anonymous memory would be gone here.
   debugf("Releasing the first mapping: %ld, and the second still says \"%s\".\n",
          static_cast<long>(desktop::base::vmarFree(vmar, first, kExtent)),
          reinterpret_cast<char *>(second));
 
-  // And now nothing names the pageset: the reservation goes, both remaining mappings with it, and
-  // the pages behind them are freed by the pageset itself rather than by either mapping.
+  // Now nothing refers to the pageset: the reservation goes, with both remaining mappings, and the
+  // pages are freed by the pageset itself rather than by either mapping.
   debugf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
-  // Which is the one thing above that no result can show, so it is worth a little of the boot. Each
-  // turn below maps two megabytes and touches every page of it, so that every page is really
-  // produced, and then drops the reservation and the pageset together. The turns are kept few
-  // enough that the boot does not wait on them, which is short of proving the point: a page that
-  // outlived the pageset it came from leaks two megabytes a turn here, and what stops is whichever
-  // later part of the boot asks for memory that is no longer there.
+  // That last property is the one no result can show, so it is worth some boot time. Each iteration
+  // maps two megabytes, touches every page so each is really allocated, then drops the reservation
+  // and pageset together. The iterations are few enough not to slow the boot, so this does not
+  // prove the property: a page outliving its pageset leaks two megabytes per iteration, and the
+  // failure appears in whichever later part of the boot runs out of memory.
   constexpr size_t kTurnPages = 512;
   constexpr int kTurns = 64;
   for (int turn = 0; turn < kTurns; ++turn) {
@@ -2129,8 +2107,8 @@ static int mapPageset() {
       return 1;
     }
 
-    // A write rather than a read, so that nothing can satisfy it with a page shared by everything
-    // that has not been written to. There is no such page yet, and this is what would notice one.
+    // A write rather than a read, so nothing can satisfy it with a page shared by all unwritten
+    // memory. There is no such page, and this would detect one.
     for (size_t page = 0; page < kTurnPages; ++page) {
       reinterpret_cast<char *>(mapped)[page * kPageSize] = static_cast<char>(turn);
     }
@@ -2145,21 +2123,20 @@ static int mapPageset() {
   return 0;
 }
 
-// Exercises taking a read-only pageset mapping into local memory, which is what vmarAlloc does over
-// one.
+// Converting a read-only pageset mapping into local memory, as vmarAlloc over one does.
 //
-// The results no call can report are that the copy is a copy and that it is taken no sooner than it
-// has to be. Writing through it has to work where writing through the mapping did not, the
-// pageset's own page has to be what it was afterwards, and a write made to the pageset in between
-// has to show through a page nothing has written to yet and stop showing from the write that copies
-// it. All of which is only visible through a second mapping of the same pages.
+// What no call reports: that the copy is a real copy, and that it is made no earlier than needed.
+// Writing through it must work where writing through the mapping did not, the pageset's own page
+// must be unchanged afterward, and a write to the pageset in between must be visible through a page
+// not yet written and stop being visible once the write that copies it happens. All of this is only
+// visible through a second mapping of the same pages.
 static int copyPageset() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 4;
   constexpr size_t kExtent = kPages * kPageSize;
 
-  // Three pages of four claimed. The fourth is one the mapping shows the place of and the pageset
-  // does not have, which is nothing to copy rather than a page of something.
+  // Three of four pages allocated. The fourth is within the mapping but absent from the pageset, so
+  // there is nothing to copy.
   desktop::PagesetHandle pageset;
   desktop::VmarHandle vmar;
   uintptr_t reserved = 0;
@@ -2186,8 +2163,7 @@ static int copyPageset() {
   request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
   request.pageset = pageset;
 
-  // The writable mapping, which is where the content is written and where it is looked at again
-  // once something else claims to have copied it.
+  // The writable mapping, where the content is written and checked again after the copy.
   uintptr_t shared = 0;
   error = desktop::base::vmarMap(&request, &shared);
   if (error != desktop::SystemCallError::kSuccess) {
@@ -2210,8 +2186,8 @@ static int copyPageset() {
     return 1;
   }
 
-  // Read before it is taken over, which leaves the first page's entry in place and the other three
-  // without one: what happens next has to run over both.
+  // Read before the conversion, leaving the first page's entry in place and the other three without
+  // one, so what follows must handle both.
   auto copy = reinterpret_cast<char *>(view);
   debugf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
 
@@ -2224,27 +2200,26 @@ static int copyPageset() {
     return 1;
   }
 
-  // What the pageset had, page by page, and then the page it never claimed -- which is the new page
-  // of zeroes an address nothing backed at all would have given.
+  // The pageset's contents page by page, then the page it never allocated, which reads as the fresh
+  // zero page an unbacked address gives.
   debugf("It says \"%s\", then \"%s\", then \"%s\", and its fourth page reads as %u.\n", copy,
          copy + kPageSize, copy + 2 * kPageSize, static_cast<unsigned char>(copy[3 * kPageSize]));
 
-  // Nothing has been copied yet, which is what makes this copy-on-write rather than a copy taken
-  // when it was asked for: the second page is still the pageset's, so a write through the pageset
-  // shows through it.
+  // Nothing has been copied yet, which makes this copy-on-write rather than an immediate copy: the
+  // second page is still the pageset's, so a write through the pageset shows through it.
   strcpy(source + kPageSize, "Written to the pageset after the copy was asked for.");
   debugf("Before it is written to, the second page says \"%s\".\n", copy + kPageSize);
 
-  // And the write that takes the copy, after which the two go their own ways.
+  // The write that makes the copy, after which the two diverge.
   strcpy(copy + kPageSize, "Written through the copy's second page.");
   strcpy(source + kPageSize, "Written to the pageset once more.");
   debugf("After it is written to, it says \"%s\" while the pageset says \"%s\".\n",
          copy + kPageSize, source + kPageSize);
 
-  // A write the kernel makes rather than one this does, into the third page, which nothing has
-  // written to yet. It arrives through the direct map, where the entry that refuses a write has no
-  // effect, so the copy has to be taken before the out parameter is stored -- otherwise the address
-  // written to would be the pageset's page and every other mapping would see it.
+  // A write by the kernel rather than this process, into the third page, which is not yet written.
+  // It goes through the direct map, where the read-only entry has no effect, so the copy must be
+  // made before the out parameter is stored; otherwise the kernel would write the pageset's page
+  // and every other mapping would see it.
   auto into = reinterpret_cast<uintptr_t *>(copy + 2 * kPageSize);
   error = desktop::base::vmarAlloc(vmar, 0, kPageSize,
                                    static_cast<long>(desktop::MemoryPermissions::kReadWrite), into);
@@ -2252,15 +2227,15 @@ static int copyPageset() {
          "says \"%s\".\n",
          static_cast<long>(error), source + 2 * kPageSize);
 
-  // The write the read-only mapping refused, and then the whole point: the pageset's own page is
-  // not what was written to.
+  // The write the read-only mapping refused, and the key check: the pageset's own page was not
+  // written.
   strcpy(copy, "Written through the copy.");
   strcpy(copy + 3 * kPageSize, "Written to the page the pageset never had.");
   debugf("Written through it: \"%s\", while the pageset still says \"%s\".\n", copy, source);
 
-  // Every kind of COW entry is present now: shared, copied by user mode, copied for a kernel write,
-  // and private anonymous. Removing access must retain all four and restoring it must preserve
-  // which pages belong to this mapping rather than to the pageset.
+  // Every kind of copy-on-write entry is now present: shared, copied by user mode, copied for a
+  // kernel write, and private anonymous. Removing access must keep all four, and restoring it must
+  // preserve which pages belong to this mapping rather than the pageset.
   error = desktop::base::vmarProtect(vmar, view, kExtent,
                                      static_cast<long>(desktop::MemoryPermissions::kNoAccess));
   size_t protectedWrite = 0;
@@ -2284,8 +2259,8 @@ static int copyPageset() {
     return 1;
   }
 
-  // The same addresses again, which are ordinary local memory now: nothing left to copy, and the
-  // pages that are there are left where they are.
+  // The same addresses again, now ordinary local memory: nothing is left to copy, and existing
+  // pages stay where they are.
   uintptr_t again = 0;
   debugf(
       "Allocating over it a second time: %ld, and it still says \"%s\".\n",
@@ -2293,16 +2268,16 @@ static int copyPageset() {
           vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again)),
       copy);
 
-  // A writable mapping is refused, because a copy of it would stop showing the writes that
-  // everything else mapping those pages can still make. kInvalid, which is 22.
+  // A writable mapping is refused, since a copy of it would stop reflecting writes other mappings
+  // of those pages can still make. kInvalid (22).
   uintptr_t refusedAddress = 0;
   debugf("Allocating over the writable mapping: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, shared, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
              &refusedAddress)));
 
-  // A range that begins where nothing is and ends inside a read-only mapping, to show that the two
-  // are one operation: zeroes where there was nothing, the pageset's page where the mapping was.
+  // A range starting in empty space and ending inside a read-only mapping, showing the two are one
+  // operation: zeros where there was nothing, the pageset's page where the mapping was.
   auto edge = readOnly;
   edge.requestedStart = reserved + 32 * kPageSize;
   edge.size = 2 * kPageSize;
@@ -2327,22 +2302,18 @@ static int copyPageset() {
   return 0;
 }
 
-// Exercises pagesets.
+// Exercises pagesets without mapping them: that a pageset is created, that a size is rounded up
+// rather than rejected, that unacceptable sizes and ranges are rejected, and that closing the
+// handle destroys it. Mapping is exercised by the tests above.
 //
-// A pageset is pages without an address: it is not anywhere until vmarMap places it in a
-// reservation, which is a call that does not exist yet. Nothing here can read or write a page of
-// one, so what is checked is the shape of the calls -- that a pageset is created, that a size is
-// rounded rather than refused, that the sizes and ranges it will not accept are refused, and that
-// closing the handle is what destroys it.
-//
-// What allocating proves is what it does not do: the loop at the end claims every page of half a
-// terabyte of pagesets on a machine with half a gigabyte of memory. That can only work because a
-// claimed page is a promise rather than a page.
+// Allocation is shown by what it does not do: the loop at the end allocates every page of half a
+// terabyte of pagesets on a machine with half a gigabyte of memory, which only works because an
+// allocated page is a promise rather than a page.
 static int usePagesets() {
   constexpr size_t kPageSize = 0x1000;
 
-  // The largest pageset the kernel will create. It is a bound on the table describing the pages
-  // rather than on memory, since none of these pages exist yet.
+  // The largest pageset the kernel creates. The limit is on the table describing the pages, not on
+  // memory, since none of the pages exist yet.
   constexpr size_t kMaxSize = 0x40000000;
 
   desktop::PagesetHandle pageset;
@@ -2355,45 +2326,43 @@ static int usePagesets() {
   debugf("Created a pageset of %llu pages: handle %llu.\n", 4ull,
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)));
 
-  // A size the kernel rounds up rather than refuses, which is what makes one byte a whole page.
+  // The kernel rounds sizes up rather than rejecting them, so one byte becomes a page.
   desktop::PagesetHandle rounded;
   debugf("Creating one of a single byte: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(1, &rounded)));
 
-  // A size of zero, one that overflows the rounding to a page count of nothing, and one past what
-  // a pageset may be are all kInvalid, which is EINVAL, which is 22. The middle one is the
-  // interesting case: a rounding that wrapped would produce a tiny pageset for an enormous request
-  // rather than an error.
+  // A zero size, one that overflows when rounded to a page count, and one past the maximum are all
+  // kInvalid (EINVAL, 22). The overflow case matters: a wrapped rounding would create a tiny
+  // pageset for an enormous request instead of failing.
   desktop::PagesetHandle rejected;
   debugf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(0, &rejected)),
          static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, &rejected)),
          static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, &rejected)));
 
-  // Nowhere to report the handle, which is refused before anything is created rather than after.
-  // kAccess is EFAULT, which is 14.
+  // Nowhere to store the handle, which is rejected before anything is created. kAccess is EFAULT
+  // (14).
   debugf("With nowhere to put the handle: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(kPageSize, nullptr)));
 
-  // Claiming pages within it. The whole pageset, then one page in the middle of what was just
-  // claimed: a page that is already allocated is left as it is, so the second call is not an error
-  // and costs nothing. Neither produces any memory -- that waits for a mapping to be touched -- so
-  // what these results say is that the range was acceptable.
+  // Allocating pages within it: the whole pageset, then one page in the middle. An
+  // already-allocated page is left as is, so the second call succeeds at no cost. Neither produces
+  // memory (that waits for a mapped page to be touched), so these results only say the range was
+  // acceptable.
   debugf("Allocating all four pages: %ld. One in the middle again: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 4 * kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, kPageSize, 1)));
 
-  // An offset that is not page aligned and a size of zero are kInvalid, which is 22. An offset past
-  // the end, and a range that starts inside the pageset and runs off it, are kOutOfBounds, which is
-  // ERANGE, which is 34. The last is the one worth having: a range is refused as a whole rather
-  // than clipped to what fits.
+  // An unaligned offset and a zero size are kInvalid (22). An offset past the end, and a range
+  // starting inside the pageset and extending past it, are kOutOfBounds (ERANGE, 34). The last
+  // matters: a range is rejected whole rather than clipped.
   debugf("Unaligned offset: %ld. Zero size: %ld. Past the end: %ld. Running off the end: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 1, kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 0)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 4 * kPageSize, kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 3 * kPageSize, 2 * kPageSize)));
 
-  // A size the kernel rounds up, in the pageset that is a single page: one byte claims the page.
+  // A size the kernel rounds up, in the single-page pageset: one byte allocates the page.
   debugf("Allocating one byte of the single page one: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(rounded, 0, 1)));
 
@@ -2408,20 +2377,18 @@ static int usePagesets() {
   debugf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(rounded)));
 
-  // The handle named the only reference, so it names nothing now -- and neither does anything that
-  // was allocated in what it named.
+  // The handle was the only reference, so it and everything allocated in its pageset are gone.
   debugf("Closing one again: %ld. Allocating in it: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kPageSize)));
 
-  // Create the largest pageset there is, claim every page of it and close it, a few times over. One
-  // turn claims a gigabyte on a machine with half of one: a claim that produced pages runs out on
-  // the first, which is the cheaper half of this and needs no repetition.
+  // Creates the largest pageset, allocates every page and closes it, several times. One iteration
+  // allocates a gigabyte on a machine with half of one, so an allocation that produced pages would
+  // fail on the first; that half needs no repetition.
   //
-  // The other half is the table describing those pages, which is two megabytes a turn and is the
-  // whole cost of the loop -- so a count large enough that a leaked table outweighs the machine is
-  // also a count that spends seconds of every boot building tables. The few turns here catch a
-  // table freed on a path that only the second and later turns take.
+  // The other half is the table describing the pages, two megabytes per iteration and the loop's
+  // whole cost, so enough iterations for a leaked table to exhaust the machine would add seconds to
+  // every boot. These few catch a table freed only on a path the later iterations take.
   constexpr int kTurns = 32;
   for (int i = 0; i < kTurns; ++i) {
     desktop::PagesetHandle each;
@@ -2473,9 +2440,8 @@ struct PagerAnswer {
   size_t sourceOffset;
   size_t size;
 
-  // A page of `target` the pager has not supplied. If given, this thread checks that it is refused
-  // as a system call buffer while it holds the request -- which is the one case that would be
-  // waiting for itself.
+  // A page of `target` the pager has not supplied. If given, this thread checks that it is rejected
+  // as a system call buffer while it holds the request, the one case that would wait for itself.
   const void *refused = nullptr;
 
   int failures = 0;
@@ -2498,7 +2464,7 @@ void *answerPageRequest(void *context) {
     return nullptr;
   }
 
-  // This thread is the one expected to answer, so it is the one that may not wait for the answer.
+  // This thread is expected to answer, so it must not wait for the answer.
   if (answer.refused) {
     auto refused = desktop::base::portSend(
         answer.port, static_cast<const desktop::PortPacket *>(answer.refused));
@@ -2518,7 +2484,7 @@ void *answerPageRequest(void *context) {
   return nullptr;
 }
 
-// What a first write asks, and the answer that lets it through.
+// The request a first write sends, and the reply that allows it.
 struct PagerWrite {
   desktop::PortHandle port;
   desktop::PagerHandle pager;
@@ -2533,9 +2499,9 @@ void *answerWriteRequest(void *context) {
   desktop::PortPacket packet{};
   size_t count = 1;
 
-  // A timeout rather than a wait without end, because the thing this is checking is that a packet
-  // arrives at all: a page left writable when it should not be produces no fault, no request, and a
-  // responder that would otherwise sit here for ever instead of reporting it.
+  // A timeout rather than an indefinite wait, since the check is that a packet arrives at all: a
+  // page wrongly left writable produces no fault and no request, and the responder would wait
+  // forever instead of reporting it.
   auto error = desktop::base::portWait(answer.port, &packet, &count, 10000000);
   if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
       (packet.type != desktop::PortPacket::Type::kPager) ||
@@ -2545,8 +2511,7 @@ void *answerWriteRequest(void *context) {
   }
 
   // A run of the wrong length is counted and then granted anyway. Answering only what was expected
-  // would leave the writer waiting for ever on a question nobody replied to, which is a hang rather
-  // than a report.
+  // would leave the writer waiting forever, a hang rather than a report.
   if ((packet.pager.offset != answer.expectedOffset) ||
       (packet.pager.length != answer.expectedLength)) {
     ++answer.failures;
@@ -2567,9 +2532,9 @@ void *writePagedByte(void *context) {
 }
 } // namespace
 
-// Exercises the userspace pager as a backing object rather than as a virtual-address handler. The
+// Exercises the user-space pager as a backing object rather than a virtual-address handler. The
 // same pageset is mapped at several addresses, one request supplies the backing page for all of
-// them, and a private mapping takes its copy only after the pager has supplied the source.
+// them, and a private mapping copies only after the pager has supplied the source.
 static int usePager() {
   constexpr uintptr_t kKey = 0x7465737450616765;
   int failures = 0;
@@ -2577,8 +2542,8 @@ static int usePager() {
   auto port = desktop::base::Port::create();
   auto pager = desktop::base::Pager::create(port);
 
-  // Four pages, which is fewer than one fault asks for, so the first touch of any of them claims
-  // the lot and one request answers for all four.
+  // Four pages, fewer than one fault requests, so the first touch of any claims all of them and one
+  // request answers for all four.
   auto target = pager.createPageset(kKey, 4 * kPagerPageSize);
   auto source = desktop::base::Pageset::create(4 * kPagerPageSize);
   source.alloc(0, 4 * kPagerPageSize);
@@ -2600,7 +2565,7 @@ static int usePager() {
   auto alias = mappings.map(target, kPagerPageSize, desktop::MemoryPermissions::kRead,
                             desktop::MemoryCache::kWriteBack, 0);
 
-  // Two threads on one page, so that the one request is what both of them wait on.
+  // Two threads on one page, so both wait on the same request.
   std::atomic<int> ready = 0;
   std::atomic<bool> go = false;
   PagerAccess accesses[2] = {
@@ -2639,15 +2604,15 @@ static int usePager() {
   failures += (accesses[0].value != 0x31) || (accesses[1].value != 0x31);
   failures += *reinterpret_cast<const unsigned char *>(alias) != 0x31;
 
-  // The run the fault claimed, all of it supplied by that one request and all of it mapped by the
-  // fault that resolved it. Reading these costs no further packet, which the check below says.
+  // The run the fault claimed, all supplied by that one request and mapped by the fault that
+  // resolved it. Reading them costs no further packet, as the check below confirms.
   failures += *reinterpret_cast<const unsigned char *>(first + kPagerPageSize) != 0x42;
   failures += *reinterpret_cast<const unsigned char *>(first + 2 * kPagerPageSize) != 0x53;
   failures += *reinterpret_cast<const unsigned char *>(first + 3 * kPagerPageSize) != 0x64;
 
-  // And the source has lost them. Supplying moves the frames rather than copying them, so what is
-  // behind those offsets now is a page of zeroes the source produces when something next asks --
-  // which is what a program filling a buffer and handing it over has to know about it.
+  // The source has lost them. Supplying moves frames rather than copying, so those offsets now hold
+  // zero pages the source produces on next access, which a program filling a buffer and handing it
+  // over must know.
   uint32_t kept = 0;
   for (size_t index = 0; index < 4 * kPagerPageSize; ++index) {
     if (sourceBytes[index]) {
@@ -2663,22 +2628,22 @@ static int usePager() {
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
 
-  // A supplied page is a page a system call may be handed a pointer into. What it sends is whatever
-  // the pager put there, so it is taken off the port again to leave nothing behind.
+  // A supplied page may be passed to a system call as a buffer. What it sends is whatever the pager
+  // put there, so it is taken off the port again to leave nothing behind.
   failures += desktop::base::portSend(port, reinterpret_cast<const desktop::PortPacket *>(first)) !=
               desktop::SystemCallError::kSuccess;
   noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
-  // And an unsupplied one is waited for rather than refused, which is what lets a program map a
-  // file and pass part of it to a system call. Its own pageset, because everything in the one above
-  // has arrived by now.
+  // An unsupplied page is waited for rather than rejected, which lets a program map a file and pass
+  // part of it to a system call. It uses its own pageset, since everything in the one above has
+  // arrived.
   auto blocked = pager.createPageset(kKey + 1, kPagerPageSize);
   auto blockedVmar = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPagerPageSize);
   auto blockedAt = blockedVmar.map(blocked, kPagerPageSize, desktop::MemoryPermissions::kRead);
 
-  // Filled again, the supply above having taken what was there.
+  // Filled again, since the supply above took what was there.
   sourceBytes[0] = 0x31;
 
   PagerAnswer blockedAnswer{port,           pager, blocked,        source, 0,
@@ -2697,9 +2662,9 @@ static int usePager() {
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
-  // Turn a mapping into private memory before touching it. Its first write must request the source
-  // page, then copy it, then retry the write without changing the shared page beside it. Its own
-  // pageset again, so that the write is what asks for the page.
+  // Converting a mapping to private memory before touching it. Its first write must request the
+  // source page, copy it, then retry the write without changing the adjacent shared page. It uses
+  // its own pageset, so the write is what requests the page.
   auto copied = pager.createPageset(kKey + 2, 2 * kPagerPageSize);
   auto copiedVmar =
       desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 4 * kPagerPageSize);
@@ -2710,8 +2675,8 @@ static int usePager() {
 
   sourceBytes[kPagerPageSize] = 0x42;
 
-  // The private mapping shows the pageset's second page, so that is the offset its first write asks
-  // for -- and the run stops there, because the page before it is not one this fault reached.
+  // The private mapping shows the pageset's second page, so that offset is what its first write
+  // requests, and the run stops there, since the page before it was not reached by this fault.
   PagerAnswer copiedAnswer{port,           pager,          copied,         source, kPagerPageSize,
                            kPagerPageSize, kPagerPageSize, kPagerPageSize, nullptr};
   if (pthread_create(&responder, nullptr, answerPageRequest, &copiedAnswer)) {
@@ -2726,8 +2691,8 @@ static int usePager() {
   pthread_join(responder, nullptr);
   failures += copiedAnswer.failures;
 
-  // The private page took its copy and the pageset's own page is untouched, which the second
-  // mapping of the same offset is what shows.
+  // The private page made its copy and the pageset's page is unchanged, as the second mapping of
+  // the same offset shows.
   failures += *reinterpret_cast<const unsigned char *>(privateAt) != 0x5a;
   failures += *reinterpret_cast<const unsigned char *>(sharedAt + kPagerPageSize) != 0x42;
 
@@ -2735,10 +2700,10 @@ static int usePager() {
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
 
-  // Writing through a mapping of the cache. A supplied page is shown read only however the window
-  // was set up, so the first write to one faults and asks the pager where the bytes will go before
-  // it is allowed to happen -- which is where a file system extends a chain or says the volume is
-  // full. See services/files.md.
+  // Writing through a mapping of the cache. A supplied page is mapped read-only regardless of the
+  // window's permissions, so the first write faults and asks the pager where the bytes will go
+  // before proceeding, which is where a file system extends a chain or reports a full volume. See
+  // services/files.md.
   auto written = pager.createPageset(kKey + 4, 2 * kPagerPageSize);
   auto writtenVmar =
       desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 2 * kPagerPageSize);
@@ -2759,8 +2724,8 @@ static int usePager() {
   failures += writtenAnswer.failures;
   failures += arrived != 0x71;
 
-  // The page is there and readable, and still not one anything may write to. What that costs is one
-  // request covering the run of pages the write found in the same state.
+  // The page is present and readable, but still not writable. That costs one request covering the
+  // run of pages the write found in the same state.
   PagerWrite grant{port, pager, written, 0, 2 * kPagerPageSize, 0};
   if (pthread_create(&responder, nullptr, answerWriteRequest, &grant)) {
     return failures + 1;
@@ -2774,8 +2739,8 @@ static int usePager() {
   failures += grant.failures;
   failures += *reinterpret_cast<const unsigned char *>(writtenAt) != 0x5a;
 
-  // Writeback. What comes back is a copy of the pages that were written and a bit apiece saying
-  // which, which is what a pager hands to a block driver.
+  // Writeback: a copy of the written pages and one bit per page saying which, as a pager passes to
+  // a block driver.
   auto collected = desktop::base::Pageset::create(2 * kPagerPageSize);
   collected.alloc(0, 2 * kPagerPageSize);
 
@@ -2792,13 +2757,13 @@ static int usePager() {
   failures += collectedBytes[0] != 0x5a;
   failures += collectedBytes[kPagerPageSize] != 0;
 
-  // And the page went back to being one that has to ask. That is what says the collect reached
-  // through the reverse map and took the write out of this mapping, rather than only clearing a bit
-  // the mapping was never told about -- a page left writable would take no fault, send no request,
-  // and leave the responder below with nothing to answer.
+  // The page must request again. That shows the collect reached through the reverse map and removed
+  // write access from this mapping, rather than only clearing a bit the mapping never saw; a page
+  // left writable would take no fault, send no request, and leave the responder below with nothing
+  // to answer.
   //
-  // One page this time rather than two. Only what was written is collected, so the page beside it
-  // still holds the grant it was given and never used, and a run stops where the state changes.
+  // One page this time rather than two. Only written pages are collected, so the adjacent page
+  // keeps its unused grant, and a run stops where the state changes.
   PagerWrite again{port, pager, written, 0, kPagerPageSize, 0};
   if (pthread_create(&responder, nullptr, answerWriteRequest, &again)) {
     return failures + 1;
@@ -2811,8 +2776,8 @@ static int usePager() {
   pthread_join(responder, nullptr);
   failures += again.failures;
 
-  // Growing, which is what a file that grew is. The pages that were there stay where they were and
-  // the mapping that showed them still does; reaching the new ones is a second mapping.
+  // Growing, as a file that grew does. Existing pages stay where they were, still shown by their
+  // mapping; reaching the new ones needs a second mapping.
   written.resize(4 * kPagerPageSize);
   failures += *reinterpret_cast<const unsigned char *>(writtenAt + kPagerPageSize) != 0x72;
 
@@ -2821,8 +2786,8 @@ static int usePager() {
   auto grownAt = grownVmar.map(written, 4 * kPagerPageSize, desktop::MemoryPermissions::kRead);
   failures += *reinterpret_cast<const unsigned char *>(grownAt) != 0x5a;
 
-  // A pageset may not be made smaller. A mapping keeps the window it was given, so pages that went
-  // would be addresses inside it that no longer resolve.
+  // A pageset cannot shrink. A mapping keeps its window, so removed pages would leave addresses
+  // inside it that no longer resolve.
   failures +=
       desktop::base::pagesetResize(written, kPagerPageSize) != desktop::SystemCallError::kInvalid;
 
@@ -2833,7 +2798,7 @@ static int usePager() {
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
   // A page nothing will ever produce, and the completion the pager is owed for the pageset it can
-  // stop hearing about.
+  // stop tracking.
   auto broken = pager.createPageset(kKey + 3, kPagerPageSize);
   failures +=
       desktop::base::pagerFailPages(pager, broken, 0, kPagerPageSize,
@@ -2853,12 +2818,10 @@ static int usePager() {
   return failures;
 }
 
-// Reads what the system booted from, and maps memory the system never allocated.
+// Reads the boot archive and maps memory the system never allocated.
 //
-// There is no file system yet, so the archive the boot loader delivered is the only place a program
-// can get at anything it did not bring with it. The kernel keeps it as a pageset rather than as a
-// copy, which is why this reads the same bytes the kernel read at boot instead of a duplicate of
-// them -- and why the mapping below is read-only.
+// The kernel keeps the archive as a pageset rather than a copy, so this reads the bytes the kernel
+// read at boot rather than a duplicate, which is why the mapping below is read-only.
 static int readBootArchive() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -2896,20 +2859,18 @@ static int readBootArchive() {
     return 1;
   }
 
-  // The handle carries no kWrite, so there is no way to ask for a mapping that could change what
-  // every other reader of the archive sees. This is the rights system doing the thing the archive's
-  // being shared made necessary.
+  // The handle has no kWrite, so no mapping could change what every other reader of the archive
+  // sees; the rights system enforces what sharing the archive requires.
   desktop::VmarMapRequest writable = request;
   writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
   uintptr_t nowhere = 0;
   debugf("Mapping the boot archive writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
 
-  // The archive's pages are at a physical address the kernel was told about rather than ones it
-  // allocated, and they are still RAM -- the direct map reaches them, so an uncached view of them
-  // is refused exactly as it is for memory a program allocated itself. What the attribute is for is
-  // a pageset over something that is not memory, which is a device's registers and nothing a
-  // program can make for itself.
+  // The archive's pages are at a physical address the kernel was given rather than allocated, but
+  // they are RAM reachable by the direct map, so an uncached view is refused as for memory a
+  // program allocated. The attribute is for pagesets over non-memory, such as device registers,
+  // which no program can create itself.
   desktop::VmarMapRequest uncached = request;
   uncached.cacheAttributes = static_cast<long>(desktop::MemoryCache::kStrongUncacheable);
   auto refusedUncached = desktop::base::vmarMap(&uncached, &nowhere);
@@ -2933,15 +2894,13 @@ static int readBootArchive() {
            static_cast<unsigned long long>(file.offset));
   }
 
-  // What the build packs. Every count below is derived from this, so adding a program to the
-  // archive is adding a line here rather than a line here and a set of numbers that have to agree
-  // with it -- which is what went wrong every time a phase added a driver.
+  // What the build packs. Every count below derives from this, so adding a program to the archive
+  // means adding one line here rather than updating a set of numbers too.
   //
-  // The programs are the ones the system volume cannot be mounted without, and the Logger. There is
-  // no /Desktop/Apps entry at all: this program is running off the volume, which is the whole point
-  // -- the archive stops at a mounted volume and everything after it is an install. Every driver
-  // manifest is here even so, because the Device Manager matches against these and only the images
-  // were deferred.
+  // The programs are those needed to mount the system volume, plus the Logger. There is no
+  // /Desktop/Apps entry: this program runs from the volume, since the archive ends at a mounted
+  // volume and everything after is the install. Every driver manifest is included anyway, since the
+  // Device Manager matches against them and only the images are deferred.
   constexpr std::string_view kExpectedPaths[] = {
       "/Desktop/Libraries/libbase.so",
       "/Desktop/Libraries/libc++.so",
@@ -2963,9 +2922,9 @@ static int readBootArchive() {
       "/Desktop/Services/UsbStorage",
       "/Desktop/Services/VirtioBlock",
 #ifdef __x86_64__
-      // The ACPI service, which is this architecture's alone and is in the archive rather than only
-      // on the volume because every device the namespace describes is behind it -- including the
-      // PCI host bridge the disk this volume is on hangs off.
+      // The ACPI service, on this architecture only. It is in the archive, not only on the volume,
+      // since every device the namespace describes depends on it, including the PCI host bridge the
+      // system disk is behind.
       "/Desktop/Services/Acpi",
 #endif
       "/Desktop/Manifests/Packages/logger.json",
@@ -2981,8 +2940,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/atadisk.json",
 #ifdef __x86_64__
       "/Desktop/Manifests/Packages/acpi.json",
-      // The PS/2 trio, which is this architecture's alone: an 8042 is reached through the I/O
-      // ports, and the virt board has no I/O space.
+      // The PS/2 drivers, on this architecture only: an 8042 is reached through I/O ports, which
+      // the virt board lacks.
       "/Desktop/Manifests/Packages/i8042.json",
       "/Desktop/Manifests/Packages/ps2keyboard.json",
       "/Desktop/Manifests/Packages/ps2mouse.json",
@@ -3008,8 +2967,8 @@ static int readBootArchive() {
     return 1;
   }
 
-  // Every directory those paths name, holding as many files as they name -- which catches a file
-  // the archive has that nothing expects as well as one that is missing.
+  // Every directory those paths name, holding exactly as many files as they name, which catches
+  // unexpected files as well as missing ones.
   constexpr std::string_view kDirectories[] = {
       "/Desktop/Apps",
       "/Desktop/Libraries",
@@ -3050,8 +3009,8 @@ static int readBootArchive() {
     }
   }
 
-  // Packages are below Manifests rather than direct files in it. This is the distinction the
-  // non-recursive directory walk has to preserve for a later filesystem to use it as a directory.
+  // Packages are below Manifests rather than directly in it, a distinction the non-recursive
+  // directory walk must preserve.
   if (reader.filesIn("/Desktop/Manifests").begin() != reader.filesIn("/Desktop/Manifests").end()) {
     debugf("/Desktop/Manifests unexpectedly has a direct file.\n");
     return 1;
@@ -3063,23 +3022,21 @@ static int readBootArchive() {
     return 1;
   }
 
-  // The names alone would be there whether or not the payloads did, so read one. The Loader is the
-  // one image the kernel itself reads out of this archive, and it arrived as an ELF image at an
-  // offset the header named. Finding the magic where it should be is what says a binary payload
-  // came through whole rather than a name and some zeroes.
+  // The names would be present even without the payloads, so read one. The Loader is the one image
+  // the kernel reads from this archive, stored as an ELF image at the offset the header gives.
+  // Finding its magic confirms a binary payload arrived intact rather than just a name and zeros.
   auto beginsWithElf = !memcmp(image.data, "\177ELF", 4);
   debugf("The image the Loader was started from %s with the ELF magic.\n",
          beginsWithElf ? "begins" : "does not begin");
   return beginsWithElf ? 0 : 1;
 }
 
-// Reads what the kernel found on this machine.
+// Reads the devices the kernel found.
 //
-// The table is built out of ACPI on the PC and out of the flattened devicetree on the virt board,
-// and nothing below can tell which: a device is a name, a list of identifiers, some register
-// windows and some interrupts either way. That is the whole point of the table existing, so this
-// checks the shape rather than the contents, and prints the names and identifiers so that a person
-// can see whether the machine was described the way they expected.
+// The table is built from ACPI on the PC and from the flattened devicetree on the virt board, and
+// nothing below can tell which: a device is a name, identifiers, register windows and interrupts
+// either way, which is why the table exists. So this checks the structure rather than the contents,
+// and prints names and identifiers so a reader can check the machine was described as expected.
 static int readDeviceTable() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -3117,8 +3074,8 @@ static int readDeviceTable() {
     return 1;
   }
 
-  // The same thing the boot archive's handle refuses, for the same reason: every caller is handed
-  // the one pageset, so a writable mapping would change what every other reader sees.
+  // Refused, as for the boot archive's handle: every caller gets the same pageset, so a writable
+  // mapping would change what every other reader sees.
   desktop::VmarMapRequest writable = request;
   writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
   uintptr_t nowhere = 0;
@@ -3161,8 +3118,8 @@ static int readDeviceTable() {
     }
   }
 
-  // A device with no identifiers is one nothing could ever match, and the builder is supposed to
-  // leave those out rather than put them in front of every driver that looks.
+  // A device with no identifiers could never be matched, and the builder should omit such devices
+  // rather than offer them to every driver.
   for (auto device : devices) {
     if (device.identifiers.begin() == device.identifiers.end()) {
       debugf("  %.*s has no identifiers.\n", static_cast<int>(device.name.size()),
@@ -3171,8 +3128,8 @@ static int readDeviceTable() {
     }
   }
 
-  // Looking up the first device's own first identifier has to find that device, since find answers
-  // in table order and nothing before it can claim it.
+  // Looking up the first device's first identifier must find that device, since find searches in
+  // table order and nothing earlier can match it.
   auto first = devices.node(0);
   auto identifier = *first.identifiers.begin();
   desktop::DeviceTable::Node found;
@@ -3182,8 +3139,8 @@ static int readDeviceTable() {
     return 1;
   }
 
-  // And the reader refuses a blob that does not hold the table it says it does, rather than reading
-  // past the end of what it was handed.
+  // The reader rejects a blob that does not contain the table it claims, rather than reading past
+  // the end.
   desktop::DeviceTable truncated(base, sizeof(uint64_t));
   debugf("Reading the table out of eight bytes: %s.\n",
          desktop::deviceTableStatusMessage(truncated.status()));
@@ -3196,15 +3153,14 @@ static int readDeviceTable() {
 
 // Exercises handle rights.
 //
-// A right belongs to the handle rather than to the object, so the same pageset is reachable one way
-// through one handle and another way through another. handleDuplicate is the only way to make the
-// weaker one, and what it will not do is the point: rights only ever travel downwards, so a handle
-// is never the source of one that permits more than it does.
+// Rights belong to the handle, not the object, so the same pageset can be accessed differently
+// through different handles. handleDuplicate is the only way to create a weaker handle, and its
+// restriction is the point: rights only decrease, so no handle can produce one permitting more than
+// itself.
 //
-// The reservations here are what makes the address space case worth running. A VMAR handle takes
-// the rights of the address space handle it was reserved through, so weakening an address space
-// handle weakens everything built underneath it -- which is what makes handing one out a thing a
-// program can afford to do.
+// The reservations make the address space case worthwhile. A VMAR handle inherits the rights of the
+// address space handle it was reserved through, so weakening an address space handle weakens
+// everything built under it, which is what makes it safe to hand one out.
 static int useHandleRights() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kExtent = 4 * kPageSize;
@@ -3216,12 +3172,13 @@ static int useHandleRights() {
     return 1;
   }
 
-  // Everything the pageset handle carries except kWrite and kAlloc. Duplicating for exactly what
-  // the original has is allowed and is the ordinary case; this asks for less.
+  // Every right the pageset handle has except kWrite and kAlloc. Duplicating with exactly the
+  // original's rights is allowed and common; this requests fewer.
   //
   // The rights are PagesetRights because the handle is a PagesetHandle, and the typed
-  // handleDuplicate will not take any other kind's: desktop::ProcessRights::kCreateThread here does
-  // not compile, which is the whole reason each kind has an enumeration of its own.
+  // handleDuplicate rejects other kinds' rights at compile time:
+  // desktop::ProcessRights::kCreateThread here would not compile, which is why each kind has its
+  // own enumeration.
   desktop::PagesetHandle weak;
   constexpr auto kReadOnlyRights = desktop::PagesetRights::kDuplicate |
                                    desktop::PagesetRights::kTransfer |
@@ -3237,14 +3194,14 @@ static int useHandleRights() {
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)),
          static_cast<unsigned long long>(static_cast<uint64_t>(weak)));
 
-  // Asking for what the original does not have. The original carries every right a pageset can, so
-  // what makes this refusable is that the weak handle is the one being duplicated.
+  // Requesting a right the source lacks. The original has every pageset right, so what makes this
+  // refusable is that the weak handle is the one being duplicated.
   desktop::PagesetHandle stronger;
   debugf("Duplicating the weak handle back up to writable: %ld.\n",
          static_cast<long>(desktop::base::handleDuplicate(
              weak, kReadOnlyRights | desktop::PagesetRights::kWrite, &stronger)));
 
-  // A handle that may not be duplicated at all, made by duplicating one that may.
+  // A handle that cannot be duplicated, created by duplicating one that can.
   desktop::PagesetHandle terminal;
   error = desktop::base::handleDuplicate(pageset, desktop::PagesetRights::kRead, &terminal);
   if (error == desktop::SystemCallError::kSuccess) {
@@ -3256,14 +3213,14 @@ static int useHandleRights() {
     desktop::base::handleClose(terminal);
   }
 
-  // Both handles name the one pageset, so this is refused for the rights it lacks rather than for
-  // anything about what it names -- pagesetAlloc through the original works either side of it.
+  // Both handles refer to the same pageset, so this is refused for missing rights, not because of
+  // the object: pagesetAlloc through the original works before and after.
   debugf("Allocating through the weak handle: %ld, and through the original: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(weak, 0, kExtent)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kExtent)));
 
-  // Room for several mappings of the pageset, so that the one refused below is refused for its
-  // rights and the one allowed has somewhere to go.
+  // Room for several mappings, so the refused one below is refused for its rights and the allowed
+  // one has space.
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
   error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 4 * kExtent, &reserved, &vmar);
@@ -3280,8 +3237,8 @@ static int useHandleRights() {
   request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
   request.pageset = weak;
 
-  // Read through the weak handle is allowed, and read and write is not. The VMAR is the same one in
-  // both, so the only thing that differs is what the pageset handle permits.
+  // Read-only through the weak handle is allowed; read-write is not. The VMAR is the same, so only
+  // the pageset handle's rights differ.
   uintptr_t mapped = 0;
   debugf("Mapping the weak handle readable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&request, &mapped)));
@@ -3296,9 +3253,9 @@ static int useHandleRights() {
   debugf("Mapping it writable: %ld, and the original writable: %ld.\n", static_cast<long>(refused),
          static_cast<long>(allowed));
 
-  // An address space handle that may not be used for executable memory. What it reserves inherits
-  // that, so the refusal below comes from the VMAR handle rather than from the pageset -- which
-  // carries kExecute throughout.
+  // An address space handle that cannot be used for executable memory. Reservations made through it
+  // inherit that, so the refusal below comes from the VMAR handle rather than the pageset, which
+  // has kExecute throughout.
   desktop::AddressSpaceHandle restricted;
   error = desktop::base::handleDuplicate(
       desktop::kCurrentAddressSpace,
@@ -3344,14 +3301,12 @@ static int useHandleRights() {
   return 0;
 }
 
-// Exercises the reserved handles, which are the three constants naming what this process is already
-// inside.
+// Exercises the reserved handles, the three constants naming what this process already runs inside.
 //
-// What they will not do is the point. None of them occupies a handle table slot, so the three calls
-// that need one refuse them, and duplicating is how a caller that means any of those gets a handle
-// it can use -- which is the only thing the three system calls these replaced ever did.
+// The point is what they refuse. None occupies a handle table slot, so the three calls needing one
+// reject them; duplicating is how a caller gets an ordinary handle to use instead.
 static int useReservedHandles() {
-  // kInvalid, which is EINVAL, which is 22. There is no reference to release.
+  // kInvalid (EINVAL, 22): there is no reference to release.
   debugf("Closing the reserved handles: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(desktop::kCurrentProcess)),
          static_cast<long>(desktop::base::handleClose(desktop::kCurrentThread)),
@@ -3370,16 +3325,16 @@ static int useReservedHandles() {
     return 1;
   }
 
-  // The same refusal twice more. A binding is recorded against the handle it was made through and
-  // a message moves a handle out of the sender's table, and neither is something a reserved value
-  // can take part in.
+  // The same refusal twice more. A binding is recorded against the handle it was made through, and
+  // sending a message moves a handle out of the sender's table; a reserved value can take part in
+  // neither.
   desktop::Handle sent = desktop::kCurrentProcess;
   debugf("Waiting on one, and sending one: %ld, %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(desktop::kCurrentThread, port, 0, 0)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, &sent, 1)));
 
-  // What a caller that meant any of the three does instead. The duplicate is an ordinary handle, so
-  // threadCreate takes it exactly as it takes kCurrentProcess -- and this one has to be closed.
+  // What a caller does instead: the duplicate is an ordinary handle, so threadCreate accepts it as
+  // it does kCurrentProcess, and it must be closed.
   desktop::ProcessHandle self;
   error =
       desktop::base::handleDuplicate(desktop::kCurrentProcess, desktop::ProcessRights::kAll, &self);
@@ -3392,8 +3347,8 @@ static int useReservedHandles() {
          static_cast<unsigned long long>(static_cast<uint64_t>(self)),
          static_cast<long>(desktop::base::handleClose(self)));
 
-  // The one reserved handle that answers differently in each thread. Every thread of this process
-  // reaches this with the same constant and is told a different number.
+  // The one reserved handle that differs per thread: every thread uses the same constant and gets a
+  // different number.
   uint64_t identifier = 0;
   error = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
   debugf("This thread is %llu, read through the reserved handle: %ld.\n",
@@ -3405,20 +3360,20 @@ static int useReservedHandles() {
   return 0;
 }
 
-// Waits for a single packet. portWait is vectored, and most of what is checked below is about one
-// packet at a time, so this is what keeps those calls saying what they are checking.
+// Waits for a single packet. portWait is vectored, and most checks below concern one packet at a
+// time.
 static desktop::SystemCallError waitOne(desktop::PortHandle port, desktop::PortPacket &packet,
                                         int64_t timeout) {
   size_t count = 1;
   return desktop::base::portWait(port, &packet, &count, timeout);
 }
 
-// Exercises ports: the queue, the order packets come off it in, the two rights a port handle can
-// carry, and the bound on how many packets one holds.
+// Exercises ports: the queue, the order packets leave it, the two rights a port handle can carry,
+// and the limit on queued packets.
 //
-// Everything here is one thread, so the port is never empty when a packet is expected. The waits
-// that do block are the ones with a timeout on an empty port, which is the case that runs the whole
-// of the machinery: the thread is descheduled and the timer is what brings it back.
+// Everything here is one thread, so the port is never empty when a packet is expected. The blocking
+// waits are the ones with a timeout on an empty port, which exercises the whole mechanism: the
+// thread is descheduled and its timer wakes it.
 static int usePort() {
   desktop::PortHandle port;
   auto error = desktop::base::portCreate(&port);
@@ -3429,8 +3384,8 @@ static int usePort() {
 
   debugf("Created port %llu.\n", static_cast<unsigned long long>(static_cast<uint64_t>(port)));
 
-  // Three packets in, three out. The keys are the kernel's to carry and nobody's to interpret, so
-  // what the order below shows is the queue rather than anything about the values.
+  // Three packets in, three out. The keys are opaque to the kernel, so the order below shows only
+  // the queue's behavior.
   for (uintptr_t key = 1; key <= 3; ++key) {
     desktop::PortPacket packet{};
     packet.key = key;
@@ -3455,9 +3410,9 @@ static int usePort() {
            static_cast<unsigned long>(received.type));
   }
 
-  // Several at once, which is what a waiter with a queue in front of it does: the call waits for
-  // the first and then takes whatever else is already there, so collecting five costs one call
-  // rather than five. Asking for more than are queued is answered with what there is.
+  // Several at once, as a waiter with a backlog would: the call waits for the first and takes
+  // whatever else is queued, so collecting five costs one call. Requesting more than are queued
+  // returns what there is.
   for (uintptr_t key = 10; key < 15; ++key) {
     desktop::PortPacket packet{};
     packet.key = key;
@@ -3476,19 +3431,19 @@ static int usePort() {
   debugf("Asking for 8 packets with 5 queued: %ld, got %llu.\n", static_cast<long>(error),
          static_cast<unsigned long long>(batched));
 
-  // Room for nothing is refused rather than waited on: a call with nowhere to put a packet could
-  // never report one. kInvalid is EINVAL, which is 22.
+  // Space for no packets is rejected rather than waited on, since such a call could never report
+  // one. kInvalid (EINVAL, 22).
   size_t none = 0;
   debugf("Asking for no packets at all: %ld.\n",
          static_cast<long>(desktop::base::portWait(port, batch, &none, 0)));
 
-  // Nothing is queued now. A timeout of zero takes what is there and does not wait, so this returns
-  // straight away with kNotReady, which is EAGAIN, which is 11.
+  // Nothing queued. A zero timeout takes what is there without waiting, so this returns immediately
+  // with kNotReady (EAGAIN, 11).
   desktop::PortPacket nothing{};
   debugf("Polling an empty port: %ld.\n", static_cast<long>(waitOne(port, nothing, 0)));
 
-  // The same on an empty port with a timeout, which really does block: the thread is descheduled
-  // and woken by its timer. The elapsed time is the evidence that it waited rather than returning.
+  // The same on an empty port with a timeout, which really blocks: the thread is descheduled and
+  // woken by its timer. The elapsed time shows it waited.
   timespec before;
   timespec after;
   clock_gettime(CLOCK_MONOTONIC, &before);
@@ -3500,9 +3455,9 @@ static int usePort() {
   debugf("Waiting 50000 microseconds for a packet nobody sent: %ld, after %lld.\n",
          static_cast<long>(timedOut), static_cast<long long>(elapsed));
 
-  // And that the wait above gave back what it took to make it. A port is a counting object, and a
-  // wait registers for one of the count before it blocks; a timeout that kept it would leave this
-  // packet unreported and every packet after it one behind.
+  // And the wait above released its registration. A port is a counting object, and a wait registers
+  // for one count before blocking; a timeout that kept it would leave this packet unreported and
+  // every later one delayed by one.
   desktop::PortPacket afterTimeout{};
   afterTimeout.key = 99;
   auto sent = desktop::base::portSend(port, &afterTimeout);
@@ -3511,16 +3466,16 @@ static int usePort() {
   debugf("Sending one after the timeout -- send: %ld, take: %ld, key %lld.\n",
          static_cast<long>(sent), static_cast<long>(took), static_cast<long long>(recovered.key));
 
-  // Every type but kUser belongs to the kernel, and a program that sends one is refused rather than
-  // being able to forge a packet a waiter would trust. kInvalid is EINVAL, which is 22.
+  // Every type except kUser belongs to the kernel, and a program sending one is refused, so it
+  // cannot forge a packet a waiter would trust. kInvalid (EINVAL, 22).
   desktop::PortPacket forged{};
   forged.key = 4;
   forged.type = desktop::PortPacket::Type::kChannel;
   debugf("Sending a packet the kernel reserves: %ld.\n",
          static_cast<long>(desktop::base::portSend(port, &forged)));
 
-  // The two halves of what a port handle permits, each handed out without the other. This is what a
-  // server does with a port: it keeps the one that can wait and gives away ones that can only send.
+  // The two parts of a port handle's permissions, each granted without the other, as a server does:
+  // it keeps the handle that can wait and hands out ones that can only send.
   desktop::PortHandle sender;
   desktop::PortHandle waiter;
   error = desktop::base::handleDuplicate(port, desktop::PortRights::kSend, &sender);
@@ -3537,9 +3492,8 @@ static int usePort() {
   packet.key = 5;
   packet.type = desktop::PortPacket::Type::kUser;
 
-  // Sending through the send handle works and waiting on it does not, and the other way round for
-  // the wait handle. All three handles name the one port, so the only thing that differs is what
-  // each of them permits. kAccess is EFAULT, which is 14.
+  // Sending through the send handle works and waiting on it does not, and the reverse for the wait
+  // handle. All three refer to the same port, so only their rights differ. kAccess (EFAULT, 14).
   debugf("Through the send handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(sender, &packet)),
          static_cast<long>(waitOne(sender, nothing, 0)));
@@ -3548,9 +3502,9 @@ static int usePort() {
          static_cast<long>(desktop::base::portSend(waiter, &packet)),
          static_cast<long>(waitOne(waiter, nothing, 0)));
 
-  // Filling it. A port holds a bounded number of packets, so a sender that outruns its reader is
-  // told so instead of spending the kernel's memory; the count is the kernel's and is not part of
-  // the interface, which is why this looks for the refusal rather than expecting a number.
+  // Filling it. A port holds a bounded number of packets, so a sender outrunning its reader is told
+  // rather than consuming kernel memory. The limit is not part of the interface, so this looks for
+  // the refusal rather than a specific count.
   int queued = 1;
   for (;;) {
     packet.key = static_cast<uintptr_t>(queued) + 5;
@@ -3564,15 +3518,15 @@ static int usePort() {
 
   debugf("Filling the port: %d packets queued, then %ld.\n", queued, static_cast<long>(error));
 
-  // Room again once something has been taken off, which is what makes a full port a state the
-  // sender can act on rather than a failure.
+  // Room again once something is taken off, so a full port is a state the sender can act on, not a
+  // failure.
   desktop::PortPacket drained{};
   debugf("Taking one off: %ld, key %llu. Sending again: %ld.\n",
          static_cast<long>(waitOne(port, drained, -1)),
          static_cast<unsigned long long>(drained.key),
          static_cast<long>(desktop::base::portSend(port, &packet)));
 
-  // The packets still queued go with the port, which goes when the last handle naming it does.
+  // Packets still queued are freed with the port, when its last handle closes.
   debugf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(sender)),
          static_cast<long>(desktop::base::handleClose(waiter)),
          static_cast<long>(desktop::base::handleClose(port)));
@@ -3580,14 +3534,13 @@ static int usePort() {
   return 0;
 }
 
-// Exercises channels: the queue at each end, the bound on it, the rights a channel handle can
-// carry, and the thing a channel has that a port does not -- a message that carries handles, which
-// leave the sender's table and arrive in the receiver's.
+// Exercises channels: the queue at each end, its limit, channel handle rights, and what a channel
+// has that a port does not: messages carrying handles, which leave the sender's table and arrive in
+// the receiver's.
 //
-// Everything here is one process holding both ends, so what a handle transfer moves is a handle
-// rather than an object between address spaces. That is the whole of the mechanism either way: the
-// receiving table is the one the call was made against, and holding both ends only makes the two
-// halves visible in one place.
+// One process holds both ends here, so a transfer moves a handle within one table rather than
+// between address spaces. The mechanism is the same either way: the receiving table is the one the
+// call is made against.
 static int useChannel() {
   desktop::ChannelHandle first;
   desktop::ChannelHandle second;
@@ -3601,8 +3554,8 @@ static int useChannel() {
          static_cast<unsigned long long>(static_cast<uint64_t>(first)),
          static_cast<unsigned long long>(static_cast<uint64_t>(second)));
 
-  // One message each way. A channel is bi-directional, so the two ends differ in nothing but which
-  // queue each of them reads.
+  // One message each way. A channel is bidirectional, so its ends differ only in which queue each
+  // reads.
   const char question[] = "Are you there?";
   const char answer[] = "Yes.";
 
@@ -3622,8 +3575,8 @@ static int useChannel() {
          static_cast<long>(error), static_cast<long>(received),
          static_cast<unsigned long long>(size), buffer);
 
-  // A message with nothing in it. Neither a payload nor a handle is required, so this is a message
-  // whose whole content is that it arrived.
+  // An empty message. Neither payload nor handles are required, so its content is only that it
+  // arrived.
   size = 0;
   handles = 0;
   error = desktop::base::channelWrite(first, nullptr, 0, nullptr, 0);
@@ -3632,8 +3585,8 @@ static int useChannel() {
          static_cast<long>(error), static_cast<long>(received),
          static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
 
-  // Three in, three out. Messages keep their boundaries and their order: what comes back is the
-  // third write rather than the tail of one long stream.
+  // Three in, three out. Messages keep their boundaries and order: the result is the third write,
+  // not the tail of a stream.
   for (char tag = '1'; tag <= '3'; ++tag) {
     char message[] = {'m', 'e', 's', 's', 'a', 'g', 'e', ' ', tag, '\0'};
     if (desktop::base::channelWrite(first, message, sizeof(message), nullptr, 0) !=
@@ -3650,15 +3603,15 @@ static int useChannel() {
     debugf("Read %ld: \"%s\".\n", static_cast<long>(received), buffer);
   }
 
-  // Nothing queued now, and the other end is still open, so this is nothing yet rather than nobody
-  // left. kNotReady is EAGAIN, which is 11.
+  // Nothing queued and the other end still open, so this means nothing yet rather than peer closed.
+  // kNotReady (EAGAIN, 11).
   size = sizeof(buffer);
   handles = 0;
   debugf("Reading an empty channel: %ld.\n",
          static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)));
 
-  // Partial reads are not allowed, so a buffer that is too small leaves the message where it is and
-  // is told what reading it would take. kOutOfBounds is ERANGE, which is 34.
+  // Partial reads are not allowed: a too-small buffer leaves the message queued and reports the
+  // size needed. kOutOfBounds (ERANGE, 34).
   const char large[] = "This one does not fit in four bytes.";
   error = desktop::base::channelWrite(first, large, sizeof(large), nullptr, 0);
   if (error != desktop::SystemCallError::kSuccess) {
@@ -3673,20 +3626,20 @@ static int useChannel() {
          static_cast<unsigned long long>(sizeof(large)), static_cast<long>(received),
          static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
 
-  // The message survived the refusal, so asking again with what it asked for reads it.
+  // The message survived the refusal, so reading again with the required size succeeds.
   received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
   debugf("Asking again with %llu: %ld, \"%s\".\n", static_cast<unsigned long long>(sizeof(large)),
          static_cast<long>(received), buffer);
 
-  // The two limits the interface states. Neither pointer is looked at, because a request outside
-  // the limits is refused before anything is read. kInvalid is EINVAL, which is 22.
+  // The interface's two stated limits. Neither pointer is examined, since out-of-limit requests are
+  // rejected before anything is read. kInvalid (EINVAL, 22).
   desktop::Handle none[1] = {};
   debugf("Writing 65537 bytes: %ld. Writing 65 handles: %ld.\n",
          static_cast<long>(desktop::base::channelWrite(first, buffer, 65537, nullptr, 0)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, none, 65)));
 
-  // A handle in a message. The pageset goes in the sender's message and comes out of the receiver's
-  // read, and the value it had here is not a name for anything afterwards.
+  // A handle in a message. The pageset enters with the sender's message and leaves with the
+  // receiver's read, and its value here no longer refers to anything afterward.
   desktop::PagesetHandle pageset;
   error = desktop::base::pagesetCreate(0x1000, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
@@ -3706,22 +3659,20 @@ static int useChannel() {
          static_cast<long>(received), static_cast<unsigned long long>(handles),
          static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].handle)));
 
-  // What the read said the handle names and permits, which is the only place those answers appear:
-  // nothing a receiver can call afterwards reports either. kPageset is 3, and every pageset right
-  // is 0x7f.
+  // The read reports the handle's type and rights, which nothing else a receiver can call reports.
+  // kPageset is 3, and all pageset rights are 0x7f.
   debugf("It names type %lu and permits %#llx.\n", static_cast<unsigned long>(delivered[0].type),
          static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].rights)));
 
-  // What the sender gave up and what the receiver got. The old value names nothing, which is
-  // kBadFile -- 9 -- and the new one still names the pageset, which is what allocating into it
-  // shows.
+  // What the sender lost and the receiver gained: the old value refers to nothing (kBadFile, 9),
+  // and the new one still refers to the pageset, as allocating into it shows.
   auto arrived = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0].handle));
   debugf("Closing the handle that was sent: %ld. Allocating through the one that arrived: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(arrived, 0, 0x1000)));
 
-  // Rights belong to the handle rather than to what it names, so a weaker duplicate arrives weaker.
-  // Read and transfer and nothing else is 0x0a.
+  // Rights belong to the handle, so a weaker duplicate arrives weaker. Read and transfer only is
+  // 0x0a.
   desktop::PagesetHandle narrowed;
   error = desktop::base::handleDuplicate(
       arrived, desktop::PagesetRights::kRead | desktop::PagesetRights::kTransfer, &narrowed);
@@ -3743,8 +3694,8 @@ static int useChannel() {
   debugf("Closing what it arrived as: %ld.\n",
          static_cast<long>(desktop::base::handleClose(delivered[0].handle)));
 
-  // A handle without the transfer right cannot leave, and the refusal costs the sender nothing:
-  // the handle is still here to be closed afterwards. kAccess is EFAULT, which is 14.
+  // A handle without the transfer right cannot be sent, and the refusal costs the sender nothing:
+  // the handle is still here to close afterward. kAccess (EFAULT, 14).
   desktop::PagesetHandle untransferable;
   error = desktop::base::handleDuplicate(
       arrived, desktop::PagesetRights::kAll & ~desktop::PagesetRights::kTransfer, &untransferable);
@@ -3758,8 +3709,8 @@ static int useChannel() {
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, carried, 1)),
          static_cast<long>(desktop::base::handleClose(untransferable)));
 
-  // Neither end of a channel may be sent through it. The message would hold a reference to an end
-  // whose queue holds the message, and nothing would ever release either.
+  // Neither end of a channel may be sent through it: the message would hold a reference to an end
+  // whose queue holds the message, and neither would ever be released.
   desktop::Handle ends[1] = {first};
   auto ownEnd = desktop::base::channelWrite(first, nullptr, 0, ends, 1);
 
@@ -3776,9 +3727,9 @@ static int useChannel() {
   debugf("Closing the pageset that never left: %ld.\n",
          static_cast<long>(desktop::base::handleClose(arrived)));
 
-  // The two halves of what a channel handle permits, each handed out without the other. This is
-  // what a server does with a channel it has accepted: it keeps what it needs and gives away an end
-  // that can only talk in one direction.
+  // The two parts of a channel handle's permissions, each granted without the other, as a server
+  // does with an accepted channel: it keeps what it needs and hands out an end that can only
+  // communicate one way.
   desktop::ChannelHandle readOnly;
   desktop::ChannelHandle writeOnly;
   error = desktop::base::handleDuplicate(first, desktop::ChannelRights::kRead, &readOnly);
@@ -3804,9 +3755,9 @@ static int useChannel() {
       static_cast<long>(desktop::base::channelWrite(writeOnly, nullptr, 0, nullptr, 0)),
       static_cast<long>(desktop::base::channelRead(writeOnly, buffer, &size, nullptr, &handles)));
 
-  // Filling one end. A channel holds a bounded number of messages, so a writer that outruns its
-  // reader is told so instead of spending the kernel's memory; the count is the kernel's and is not
-  // part of the interface, which is why this looks for the refusal rather than expecting a number.
+  // Filling one end. A channel holds a bounded number of messages, so a writer outrunning its
+  // reader is told rather than consuming kernel memory. The limit is not part of the interface, so
+  // this looks for the refusal rather than a specific count.
   int queued = 0;
   for (;;) {
     error = desktop::base::channelWrite(first, &queued, sizeof(queued), nullptr, 0);
@@ -3819,8 +3770,8 @@ static int useChannel() {
 
   debugf("Filling one end: %d messages queued, then %ld.\n", queued, static_cast<long>(error));
 
-  // Room again once something has been taken off, which is what makes a full channel a state the
-  // writer can act on rather than a failure.
+  // Room again once something is taken off, so a full channel is a state the writer can act on, not
+  // a failure.
   size = sizeof(buffer);
   handles = 0;
   debugf("Taking one off: %ld. Writing again: %ld.\n",
@@ -3833,8 +3784,8 @@ static int useChannel() {
          static_cast<long>(desktop::base::handleClose(first)),
          static_cast<long>(desktop::base::handleClose(second)));
 
-  // What happens to the end that is left. A fresh channel, because the one above is full of
-  // messages nobody is going to read.
+  // What happens to the remaining end. A fresh channel, since the one above is full of unread
+  // messages.
   desktop::ChannelHandle survivor;
   desktop::ChannelHandle doomed;
   error = desktop::base::channelCreate(&survivor, &doomed);
@@ -3848,8 +3799,8 @@ static int useChannel() {
   debugf("Wrote %ld, then closed the far end: %ld.\n", static_cast<long>(error),
          static_cast<long>(desktop::base::handleClose(doomed)));
 
-  // What was already written is still there to be read. Only once it has all been taken does the
-  // channel say there is nobody left, which is kNotFound -- ENOENT, which is 2.
+  // Already-written messages can still be read. Only once all are taken does the channel report the
+  // peer gone: kNotFound (ENOENT, 2).
   size = sizeof(buffer);
   handles = 0;
   received = desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles);
@@ -3881,8 +3832,8 @@ static desktop::base::Task awaitChannel(desktop::base::Executor &executor,
                                         desktop::ChannelHandle channel, int *finished) {
   auto status = co_await desktop::base::Awaitable(executor, channel);
 
-  // Read until the channel says there is nothing left, because a packet says it is worth looking
-  // rather than that something is certainly there.
+  // Read until the channel is empty, since a packet means data may be there, not that it certainly
+  // is.
   int read = 0;
   for (;;) {
     char buffer = 0;
@@ -3928,8 +3879,8 @@ static int useExecutor() {
   executor.spawn(awaitTimer(executor, timer, &finished));
   executor.spawn(awaitChannel(executor, first, &finished));
 
-  // Neither has run yet: spawning queues a task rather than starting it, so both are waiting for
-  // the loop below rather than for whichever of them was written first.
+  // Neither has run yet: spawning queues a task rather than starting it, so both wait for the loop
+  // below rather than running in the order written.
   desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 30000, 0);
 
   char message = 'x';
@@ -3950,15 +3901,15 @@ struct SortAbandoned : std::runtime_error {
   explicit SortAbandoned(const char *reason) : std::runtime_error(reason) {}
 };
 
-// Thrown from inside qsort, which is C and has no landing pad of its own.
+// Thrown from inside qsort, which is C and has no landing pads of its own.
 static int abandonCompare(const void *, const void *) { throw SortAbandoned("comparator gave up"); }
 
-// Exercises the RPC envelope and the generated interface description over a real channel: a header
-// and a Cap'n Proto payload written as one message, with a handle travelling beside them in the
-// channel's handle array rather than inside the payload.
+// Exercises the RPC envelope and generated interface description over a real channel: a header and
+// a Cap'n Proto payload in one message, with a handle carried in the channel's handle array rather
+// than the payload.
 //
-// The identifier, the ordinal and the handle marshalling all come from tools/capnpc-desktop.py
-// reading testservice.capnp, so nothing here writes down a number the schema already knows.
+// The identifier, ordinal and handle marshalling come from tools/capnpc-desktop.py reading
+// testservice.capnp, so nothing here repeats a number the schema defines.
 static int useRpcEnvelope() {
   using namespace desktop::base::rpc;
   using TestService = desktop::rpc::TestService;
@@ -3980,9 +3931,9 @@ static int useRpcEnvelope() {
     return 1;
   }
 
-  // A reply carrying attach's results. The pageset does not go in the payload: put writes a marker
-  // into the field the schema marked as a handle and appends the handle itself to the array the
-  // channel will move.
+  // A reply carrying attach's results. The pageset is not in the payload: put writes a marker into
+  // the field the schema marks as a handle and appends the handle to the array the channel will
+  // move.
   capnp::MallocMessageBuilder builder;
   auto results = builder.initRoot<::TestService::AttachResults>();
   results.setSize(0x1000);
@@ -3995,8 +3946,8 @@ static int useRpcEnvelope() {
   auto flat = capnp::messageToFlatArray(builder);
   auto payloadSize = flat.size() * sizeof(capnp::word);
 
-  // Eight byte aligned, so the payload sits word aligned behind the header. That is what capnp
-  // requires of anything it reads, and the buffer's alignment is the only place it can come from.
+  // 8-byte aligned, so the payload after the header is word-aligned, as capnp requires of anything
+  // it reads; the buffer's alignment is the only way to guarantee it.
   alignas(8) uint8_t message[1024];
   if (sizeof(MessageHeader) + payloadSize > sizeof(message)) {
     debugf("the exercise message does not fit in %zu bytes.\n", sizeof(message));
@@ -4036,14 +3987,14 @@ static int useRpcEnvelope() {
          valid == HeaderError::kValid ? "good" : "bad", static_cast<unsigned long>(header.txid),
          TestService::methodName(header.ordinal), static_cast<int>(header.kind));
 
-  // The payload begins where the header ends, word aligned because the buffer was.
+  // The payload starts where the header ends, word-aligned because the buffer is.
   capnp::FlatArrayMessageReader reader(
       kj::arrayPtr(reinterpret_cast<const capnp::word *>(received + sizeof(header)),
                    (receivedSize - sizeof(header)) / sizeof(capnp::word)));
   auto body = reader.getRoot<::TestService::AttachResults>();
 
-  // take reads the marker, takes the handle the channel delivered, and checks it names a pageset
-  // rather than whatever the far end happened to send.
+  // take reads the marker, takes the handle the channel delivered, and checks it is a pageset
+  // rather than whatever the peer happened to send.
   TestService::AttachResultsHandles incoming;
   auto handles = incoming.take(body, delivered, receivedHandles);
 
@@ -4055,8 +4006,8 @@ static int useRpcEnvelope() {
   debugf("  allocating through the pageset that arrived: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(incoming.pages, 0, 0x1000)));
 
-  // A handle of the wrong kind, which is what a peer speaking a different build of the interface
-  // sends. The marker says a handle is there and one is, so only the kind catches it.
+  // A handle of the wrong kind, as a peer using a different build of the interface would send. The
+  // marker says a handle is present and one is, so only the kind check catches it.
   desktop::HandleInfo mistyped[1] = {};
   mistyped[0].handle = delivered[0].handle;
   mistyped[0].type = desktop::ObjectType::kChannel;
@@ -4067,8 +4018,8 @@ static int useRpcEnvelope() {
          static_cast<int>(refused.take(body, mistyped, 1)),
          static_cast<int>(refused.take(body, delivered, 2)));
 
-  // What a receiver refuses before believing any of the above. Each of these is something a sender
-  // on the far end of a channel can put there, so each has to be an answer rather than a crash.
+  // What a receiver rejects before trusting any of the above. A peer can send each of these, so
+  // each must produce an error rather than a crash.
   MessageHeader ignored = {};
   auto damaged = sent;
   damaged.magic = kMagic + 1;
@@ -4094,14 +4045,13 @@ static int useRpcEnvelope() {
   return 0;
 }
 
-// The service half of the RPC exercise.
+// The service half of the RPC test.
 //
-// One override per method it answers. forget is deliberately left alone, so that what an
-// unimplemented method does is the generated default rather than something written here.
+// One override per implemented method. forget is deliberately not overridden, so an unimplemented
+// method gets the generated default.
 //
-// A handler owns the call it was given and may wait for anything it likes without stopping the loop
-// that read it. Both of these answer immediately, which the coroutine handles by running to
-// completion on the loop's own stack.
+// A handler owns its call and may wait without stopping the loop that read it. Both of these answer
+// immediately, so the coroutine runs to completion on the loop's stack.
 class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
   desktop::base::rpc::Handled describe(DescribeContext context) override {
@@ -4124,8 +4074,8 @@ public:
   desktop::base::rpc::Handled attach(AttachContext context) override {
     auto size = 0x1000 * context.params().getName().size();
 
-    // Two pages, so the caller can allocate a second one after the reply has gone and show that
-    // the handle it took out is still its own.
+    // Two pages, so the caller can allocate the second after the reply is gone, showing the handle
+    // it received is still its own.
     desktop::PagesetHandle pageset;
     if (auto error = desktop::base::pagesetCreate(0x2000, &pageset);
         error != desktop::SystemCallError::kSuccess) {
@@ -4135,8 +4085,8 @@ public:
 
     context.results().setSize(size);
 
-    // The pageset is named here rather than written into the payload. Sending is what turns it
-    // into a marker and a handle in the channel's array.
+    // The pageset is named here rather than written into the payload; sending turns it into a
+    // marker plus a handle in the channel's array.
     context.handles.pages = pageset;
 
     context.reply();
@@ -4144,8 +4094,7 @@ public:
   }
 };
 
-// The caller half. Runs on the same executor as the service, which is what makes this one thread
-// doing both rather than two talking past each other.
+// The caller half, on the same executor as the service, so one thread does both.
 static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
                                              desktop::rpc::TestService::Client testService,
                                              int &failures) {
@@ -4182,8 +4131,7 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
       debugf("  attach failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
-      // ok() already means the handle arrived and named a pageset. There is nothing here to check
-      // and no way to have forgotten to.
+      // ok() already means the handle arrived and is a pageset, so there is nothing more to check.
       debugf("  attach answered size %llu, and allocating through its handle: %ld.\n",
              static_cast<unsigned long long>(response.results().getSize()),
              static_cast<long>(desktop::base::pagesetAlloc(response.handles.pages, 0, 0x1000)));
@@ -4192,16 +4140,15 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
     }
   }
 
-  // A handle taken out of a reply has to outlive the reply. Whoever asked for it is holding it now,
-  // and the reply going out of scope is not a reason for it to stop working.
+  // A handle taken from a reply must outlive the reply: its holder owns it now.
   debugf("  the pageset still allocates once the reply has gone: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(kept, 0x1000, 0x1000)));
 
   desktop::base::handleClose(kept);
 
-  // A method the service does not implement. The generated default answers rather than the service
-  // author having written anything, and it cannot be described in the shape forget's results were
-  // declared in, so it comes back as a status.
+  // A method the service does not implement. The generated default answers without the service
+  // author writing anything, and the error cannot be expressed as forget's declared results, so it
+  // arrives as a status.
   {
     auto request = testService.forgetRequest();
 
@@ -4213,12 +4160,12 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// A caller the Client cannot be: one that sends a payload no encoder would produce.
+// A caller Client cannot act as: one sending a payload no encoder would produce.
 //
-// Raw rather than through Client, because Client encodes with capnp and what has to be tested here
-// is bytes that never came from capnp at all. The handler builds a reader over them, that throws,
-// and Handled turns the throw into an error reply. A service a client can stop by writing nonsense
-// at it is not a service, and this is the test of that claim.
+// Raw rather than through Client, since Client encodes with capnp and this tests bytes that never
+// came from capnp. The handler builds a reader over them, which throws, and Handled turns the
+// exception into an error reply. A service that malformed input could stop would be broken, and
+// this tests that it is not.
 static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
                                        desktop::ChannelHandle end, int &failures) {
   using namespace desktop::base::rpc;
@@ -4231,8 +4178,8 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
   header.ordinal = static_cast<uint16_t>(TestService::Method::kDescribe);
   header.kind = MessageKind::kCall;
 
-  // Exercise both decoding boundaries: a truncated segment and an out-of-bounds root pointer.
-  // The root declares one pointer field so decoding must validate a nonempty object.
+  // Exercise both decoding boundaries: a truncated segment and an out-of-bounds root pointer. The
+  // root declares one pointer field so decoding must validate a nonempty object.
   const uint64_t payloads[][2] = {{100ull << 32, 0}, {1ull << 32, (1ull << 48) | 0x0ffffffcull}};
   for (const auto &payload : payloads) {
     alignas(8) uint8_t nonsense[sizeof(header) + sizeof(payload)] = {};
@@ -4277,7 +4224,7 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
 }
 
 // Exercises the RPC runtime end to end: a service and a caller on one executor, a call with a
-// reply, a call whose reply carries a handle, and the two failures a caller can provoke.
+// reply, a call whose reply carries a handle, and the two failures a caller can cause.
 static int useRpc() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
@@ -4316,11 +4263,11 @@ static int useRpc() {
   return failures;
 }
 
-// The same service asked a question no encoder would ask it.
+// The same service sent a request no encoder would produce.
 //
-// Its own executor and its own channel, rather than a second turn on the ones above: a Server's
-// loop is a detached coroutine holding a reference to it, so the two cannot share an executor
-// unless they also share a lifetime. Nothing reads the caller's end here but the probe itself.
+// Its own executor and channel rather than reusing those above: a Server's loop is a detached
+// coroutine holding a reference to it, so the two could only share an executor if they also shared
+// a lifetime. Only the probe reads the caller's end.
 static int useRpcNonsense() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
@@ -4351,13 +4298,11 @@ static int useRpcNonsense() {
   return failures;
 }
 
-// Opens a name on the service registry this process was created holding, and hands back the
-// channel.
+// Opens a name on this process's service registry and returns the channel.
 //
-// Its own executor and its own transport, like the RPC exercises above and for the same reason: a
-// Client's reader is a detached coroutine holding a reference to it, so the two have to be torn
-// down together. That makes this the unit of one conversation, which is what asking a service
-// registry for something is.
+// Its own executor and transport, like the RPC tests above, for the same reason: a Client's reader
+// is a detached coroutine holding a reference to it, so the two must be torn down together. That
+// makes this one conversation, which is what a registry request is.
 static desktop::base::Task openClient(desktop::base::Executor &executor,
                                       desktop::rpc::ServiceRegistry::Client &serviceRegistry,
                                       const char *name, desktop::ChannelHandle &channel,
@@ -4369,8 +4314,8 @@ static desktop::base::Task openClient(desktop::base::Executor &executor,
   status = response.status();
 
   if (response.ok()) {
-    // ok() already means a handle arrived and that it named a channel, so there is nothing left to
-    // check about it. It outlives the reply, which is why it is taken out of the response.
+    // ok() already means a handle arrived and is a channel. It outlives the reply, so it is taken
+    // out of the response.
     channel = response.handles.service;
   }
 
@@ -4401,19 +4346,18 @@ static desktop::SystemCallError openService(const char *name, desktop::ChannelHa
   return status;
 }
 
-// Asks the Loader to start a program, on the channel this process was created holding.
+// Asks the Loader to start a program, over the channel this process was created with.
 //
-// Everything before this was a call to the kernel. This is a call to another program, over the one
-// handle this process began with, and what comes back is a process that neither the kernel nor this
-// program built -- it was built by the loader, in user mode, because it was asked to.
+// This is a call to another program rather than the kernel, and it returns a process built by the
+// Loader in user space on request.
 //
-// Twice, because the second one is what proves the loader gives a finished process back. A session
-// is collected at the launch after it ended, so a loader that never reclaimed anything and one that
-// does look identical until something is started for a second time.
+// Twice, since the second launch shows the Loader reclaims finished processes: a session is
+// collected at the launch after it ended, so a Loader that never reclaimed anything would look the
+// same until a second launch.
 static desktop::base::Task loaderClient(desktop::base::Executor &executor,
                                         desktop::rpc::Loader::Client &loader, int &failures) {
-  // Hello's own choice, which is what makes reading it back evidence that the process that ran was
-  // the one asked for rather than something that merely ended.
+  // Hello's own exit code, so reading it back shows the process that ran is the one requested, not
+  // just one that ended.
   constexpr long kHelloExitCode = 7;
 
   for (int turn = 1; turn <= 2; ++turn) {
@@ -4436,15 +4380,14 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
       break;
     }
 
-    // ok() already means a handle arrived and that it named a process, so there is nothing left to
-    // check about it. It outlives the reply, which is why it is taken out of the response.
+    // ok() already means a handle arrived and is a process. It outlives the reply, so it is taken
+    // out of the response.
     auto started = response.handles.process;
     debugf("  turn %d: the Loader started Hello, answering with process handle %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(started)));
 
-    // Waited for here rather than after the executor stops, because a handle to a process is a
-    // thing that becomes signalled and this is what waiting on one looks like when there is an
-    // executor to wait in.
+    // Waited for here rather than after the executor stops: a process handle becomes signaled, and
+    // this is how waiting on one looks inside an executor.
     if (auto status = co_await desktop::base::Awaitable(executor, started);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  waiting for Hello failed with %ld.\n", static_cast<long>(status));
@@ -4463,8 +4406,8 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     desktop::base::handleClose(started);
   }
 
-  // A name the archive does not carry. The loader has to answer rather than stop, because a service
-  // a caller can end by asking for the wrong thing is not a service.
+  // A name the archive does not contain. The Loader must answer rather than stop, since a caller
+  // could otherwise end the service by asking for the wrong thing.
   auto missing = loader.launchRequest();
   missing.setName("NotInTheArchive");
 
@@ -4477,9 +4420,9 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // A bare name is an application of the archive and a path is somewhere in the namespace, which is
-  // what a program off a volume is asked for by -- useNamespace does that one, where the namespace
-  // is already assembled. This is the same call reaching nowhere, which still has to be answered.
+  // A bare name is an archive application and a path is in the namespace, which is how programs on
+  // a volume are requested; useNamespace tests that once the namespace is assembled. This is the
+  // same call finding nothing, which must still be answered.
   auto absolute = loader.launchRequest();
   absolute.setName("/Nowhere/Apps/Hello");
 
@@ -4494,12 +4437,8 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Exercises the loader's own interface: the one thing this process can do that it was given rather
-// than born with.
-//
-// Reached through the service registry now rather than directly. The channel this process was
-// created holding is a ServiceRegistry, and the Loader is one of the things findable through it --
-// which is what makes it possible for there to be a second service at all.
+// Exercises the Loader's own interface, which this process reaches through the service registry it
+// was created with, where the Loader is one of the services available.
 static int useLoader() {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
@@ -4530,13 +4469,12 @@ static int useLoader() {
   return failures;
 }
 
-// A Stream this program serves itself, so that what a launched program prints comes back here
-// instead of going to the screen.
+// A Stream this program serves itself, so a launched program's output comes back here instead of to
+// the screen.
 //
-// This is the whole of what redirecting is. There is no mode, no path and nothing the child knows
-// about: the Loader put a channel in its table when it built it, the C library found that channel
-// in the auxiliary vector, and descriptor one is that channel. What is on the other end happens to
-// be this class.
+// That is all redirection is. There is no mode or path, and the child knows nothing: the Loader put
+// a channel in its table when building it, the C library found it in the auxiliary vector, and
+// descriptor one is that channel. This class is on the other end.
 class CapturedStream : public desktop::rpc::Stream::Service {
 public:
   desktop::base::rpc::Handled write(WriteContext context) override {
@@ -4561,8 +4499,8 @@ private:
   std::string captured_;
 };
 
-// The other direction: bytes a child reads rather than writes. Once the fixture has been consumed
-// this answers with an empty result, which is the stream reaching end of file.
+// The other direction: bytes a child reads. Once the fixture is consumed this returns an empty
+// result, which is end of file.
 class CannedStream : public desktop::rpc::Stream::Service {
 public:
   explicit CannedStream(std::string contents) : contents_(std::move(contents)) {}
@@ -4593,15 +4531,15 @@ private:
   size_t position_ = 0;
 };
 
-// Launches Hello with a stream of this program's own, waits for it, and reads back what it printed.
+// Launches Hello with a stream this program serves, waits for it, and reads back its output.
 static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
                                               desktop::ChannelHandle stream, int &failures) {
   auto request = loader.launchRequest();
   request.setName("Hello");
 
-  // Moved, not shared. The far end of the pair goes into the child's table as the process is made,
-  // and this end is the one being served above.
+  // Moved, not shared: the far end goes into the child's table as the process is created, and this
+  // end is served above.
   request.handles.standardOut = desktop::base::ChannelRef(stream);
 
   auto launched = co_await request.send();
@@ -4615,8 +4553,8 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
 
   desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
 
-  // Waiting for it is what makes the capture complete: everything it printed was written before it
-  // exited, and a reply this program sent is a write that had already arrived.
+  // Waiting makes the capture complete: everything it printed was written before it exited, and
+  // each reply this program sent acknowledged a write that had already arrived.
   auto ended = co_await desktop::base::Awaitable(executor, child.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for the redirected Hello failed with %ld.\n", static_cast<long>(ended));
@@ -4626,12 +4564,12 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Asking the Loader to end every app, which this program is not allowed to do.
+// Asking the Loader to end every app, which this program may not do.
 //
 // The restriction is the point. Only the program declaring the `power` service may ask, and the
-// Loader decides that from the session the connection was opened from rather than from anything in
-// the message -- so there is nothing this program could put in one to pass. The permitted path is
-// exercised by the Power service itself; see services/power.md.
+// Loader identifies the caller by the session the connection was opened from, not by the message,
+// so nothing this program could send would pass. The Power service exercises the permitted path;
+// see services/power.md.
 static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
                                              desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.endProgramsRequest();
@@ -4676,7 +4614,8 @@ static int refusesToEndPrograms() {
   return failures;
 }
 
-// Exercises redirection: a program's output going where its parent said rather than to the console.
+// Exercises redirection: a program's output going where its parent chose rather than to the
+// console.
 static int useRedirection() {
   debugf("Launching Hello with its output pointed back at this program:\n");
 
@@ -4707,8 +4646,8 @@ static int useRedirection() {
 
   desktop::base::handleClose(channel);
 
-  // What it printed, which went nowhere near the screen. Hello says three things and names itself
-  // in the first of them, which is what makes this the child's output rather than anybody else's.
+  // Its output, which never reached the screen. Hello prints three lines and names itself in the
+  // first, identifying the output as the child's.
   const auto &text = captured.captured();
   debugf("  captured %llu bytes of its output.\n", static_cast<unsigned long long>(text.size()));
 
@@ -4722,8 +4661,8 @@ static int useRedirection() {
     ++failures;
   }
 
-  // Printed back out, which goes to the console: this program was given no stream, so the two ends
-  // of the exercise are visibly different places.
+  // Printed again, to the console, since this program was given no stream, so the two ends of the
+  // test go visibly different places.
   size_t start = 0;
   while (start < text.size()) {
     auto end = text.find('\n', start);
@@ -4735,8 +4674,8 @@ static int useRedirection() {
   return failures;
 }
 
-// Both ends of the child's streams, closed from a task of their own rather than from inside the
-// handler that asks for it: the read that asks is still being unwound there.
+// Both ends of the child's streams, closed from their own task rather than inside the handler
+// requesting it, since the read that requested it is still unwinding there.
 struct StreamHangup {
   desktop::rpc::Stream::Server *input = nullptr;
   desktop::rpc::Stream::Server *output = nullptr;
@@ -4752,18 +4691,19 @@ static desktop::base::Task hangUpStreams(StreamHangup &ends) {
   co_return;
 }
 
-// What a program sees when the far end of its streams goes: a console window somebody closed.
+// What a program sees when the far end of its streams goes away, as when a console window is
+// closed.
 //
-// Reads are kept rather than answered, so the child is waiting on one when the hangup happens.
-// That first read is what triggers it: the parent has no other way of knowing the child has got
-// that far, and a pause in place of that signal would make this a race.
+// Reads are held rather than answered, so the child is waiting on one when the hangup happens. That
+// first read triggers the hangup: the parent has no other way to know the child got that far, and a
+// delay instead would make this racy.
 class HangingStream : public desktop::rpc::Stream::Service {
 public:
   HangingStream(desktop::base::Executor &executor, StreamHangup &ends)
       : executor_(executor), ends_(ends) {}
 
   desktop::base::rpc::Handled read(ReadContext context) override {
-    // The context owns the call's reply target, so keeping it is keeping the read pending.
+    // The context owns the call's reply target, so keeping it keeps the read pending.
     held_.push_back(std::move(context));
     if (held_.size() == 1) {
       executor_.spawn(hangUpStreams(ends_));
@@ -4790,14 +4730,13 @@ private:
   std::vector<ReadContext> held_;
 };
 
-// The child of the hangup test. Everything it checks happens after its streams have gone, so it
-// cannot say anything through them: failures go to the log, which is a channel of its own and
-// still there, and the count comes back as the exit status.
+// The hangup test's child. Everything it checks happens after its streams are gone, so it reports
+// failures to the log, a separate channel still open, and returns the count as its exit status.
 static int hungUpStreamsChild() {
   int failures = 0;
 
-  // Waiting here when the far end closes, which is the case that matters most: a read already
-  // pending when a console window is closed. No bytes and no error is the end of the input.
+  // Waiting here when the far end closes, the most important case: a read already pending when a
+  // console window is closed. No bytes and no error means end of input.
   char byte = 0;
   auto pending = read(STDIN_FILENO, &byte, 1);
   if (pending != 0) {
@@ -4806,8 +4745,8 @@ static int hungUpStreamsChild() {
     ++failures;
   }
 
-  // The other half: a read begun after the far end has gone rather than one that was already
-  // waiting. The two fail differently underneath and have to answer the same.
+  // The other case: a read started after the far end has gone rather than already waiting. The two
+  // fail differently internally and must report the same.
   auto again = read(STDIN_FILENO, &byte, 1);
   if (again != 0) {
     desktop::base::logError("A read of a stream that had gone answered %ld, errno %d.",
@@ -4815,8 +4754,7 @@ static int hungUpStreamsChild() {
     ++failures;
   }
 
-  // Ready rather than an error, so that a program polling around a delay is not left with no
-  // delay to wait out.
+  // Ready rather than an error, so a program polling around a delay still has a delay to wait out.
   pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
   auto ready = poll(&waiting, 1, 0);
   if ((ready != 1) || !(waiting.revents & POLLIN)) {
@@ -4825,8 +4763,8 @@ static int hungUpStreamsChild() {
     ++failures;
   }
 
-  // And the writer is told, rather than having its bytes diverted to the debug port for as long as
-  // it runs.
+  // The writer is told, rather than having its output diverted to the debug port for the rest of
+  // its run.
   auto written = write(STDOUT_FILENO, "gone", 4);
   if ((written != -1) || (errno != EIO)) {
     desktop::base::logError("Writing to a stream that had gone answered %ld, errno %d.",
@@ -4878,8 +4816,8 @@ static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &execut
   executor.stop();
 }
 
-// A program whose terminal goes while it is using it, which is what closing a console window does
-// to everything still connected to that Console. See services/output.md.
+// A program whose terminal disappears while in use, as closing a console window does to everything
+// connected to that Console. See services/output.md.
 static int useStreamHangup() {
   debugf("Taking a child's streams away while it is using them:\n");
 
@@ -4922,9 +4860,9 @@ static int useStreamHangup() {
   return failures;
 }
 
-// Runs the minimal zsh port as a real child, including one command that becomes a second child.
-// This is intentionally a language-level check rather than a version check: it proves that the
-// shell can parse and execute useful input with the process and file surfaces DesktopOS provides.
+// Runs the zsh port as a real child, including one command that starts a second child. A
+// language-level check rather than a version check: it shows the shell can parse and run useful
+// input with DesktopOS's process and file support.
 static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                                        desktop::rpc::Loader::Client &loader,
                                        desktop::ChannelHandle input, desktop::ChannelHandle output,
@@ -4937,24 +4875,23 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   arguments.set(1, "-f");
   arguments.set(2, "-c");
   arguments.set(
-      3, // Where the shell thinks it started, before anything moves it. zsh works this
-         // out by comparing stat(".") against stat($HOME) and then against stat($PWD), so
-         // it is really a check that two different directories have two different inode
-         // numbers -- with st_ino zero everywhere it accepted $HOME and believed it was
-         // in "/" whatever the environment said.
+      3, // Where the shell thinks it started. zsh determines this by comparing stat(".")
+         // with stat($HOME) and then stat($PWD), so this checks that two different
+         // directories have different inode numbers; with st_ino zero everywhere, zsh
+         // would conclude it was in $HOME.
       "print -- start:$PWD; "
       "print -- builtin:$DESKTOP_ZSH_TEST; "
       "shell_function() { print -- function:$1; }; shell_function works; "
       "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
       "print -- /Desktop/Apps/H*; "
       "Hello; print -- external:$?; "
-      // Checks shell path handling: relative paths use inherited PWD, and PATH lookup
-      // finds the installed Toybox applet symlinks.
+      // Checks path handling: relative paths use the inherited PWD, and PATH lookup finds the
+      // installed toybox links.
       "cd /Desktop/Settings/System || exit 11; wc -c Log.json; "
       "basename /one/two/three; "
-      // Every pipeline stage is an independently launched program. Absolute names are
-      // intentional where zsh has a builtin of the same name: a builtin cannot run in
-      // the shell and the Stream relay concurrently without cloning the shell.
+      // Every pipeline stage is a separately launched program. Absolute names are used where zsh
+      // has a builtin of the same name, since a builtin cannot run concurrently with the Stream
+      // relay without cloning the shell.
       "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
       "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
       "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
@@ -4964,16 +4901,16 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "  /Desktop/Apps/cat; "
       "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
       "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
-      // More than the relay's 64 KiB capacity, proving that a writer and reader make
-      // progress together instead of the shell buffering an entire command's output.
+      // More than the relay's 64 KiB capacity, showing that writer and reader make progress
+      // together rather than the shell buffering a command's entire output.
       "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
       "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
-      // head closes its input while yes is still writing. The runner ends the producer
-      // with the conventional SIGPIPE-shaped status even though the OS has no signals.
+      // head closes its input while yes is still writing. The runner ends the producer with the
+      // conventional SIGPIPE status, although the OS has no signals.
       "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
       "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
       "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
-      // The diagnostic begins on stderr, and |& is what puts it into sed's stdin.
+      // The diagnostic starts on stderr, and |& redirects it into sed's stdin.
       "/Desktop/Apps/ls /definitely-not-present |& "
       "  /Desktop/Apps/sed 's/^/pipeline-stderr:/'; "
       "/Desktop/Apps/false | /Desktop/Apps/true; "
@@ -4982,23 +4919,23 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
       "! /Desktop/Apps/true | /Desktop/Apps/false; "
       "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
-      // Rejected before wc is launched: only external stages are in the reduced model.
+      // Rejected before wc launches: only external stages are supported.
       "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
-      // Collection also resolves every executable before the first stage can start.
+      // Collection also resolves every executable before the first stage starts.
       "/Desktop/Apps/not-there | /Desktop/Apps/true; "
       "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
-      // Redirection. The shell performs these on its own descriptors, upstream's way,
-      // and the launcher hands a child whatever descriptors 0, 1 and 2 have become --
-      // so a builtin, a compound command and an external command all redirect through
-      // the one mechanism. The directory is made by the test before the shell starts.
+      // Redirection. The shell applies it to its own descriptors, as upstream does, and the
+      // launcher gives a child whatever descriptors 0, 1 and 2 have become, so builtins, compound
+      // commands and external commands all redirect the same way. The test creates the directory
+      // before the shell starts.
       "dir=/Volumes/Data/redirection; "
       "print -- one > $dir/out; print -- two >> $dir/out; "
-      // Two reads under one redirection, which is a compound command run in this shell:
-      // they share the descriptor, so the second continues where the first stopped.
+      // Two reads under one redirection: a compound command run in this shell, so they share the
+      // descriptor and the second continues where the first stopped.
       "{ read first; read second } < $dir/out; "
       "print -- redir-file:$first:$second; "
-      // The line that says fixfds() put descriptor 1 back. Everything after it in this
-      // capture is proof of the same thing, but this is the one that names it.
+      // The line showing fixfds() restored descriptor 1. Everything after it in the capture shows
+      // the same, but this line identifies it.
       "print -- redir-restored; "
       "/Desktop/Apps/sed 's/^/redir-in:/' < $dir/out; "
       "/Desktop/Apps/printf 'copied\\n' > $dir/copied; "
@@ -5011,21 +4948,20 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // Both ends of one child, neither of them this shell's.
       "/Desktop/Apps/cat < $dir/out > $dir/session; "
       "{ read through } < $dir/session; print -- redir-through:$through; "
-      // A closed descriptor. The child is given a stream that discards rather than one
-      // whose writes fail, which is not what POSIX says -- see ports/zsh/README.md.
+      // A closed descriptor. The child gets a stream that discards writes rather than one where
+      // writes fail, unlike POSIX; see ports/zsh/README.md.
       "/Desktop/Apps/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
       // MULTIOS is off, so the last redirection wins rather than a tee being forked.
       "print -- last > $dir/out > $dir/appended; "
       "read multios < $dir/appended; print -- redir-multios:$multios; "
-      // Still rejected, and rejected before anything is opened: process substitution
-      // is a second process joined by a pipe, and a subshell is a clone of this one.
-      // Under eval, because the diagnostic is an error and an error ends a -c script --
-      // eval is what puts the shell back on its feet so the rest of this can run.
+      // Still rejected, before anything is opened: process substitution needs a second process
+      // joined by a pipe, and a subshell is a clone of this one. Under eval, since the diagnostic
+      // is an error, which would end a -c script; eval recovers so the rest can run.
       "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
       "print -- redir-substitution:$?; "
       "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
-      // A here-string and a here-document, which are one path in zsh and are bytes in a
-      // descriptor of their own here rather than a temporary file somewhere.
+      // A here-string and a here-document, one path in zsh, implemented here as an in-memory
+      // descriptor rather than a temporary file.
       "read here <<< 'string'; print -- redir-herestring:$here; "
       "/Desktop/Apps/sed 's/^/redir-heredoc:/' <<EOF\n"
       "first\n"
@@ -5040,24 +4976,23 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "written\n"
       "EOF\n"
       "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
-      // exec, which redirects this shell rather than one command and is not put back
-      // afterwards. So the way back is the one every shell uses: keep a copy of the
-      // descriptor first. A child launched in between is given the file, because the
-      // launcher asks what descriptor 1 is rather than what it was.
+      // exec, which redirects this shell rather than one command, permanently. So the way back is
+      // the usual one: save a copy of the descriptor first. A child launched in between gets the
+      // file, since the launcher asks what descriptor 1 is now.
       "exec 3>&1; exec > $dir/session; "
       "print -- session-builtin; /Desktop/Apps/printf 'session-child\\n'; "
       "exec 1>&3 3>&-; "
       "{ read builtinLine; read childLine } < $dir/session; "
       "print -- redir-exec:$builtinLine:$childLine; "
-      // This shell's output is a capture rather than a screen, and says so. A file says so too,
-      // which is the same question asked of a descriptor that was redirected.
+      // This shell's output is a capture rather than a terminal, and reports so, as does a file,
+      // the same question asked of a redirected descriptor.
       "[[ -t 1 ]] && print -- tty-shell:yes || print -- tty-shell:no; "
       "{ [[ -t 1 ]] && print -- yes || print -- no } > $dir/out; "
       "read watched < $dir/out; print -- tty-file:$watched; "
       "/Desktop/Apps/tty | /Desktop/Apps/sed 's/^/tty-piped:/'; "
-      // A pipeline stage's own redirections, which the collector opens before any stage
-      // is launched: the shell has not become any of these processes and so cannot use
-      // its own descriptors for them.
+      // A pipeline stage's own redirections, which the collector opens before launching any stage:
+      // the shell has not become any of these processes, so it cannot use its own descriptors for
+      // them.
       "print -- gamma > $dir/out; print -- delta >> $dir/out; "
       "/Desktop/Apps/cat < $dir/out | /Desktop/Apps/sed 's/^/stage-in:/'; "
       "/Desktop/Apps/printf 'piped\\n' | /Desktop/Apps/tr a-z A-Z > $dir/copied; "
@@ -5070,16 +5005,16 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/ls /definitely-not-present |& /Desktop/Apps/sed 's/^/stage-merged:/' "
       "  > $dir/merged; "
       "read staged < $dir/merged; print -- stage-merged-file:${staged:+seen}; "
-      // Refused: the pipe owns the end a middle stage would be redirecting, and nothing
-      // is opened or launched for a pipeline that says otherwise.
+      // Rejected: the pipe owns the end a middle stage would redirect, and nothing is opened or
+      // launched for such a pipeline.
       "/Desktop/Apps/cat > $dir/session | /Desktop/Apps/wc -l; "
       "print -- stage-rejected:$?; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
-  // A HOME that is deliberately not where the shell starts, which is what makes the check above
-  // mean something: zsh prefers $HOME when it cannot tell the two apart.
+  // A HOME deliberately different from where the shell starts, which makes the check above
+  // meaningful, since zsh prefers $HOME when it cannot tell the two apart.
   environment.set(1, "HOME=/");
   environment.set(2, "TERM=dumb");
   environment.set(3, "DESKTOP_ZSH_TEST=passed");
@@ -5112,9 +5047,9 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Where the redirection cases in the script below write. Made here rather than by the shell so
-// that what is being tested is redirection and not whichever toybox command would have made it,
-// and cleaned first because the volume is not remade between boots.
+// Where the script's redirection cases write. Created here rather than by the shell, so the test is
+// of redirection and not of whichever toybox command would create it, and cleaned first since the
+// volume persists across boots.
 constexpr const char *kRedirectionDirectory = "/Volumes/Data/redirection";
 
 static void clearRedirectionDirectory() {
@@ -5170,8 +5105,8 @@ static int useZsh() {
       "/Desktop/Apps/Hello",
       "Hello from Hello",
       "external:7",
-      // The relative name a child could only have resolved from an inherited directory, printed
-      // by a command the shell found on PATH under its own name.
+      // A relative name a child could only resolve from an inherited directory, printed by a
+      // command the shell found on PATH under its own name.
       "Log.json",
       "three",
       "pipeline-basic:alpha",
@@ -5189,7 +5124,7 @@ static int useZsh() {
       "pipeline-not:0,1:0",
       "pipeline-rejected:1",
       "pipeline-not-found:127,127:127",
-      // Redirection: what was written, and that the shell still had its own output afterwards.
+      // Redirection: what was written, and that the shell still had its own output afterward.
       "redir-file:one:two",
       "redir-restored",
       "redir-in:one",
@@ -5244,9 +5179,9 @@ static int useZsh() {
   return failures;
 }
 
-// A terminal of this program's own: it answers what the console answers, hands a child the bytes
-// somebody would have typed at it, and keeps what the child drew. That is what makes the line
-// editor checkable here rather than only by somebody at a keyboard.
+// A terminal served by this program: it responds as the console does, gives a child scripted
+// keystrokes, and keeps what the child drew, so the line editor can be tested without a person at a
+// keyboard.
 class TerminalStream : public desktop::rpc::Stream::Service {
   struct ForegroundConnection {
     desktop::base::Channel channel;
@@ -5268,8 +5203,8 @@ public:
     co_return;
   }
 
-  // Once the script is used up this still answers empty as a safety net, but the test requires the
-  // final raw Ctrl-D to make zsh exit before it asks for that fallback.
+  // Once the script is used up this still returns empty as a safety net, but the test requires the
+  // final raw Ctrl-D to make zsh exit before it reaches that fallback.
   desktop::base::rpc::Handled read(ReadContext context) override {
     auto wanted = static_cast<size_t>(context.params().getCount());
 
@@ -5373,9 +5308,9 @@ public:
 
   const std::string &captured() const { return captured_; }
 
-  // How many times something asked to read a key at a time and draw its own line, which is the
-  // whole of what a line editor needs a terminal for. Once per line it edits, so more than one
-  // means it went on editing after whatever happened in between.
+  // How many times something asked to read a key at a time and draw its own line, which is all a
+  // line editor needs a terminal for. Once per edited line, so more than one means editing
+  // continued after whatever happened between.
   unsigned edits() const { return edits_; }
   unsigned emptyReads() const { return emptyReads_; }
   unsigned foregroundClaims() const { return foregroundClaims_; }
@@ -5423,8 +5358,8 @@ private:
   unsigned interruptReplies_ = 0;
 };
 
-// Starts an interactive shell on that terminal. No -c and no script: what makes this shell read a
-// line is that its input says it is a terminal, which is the same thing that makes it use ZLE.
+// Starts an interactive shell on that terminal. No -c and no script: the shell reads lines because
+// its input reports being a terminal, which also makes it use ZLE.
 static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
                                        desktop::rpc::Loader::Client &loader,
                                        desktop::ChannelHandle input, desktop::ChannelHandle output,
@@ -5464,7 +5399,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// The line editor, end to end: completion, a command, an up arrow, and a return.
+// The line editor end to end: completion, a command, the up arrow, and Enter.
 static int useZle() {
   debugf("Running zsh's line editor against a terminal of this program's own:\n");
 
@@ -5480,14 +5415,13 @@ static int useZle() {
 
   int failures = 0;
 
-  // The arithmetic is what makes the check mean something: what is typed says 6*7 and what comes
-  // back says 42, so a 42 in the capture is a command that ran rather than a line that echoed.
+  // The arithmetic makes the check meaningful: the typed line says 6*7 and the output says 42, so a
+  // 42 in the capture means a command ran, not that the line echoed.
   //
-  // The external command in front of it is the point of the first line rather than scenery. Running
-  // one takes the path that upstream only reaches after forking, and everything on that path is
-  // written for a process that is about to become the command -- including turning the line editor
-  // off. Nothing here forks, so a shell that runs `true` and then still edits is a shell that did
-  // not do that to itself.
+  // The external command before it is the point of the first line. Running one takes the path
+  // upstream only reaches after fork, where everything assumes a process about to become the
+  // command, including turning off the line editor. Nothing forks here, so a shell that runs `true`
+  // and still edits did not do that to itself.
   TerminalStream terminal(executor,
                           "print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
                           // The first TAB loads zsh/compctl and completes a builtin command name.
@@ -5512,8 +5446,8 @@ static int useZle() {
                           "\4",
                           {3, 4, 5});
 
-  // Two channels and one terminal behind them, because a process is given a stream per descriptor
-  // and this is one screen and one keyboard -- which is exactly what the console is.
+  // Two channels and one terminal behind them, since a process gets a stream per descriptor, and
+  // this is one screen and one keyboard, as the console is.
   auto in = desktop::base::Channel::create();
   auto out = desktop::base::Channel::create();
   desktop::rpc::Stream::Server reading(executor, in.first.handle(), terminal);
@@ -5555,15 +5489,15 @@ static int useZle() {
     ++ran;
   }
 
-  // Twice: once as typed, and once as the up arrow brought it back.
+  // Twice: once as typed, and once as recalled by the up arrow.
   if (ran != 2) {
     debugf("  the command ran %llu time(s) instead of twice.\n",
            static_cast<unsigned long long>(ran));
     ++failures;
   }
 
-  // A completed line is also present in ZLE's redraw stream. Require the transformed command
-  // output to occupy a line of its own, which proves the completion was accepted and executed.
+  // A completed line also appears in ZLE's redraw stream. Require the transformed command output on
+  // a line of its own, which shows the completion was accepted and executed.
   auto hasOutputLine = [&text](std::string_view line) {
     for (size_t at = text.find(line); at != std::string::npos; at = text.find(line, at + 1)) {
       auto end = at + line.size();
@@ -5604,7 +5538,7 @@ static int useZle() {
     ++failures;
   }
 
-  // TERM=xterm-256color reports 256 colors and zsh also knows its conventional true-color form.
+  // TERM=xterm-256color reports 256 colors, and zsh also knows the conventional true-color form.
   // These are the exact sequences the console parser consumes, checked here before a screen removes
   // them.
   if ((text.find("\33[38;5;1mbasic") == std::string::npos) ||
@@ -5629,11 +5563,11 @@ static int useZle() {
   return failures;
 }
 
-// Runs one toybox command as a child and captures what it printed.
+// Runs one toybox command as a child and captures its output.
 //
-// The image is named by argv[0], which is what a shell does and what makes both ways of reaching a
-// command the same launch: "toybox" is the multicall binary and the command is argv[1], and every
-// other name in /Desktop/Apps is a link to that binary which reads the name back out of argv[0].
+// The image is named by argv[0], as a shell does, which makes both ways of reaching a command the
+// same launch: "toybox" is the multicall binary with the command in argv[1], and every other name
+// in /Desktop/Apps is a link to that binary, which reads the name from argv[0].
 static desktop::base::Task
 toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                desktop::ChannelHandle output, desktop::ChannelHandle errors,
@@ -5673,8 +5607,8 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
   executor.stop();
 }
 
-// One command, start to finish. A launch of its own per command rather than one shell running
-// several, so that what is being tested is toybox and the Loader rather than zsh as well.
+// One command from start to finish. A separate launch per command rather than one shell running
+// several, so this tests toybox and the Loader but not zsh.
 static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures) {
   desktop::ChannelHandle channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
@@ -5689,13 +5623,13 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
     return {};
   }
 
-  // A channel each for the two streams, and one capture behind both. A command that fails prints
-  // why on stderr, and a capture of stdout alone would show an empty failure.
+  // A channel for each stream, with one capture behind both. A failing command explains why on
+  // stderr, and capturing only stdout would show an unexplained failure.
   //
-  // **Two channels and not one handle duplicated.** The descriptor table builds a client per
-  // standard stream, each with a transaction space of its own, so two of them on one endpoint hand
-  // out colliding identifiers -- and a reply matched by the wrong client leaves the right one
-  // waiting for one that will never come. It only shows when a child writes to both.
+  // Two channels, not one duplicated handle: the descriptor table builds a client per standard
+  // stream, each with its own transaction numbering, so two on one endpoint would issue colliding
+  // identifiers, and a reply matched by the wrong client would leave the right one waiting forever.
+  // It only shows when a child writes to both.
   auto out = desktop::base::Channel::create();
   auto error = desktop::base::Channel::create();
 
@@ -5716,17 +5650,16 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   return captured.captured();
 }
 
-// CPython, run the way anything else in /Desktop/Apps is run.
+// CPython, run like anything else in /Desktop/Apps.
 //
-// This is the whole of what the first phase of the port claims: that the interpreter starts,
-// evaluates, and exits with the status it was asked for. Starting is the part that is not a
-// formality -- Python/bootstrap_hash.c seeds the hash randomisation before anything else runs and
-// gives up if it cannot, so a working getentropy over the kernel's generator is what the first of
-// these checks really proves. The standard library is not here yet; every module named below is
-// either built in or frozen into the binary.
+// The interpreter starts, evaluates, and exits with the requested status. Starting is not a
+// formality: Python/bootstrap_hash.c seeds hash randomization first and gives up if it cannot, so
+// the first check also shows getentropy works over the kernel's generator. Later checks cover
+// built-in and frozen modules, the standard library zip, extension modules, files, threads, pipes
+// and subprocesses.
 //
-// runToybox launches whatever argv[0] names, as the note above useStatsUtilities says, so this
-// needs nothing of its own.
+// runToybox launches whatever argv[0] names, as noted above useStatsUtilities, so this needs no
+// launcher of its own.
 static int usePython() {
   int failures = 0;
   long code = 0;
@@ -5736,9 +5669,9 @@ static int usePython() {
     code = -1;
     auto output = runToybox(command, code, failures);
 
-    // logError rather than debugf, for the reason useZle reports the same way: the logger boots at
-    // info and drops debugf, so a failing check here would otherwise say only that it failed. What
-    // the interpreter printed is the whole diagnosis when it is a traceback.
+    // logError rather than debugf, as useZle does: the logger runs at info and drops debugf, so a
+    // failing check would otherwise only say that it failed. The interpreter's output, often a
+    // traceback, is the diagnosis.
     bool wrongCode = (code != wanted);
     bool wrongOutput = wantedOutput && (output.find(wantedOutput) == std::string::npos);
     if (wrongCode) {
@@ -5765,47 +5698,46 @@ static int usePython() {
     return output;
   };
 
-  // It starts, and arithmetic is the compiler, the evaluator and the object model in one line.
+  // It starts, and one arithmetic line exercises the compiler, evaluator and object model.
   expect({"python", "-c", "print(1 + 1)"}, 0, "2");
 
-  // An exit status a caller can read, which is what makes the interpreter usable from a shell.
+  // An exit status a caller can read, which makes the interpreter usable from a shell.
   expect({"python", "-c", "raise SystemExit(3)"}, 3, nullptr);
 
-  // A traceback rather than a silent death, on the stream a traceback belongs on.
+  // A traceback rather than a silent exit, on the stream tracebacks belong on.
   expect({"python", "-c", "raise ValueError('deliberate')"}, 1, "ValueError: deliberate");
 
-  // The frozen import system, reached through a module that is frozen rather than built in. This
-  // is Python/frozen_modules and zipimport's half of the loader working with no file system
-  // underneath it at all.
+  // The frozen import system, reached through a frozen rather than built-in module:
+  // Python/frozen_modules and zipimport's half of the loader working without any file system.
   expect({"python", "-c", "import os, posixpath, stat; print(posixpath.join('a', 'b'))"}, 0, "a/b");
 
-  // Built-in extension modules, and the two the system had to supply something real for: time
-  // reaches the ClockGet sysdep and os.urandom reaches the kernel's generator.
+  // Built-in extension modules, including two that needed real system support: time reaches the
+  // ClockGet sysdep and os.urandom the kernel's generator.
   expect({"python", "-c", "import time; print(time.time() > 0)"}, 0, "True");
   expect({"python", "-c", "import os; print(len(set(os.urandom(64))) > 1)"}, 0, "True");
 
-  // Threads are real here rather than emulated, so the interpreter that needs them can have them.
-  // library/base/mlibc/thread.cpp is what this reaches.
+  // Threads are real rather than emulated (library/base/mlibc/thread.cpp), so the interpreter can
+  // use them.
   expect({"python", "-c",
           "import threading; r = []; t = threading.Thread(target=lambda: r.append(7)); t.start();"
           " t.join(); print(r)"},
          0, "[7]");
 
-  // Text, which on this system means the codecs that are compiled in rather than any locale: there
-  // is no locale archive in the image, so LC_CTYPE is C whatever the environment says. Written
-  // without an escape on either side, because an escape here would be read once by the C compiler
-  // and once by Python and the two do not agree about what it means.
+  // Text, which here means the compiled-in codecs rather than a locale: the image has no locale
+  // archive, so LC_CTYPE is C regardless of the environment. Written without escapes on either
+  // side, since an escape would be interpreted once by the C compiler and once by Python,
+  // differently.
   expect({"python", "-c", "print(chr(233).encode('utf-8') == bytes([195, 169]))"}, 0, "True");
 
-  // Reading a file, which is the descriptor table in library/base-cpp/files.cpp reached through
-  // _io rather than through the C library's stdio.
+  // Reading a file, through the descriptor table in library/base-cpp/files.cpp via _io rather than
+  // the C library's stdio.
   expect({"python", "-c",
           "print(open('/Desktop/Settings/System/Log.json').read().find('level') >= 0)"},
          0, "True");
 
-  // The standard library, out of the zip beside the binary. Everything above this point is either
-  // built into the image or frozen into it; everything below is zipimport reading
-  // /Desktop/Apps/python314.zip off a sealed volume.
+  // The standard library, from the zip beside the binary. Everything above is built into the image
+  // or frozen into it; everything below is zipimport reading /Desktop/Apps/python314.zip from a
+  // sealed volume.
   expect({"python", "-c", "import json; print(json.loads(json.dumps({'a': [1, 2]})))"}, 0,
          "{'a': [1, 2]}");
   expect({"python", "-c", "import re; print(re.findall(r'[0-9]+', 'a12b345'))"}, 0,
@@ -5816,31 +5748,30 @@ static int usePython() {
   expect({"python", "-c", "import collections; print(collections.Counter('aab')['a'])"}, 0, "2");
   expect({"python", "-c", "import textwrap; print(textwrap.shorten('a b c d', 5))"}, 0, "[...]");
 
-  // A module whose pure-Python half imports a C accelerator on the way up, so this is both.
+  // A module whose pure-Python half imports a C accelerator at import time, so this tests both.
   expect({"python", "-c", "import hashlib; print(hashlib.sha256(b'abc').hexdigest()[:8])"}, 0,
          "ba7816bf");
 
-  // Extension modules that are not in the image: files on the volume beside it, found on sys.path
-  // and opened by the Loader. json and select above already went through this -- both are among
-  // them -- so what these add is saying where a module came from, which is the difference between
-  // one that is loaded and one that was linked in.
+  // Extension modules not built into the image: files on the volume beside it, found on sys.path
+  // and opened by the Loader. json and select above already use this path; these checks show where
+  // a module came from, distinguishing loaded from linked-in modules.
   expect({"python", "-c",
           "import _json, sys\n"
           "print(_json.__file__.startswith(sys.path[-1]), _json.__file__.endswith('.so'))"},
          0, "True True");
   expect({"python", "-c", "import _io; print(_io.__spec__.origin)"}, 0, "built-in");
 
-  // Which the import system offers at all only because HAVE_DYNAMIC_LOADING is set: without it
-  // there is no ExtensionFileLoader and the directory above would hold files nothing looks at.
+  // The import system only offers this because HAVE_DYNAMIC_LOADING is set: without it there is no
+  // ExtensionFileLoader, and the directory above would hold files nothing reads.
   expect({"python", "-c", "import _imp; print(_imp.extension_suffixes()[0])"}, 0, ".so");
 
-  // The largest of them, and the one nothing else reaches: tables that were in every image whether
-  // or not anything asked for them.
+  // The largest of them, and one nothing else uses: tables that would otherwise be in every image
+  // whether needed or not.
   expect({"python", "-c", "import unicodedata; print(unicodedata.name('A'))"}, 0,
          "LATIN CAPITAL LETTER A");
 
-  // The library reading the file system rather than only itself, which is os.scandir over the
-  // dirent d_type that library/base-cpp/files.cpp fills in.
+  // The library reading the file system rather than only itself: os.scandir over the dirent d_type
+  // library/base-cpp/files.cpp fills in.
   expect({"python", "-c", "import os; print('python' in os.listdir('/Desktop/Apps'))"}, 0, "True");
 
   // Writing, which /Desktop is sealed against and /Home is not. meson.build sets HOME to /Home.
@@ -5851,14 +5782,14 @@ static int usePython() {
           "import os; os.unlink(p)"},
          0, "written");
 
-  // -m, which is runpy: a frozen module reaching into the zip for the module it was asked to run.
+  // -m, which is runpy: a frozen module reaching into the zip for the module to run.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
-  // The two sysdeps this port added to the system, checked from the side that wanted them.
+  // The two sysdeps this port added, checked from the side that needs them.
   //
-  // select() is the Pselect sysdep, written over the same readiness loop poll() uses. Both are
-  // asked about a regular file, which is always ready, so what is being checked is the conversion
-  // between a bitmap and a list rather than any waiting.
+  // select() is the Pselect sysdep, built on the readiness loop poll() uses. Both are asked about a
+  // regular file, which is always ready, so this checks the bitmap-to-list conversion rather than
+  // waiting.
   expect({"python", "-c",
           "import select\n"
           "f = open('/Desktop/Settings/System/Log.json')\n"
@@ -5871,10 +5802,9 @@ static int usePython() {
           "print(len(p.poll(0)) == 1)"},
          0, "True");
 
-  // sysconf, which without the Sysconf sysdep answered one processor and logged a warning in red
-  // for every call. Asked of the kernel rather than written down: meson.build starts QEMU with
-  // -smp 4, but smp= on the boot command line is what decides how many of those are started, and a
-  // constant here would fail on a machine brought up with fewer.
+  // sysconf, answered by the Sysconf sysdep from the kernel rather than a constant: meson.build
+  // starts QEMU with -smp 4, but smp= on the boot command line decides how many processors start,
+  // and a constant would fail on a machine started with fewer.
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   uint64_t processorUptime = 0;
   size_t processorCount = 0;
@@ -5885,16 +5815,14 @@ static int usePython() {
     expect({"python", "-c", "import os; print(os.cpu_count())"}, 0, expected.c_str());
   }
 
-  // The page size still comes from mlibc's own table rather than from the sysdep, which answers
-  // EINVAL for it and lets that table stand. Here to catch the sysdep swallowing a question it
-  // was meant to pass on.
+  // The page size still comes from mlibc's own table: the sysdep answers EINVAL for it, letting the
+  // table stand. This catches the sysdep answering a question it should pass on.
   expect({"python", "-c", "import os; print(os.sysconf('SC_PAGESIZE'))"}, 0, "4096");
 
-  // Concurrent file I/O from several threads, which is the question phase 4 turns on: a pipe is
-  // one thread writing while another reads, and library/base-cpp/files.cpp holds one executor for
-  // every descriptor operation and takes no lock anywhere. CPython releases the GIL around a read,
-  // so this is four threads inside that library at once. If the file library is single-threaded by
-  // assumption, this is where it says so.
+  // Concurrent file I/O from several threads. A pipe means one thread writing while another reads,
+  // and library/base-cpp/files.cpp uses one executor for all descriptor operations and takes no
+  // locks. CPython releases the GIL around reads, so four threads are inside that library at once;
+  // if it were implicitly single-threaded, this is where it would fail.
   expect({"python", "-c",
           "import threading\n"
           "seen = []\n"
@@ -5907,10 +5835,10 @@ static int usePython() {
           "print(len(seen) == 80 and len(set(seen)) == 1)"},
          0, "True");
 
-  // Pipes: two descriptors over a buffer in this process, which is the first thing here that one
-  // thread waits on while another fills it.
+  // Pipes: two descriptors over a buffer in this process, where one thread waits while another
+  // fills it.
   //
-  // Round trip inside one thread first, which needs no waiting at all because five bytes fit.
+  // A round trip in one thread first, which needs no waiting since five bytes fit.
   expect({"python", "-c",
           "import os\n"
           "r, w = os.pipe()\n"
@@ -5918,15 +5846,14 @@ static int usePython() {
           "print(os.read(r, 5))"},
          0, "hello");
 
-  // What it is, which stdio asks of every descriptor it is handed: a fifo, not a terminal, and
-  // not seekable.
+  // Its type, which stdio asks of every descriptor: a fifo, not a terminal, and not seekable.
   expect({"python", "-c",
           "import os, stat\n"
           "r, w = os.pipe()\n"
           "print(stat.S_ISFIFO(os.fstat(r).st_mode), os.isatty(r))"},
          0, "True False");
 
-  // End of file, which is the last writer closing rather than anything the reader is told.
+  // End of file, which is the last writer closing rather than anything the reader is sent.
   expect({"python", "-c",
           "import os\n"
           "r, w = os.pipe()\n"
@@ -5934,9 +5861,9 @@ static int usePython() {
           "print(os.read(r, 16) == b'')"},
          0, "True");
 
-  // A duplicate is another descriptor on the same end, so the pipe is not finished until both of
-  // them are closed. This is what the reference counting in files.cpp is for, and getting it wrong
-  // reports end of file while somebody can still write.
+  // A duplicate is another descriptor on the same end, so the pipe is not finished until both
+  // close. This is what files.cpp's reference counting is for; getting it wrong reports end of file
+  // while a writer remains.
   expect({"python", "-c",
           "import os\n"
           "r, w = os.pipe()\n"
@@ -5946,9 +5873,9 @@ static int usePython() {
           "print(os.read(r, 32))"},
          0, "still here");
 
-  // More than the buffer holds, across two threads: the writer fills 64 KiB and then waits for the
-  // reader to make room. Nothing completes unless the waiting happens with the descriptor table's
-  // lock let go, which is the constraint services/files.md records.
+  // More than the buffer holds, across two threads: the writer fills 64 KiB then waits for the
+  // reader to make room. This only completes if the waiting releases the descriptor table's lock,
+  // the constraint services/files.md records.
   expect({"python", "-c",
           "import os, threading\n"
           "r, w = os.pipe()\n"
@@ -5966,9 +5893,9 @@ static int usePython() {
           "print(got == payload, len(got))"},
          0, "True 524288");
 
-  // Writing with nobody left to read it. POSIX raises SIGPIPE as well; nothing here delivers a
-  // signal that a terminal read did not ask for, so the error is the whole of the answer -- which
-  // is what a caller that ignores SIGPIPE sees anywhere.
+  // Writing with no reader left. POSIX also raises SIGPIPE; nothing here delivers signals other
+  // than those a terminal read requests, so the error is the whole answer, as a caller ignoring
+  // SIGPIPE sees anywhere.
   expect({"python", "-c",
           "import os, errno\n"
           "r, w = os.pipe()\n"
@@ -5980,8 +5907,7 @@ static int usePython() {
           "    print(error.errno == errno.EPIPE)"},
          0, "True");
 
-  // Readiness without waiting, which is what makes a pipe pollable: empty is not readable, and
-  // written-to is.
+  // Readiness without waiting, which makes a pipe pollable: empty is not readable, written-to is.
   expect({"python", "-c",
           "import os, select\n"
           "r, w = os.pipe()\n"
@@ -5991,43 +5917,42 @@ static int usePython() {
           "print(before == [] and after == [r])"},
          0, "True");
 
-  // Starting a child, which is the whole of what ports/python/_posixsubprocess.cpp is for.
+  // Starting a child, which is what ports/python/_posixsubprocess.cpp provides.
   //
-  // Lib/subprocess.py is upstream's, unpatched: everything below goes through Popen, which builds
-  // the pipes with os.pipe(), starts the child with the one function this port supplies, and
-  // collects it with os.waitpid(). toybox is the child because it is already on the volume and
-  // says exactly what it was told to.
+  // Lib/subprocess.py is upstream's, unpatched: everything below goes through Popen, which creates
+  // pipes with os.pipe(), starts the child with the function this port supplies, and collects it
+  // with os.waitpid(). toybox is the child since it is already on the volume and prints exactly
+  // what it is told.
   expect({"python", "-c",
           "import subprocess\n"
           "r = subprocess.run(['toybox', 'echo', 'from-a-child'], capture_output=True)\n"
           "print(r.returncode, r.stdout.decode().strip())"},
          0, "0 from-a-child");
 
-  // The status a child ended with, which is waitFor turning an exit code into the shape
-  // WIFEXITED and WEXITSTATUS read.
+  // The child's exit status, which waitFor converts into the form WIFEXITED and WEXITSTATUS read.
   expect({"python", "-c",
           "import subprocess\n"
           "print(subprocess.run(['toybox', 'false']).returncode)"},
          0, "1");
 
-  // Standard error separately from standard output, which is two served streams rather than one
-  // and so two threads inside this process.
+  // Standard error separately from standard output: two served streams, and so two threads in this
+  // process.
   expect({"python", "-c",
           "import subprocess\n"
           "r = subprocess.run(['toybox', 'ls', '/Desktop/Nowhere'], capture_output=True)\n"
           "print(r.returncode != 0, b'Nowhere' in r.stderr)"},
          0, "True True");
 
-  // Input as well as output: the parent writes down one pipe while the child's output comes back
-  // up another. This is what a single serving thread could not do -- the read of the child's
-  // input would have held the thread its output needed.
+  // Input as well as output: the parent writes into one pipe while the child's output returns
+  // through another, which a single serving thread could not do, since serving the child's input
+  // would block the thread its output needed.
   expect({"python", "-c",
           "import subprocess\n"
           "r = subprocess.run(['toybox', 'cat'], input=b'through-a-pipe', capture_output=True)\n"
           "print(r.stdout.decode())"},
          0, "through-a-pipe");
 
-  // Something bigger than the pipe holds, so that both sides have to wait for each other.
+  // More than the pipe holds, so both sides must wait for each other.
   expect({"python", "-c",
           "import subprocess\n"
           "payload = b'x' * 300000\n"
@@ -6035,14 +5960,14 @@ static int usePython() {
           "print(r.stdout == payload, len(r.stdout))"},
          0, "True 300000");
 
-  // check_output, which is the shape most callers reach for.
+  // check_output, the form most callers use.
   expect({"python", "-c",
           "import subprocess\n"
           "print(subprocess.check_output(['toybox', 'echo', 'checked']).decode().strip())"},
          0, "checked");
 
   // A name the Loader cannot resolve. subprocess learns of it through the error pipe the child
-  // would have written to, which nothing here execs to close -- so this port writes it instead.
+  // would have written; nothing here execs, so this port writes it instead.
   expect({"python", "-c",
           "import subprocess\n"
           "try:\n"
@@ -6052,8 +5977,8 @@ static int usePython() {
           "    print('OSError')"},
          0, "OSError");
 
-  // What cannot be done is refused rather than ignored, because a preexec_fn that silently did
-  // not run is worse than a child that would not start.
+  // Unsupported options are rejected rather than ignored, since a preexec_fn that silently did not
+  // run is worse than a child that failed to start.
   expect({"python", "-c",
           "import subprocess\n"
           "try:\n"
@@ -6067,11 +5992,10 @@ static int usePython() {
 
 // The statistics utilities, run as a shell would run them.
 //
-// runToybox launches whatever argv[0] names out of /Desktop/Apps, so it launches these as readily
-// as it launches a toybox command. What this proves is the half the host test cannot: that a
-// program links, starts, reaches the service and prints something a person asked for. What it
-// prints is not compared exactly -- these are figures from a running machine -- so the checks are
-// for the parts that do not vary.
+// runToybox launches whatever argv[0] names in /Desktop/Apps, so it launches these as readily as
+// toybox commands. This covers what the host test cannot: that each program links, starts, reaches
+// the service and prints what was asked. Output is not compared exactly, since the figures come
+// from a running machine, so the checks target the stable parts.
 static int useStatsUtilities() {
   int failures = 0;
   long code = 0;
@@ -6099,89 +6023,88 @@ static int useStatsUtilities() {
     return output;
   };
 
-  // The command that stops the machine, asked what it does rather than to do it. Running it for
-  // real is the end of the run and is asserted from outside; see services/power.md. What this
-  // checks is that the program is installed, starts, and reads its arguments -- which is the part
-  // a person gets wrong and the part the real ending cannot report.
+  // The shutdown command, asked for its usage rather than run. Running it ends the run and is
+  // checked from outside; see services/power.md. This checks that the program is installed, starts
+  // and parses its arguments, which the real shutdown cannot report.
   expect({"shutdown", "--help"}, 0, {"usage: shutdown", "--reboot", "--halt"});
 
   expect({"free"}, 0, {"total", "used", "free", "cached", "memory:", "pressure:"});
   expect({"uptime"}, 0, {"up ", "processor", "cpu "});
 
-  // The TestSuite process is running this, so ps has to be able to see it -- and Vfs is running
-  // because the program was loaded off a volume.
+  // TestSuite is running this, so ps must see it, and Vfs is running since the program was loaded
+  // from a volume.
   expect({"ps"}, 0, {"PID", "PPID", "STATE", "NAME", "TestSuite", "Vfs"});
 
-  // The kernel is left out by default and -a is what shows it.
+  // The kernel is hidden by default; -a shows it.
   auto plain = expect({"ps"}, 0, {});
   auto all = expect({"ps", "-a"}, 0, {"Kernel"});
   failures += contains(plain, "Kernel");
   failures += all.size() <= plain.size();
 
-  // One value, named, and the same value bare. The bare form is what a script reads, so it has to
-  // be the number and nothing else.
+  // One named value, and the same value bare. The bare form is what scripts read, so it must be
+  // only the number.
   auto named = expect({"sysctl", "memory.pagesize"}, 0, {"memory.pagesize = 4096"});
   failures += named != "memory.pagesize = 4096\n";
 
   auto bare = expect({"sysctl", "-n", "memory.pagesize"}, 0, {});
   failures += bare != "4096\n";
 
-  // A prefix prints its subtree and nothing above it.
+  // A prefix prints its subtree and nothing else.
   auto subtree = expect({"sysctl", "memory"}, 0, {"memory.total = ", "memory.free = "});
   failures += contains(subtree, "machine.");
   failures += contains(subtree, "process.");
 
-  // And everything, which has to reach all three groups.
+  // Everything, which must include all three groups.
   expect({"sysctl"}, 0,
          {"memory.total = ", "machine.uptime = ", "cpu.0.idle = ", "process.0.name = "});
 
-  // A name nothing answers to fails rather than printing nothing and succeeding, which is what a
-  // script checking its exit status depends on.
+  // An unknown name fails rather than printing nothing successfully, which scripts checking exit
+  // status rely on.
   expect({"sysctl", "nonsense.thing"}, 1, {});
 
-  // The mount table, which is a namespace answer relayed rather than a kernel one.
+  // The mount table, relayed from the namespace rather than the kernel.
   expect({"mount"}, 0, {"/Desktop", "type desktopfs", "(ro)"});
   expect({"mount", "-v"}, 0, {"identity ", "read by filesystem.desktopfs"});
   expect({"sysctl", "mount.0.target"}, 0, {"mount.0.target = /"});
 
-  // Devices, and the allocator detail that was previously only ever printed to the debug port.
+  // Devices, and allocator detail.
   expect({"lsdev"}, 0, {"NAME", "CLASS", "DRIVER", "block/0", "driver."});
-  // Identifiers every device set has. The PC's hardware set has no virtio device at all.
+  // Identifiers every device set has. The PC's hardware set has no virtio devices.
   expect({"lsdev", "-v"}, 0, {"pci:"});
   expect({"lsdev", "block"}, 0, {"block/0"});
 
-  // A class nothing is bound under fails rather than printing an empty table, which is what a
-  // script checking its exit status depends on.
+  // A class with nothing bound fails rather than printing an empty table, which scripts checking
+  // exit status rely on.
   expect({"lsdev", "nonsense"}, 1, {});
 
   expect({"sysctl", "allocator"}, 0,
          {"allocator.pagesize = 4096",
           "allocator.region.0.free = ", "allocator.region.0.largest = ", "allocator.pool.free = "});
 
-  // The threads of this very process, which is the one identity the suite can name for certain.
+  // The threads of this process, the one identity the suite knows for certain.
   uint64_t id = 0;
   uint64_t parentId = 0;
   desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
 
   auto self = std::to_string(id);
-  // "waiting" and not "running": the thread ps asks about is the one blocked on the answer.
+  // "waiting", not "running": the thread ps asks about is the one blocked on the answer.
   expect({"ps", "-t", self}, 0, {"TID", "STATE", "PAGER", "waiting"});
 
-  // An identity nothing has, and a word that is not one at all.
+  // An identity nothing has, and a word that is not an identity.
   expect({"ps", "-t", "999999"}, 1, {});
   expect({"ps", "-t", "notanumber"}, 1, {});
 
-  // top into a pipe is one plain screen: a redraw loop into something that is not a screen would
-  // be a file full of escapes. The escape has to be absent, which is the assertion that says so.
+  // top into a pipe prints one plain screen, since a redraw loop into a non-terminal would produce
+  // a file full of escapes. The check is that no escape appears.
   auto screen = expect({"top"}, 0, {"up ", "cpu ", "memory ", "PID", "CPU", "NAME"});
   failures += contains(screen, "\033[");
 
   expect({"top", "-n", "1"}, 0, {"PID"});
 
-  // Free space, which is the one figure here that is right about a question nobody asked -- see
-  // services/storage.md and the note in df itself.
+  // Free space, a figure accurate about what it measures but not about what can be written; see
+  // services/storage.md and the note in df.
   expect({"df"}, 0, {"MOUNTED ON", "SIZE", "USED", "FREE", "USE%", "/Desktop"});
-  expect({"df", "-v"}, 0, {"not bytes you can"});
+  expect({"df", "-v"}, 0, {"not the number of"});
   expect({"df", "/Desktop"}, 0, {"/Desktop"});
   expect({"df", "/nowhere"}, 1, {});
 
@@ -6190,9 +6113,9 @@ static int useStatsUtilities() {
 
 // The Settings command line, run as a shell would run it.
 //
-// What this proves that the host test cannot is the installed tree: that /Desktop/Settings holds a
-// schema per domain, that a fully-qualified key reaches the right one, and that a user write lands
-// under /Home/Settings and is read back. See library/settings.md.
+// This covers what the host test cannot: the installed tree. /Desktop/Settings holds a schema per
+// domain, fully qualified keys reach the right one, and user writes land under /Home/Settings and
+// are read back. See library/settings.md.
 static int useSettingsCommand() {
   int failures = 0;
   long code = 0;
@@ -6221,7 +6144,7 @@ static int useSettingsCommand() {
   };
 
   // Every installed domain's keys, fully qualified, found by walking the settings tree rather than
-  // by naming a file. Interior keys are listed too, which is what system.log.tags is.
+  // naming files. Interior keys such as system.log.tags are listed too.
   auto keys = expect({"Settings", "list"}, 0, {"system.display.scale"});
   std::vector<std::string> listed;
   for (size_t at = 0, end; (end = keys.find('\n', at)) != std::string::npos; at = end + 1) {
@@ -6239,7 +6162,7 @@ static int useSettingsCommand() {
     ++failures;
   }
 
-  // The schema default, which is where the 200% the system ships with comes from.
+  // The schema default, the source of the shipped 200% scale.
   auto exact = [&](const std::vector<std::string> &command, const char *wanted) {
     auto output = expect(command, 0, {});
     if (output != wanted) {
@@ -6254,8 +6177,8 @@ static int useSettingsCommand() {
   expect({"Settings", "describe", "system.display.scale"}, 0,
          {"Display scaling", "Type: number", "Range: 0.5", "Default: 2", "Current: 2"});
 
-  // The level the build installs, which is info in the test build, and which no file or command
-  // may change: the Logger reads it out of the boot archive, where nothing written here reaches.
+  // The level the build installs (info in the test build), which no file or command may change: the
+  // Logger reads it from the boot archive, which nothing written here reaches.
   exact({"Settings", "get", "system.log.level"}, "info\n");
   expect({"Settings", "describe", "system.log.level"}, 0, {"Read only"});
   expect({"Settings", "set", "system.log.level", "debug"}, 1, {});
@@ -6269,23 +6192,23 @@ static int useSettingsCommand() {
   expect({"Settings", "set", "system.display.scale", "9.0"}, 1, {});
   exact({"Settings", "get", "system.display.scale"}, "2\n");
 
-  // And one inside it must, and must survive into the next process.
+  // A write inside it must, and must persist into the next process.
   expect({"Settings", "set", "system.display.scale", "1.5"}, 0, {});
   exact({"Settings", "get", "system.display.scale"}, "1.5\n");
 
-  // Reset drops the user layer and falls back to the schema default. Left this way on purpose: the
-  // home volume keeps its writes across runs, so a test that set a scale and stopped would change
-  // every boot after it.
+  // Reset removes the user layer, falling back to the schema default. Left reset deliberately: the
+  // home volume keeps writes across runs, so a test that set a scale and stopped would affect every
+  // later boot.
   expect({"Settings", "reset", "system.display.scale"}, 0, {});
   exact({"Settings", "get", "system.display.scale"}, "2\n");
 
   return failures;
 }
 
-// A store that follows its user file. Writing the file directly, the Settings command changing it
-// from another process, and removing it all reach the store's subscribers; a file that will not
-// load is reported and changes nothing. Starts with neither the file nor, where no other domain
-// keeps one there, its directory. See library/settings.md.
+// A store following its user file. Writing the file directly, changing it with the Settings command
+// from another process, and removing it all reach the store's subscribers; a file that fails to
+// load is reported and changes nothing. Starts with neither the file nor, unless another domain
+// uses it, its directory. See library/settings.md.
 static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int &failures) {
   const std::string file = "/Home/Settings/System/Display.toml";
   (void)std::remove(file.c_str());
@@ -6318,8 +6241,7 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
     co_return true;
   };
 
-  // Waits for what was heard to reach `wanted`, then a little longer to see that it goes no
-  // further.
+  // Waits for the count to reach `wanted`, then briefly longer to check it goes no further.
   auto expect = [&](std::vector<double> wanted, unsigned wantedRefused,
                     const char *after) -> desktop::base::Async<bool> {
     for (unsigned waited = 0;
@@ -6371,7 +6293,7 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
     ++failures;
   }
 
-  // Left removed, as useSettingsCommand leaves it: the home volume keeps its writes across boots.
+  // Left removed, as useSettingsCommand leaves it: the home volume keeps writes across boots.
   (void)std::remove(file.c_str());
   (void)co_await expect({1.5, 1.25, 2.0}, 2, "removing the user file");
 
@@ -6392,11 +6314,11 @@ static int followsSettings() {
 
 // Ends a run that has stopped waiting for the keyboard.
 //
-// A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream more
-// answers that by redrawing its prompt rather than by stopping -- which is a redraw loop as fast as
-// the channel will carry it. Nothing scripted here draws a megabyte, so the capture is what says
-// the run has gone wrong, and ending it makes the suite fail with what was drawn instead of hanging
-// until the whole boot is killed.
+// A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream's
+// more responds by redrawing its prompt rather than stopping, a redraw loop as fast as the channel
+// allows. Nothing scripted here draws a megabyte, so the capture size detects the problem, and
+// ending the run makes the suite fail with what was drawn instead of hanging until the boot is
+// killed.
 static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
                                             const TerminalStream &terminal,
                                             desktop::ProcessHandle child) {
@@ -6411,9 +6333,9 @@ static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
   (void)desktop::base::processTerminate(child, 141);
 }
 
-// Runs a Toybox command with a terminal on both sides. The same service backs the two channels,
-// just as the console's keyboard and screen are one terminal reached through separate descriptor
-// handles. `typed` is the deterministic keyboard script and the returned text is what it drew.
+// Runs a toybox command with a terminal on both sides. The same service backs both channels, as the
+// console's keyboard and screen are one terminal reached through separate handles. `typed` is the
+// scripted keyboard input, and the result is what was drawn.
 static desktop::base::Task
 toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                        desktop::ChannelHandle input, desktop::ChannelHandle output,
@@ -6497,12 +6419,11 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   return terminal.captured();
 }
 
-// Runs a Toybox command the way a shell pipeline runs one: bytes on standard input from something
-// that is not a terminal, and the terminal on the other two descriptors.
+// Runs a toybox command as a shell pipeline does: standard input from something that is not a
+// terminal, and the terminal on the other two descriptors.
 //
-// What it proves is /dev/tty. `command | more` leaves the pager with a pipe on descriptor zero, so
-// the keyboard it opens its controlling terminal to read a keypress from is the stream it is
-// printing to and nothing else.
+// This tests /dev/tty. `command | more` gives the pager a pipe on descriptor zero, so the keyboard
+// it opens its controlling terminal to read is the same stream it prints to.
 static std::string runToyboxPiped(const std::vector<std::string> &command, std::string piped,
                                   std::string typed, long &code, int &failures) {
   desktop::ChannelHandle channel;
@@ -6538,8 +6459,8 @@ static std::string runToyboxPiped(const std::vector<std::string> &command, std::
   return terminal.captured();
 }
 
-// The toybox port. Each of these is chosen for a part of the system it is the only proof of, not
-// for the command itself -- see ports/toybox/README.md.
+// The toybox port. Each command is chosen as the only test of some part of the system, not for the
+// command itself; see ports/toybox/README.md.
 static int useToybox() {
   debugf("Running toybox commands through the Loader:\n");
 
@@ -6559,29 +6480,29 @@ static int useToybox() {
       // A command that reads a file, which is a mapping and a memcpy rather than a system call.
       {"cat", {"toybox", "cat", "/Desktop/Settings/System/Log.json"}, "\"level\"", 0},
 
-      // Listing a directory, which is the namespace walked a component at a time.
+      // Listing a directory, walking the namespace a component at a time.
       {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
 
-      // **The one that proves the links.** No "toybox" in front of it: the Loader is asked for
-      // /Desktop/Apps/ls, walks the link there to the multicall binary, and the binary decides it
-      // is ls because that is the name it was entered under.
+      // Tests the links. No "toybox" prefix: the Loader is asked for /Desktop/Apps/ls, follows the
+      // link to the multicall binary, and the binary runs ls because that is the name it was
+      // started under.
       {"ls under its own name", {"ls", "/Desktop/Apps"}, "whoami", 0},
 
-      // **The one that proves openat().** find walks with lib/dirtree.c, which opens each
-      // directory relative to its parent's descriptor and fstatat()s each entry against it. Before
-      // the Openat sysdep and fsfd_target::fd_path this reported nothing but an error.
+      // Tests openat(). find walks with lib/dirtree.c, which opens each directory relative to its
+      // parent's descriptor and fstatat()s each entry against it, which needs the Openat sysdep and
+      // fsfd_target::fd_path.
       {"find", {"toybox", "find", "/Desktop/Settings"}, "/Desktop/Settings/System/Log.json", 0},
 
-      // **The one that proves the Sleep sysdep.** mlibc does not fall back to ENOSYS for this one:
-      // without the sysdep, nanosleep() reaches __ensure() and kills the process.
+      // Tests the Sleep sysdep. mlibc has no ENOSYS fallback for it: without the sysdep,
+      // nanosleep() reaches __ensure() and kills the process.
       {"sleep", {"toybox", "sleep", "0.05"}, "", 0},
 
-      // An exit status, which is what a shell reads back from $?.
+      // An exit status, which a shell reads from $?.
       {"false", {"toybox", "false"}, "", 1},
 
-      // **The ones that prove writing.** A command that makes a file, one that reads it back, and
-      // one that takes it away -- and the same commands refused on /Desktop, which is the system's
-      // own install and is mounted read-only.
+      // Tests writing: a command that creates a file, one that reads it back, and one that removes
+      // it, and the same commands refused on /Desktop, the system install, which is mounted
+      // read-only.
       {"mkdir", {"toybox", "mkdir", "/Volumes/Data/toys"}, "", 0},
       {"cp",
        {"toybox", "cp", "/Desktop/Settings/System/Log.json", "/Volumes/Data/toys/copied"},
@@ -6655,8 +6576,7 @@ static int useToybox() {
        0},
       {"rmdir", {"toybox", "rmdir", "/Volumes/Data/toys"}, "", 0},
 
-      // And refused where nothing may be written. A read-only mount answering "no" is what it is
-      // for, so this is the check that /Desktop really is one.
+      // Refused where nothing may be written, which checks that /Desktop really is read-only.
       {"mkdir on the system volume", {"toybox", "mkdir", "/Desktop/nothing"}, "", 1},
       {"truncate on the system volume",
        {"toybox", "truncate", "-s", "1", "/Desktop/nothing"},
@@ -6664,16 +6584,14 @@ static int useToybox() {
        1},
   };
 
-  // Whatever a previous boot left behind: the data volume is not remade between them, and a
-  // directory that is already there is a mkdir that fails. Neither of these is expected to succeed,
-  // so what they report goes nowhere.
+  // Whatever a previous boot left: the data volume persists across boots, and mkdir on an existing
+  // directory fails. Neither is expected to succeed, so their output is discarded.
   long left = 0;
   int ignored = 0;
   runToybox({"toybox", "rm", "-rf", "/Volumes/Data/toys"}, left, ignored);
 
-  // A modification time that came off the volume. mkfatimage writes the records, so what the date
-  // is depends on when the image was built -- but it cannot be 1980, which is what a zero record
-  // decodes to and what every file reported before the format carried times at all.
+  // A modification time read from the volume. mkfatimage writes the records, so the date depends on
+  // when the image was built, but it cannot be 1980, which is what a zero record decodes to.
   long dated = -1;
   auto listing =
       runToybox({"toybox", "ls", "-l", "/Desktop/Settings/System/Log.json"}, dated, failures);
@@ -6690,9 +6608,8 @@ static int useToybox() {
     long code = -1;
     auto text = runToybox(expectation.command, code, failures);
 
-    // logError rather than debugf for the failures: a debug line is filtered out of the log at
-    // the level the system boots with, and a check that says nothing about why it failed is a
-    // check somebody has to reproduce by hand.
+    // logError rather than debugf for failures: debug lines are filtered at the boot log level, and
+    // a check that does not say why it failed must be reproduced by hand.
     if (code != expectation.code) {
       desktop::base::logError("toybox %s exited with %ld rather than %ld, saying: %.*s",
                               expectation.what, code, expectation.code,
@@ -6708,8 +6625,8 @@ static int useToybox() {
     }
   }
 
-  // Dynamic-name commands need their output fed into the next check, so they sit outside the
-  // static expectation table. TMPDIR points at this isolated directory for every Toybox launch.
+  // Commands with dynamic names feed their output into the next check, so they are outside the
+  // static expectation table. TMPDIR points at this isolated directory for every toybox launch.
   long dynamicCode = -1;
   auto dynamicRoot = std::string("/Volumes/Data/toys");
   runToybox({"toybox", "mkdir", dynamicRoot}, dynamicCode, failures);
@@ -6804,10 +6721,10 @@ static int useToybox() {
     }
   }
 
-  // The same pager with the pipe a shell gives it: `command | more` puts a pipe on descriptor zero,
-  // and the keypress that turns the page has to come from the terminal it is drawing on. Reading
-  // descriptor zero for it instead reaches end of file, which more answers by redrawing its prompt
-  // forever -- the hint line below is what that looks like, so its absence is the assertion.
+  // The same pager with a pipe, as a shell gives it: `command | more` puts a pipe on descriptor
+  // zero, and the keypress to page must come from the terminal it draws on. Reading descriptor zero
+  // instead reaches end of file, which more answers by redrawing its prompt forever; the hint line
+  // below is what that looks like, so the check is that it is absent.
   auto piped = runToyboxPiped({"toybox", "more"}, pages, "q", dynamicCode, failures);
   if (dynamicCode || (piped.find("page-line-0") == std::string::npos) ||
       (piped.find("--More--") == std::string::npos) ||
@@ -6862,9 +6779,9 @@ static int useToybox() {
   return failures;
 }
 
-// Launches cat with independent input and output streams, then waits until every byte it printed
-// has arrived back at this process. Asked for by the name the link carries rather than through the
-// multicall binary, so argv[0] is what tells toybox which command it is.
+// Launches cat with separate input and output streams, then waits until every byte it printed has
+// come back. Requested by the link's name rather than through the multicall binary, so argv[0]
+// tells toybox which command it is.
 static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
                                          desktop::rpc::Loader::Client &loader,
                                          desktop::ChannelHandle input,
@@ -6896,10 +6813,9 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Exercises fd 0 all the way through libc: a program that reads standard input until it ends and
-// writes what it read to standard output, with both descriptors served by this process. The input
-// is fixed so the system test never waits for a person, while the console's real keyboard path can
-// be exercised independently in QEMU.
+// Exercises fd 0 through libc: a program that reads standard input until end and writes it to
+// standard output, with both descriptors served by this process. The input is fixed so the test
+// never waits for a person; the console's real keyboard path can be exercised separately in QEMU.
 static int useInputRedirection() {
   debugf("Launching cat with input and output pointed back at this program:\n");
 
@@ -6944,8 +6860,8 @@ static int useInputRedirection() {
   return failures;
 }
 
-// Exercises the part of Console that turns key events into echoed, canonical lines. It is ordinary
-// code rather than a device test, so every editing rule is deterministic and needs no QEMU input.
+// Exercises the Console code that turns key events into echoed canonical lines. It is ordinary
+// code, not device code, so every editing rule is deterministic and needs no QEMU input.
 static int useConsoleInput() {
   desktop::console::Input input;
   int failures = 0;
@@ -6975,8 +6891,8 @@ static int useConsoleInput() {
   accept(::Key::RIGHT_SHIFT, ::KeyAction::RELEASE, "");
   accept(::Key::TAB, ::KeyAction::PRESS, "\t");
 
-  // Move back, blank the cell, move back again. The screen's backspace moves and does not erase,
-  // because that is what a terminal's does and what a line editor needs.
+  // Move back, blank the cell, move back again. The screen's backspace moves without erasing, as a
+  // terminal's does and a line editor expects.
   accept(::Key::BACKSPACE, ::KeyAction::PRESS, "\b \b");
   accept(::Key::A, ::KeyAction::REPEAT, "A");
   accept(::Key::UNKNOWN, ::KeyAction::PRESS, "");
@@ -6993,7 +6909,7 @@ static int useConsoleInput() {
     ++failures;
   }
 
-  // A large read stops at one canonical line rather than joining the next one to it.
+  // A large read stops at one canonical line rather than joining the next.
   accept(::Key::X, ::KeyAction::PRESS, "X");
   accept(::Key::ENTER, ::KeyAction::PRESS, "\n");
   accept(::Key::Y, ::KeyAction::PRESS, "Y");
@@ -7003,8 +6919,8 @@ static int useConsoleInput() {
     ++failures;
   }
 
-  // A key that needs a cursor does nothing to a line the console is editing, and neither does an
-  // ordinary one held with Control.
+  // Keys needing a cursor do nothing to a line the console is editing, nor do ordinary keys held
+  // with Control.
   accept(::Key::UP, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
   accept(::Key::L, ::KeyAction::PRESS, "");
@@ -7014,8 +6930,8 @@ static int useConsoleInput() {
     ++failures;
   }
 
-  // Canonical Ctrl-D commits an unterminated partial line, and on an empty line supplies exactly
-  // one zero-length read rather than closing the terminal forever.
+  // Canonical Ctrl-D commits an unterminated partial line, and on an empty line produces exactly
+  // one zero-length read rather than closing the terminal permanently.
   desktop::console::Input eof;
   eof.accept(::Key::A, ::KeyAction::PRESS);
   eof.accept(::Key::B, ::KeyAction::PRESS);
@@ -7071,8 +6987,8 @@ static int useConsoleInput() {
   return failures;
 }
 
-// The other discipline: a key at a time, the sequences services/terminal.md names, and the mode
-// carrying what was typed while it changed.
+// Raw mode: one key at a time, the sequences services/terminal.md defines, and typed input carried
+// across a mode change.
 static int useConsoleModes() {
   desktop::console::Input input;
   int failures = 0;
@@ -7105,7 +7021,7 @@ static int useConsoleModes() {
   raw.canonical = false;
   input.setMode(raw);
 
-  // Echoed while echo is on, because that is what a terminal does when nobody has told it not to.
+  // Echoed while echo is on, as a terminal does unless told otherwise.
   accept(::Key::A, ::KeyAction::PRESS, "a");
   if (!input.readable()) {
     debugf("  a key was not readable until Enter, in raw mode.\n");
@@ -7117,7 +7033,7 @@ static int useConsoleModes() {
   input.setMode(raw);
   accept(::Key::B, ::KeyAction::PRESS, "");
 
-  // What the arrows are, which is the whole of what this is for.
+  // The arrow key sequences, the main purpose of raw mode.
   accept(::Key::UP, ::KeyAction::PRESS, "");
   accept(::Key::DOWN, ::KeyAction::PRESS, "");
   accept(::Key::RIGHT, ::KeyAction::PRESS, "");
@@ -7130,8 +7046,8 @@ static int useConsoleModes() {
   accept(::Key::ESCAPE, ::KeyAction::PRESS, "");
   reads("\33[H\33[F\33[3~\33");
 
-  // Enter is the carriage return a keyboard sends, Backspace is delete, and Control is the two bits
-  // that make a letter printable taken back off.
+  // Enter is the carriage return a keyboard sends, Backspace is delete, and Control clears the two
+  // bits that make a letter printable.
   accept(::Key::ENTER, ::KeyAction::PRESS, "");
   accept(::Key::BACKSPACE, ::KeyAction::PRESS, "");
   accept(::Key::TAB, ::KeyAction::PRESS, "");
@@ -7176,8 +7092,7 @@ static int useConsoleModes() {
     ++failures;
   }
 
-  // Ctrl-Space is the character the others are named after, and a byte of zero is a byte like any
-  // other.
+  // Ctrl-Space is NUL, and a zero byte is a byte like any other.
   accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
   accept(::Key::SPACE, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
@@ -7186,7 +7101,7 @@ static int useConsoleModes() {
     ++failures;
   }
 
-  // What was typed while the discipline changed was typed at this terminal, in both directions.
+  // Input typed while the mode changed belongs to this terminal, in both directions.
   desktop::console::Input carried;
   carried.accept(::Key::L, ::KeyAction::PRESS);
   carried.accept(::Key::S, ::KeyAction::PRESS);
@@ -7210,8 +7125,8 @@ static int useConsoleModes() {
   return failures;
 }
 
-// A screen made of characters, which is what an escape sequence means once the pixels are taken
-// out of it. Small enough that a wrap and a clamp are two or three characters away.
+// A character-cell screen: what an escape sequence means without the pixels. Small enough that
+// wrapping and clamping are two or three characters away.
 class TextSurface : public desktop::console::Surface {
 public:
   TextSurface(unsigned columns, unsigned rows)
@@ -7355,7 +7270,7 @@ private:
   desktop::console::Color background_ = kDefaultBackground;
 };
 
-// What a sequence means, which is the other half of a terminal and the half a line editor writes.
+// Escape sequence parsing, the other half of a terminal and the half a line editor writes.
 static int useConsoleEscapes() {
   TextSurface surface(8, 3);
   desktop::console::Escape escape(surface);
@@ -7376,19 +7291,19 @@ static int useConsoleEscapes() {
   write("abc");
   expect("plain text", "abc     ", "        ", 3, 0);
 
-  // A parameter, and the one every sequence has when it has none.
+  // A parameter, and the default every sequence uses when none is given.
   write("\33[2D");
   write("Z");
   expect("cursor left", "aZc     ", "        ", 2, 0);
   write("\33[D\33[D");
   expect("cursor left twice", "aZc     ", "        ", 0, 0);
 
-  // Off the edge is at the edge, not past it.
+  // Past the edge clamps to the edge.
   write("\33[99A");
   write("\33[99D");
   expect("motion off the screen", "aZc     ", "        ", 0, 0);
 
-  // Where to put the next character, counted from one on the wire and from zero here.
+  // The cursor position: one-based on the wire, zero-based here.
   write("\33[2;3Hxy");
   expect("absolute motion", "aZc     ", "  xy    ", 4, 1);
   write("\33[2G-");
@@ -7402,27 +7317,26 @@ static int useConsoleEscapes() {
   write("\33[H\33[J");
   expect("erase to end of display", "        ", "        ", 0, 0);
 
-  // A sequence nothing implements is consumed whole rather than drawn, and so is one with a
-  // private marker in it.
+  // An unimplemented sequence is consumed whole rather than drawn, as is one with a private marker.
   write("q\33[1;2;3;4mr\33[?25ls\33Xt");
   expect("sequences nothing implements", "qrst    ", "        ", 4, 0);
 
-  // The same sequence, delivered as the two writes a stream is entitled to be.
+  // The same sequence, split across two writes as a stream may deliver it.
   write("\33[2");
   write(";2Hu");
   expect("a sequence split across writes", "qrst    ", " u      ", 2, 1);
 
-  // And the whole screen, which is what a shell clears with.
+  // The whole screen, as a shell clears it.
   write("\33[2J");
   expect("erase the display", "        ", "        ", 2, 1);
 
-  // A control character the screen has no cell for is consumed rather than drawn. The bell is the
-  // one a program actually sends -- a line editor rings it when a completion has nothing to offer
-  // -- and a screen that drew it would put the font's missing-glyph box in the middle of the line.
+  // A control character with no cell is consumed rather than drawn. The bell is the one programs
+  // actually send (line editors ring it when completion has nothing to offer), and drawing it would
+  // put the font's missing-glyph box in the line.
   write("\33[H\7v\1w\177x\33[K");
   expect("control characters nothing draws", "vwx     ", "        ", 3, 0);
 
-  // The four it does know still move the cursor rather than take a column.
+  // The four it does know still move the cursor rather than taking a column.
   write("\33[H\33[Kab\bc\rd");
   expect("the control characters a screen draws with", "dc      ", "        ", 1, 0);
 
@@ -7452,8 +7366,8 @@ static int useConsoleEscapes() {
   expectColor("basic color", 0, 0, red, brightBlue);
   expectColor("color reset", 0, 1, defaultForeground, black);
 
-  // Index 169 is one point in the xterm color cube. Deliver the RGB background across writes,
-  // then reset each half independently.
+  // Index 169 is one point in the xterm color cube. Deliver the RGB background across writes, then
+  // reset each half independently.
   write("\33[38;5;169m");
   write("\33[48;2;18;");
   write("52;86mC\33[39mD\33[49mE");
@@ -7515,26 +7429,25 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Exercises logging, which is the other half of what a program can say.
+// Exercises logging, the other channel a program can write to.
 //
-// What is being shown is that a line goes somewhere different from program output, and that the
-// configured level decides which lines go at all. One kept line is enough to exercise delivery;
-// emitting pretend warnings, errors and fatal failures on every successful test run only obscures
-// real ones.
+// It shows that log lines go somewhere different from program output, and that the configured level
+// decides which lines are kept. One kept line is enough to test delivery; emitting sample warnings
+// and errors on every successful run would only obscure real ones.
 //
-// It is also the one end-to-end exercise of a $oneWay method. Nothing is awaited here: send()
-// returns whether the message was written and there is no reply to wait for, which is why this test
-// is straight-line code where every other service test is a coroutine.
+// It is also the one end-to-end test of a $oneWay method. Nothing is awaited: send() returns
+// whether the message was written and there is no reply, which is why this test is straight-line
+// code while other service tests are coroutines.
 static int useLogging() {
   desktop::base::logInfo("Logging delivery check.");
 
-  // Exercise an alternate tag without making another default-level line.
+  // Exercise an alternate tag without emitting another default-level line.
   desktop::base::logTagged(desktop::base::LogLevel::kDebug, "SomethingElse",
                            "Alternate logging tag check.");
 
   int failures = 0;
 
-  // The tag a program logs under is its own name, set from argv[0] before main.
+  // A program logs under its own name, set from argv[0] before main.
   const auto *tag = desktop::base::logTag();
   debugf("  Lines are tagged \"%s\".\n", tag ? tag : "<none>");
   if (!tag || strcmp(tag, "TestSuite")) {
@@ -7542,11 +7455,10 @@ static int useLogging() {
     ++failures;
   }
 
-  // What the Logger keeps is system.log.level, unless the command line asked for something else:
-  // the Loader puts what it was booted with in every process's environment. Read here rather than
-  // assumed, so that the suite says the same thing under `--command-line "log=debug"` as under a
-  // plain boot -- and so that what is checked is that the request arrived, not that a constant is
-  // still a constant.
+  // The Logger keeps system.log.level unless the command line requested otherwise: the Loader puts
+  // the boot request in every process's environment. Read here rather than assumed, so the suite
+  // behaves the same under `--command-line "log=debug"` as under a plain boot, and checks that the
+  // request arrived.
   auto expected = desktop::base::LogLevel::kInfo;
   desktop::base::logWalkSpecification(
       getenv("DESKTOP_LOG"),
@@ -7573,8 +7485,8 @@ static int useLogging() {
   return failures;
 }
 
-// The monotonic clock in microseconds, which is what the benchmark measures with and what a trace
-// record is stamped with. Two readings of one clock, so the difference means something.
+// The monotonic clock in microseconds, which the benchmark uses and trace records are stamped with,
+// so differences are meaningful.
 static uint64_t nowMicroseconds() {
   timespec now = {};
   if (clock_gettime(CLOCK_MONOTONIC, &now)) {
@@ -7585,16 +7497,14 @@ static uint64_t nowMicroseconds() {
          (static_cast<uint64_t>(now.tv_nsec) / 1000);
 }
 
-// How long it takes to start a program, measured the same way every time.
+// How long starting a program takes, measured the same way every time.
 //
-// This is the number a change is judged against, so what matters about it is that it is repeatable
-// and that it costs nothing to read: it is printed as a line in the log whether or not anything is
-// being traced, and `tools/trace-report.py --mode compare` puts two runs side by side. The trace
-// says where the time inside a launch went; this says whether it moved.
+// This is the number changes are judged against, so it must be repeatable and cheap to read: it is
+// logged whether or not tracing is on, and `tools/trace-report.py --mode compare` compares two
+// runs. The trace says where time within a launch went; this says whether it changed.
 //
-// The first launch is thrown away. It faults in the program and its libraries cold, through a
-// compressed volume and a block device, and mixing that into an average is what makes a benchmark
-// answer a different question every time depending on what ran before it.
+// The first launch is discarded. It loads the program and libraries cold, through a compressed
+// volume and a block device, and including it would make the result depend on what ran before.
 static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
                                            desktop::rpc::Loader::Client &loader,
                                            uint64_t *durations, int count, int &failures) {
@@ -7614,9 +7524,9 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
 
     auto process = response.handles.process;
 
-    // The launch is not finished when the call answers -- the first thread has been started and has
-    // not run. Waiting for the process to end is what makes this measure starting a program rather
-    // than asking for one to be started.
+    // The launch is not finished when the call returns: the first thread has been started but has
+    // not run. Waiting for the process to exit makes this measure starting a program, not
+    // requesting one.
     if (auto status = co_await desktop::base::Awaitable(executor, process);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  the benchmark could not wait for Hello: %ld.\n", static_cast<long>(status));
@@ -7632,8 +7542,8 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
     }
   }
 
-  // run() blocks in portWait until something says otherwise, so a coroutine that merely finishes
-  // leaves the loop waiting for a packet nothing is going to send.
+  // run() blocks in portWait until told to stop, so a coroutine that merely finishes would leave
+  // the loop waiting for a packet that never comes.
   executor.stop();
 }
 
@@ -7669,7 +7579,7 @@ static int benchmarkLaunch() {
     return failures;
   }
 
-  // Sorted for the median. Ten elements, so the insertion sort is the whole of it.
+  // Sorted for the median. Ten elements, so insertion sort suffices.
   for (int i = 1; i < kRuns; ++i) {
     auto held = durations[i];
     int j = i - 1;
@@ -7686,8 +7596,7 @@ static int benchmarkLaunch() {
     total += each;
   }
 
-  // logInfo rather than debugf, because this is the one line of the benchmark that has to reach the
-  // captured console whatever the log level is.
+  // logInfo rather than debugf, since this line must reach the captured console at any log level.
   desktop::base::logInfo(
       "Launch benchmark: %d runs, min %llu us, median %llu us, max %llu us, mean %llu us.", kRuns,
       static_cast<unsigned long long>(durations[0]),
@@ -7695,8 +7604,8 @@ static int benchmarkLaunch() {
       static_cast<unsigned long long>(durations[kRuns - 1]),
       static_cast<unsigned long long>(total / kRuns));
 
-  // And into the trace, so that a run captured with --trace carries the headline number beside the
-  // breakdown of it rather than only in a log line somebody has to find.
+  // Also recorded in the trace, so a run captured with --trace carries the headline number beside
+  // its breakdown.
   desktop::base::traceCounter(desktop::TraceCategory::kApp, "launchMedianMicroseconds",
                               durations[kRuns / 2]);
   desktop::base::traceFlush();
@@ -7704,18 +7613,17 @@ static int benchmarkLaunch() {
   return 0;
 }
 
-// Exercises tracing: the category filter, the record buffer, and the shape a flush puts on the
+// Exercises tracing: the category filter, the record buffer, and the format a flush writes to the
 // debug port.
 //
-// What this cannot check is that the bytes decode: the reader is tools/trace-report.py on the build
-// machine, and nothing in the guest can tell a record that was written wrongly from one that was
-// read wrongly. So this emits a pattern the host test also constructs by hand -- a span with two
-// nested children and a known amount of time unaccounted for between them -- and the two meet in
-// tools/trace_report_test.py.
+// This cannot check that the bytes decode, since the reader is tools/trace-report.py on the build
+// machine, and nothing in the guest can distinguish a wrongly written record from a wrongly read
+// one. So this emits a pattern the host test constructs independently (a span with two nested
+// children and a known gap between them), and tools/trace_report_test.py compares them.
 static int useTracing() {
   int failures = 0;
 
-  // The names DESKTOP_TRACE is written in, which is the only place they are parsed.
+  // The category names DESKTOP_TRACE uses, parsed only here.
   if (desktop::base::traceParseCategories("loader,rpc") !=
       (desktop::traceCategoryBit(desktop::TraceCategory::kLoader) |
        desktop::traceCategoryBit(desktop::TraceCategory::kRpc))) {
@@ -7728,8 +7636,8 @@ static int useTracing() {
     ++failures;
   }
 
-  // An unrecognised name is ignored rather than refused, so that a category added later does not
-  // stop an older program from starting.
+  // An unrecognized name is ignored rather than rejected, so a category added later does not stop
+  // an older program from starting.
   if (desktop::base::traceParseCategories("rpc,nonsense") !=
       desktop::traceCategoryBit(desktop::TraceCategory::kRpc)) {
     debugf("  An unknown category name was not ignored.\n");
@@ -7750,8 +7658,8 @@ static int useTracing() {
     ++failures;
   }
 
-  // The pattern. Nested spans, a counter, an instant and both ends of a flow, so that every kind
-  // the host decodes appears at least once in a real trace.
+  // The pattern: nested spans, a counter, an instant and both ends of a flow, so every record kind
+  // the host decodes appears in a real trace.
   {
     DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "testTrace");
 
@@ -7776,8 +7684,8 @@ static int useTracing() {
 
   desktop::base::traceFlush();
 
-  // Off again, so that the rest of the suite is not traced and the console carries only the block
-  // this case meant to put there.
+  // Off again, so the rest of the suite is not traced and the console carries only this case's
+  // block.
   desktop::base::traceSetCategories(before);
 
   if (desktop::base::traceEnabled(desktop::TraceCategory::kApp) && !before) {
@@ -7785,21 +7693,20 @@ static int useTracing() {
     ++failures;
   }
 
-  // A disabled category costs a branch and records nothing. Nothing here can observe the absence
-  // directly, so what is checked is that the calls are safe to make.
+  // A disabled category costs a branch and records nothing. The absence cannot be observed
+  // directly, so this checks that the calls are safe.
   desktop::base::traceInstant(desktop::TraceCategory::kBlock, "testTraceDisabled");
   desktop::base::traceFlush();
 
   return failures;
 }
 
-// Exercises the kernel's half of tracing: the mask, the buffers it allocates on first use, and the
-// flush that is the only thing that drains them.
+// Exercises the kernel's tracing: the mask, the buffers allocated on first use, and the flush that
+// drains them.
 //
-// What it cannot check is the content, for the same reason the case above cannot: the reader is on
-// the build machine. What a run with -Dtrace_categories=sched checks instead is that the report's
-// per-process time on a processor agrees with what the statistics service says about the same
-// interval -- two independent accounts of one number, which is worth having permanently.
+// It cannot check content, for the same reason as the case above. A run with
+// -Dtrace_categories=sched instead checks that the report's per-process processor time agrees with
+// the statistics service over the same interval: two independent measurements of one number.
 static int useKernelTracing() {
   int failures = 0;
 
@@ -7810,15 +7717,15 @@ static int useKernelTracing() {
     ++failures;
   }
 
-  // Answering with what was in force is what lets a caller scope tracing to what it is measuring
-  // and put back whatever it found.
+  // Returning the previous mask lets a caller scope tracing to what it measures and restore what it
+  // found.
   if (previous == ~uint64_t{0}) {
     debugf("  traceControl did not answer with the previous mask.\n");
     ++failures;
   }
 
-  // Something for the scheduler to record. A sleep gives the processor up, which is the switch the
-  // record is about.
+  // Something for the scheduler to record: a sleep gives up the processor, which is the switch
+  // recorded.
   for (int turn = 0; turn < 4; ++turn) {
     timespec pause = {0, 2000000};
     nanosleep(&pause, nullptr);
@@ -7844,12 +7751,12 @@ static int useKernelTracing() {
   return failures;
 }
 
-// Exercises a service that nothing had started: declared in a manifest, found by name, and built
-// because somebody asked for it.
+// Exercises a service nothing had started: declared in a manifest, found by name, and started on
+// request.
 //
-// Twice, and the second time is the point. A service is one process however many callers it has, so
-// the second open must join the one already running rather than start another -- which the Loader's
-// log says outright, and which is the difference between a service registry and a launcher.
+// Twice; the second is the point. A service is one process however many callers it has, so the
+// second open must join the running instance rather than start another, as the Loader's log shows.
+// That distinguishes a service registry from a launcher.
 static int useServices() {
   debugf("Opening a service nothing had started:\n");
 
@@ -7882,8 +7789,8 @@ static int useServices() {
     desktop::base::handleClose(channel);
   }
 
-  // A name no manifest declares. The service registry has to answer rather than stop, and has to
-  // say that it does not know the name rather than starting something and failing later.
+  // A name no manifest declares. The registry must answer that it does not know the name, rather
+  // than stopping or starting something that fails later.
   desktop::ChannelHandle nothing;
   auto status = openService("nothing", nothing);
   debugf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
@@ -7896,13 +7803,12 @@ static int useServices() {
   return failures;
 }
 
-// Asks the Device Manager what bound.
+// Asks the Device Manager what it bound.
 //
-// Opening "devices" is what starts the manager, which reads the device table, matches it against
-// what the driver manifests declare, and hands each device to the driver that claims it -- so by
-// the time this call is answered the machine has been enumerated and bound. That ordering is not
-// incidental: the manager finishes binding before it answers its first caller, precisely so that
-// the first list() sees a finished machine rather than one halfway through.
+// Opening "devices" starts the manager, which reads the device table, matches it against driver
+// manifests and gives each device to its driver, so by the time this is answered the machine is
+// enumerated and bound. That is deliberate: the manager finishes binding before answering its first
+// caller, so the first list() sees the finished result.
 static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executor,
                                                 desktop::rpc::DeviceRegistry::Client &devices,
                                                 int &failures) {
@@ -7923,8 +7829,8 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     printf("  %s\n", name.cStr());
   }
 
-  // Every machine this runs on has something a driver takes. Nothing here says how many, because
-  // that is a property of the board and not of the model.
+  // Every machine this runs on has something a driver takes. The count depends on the board, so it
+  // is not checked.
   if (!names.size()) {
     debugf("  nothing bound, and both machines have something that should.\n");
     ++failures;
@@ -7932,9 +7838,8 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     co_return;
   }
 
-  // And a bound device can be reached by the name it was given, which goes all the way through:
-  // the manager tells the driver about the caller, the driver takes the channel, and what comes
-  // back is one end of a conversation with a device.
+  // A bound device can be reached by its name, end to end: the manager tells the driver about the
+  // caller, the driver accepts the channel, and the result is a connection to the device.
   auto openRequest = devices.openRequest();
   openRequest.setName(names[0]);
 
@@ -7950,14 +7855,12 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
          static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device)));
   desktop::base::handleClose(opened.handles.device);
 
-  // The entropy class, which is the first one a real driver serves. A machine with no such device
-  // is not a failure -- the PC has no virtio-mmio at all until PCI arrives -- so this asks and goes
-  // on if the answer is nothing.
+  // The entropy class. A machine without such a device is not a failure (the PC's hardware set has
+  // none), so this asks and continues if nothing is found.
   //
   // Everything below awaits in this coroutine rather than spawning tasks and running the executor
-  // again. A nested run() works until the first thing after it suspends: stop() clears the flag the
-  // outer loop is running on, so that loop exits and everything past that point is skipped without
-  // ever failing.
+  // again. A nested run() works until the first suspension after it: stop() clears the flag the
+  // outer loop runs on, so that loop exits and everything after is silently skipped.
   auto entropyRequest = devices.listRequest();
   entropyRequest.setClass("entropy");
 
@@ -7978,10 +7881,10 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
       desktop::rpc::Entropy::Client entropy(entropyTransport);
       entropyTransport.start();
 
-      // Twice, and both are printed. What this proves is the whole of the driver: it mapped a
-      // device's registers uncached, negotiated with it, put a buffer in a queue the device reads
-      // by physical address, waited on a real interrupt, and came back with what the device wrote.
-      // Two reads that came back identical would mean it was reading its own zeroed buffer.
+      // Twice, with both printed. This covers the whole driver: it mapped the device's registers
+      // uncached, negotiated features, queued a buffer the device reads by physical address, waited
+      // on a real interrupt, and returned what the device wrote. Two identical reads would mean it
+      // was reading its own zeroed buffer.
       unsigned char taken[2][16] = {};
       for (auto &into : taken) {
         auto request = entropy.readRequest();
@@ -8008,9 +7911,9 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // One keyboard, whichever of the three the device set put there: virtio over the machine's own
-  // transport, USB on the xHCI, or the PC's PS/2 controller. Opening it is enough here: a read
-  // quite correctly waits for a person, which an automatic test must not.
+  // One keyboard, whichever the device set provides: virtio on the machine's transport, USB on
+  // xHCI, or the PC's PS/2 controller. Opening it is enough; a read correctly waits for a person,
+  // which an automated test must not do.
   auto keyboardRequest = devices.listRequest();
   keyboardRequest.setClass("keyboard");
   auto keyboardList = co_await keyboardRequest.send();
@@ -8032,9 +7935,9 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // The block class: every disk the bus enumerated can be opened and asked about itself. What is
-  // on them is not read here -- the volumes mounted off them are, by the file system tests below,
-  // which is where a driver that reads the wrong block shows up as a file that does not match.
+  // The block class: every disk the bus enumerated can be opened and queried. Contents are not read
+  // here; the file system tests below read the volumes mounted from them, which is where a driver
+  // reading the wrong block shows up.
   auto blockRequest = devices.listRequest();
   blockRequest.setClass("block");
 
@@ -8077,7 +7980,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // A name no device answers to is refused rather than answered with something.
+  // A name no device has is rejected rather than answered with something.
   auto missingRequest = devices.openRequest();
   missingRequest.setName("nothing/0");
 
@@ -8119,8 +8022,8 @@ static int useDevices() {
   return failures;
 }
 
-// Opens one device by name out of the registry, so that a caller of a device class has a step it
-// can take before it starts speaking that class's interface.
+// Opens one device by name from the registry, as a step a device class's caller takes before using
+// its interface.
 static desktop::base::Task openDevice(desktop::base::Executor &executor,
                                       desktop::rpc::DeviceRegistry::Client &devices,
                                       const char *name, desktop::ChannelHandle &channel,
@@ -8288,8 +8191,8 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
       reservation.map(pixels, extent, desktop::MemoryPermissions::kReadWrite,
                       desktop::MemoryCache::kWriteBack, 0, reservation.start()));
 
-  // Four quadrants of flat color, which is a picture that is obviously right or obviously wrong
-  // from across a room -- and which no amount of getting the stride wrong produces by accident.
+  // Four quadrants of flat color, a picture that is obviously right or wrong from across a room,
+  // and that a wrong stride cannot produce by accident.
   constexpr uint32_t kColors[] = {0x00c04040, 0x0040c040, 0x004040c0, 0x00c0c040};
   for (uint32_t y = 0; y < height; ++y) {
     auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
@@ -8316,8 +8219,8 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
   debugf("  painted %ux%u and put it on the screen.\n", width, height);
 
-  // A rectangle outside the mode, which is clipped rather than refused: a caller that rounded one
-  // outward should not have to have got the arithmetic exactly right.
+  // A rectangle outside the mode is clipped rather than rejected, so a caller that rounded outward
+  // need not be exact.
   auto clipped = co_await [&] {
     auto request = display.flushRequest();
     request.setX(width - 8);
@@ -8333,9 +8236,8 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Watching for a mode that is not the one this already knows about. A caller that is behind is
-  // answered at once, which is what keeps a console from hanging on a change it has already been
-  // told about through some other route.
+  // Watching for a mode other than the known one. A caller that is behind is answered immediately,
+  // so a console does not hang on a change it already learned about another way.
   auto behind = co_await [&] {
     auto request = display.watchRequest();
     request.setSince(generation - 1);
@@ -8352,10 +8254,10 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And one that is not behind, which stays pending. Nothing here resizes a window, so the only
-  // thing to check is that it is still waiting after another round trip has been there and back --
-  // and that leaving it pending costs the display nothing, because the transport is closed on the
-  // way out of useDisplay and the driver keeps the context until it is.
+  // One that is current stays pending. Nothing resizes a window here, so the check is that it is
+  // still waiting after another round trip, and that leaving it pending costs the display nothing,
+  // since the transport is closed on leaving useDisplay and the driver keeps the context until
+  // then.
   auto current = [&] {
     auto request = display.watchRequest();
     request.setSince(generation);
@@ -8377,11 +8279,10 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Opens the display the Device Manager bound and draws on it.
-// The window system, from the protocol upwards. See services/windows.md.
+// The window system, from the protocol up. See services/windows.md.
 //
-// Opening "windows" is what starts the compositor, and starting it is what makes it take the
-// display and lay out whatever is already there -- so the first configure sees a finished answer.
+// Opening "windows" starts the compositor, which takes the display and lays out existing windows,
+// so the first configure gets a complete answer.
 static desktop::base::Task windowCaller(desktop::base::Executor &executor,
                                         desktop::rpc::Compositor::Client &compositor,
                                         uint32_t displayWidth, uint32_t displayHeight,
@@ -8405,9 +8306,8 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   desktop::rpc::Window::Client client(transport);
   transport.start();
 
-  // Generation zero is what nothing has been told yet, so asking about it is asking for whatever
-  // there is. A window that has been placed is on a later one, so this is answered rather than
-  // left pending.
+  // Generation zero means nothing received yet, so this requests the current state. A placed window
+  // is on a later generation, so this is answered immediately.
   auto configured = co_await [&] {
     auto request = client.configureRequest();
     request.setSince(0);
@@ -8427,9 +8327,9 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   auto scale = configured.results().getScale();
   auto generation = configured.results().getGeneration();
 
-  // The compositor takes its scale from system.display.scale, so the settings say what a window
-  // should have been given. Read the same way the compositor reads it, which is what makes this a
-  // check on the compositor rather than a second copy of the number.
+  // The compositor takes its scale from system.display.scale, so the settings say what the window
+  // should get. Read the way the compositor reads it, so this checks the compositor rather than
+  // duplicating the number.
   {
     desktop::settings::Diagnostic error;
     auto display = desktop::settings::domain::open({}, "system.display", error);
@@ -8453,10 +8353,9 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   auto pixelWidth = desktop::window::pixelsFor(width, scale);
   auto pixelHeight = desktop::window::pixelsFor(height, scale);
 
-  // How much of the screen a window gets is the compositor's tiling and depends on what else is
-  // open -- the Console has a window of its own. What holds whatever else is there is that this is
-  // a real tile of the screen: the frame around it fits on the display and is no smaller than a
-  // frame may be dragged to.
+  // How much of the screen a window gets depends on the tiling and what else is open (the Console
+  // has its own window). What holds regardless is that this is a real tile: its frame fits on the
+  // display and is no smaller than a frame can be dragged to.
   desktop::compositor::Frame frame(scale);
   auto around =
       frame.around({frame.border(), frame.border() + frame.caption(), pixelWidth, pixelHeight});
@@ -8468,7 +8367,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // A buffer of no size is not a buffer.
+  // A zero-sized buffer is not a buffer.
   auto refused = co_await [&] {
     auto request = client.acquireRequest();
     request.setWidth(0);
@@ -14861,14 +14760,12 @@ static desktop::base::Task stopCaller(desktop::base::Executor &executor,
     auto request = power.restartRequest();
     request.setReason("the test suite is finished");
     auto answered = co_await request.send();
-    desktop::base::logError("The machine will not restart (%ld).",
-                            static_cast<long>(answered.status()));
+    desktop::base::logError("Restart failed (%ld).", static_cast<long>(answered.status()));
   } else {
     auto request = power.shutdownRequest();
     request.setReason("the test suite is finished");
     auto answered = co_await request.send();
-    desktop::base::logError("The machine will not stop (%ld).",
-                            static_cast<long>(answered.status()));
+    desktop::base::logError("Shutdown failed (%ld).", static_cast<long>(answered.status()));
   }
 
   executor.stop();

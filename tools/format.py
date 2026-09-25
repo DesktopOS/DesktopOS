@@ -21,56 +21,33 @@ from concurrent.futures import ThreadPoolExecutor
 # Repository root -- this file lives in tools/.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Third-party source, imported verbatim. Reformatting it would destroy the diff
-# against upstream and make future re-imports painful.
+# Build output and third-party source. Upstream code is kept byte-for-byte so it can
+# be updated from upstream.
 #
-# Keep in sync with the `DisableFormat: true` sentinel .clang-format files, with
-# extend-exclude in ruff.toml, and with ExcludeHeaderFilterRegex in .clang-tidy.
+# Keep in sync with extend-exclude in ruff.toml and ExcludeHeaderFilterRegex in
+# .clang-tidy.
 VENDORED = (
     "build-x86_64/",
     "build-aarch64/",
     "binaries/",
-    # The llvm-project submodule. `git ls-files` does not descend into a
-    # submodule, so --all never reaches it anyway; this entry is what stops an
-    # explicit `tools/format.py external/llvm-project/...` from reformatting
-    # tens of thousands of upstream files. It carries no sentinel
-    # .clang-format of its own, because writing one would dirty the submodule
-    # working tree and be reverted by the next `git submodule update`.
-    # external/meson.build is ours and is still checked -- classify() tests for
-    # meson.build by name before it consults this list.
+    # The submodules. `git ls-files` does not descend into them, so --all never
+    # reaches them; this entry stops an explicit path such as
+    # `tools/format.py external/llvm-project/...` from reformatting upstream
+    # files. A sentinel .clang-format inside a submodule would dirty its working
+    # tree. external/meson.build is ours and is still checked, since classify()
+    # matches meson files by name before consulting this list.
     "external/",
-    "common-include/musl/",
-    "common-include/json/",
-    "kernel/unwind/",
-    "kernel/stdc/",
-    "library/stdc/",
 )
 
-# Individual vendored files that sit inside otherwise first-party directories.
-# These also carry a `/* clang-format off */` marker, since a directory-level
-# sentinel would wrongly capture their first-party neighbours.
-#
-# The libunwind public headers below are the reason this list is not just the
-# two crt files: they live in kernel/include alongside first-party headers, and
-# their absence here is what let commit b7bb5084 reformat them by mistake. They
-# carry no `/* clang-format off */` marker, unlike the crt files, because a
-# marker would be a local edit to files whose whole value is being pristine --
-# so an editor formatting on save can still reach them. They stop being a
-# problem entirely when libunwind moves to the submodule alongside libc++.
-VENDORED_FILES = (
-    "library/crt/initfini.c",
-    "library/crt/defs.h",
-    "kernel/include/unwind.h",
-    "kernel/include/libunwind.h",
-    "kernel/include/__libunwind_config.h",
-    "kernel/include/mach-o/compact_unwind_encoding.h",
-)
+# Individual vendored files inside otherwise first-party directories, where a
+# directory entry above would also exclude first-party neighbours. None at present.
+VENDORED_FILES: tuple[str, ...] = ()
 
 C_FAMILY = (".c", ".cc", ".cpp", ".h", ".hpp", ".ipp", ".inl")
 C_SOURCES = (".c", ".cc", ".cpp")
 
-# kernel/stdc/meson.build is ours even though the source beside it is not, so
-# meson files are matched by name rather than filtered through VENDORED.
+# Meson files are always ours, even beside vendored source, so they are matched by
+# name rather than filtered through VENDORED.
 MESON_NAMES = ("meson.build", "meson.options")
 
 # Homebrew LLVM first: the tree is built with clang and these must be the same
@@ -151,8 +128,7 @@ def changed_files() -> list[str]:
 def partially_staged() -> set[str]:
     """Files whose worktree content differs from what is staged.
 
-    Reformatting these and running `git add` would sweep unstaged edits into the
-    commit, which is not something a formatting hook should ever do silently.
+    Reformatting these and running `git add` would silently sweep unstaged edits into the commit.
     """
     return set(git("diff", "--name-only", "-z"))
 
@@ -165,9 +141,9 @@ def classify(paths: list[str]) -> tuple[list[str], list[str], list[str]]:
             continue  # staged rename/delete whose target is gone
         name = os.path.basename(path)
         extension = os.path.splitext(path)[1]
-        # Build definitions are ours even when they sit next to vendored source
-        # -- kernel/stdc/meson.build describes how we compile musl, and we wrote
-        # it. So the vendored check comes after the meson check, not before.
+        # Build definitions are ours even beside vendored source (external/meson.build
+        # describes how upstream code is compiled), so the meson check comes before the
+        # vendored check.
         if name in MESON_NAMES:
             meson.append(path)
         elif is_vendored(path):

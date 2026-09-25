@@ -23,8 +23,8 @@ public:
   std::function<void()> restart;
   std::function<void()> dismiss;
 
-  // What the power service last said. False until it has answered, which is what keeps the battery
-  // out of the bar on a machine with none -- and on one that has not been asked yet.
+  // The power service's last reading. False until it answers, which keeps the battery off the bar
+  // on a machine without one, and before the first reading.
   bool battery = false;
   power::Battery reading;
 
@@ -37,14 +37,14 @@ public:
     launch(std::move(submitted));
   }
 
-  // The battery's charge as a fraction, or a negative number for a reading the firmware would not
-  // give. **255 percent is not empty** -- see services/power/power.capnp.
+  // The battery charge as a fraction, or negative when the firmware reports no reading. A percent
+  // of 255 is not empty; see services/power/power.capnp.
   float charge() const {
     return (reading.percent > 100) ? -1.0f : (static_cast<float>(reading.percent) / 100.0f);
   }
 
-  // What the battery icon says when the pointer is on it. Not drawn -- an icon is a picture because
-  // there is no room for the words -- but it is what the element is called.
+  // The battery icon's label. Not drawn (an icon is used because there is no room for text), but it
+  // names the element.
   std::string batteryName() const {
     if (reading.percent > 100) {
       return "Battery: no reading";
@@ -79,8 +79,8 @@ public:
     children.push_back(std::move(field));
     children.push_back(std::move(launcher));
 
-    // Everything after this is against the right edge, because a row shares what is left over among
-    // the children whose width is zero and this is the only one.
+    // Everything after this is at the right edge, since a row divides leftover width among
+    // zero-width children and this is the only one.
     children.push_back(ui::spacer("gap"));
     children.push_back(std::move(time));
 
@@ -100,11 +100,11 @@ public:
     return ui::row("bar", std::move(children));
   }
 
-  // The menu the power icon opens: the two things that can be done, one under the other.
+  // The menu the power icon opens: the two actions, stacked.
   ui::Element menuView() { return ui::column("menu", actions(false)); }
 
-  // And the dialog the power button raises, which is the same two with a way out. A press of the
-  // machine's own button is a question rather than an instruction -- somebody may have leant on it.
+  // The dialog the power button raises: the same two actions plus Cancel. The button prompts rather
+  // than acting, since it may have been pressed accidentally.
   ui::Element dialogView() {
     std::vector<ui::Element> children;
     children.push_back(ui::label("asked", "The power button was pressed."));
@@ -115,8 +115,8 @@ public:
     return ui::column("dialog", std::move(children));
   }
 
-  // How wide and tall each surface wants to be, in logical units. The framework measures heights
-  // and shares widths; what it does not do is say how large a window holding a column should be.
+  // Each surface's preferred size in logical units. The framework measures heights and divides
+  // widths, but does not decide how large a window holding a column should be.
   static constexpr float kMenuWidth = 160;
   static constexpr float kMenuHeight = 88;
   static constexpr float kDialogWidth = 260;

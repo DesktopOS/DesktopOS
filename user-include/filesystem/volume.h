@@ -26,59 +26,54 @@ public:
   Volume(const Volume &) = delete;
   Volume &operator=(const Volume &) = delete;
 
-  // Probes the format, reads the root directory, and starts answering pager requests. False for a
-  // volume this format cannot read, which is how mounting chooses one.
+  // Probes the format, reads the root directory, and starts serving pager requests. False if this
+  // format cannot read the volume, which is how mounting selects a format.
   //
-  // A volume arrives as writable as its device allows, because this is where probing happens and a
-  // probe has no business deciding what a mount will be for. restrict() below is how a mount that
-  // wants less says so.
+  // The volume starts as writable as its device allows; probing does not decide the mount's access.
+  // restrict() narrows it.
   base::Async<bool> mount();
 
-  // Makes it read-only, which cannot be undone. Probing a volume mounts it, so the access a mount
-  // wants is settled after the fact -- and it can only ever be narrowed, because a caller already
-  // holding a writable handle cannot be told to give it back.
+  // Makes the volume read-only, permanently. Access is settled after probing, and can only be
+  // narrowed, since callers already holding writable handles cannot be made to give them back.
   void restrict();
 
-  // Whether nothing may change this volume. What that gates is every write path here -- and, so
-  // that a mistake in one of them cannot reach the disk anyway, the pageset handles this hands out
-  // carry no write right, so the kernel refuses a writable mapping of them.
+  // Whether the volume is read-only. This gates every write path here, and as a safeguard the
+  // pageset handles given out lack write rights, so the kernel refuses writable mappings.
   bool readOnly() const;
 
   const std::string &label() const;
   const std::string &identifier() const;
 
-  // What the format calls itself, which is what `mount` prints. The format's own claim rather than
-  // the name the service was started under: those agree today, and one of them is the answer while
-  // the other is a string for a log.
+  // The format's name, as `mount` prints it. The format's own claim rather than the service's name;
+  // they agree today, but this is the authoritative one.
   const char *format() const;
 
-  // How much room it has. False for a format that cannot say.
+  // Free space. False if the format cannot say.
   base::Async<bool> space(Space &into);
 
-  // A channel speaking Directory, rooted at the volume's root. A fresh one per caller, for the
-  // reason every provider in this system gives: a channel end is one endpoint.
+  // A new Directory channel rooted at the volume's root, one per caller, since a channel end is a
+  // single endpoint.
   ChannelHandle serveRoot();
 
-  // Keeping the volume as it is, and what has been kept. A format that keeps nothing answers false
-  // to the first and an empty list to the second -- see the note on Format::snapshot.
+  // Creates and lists snapshots. Formats without snapshots return false and an empty list; see
+  // Format::snapshot.
   base::Async<bool> snapshot(const std::string &name);
   base::Async<bool> listSnapshots(std::vector<std::string> &into);
   base::Async<bool> forgetSnapshot(const std::string &name);
 
-  // Puts every dirty page and the format's own accounting onto the device, and waits for the
-  // device's barrier. What fsync() reaches for one file, for the whole volume at once.
+  // Writes every dirty page and the format's metadata to the device and waits for the device
+  // barrier: fsync() for the whole volume.
   //
-  // True with nothing done for a read-only volume. False is a write that did not land, which is
-  // reported rather than retried: the caller is deciding whether it is safe to stop.
+  // True without doing anything for a read-only volume. False means a write did not land; it is
+  // reported rather than retried, since the caller is deciding whether it is safe to stop.
   base::Async<bool> flush();
 
   // Immediately takes a removable volume offline. Dirty cache is discarded, mapped pages are
   // revoked and existing directory and file channels remain only to answer kCanceled.
   void detach();
 
-  // Everything this holds, out of line so that the header costs its includers nothing but the base
-  // library and the format contract. Named here rather than hidden because the services it serves
-  // are written against it.
+  // Out of line so this header only costs includers the base library and the format interface.
+  // Named because the services it serves are written against it.
   struct State;
 
 private:

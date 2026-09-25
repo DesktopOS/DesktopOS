@@ -6,23 +6,22 @@
 #include <string>
 #include <string_view>
 
-// Settings domains read out of the boot archive, by the programs that run before any volume is
-// mounted: the Loader, the VFS and the Logger. They cannot reach /Desktop/Settings or /Home, and
-// the Loader cannot load libsettings, so they parse the archive's copy of the schema with the
-// boost::json they already link.
+// Reads settings domains from the boot archive, for programs that run before any volume is mounted:
+// the Loader, the VFS and the Logger. They cannot reach /Desktop/Settings or /Home, and the Loader
+// cannot load libsettings, so they parse the archive's copy of the schema with the boost::json they
+// already link.
 //
-// Only a read-only domain may be read this way. Its schema defaults are its values, because a Store
-// refuses any file that sets them; a domain that files could override would be answered here
-// without them. See library/settings.md.
+// Only read-only domains may be read this way. Their values are their schema defaults, since a
+// Store refuses files that set them; a domain that files could override would be read here without
+// them. See library/settings.md.
 namespace desktop::settings::archived {
 
 // Archive paths, which are also where the system volume installs the same schemas.
 inline constexpr std::string_view kBootDomain = "/Desktop/Settings/System/Boot.json";
 inline constexpr std::string_view kLogDomain = "/Desktop/Settings/System/Log.json";
 
-// The `default` of each top-level property, keyed by property name. A property with no default is
-// absent. False with `error` set when the text is not JSON, is not an object schema, or is not
-// marked read only.
+// Each top-level property's `default`, by property name. Properties without a default are omitted.
+// False with `error` set if the text is not JSON, not an object schema, or not marked read-only.
 inline bool defaults(std::string_view schema, boost::json::object &into, std::string &error) {
   boost::json::value document;
   try {

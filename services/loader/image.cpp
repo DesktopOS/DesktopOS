@@ -23,8 +23,8 @@ namespace {
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
 
-// What a segment's flags say a mapping of it may be reached with. Only the combinations
-// MemoryPermissions names, which is every combination a linker emits.
+// The mapping permissions a segment's flags allow. Only combinations MemoryPermissions names, which
+// covers everything linkers emit.
 bool permissionsOf(Elf64_Word flags, desktop::MemoryPermissions &permissions) {
   switch (flags & (PF_R | PF_W | PF_X)) {
   case PF_R:
@@ -48,19 +48,19 @@ bool permissionsOf(Elf64_Word flags, desktop::MemoryPermissions &permissions) {
   }
 }
 
-// A window onto a pageset, placed at an address in a reservation. Everything an image is built out
-// of is one of these; what differs between the cases is which pageset and how it may be reached.
+// Maps a window onto a pageset at an address in a reservation; every part of an image is one of
+// these.
 //
-// Named separately from VmarRef::map because everything here names the address it wants, which that
-// call takes last so that a caller with nowhere in mind can leave it off.
+// A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
+// everything here specifies an address.
 void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
            desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
            size_t offset) {
   vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
 }
 
-// Whether an image's header describes something this can load at all. Everything below reads the
-// program headers, so what this settles is that there are program headers where the header says.
+// Whether an image's header describes something loadable. Everything below reads the program
+// headers, so this checks that they are where the header says.
 bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
   if (payload.size < sizeof(Elf64_Ehdr)) {
     desktop::base::logError("The image is too small to carry an ELF header.");
@@ -74,12 +74,11 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
 
   if ((header->e_ident[EI_CLASS] != ELFCLASS64) || (header->e_ident[EI_DATA] != ELFDATA2LSB) ||
       (header->e_ident[EI_VERSION] != EV_CURRENT) || (header->e_machine != kElfMachine)) {
-    desktop::base::logError("The image is not a little-endian 64-bit %s one.", kElfMachineName);
+    desktop::base::logError("The image is not a little-endian 64-bit %s ELF.", kElfMachineName);
     return false;
   }
 
-  // Static images only, which is what a program is until there is a dynamic loader. A PT_INTERP
-  // image would name one, and there is nothing yet to be named.
+  // Static executables only; dynamically linked images are handled by dynamic.cpp.
   if (header->e_type != ET_EXEC) {
     desktop::base::logError("The image is not a static executable (type %hu).", header->e_type);
     return false;
@@ -91,8 +90,7 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
     return false;
   }
 
-  // Arranged so that neither comparison can wrap, which a header claiming an enormous table would
-  // otherwise do.
+  // Arranged so neither comparison can wrap for a header claiming a huge table.
   auto table = static_cast<size_t>(header->e_phnum) * sizeof(Elf64_Phdr);
   if ((header->e_phoff >= payload.size) || (table > payload.size - header->e_phoff)) {
     desktop::base::logError("The image's program headers do not lie within it.");
@@ -108,8 +106,8 @@ const Elf64_Phdr *programHeaders(const Payload &payload) {
                                               header->e_phoff);
 }
 
-// The bounds of everything the image loads, page aligned. Zero for the limit when there is nothing
-// to load or when a segment is not somewhere it could go.
+// The page-aligned bounds of everything the image loads. The limit is zero if there is nothing to
+// load or a segment has invalid addresses.
 bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   auto phdrs = programHeaders(payload);
@@ -124,22 +122,22 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
     }
 
     if (phdr.p_filesz > phdr.p_memsz) {
-      desktop::base::logError("Segment %hu claims more of the file than it has memory for.", i);
+      desktop::base::logError("Segment %hu has a larger file size than memory size.", i);
       return false;
     }
 
-    // The file bytes have to be in the payload, and the addresses have to be somewhere a mapping
-    // could go. Arranged so that neither addition can wrap.
+    // The file bytes must be in the payload and the addresses must be mappable. Arranged so neither
+    // addition can wrap.
     if ((phdr.p_offset > payload.size) || (phdr.p_filesz > payload.size - phdr.p_offset)) {
       desktop::base::logError("Segment %hu does not lie within the image.", i);
       return false;
     }
 
-    // A mapping shows a whole page of a pageset at a whole page of addresses, so the two have to
-    // begin at the same distance into one. Every linker arranges this; one that did not would leave
-    // an image that could only be loaded by copying it.
+    // A mapping places whole pageset pages at whole address pages, so both must start at the same
+    // page offset. Linkers always arrange this; otherwise the image could only be loaded by
+    // copying.
     if ((phdr.p_vaddr % kPageSize) != (phdr.p_offset % kPageSize)) {
-      desktop::base::logError("Segment %hu is not congruent with its place in the file.", i);
+      desktop::base::logError("Segment %hu is not page-congruent with its file offset.", i);
       return false;
     }
 
@@ -158,50 +156,46 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
   return true;
 }
 
-// The page a writable segment's file content ends in, which is part file and part zeroes and so can
-// come from neither the archive nor from nothing.
+// The page where a writable segment's file content ends, which is part file and part zeroes, so it
+// can be mapped neither from the archive nor as anonymous memory.
 //
-// It becomes a pageset of its own holding that one page made up, mapped read-only so that the
-// vmarAlloc over the segment can turn it copy-on-write like the rest. One page per image rather
-// than per process: what it holds does not depend on which process is being built, so a second
-// process from the same image would share it until it wrote.
+// It gets its own single-page pageset, mapped read-only so the vmarAlloc over the segment makes it
+// copy-on-write like the rest. Its contents do not depend on the process, so another process from
+// the same image could share it until writing.
 void placeTailPage(desktop::base::VmarRef vmar, uintptr_t address, const uint8_t *source,
                    size_t used) {
   auto pageset = desktop::base::Pageset::create(kPageSize);
   pageset.alloc(0, kPageSize);
 
-  // Somewhere in this process to fill it from, since a pageset is pages and not addresses.
+  // A local mapping to fill it through, since a pageset has no address.
   auto scratch = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPageSize);
   mapAt(scratch, scratch.start(), kPageSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
-  // The rest of the page stays as the pageset produced it, which is zero -- and is exactly what the
-  // part of the segment past its file content has to read as.
+  // The rest of the page stays zero, as the part of the segment past its file content must read.
   memcpy(reinterpret_cast<void *>(scratch.start()), source, used);
 
-  // Read-only, so that the vmarAlloc covering the segment can make it copy-on-write. A writable
-  // mapping is refused there, and rightly: a private copy of something else can still write to
-  // would quietly stop showing those writes.
+  // Read-only, so the vmarAlloc covering the segment can make it copy-on-write. That call refuses a
+  // writable mapping, correctly: a private copy of memory another mapping can still write would
+  // silently stop reflecting those writes.
   mapAt(vmar, address, kPageSize, desktop::MemoryPermissions::kRead, pageset, 0);
 
-  // Both wrappers go on the way out, on this path and on every one that raised part way through it.
-  // The mapping in the new process holds the pages, so what is closed is only this process's way of
-  // naming them -- and the scratch reservation especially, which would otherwise leave this process
-  // able to write to a page a process it built is reading.
+  // Both wrappers are released on return or on any exception. The new process's mapping keeps the
+  // pages; releasing the scratch reservation in particular stops this process from writing to a
+  // page the new process reads.
 }
 
-// A segment nothing writes: the archive's own pages, at the addresses the image was linked for.
-// Nothing is copied and nothing is private, which is what read-only memory can afford to be.
+// A read-only segment: the archive's pages at the image's link addresses, shared without copying.
 void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
                         const Payload &payload, const Elf64_Phdr &phdr,
                         desktop::MemoryPermissions permissions) {
   auto start = alignDown(phdr.p_vaddr);
   auto extent = alignUp(phdr.p_vaddr + phdr.p_memsz) - start;
 
-  // A read-only segment with more memory than file is one whose remainder would have to be zeroes,
-  // and zeroes are not in the archive to be mapped. Nothing emits one; refusing says so rather than
-  // mapping whatever the archive packed next.
+  // A read-only segment whose memory size exceeds its file size would need zero-filled memory,
+  // which is not in the archive. Linkers do not emit this; it is refused rather than mapping
+  // whatever follows in the archive.
   if (phdr.p_memsz != phdr.p_filesz) {
-    desktop::base::logWarning("A read-only segment has %llu bytes of memory for %llu of file.",
+    desktop::base::logWarning("A read-only segment has memory size %llu but file size %llu.",
                               static_cast<unsigned long long>(phdr.p_memsz),
                               static_cast<unsigned long long>(phdr.p_filesz));
     throw desktop::InvalidFormatException();
@@ -210,14 +204,12 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
   mapAt(vmar, start, extent, permissions, archive, payload.offset + alignDown(phdr.p_offset));
 }
 
-// A segment the process writes to. Three pieces: the whole pages of file content, mapped from the
-// archive; the page its content ends in, made up above; and everything past that, which is nothing
-// at all until it is touched.
+// A writable segment, in three parts: the whole pages of file content, mapped from the archive; the
+// page where the content ends, built above; and the rest, which is empty until touched.
 //
-// One vmarAlloc covers all of it. Where it finds a read-only mapping of a pageset it makes the
-// addresses copy-on-write, and where it finds nothing it makes them anonymous zeroes -- which is
-// exactly the difference between the part of the segment the file describes and the part it does
-// not.
+// One vmarAlloc covers all of it, making read-only pageset mappings copy-on-write and unmapped
+// ranges anonymous zero-filled memory, which matches the file-backed and zero-filled parts of the
+// segment.
 void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
                          const Payload &payload, const Elf64_Phdr &phdr,
                          desktop::MemoryPermissions permissions) {
@@ -249,18 +241,17 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
   }
 
   if (!header->e_entry || (header->e_entry < layout.base) || (header->e_entry >= layout.limit)) {
-    desktop::base::logError("The image's entry point is not inside it.");
+    desktop::base::logError("The image's entry point is outside the image.");
     throw desktop::InvalidFormatException();
   }
 
   layout.entryPoint = header->e_entry;
 
-  // One reservation over the whole image rather than one per segment. Adjacent segments would
-  // otherwise need a page of nothing between them, which the linker did not leave.
+  // One reservation over the whole image rather than one per segment, since adjacent segments would
+  // otherwise need a gap page the linker did not leave.
   //
-  // Held here until every segment is in it, so a placement that raises part way through releases
-  // the addresses on the way out rather than leaving the caller holding a reservation it was never
-  // told about.
+  // Held here until every segment is placed, so a failure partway releases the addresses rather
+  // than leaving the caller with an unreported reservation.
   auto vmar = desktop::base::Vmar::reserve(space, layout.limit - layout.base, layout.base);
 
   auto phdrs = programHeaders(payload);
@@ -272,8 +263,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 
     desktop::MemoryPermissions permissions;
     if (!permissionsOf(phdr.p_flags, permissions)) {
-      desktop::base::logError("Segment %hu has permissions nothing can be mapped with (%x).", i,
-                              phdr.p_flags);
+      desktop::base::logError("Segment %hu has unmappable permissions (%x).", i, phdr.p_flags);
       throw desktop::InvalidFormatException();
     }
 
@@ -297,8 +287,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
                                const char *name, const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop) {
-  // Auxiliary vector tags. These are the System V ones, whose values are fixed by the ABI; the C
-  // library reads them from its own <elf.h> and the numbers agree.
+  // System V auxiliary vector tags, fixed by the ABI; the C library's <elf.h> uses the same values.
   constexpr uintptr_t kAuxNull = 0;
   constexpr uintptr_t kAuxPageSize = 6;
   constexpr uintptr_t kAuxEntry = 9;
@@ -306,26 +295,25 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   constexpr uintptr_t kAuxRandom = 25;
   constexpr uintptr_t kAuxExecFn = 31;
 
-  // What AT_RANDOM points at. The C library seeds its stack guard from these bytes, so the size is
-  // fixed by the ABI.
+  // The bytes AT_RANDOM points to. The C library seeds its stack guard from them; the size is fixed
+  // by the ABI.
   constexpr size_t kRandomSize = 16;
 
-  // Where the stack goes in the new process. Nowhere in particular: a stack is the one thing an
-  // image says nothing about, so this is the arena's to place.
+  // The stack's location in the new process. The image does not specify one, so the address space
+  // chooses.
   auto vmar = desktop::base::Vmar::reserve(space, kStackSize);
   auto start = vmar.start();
 
   auto pageset = desktop::base::Pageset::create(kStackSize);
   pageset.alloc(0, kStackSize);
 
-  // The same pages, reached from here, because there is no way to write into another address space
-  // and this is what there is instead.
+  // The same pages mapped locally, since there is no way to write into another address space.
   auto scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kStackSize);
   auto scratch = scratchVmar.start();
   mapAt(scratchVmar, scratch, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
-  // Two addresses for every byte from here down: the one it will be read at, which is what goes
-  // into the vectors, and the one it is written at, which is this process's view of the same page.
+  // Every byte below has two addresses: where the process will read it, which goes into the
+  // vectors, and where this process writes it.
   auto top = start + kStackSize;
   auto write = [&](uintptr_t address) {
     return reinterpret_cast<void *>(scratch + (address - start));
@@ -340,10 +328,12 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
     return top;
   };
 
-  // Everything the vectors point at first, at the very top, so that the addresses are known before
-  // the vectors that carry them are written.
-  // Without waiting. The Loader starts the drivers, so on a machine whose generator only a driver
-  // can seed a wait here would never end; that machine's programs get zeroes instead.
+  // The strings the vectors point to go first, at the top, so their addresses are known when the
+  // vectors are written.
+  //
+  // Entropy is read without waiting for entropy. The Loader starts the drivers, so on a machine
+  // where only a driver can seed the generator, waiting would never end; those programs get zeroes
+  // instead.
   uint8_t seed[kRandomSize] = {};
   desktop::base::randomRead(seed, sizeof(seed), 0);
   auto randomAddress = pushBytes(seed, sizeof(seed));
@@ -366,14 +356,12 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
     }
   }
 
-  // A statically linked image finds its own program headers through __ehdr_start and does not need
-  // AT_PHDR, so what is here is what a program reads for its own sake rather than what the C
-  // library needs in order to start -- except for the handles at the end, which are the whole of
-  // what this process was given and are readable no other way.
+  // A statically linked image finds its program headers through __ehdr_start, so AT_PHDR and
+  // similar entries are for the program's own use, except the handles at the end, which are what
+  // this process was given and are readable no other way.
   //
-  // A handle it was not given is written as zero rather than left out. The tag being there and
-  // empty and the tag being absent mean the same thing to a reader, and one shape is easier to
-  // write than two.
+  // A handle not given is written as zero rather than omitted; readers treat a zero tag and an
+  // absent tag the same, and one layout is simpler.
   const uintptr_t auxiliary[][2] = {
       {kAuxPageSize, kPageSize},
       {kAuxEntry, layout.entryPoint},
@@ -390,9 +378,8 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
       {kAuxNull, 0},
   };
 
-  // Everything from here down is machine words. Size the whole block first so that the alignment is
-  // applied once, to the bottom: the ABI wants the entry point to see a sixteen byte aligned stack
-  // pointer, and padding after the fact would move it.
+  // Everything below is machine words. The whole block is sized first so alignment is applied once,
+  // at the bottom: the ABI requires a 16-byte-aligned stack pointer at entry.
   size_t words = 1                                 // The argument count.
                  + argumentAddresses.size()        // The argument pointers.
                  + 1                               // The argument vector's terminator.
@@ -403,7 +390,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
     throw desktop::OutOfMemoryException();
   }
 
-  // An odd number of words would leave the stack pointer eight past a multiple of sixteen.
+  // An odd number of words would leave the stack pointer 8 bytes past a 16-byte boundary.
   top = (top - words * sizeof(uintptr_t)) & ~uintptr_t{15};
   stackTop = top;
 
@@ -424,12 +411,11 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
     *block++ = entry[1];
   }
 
-  // Into the process being built, at the addresses reserved for it above.
+  // Mapped into the new process at the reserved addresses.
   mapAt(vmar, start, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
-  // The pageset and the scratch reservation go on the way out, which is where this process stops
-  // being able to reach the stack it just wrote: leaving that mapping would leave a loader that can
-  // scribble on the stack of everything it has ever started.
+  // The pageset and scratch reservation are released on return, removing this process's access to
+  // the stack; otherwise the loader could write to the stack of every process it started.
   return vmar;
 }
 } // namespace loader

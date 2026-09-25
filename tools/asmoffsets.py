@@ -13,11 +13,9 @@ import sys
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    # A file rather than the directory holding it, so that Ninja has the header
-    # itself to compare against. A directory's timestamp does not move when a
-    # file inside it is rewritten, so anything depending on one is never told
-    # the contents changed -- and here that means .S files assembled against
-    # offsets from an earlier layout.
+    # The header file rather than its directory, so Ninja compares the file itself. A directory's timestamp does not
+    # change when a file in it is rewritten, so dependents would never see the new contents, meaning .S files assembled
+    # against stale offsets.
     parser.add_argument(
         "--output",
         required=True,
@@ -47,12 +45,10 @@ def main() -> int:
         fields = line.split()
         # A bare "->" (from BLANK()) has no symbol and is skipped.
         if len(fields) >= 3 and fields[0] == "->":
-            # The value is an "i" operand, and how the asm printer renders one is the
-            # assembler syntax's business, not the value's: x86's AT&T output is "$48",
-            # aarch64's is a bare "48". Strip the sigils that exist rather than a fixed
-            # number of characters -- a blind [1:] turns aarch64's 48 into 8, silently,
-            # and the first sign of it is a context switch reading a structure member
-            # from the wrong offset.
+            # The value is an "i" operand, rendered according to the assembler syntax: x86's AT&T output is "$48",
+            # aarch64's is a bare "48". Strip whatever sigils are present rather than a fixed number of characters; a
+            # blind [1:] would silently turn aarch64's 48 into 8, first showing up as a context switch reading a
+            # structure member from the wrong offset.
             lines.append(f"#define {fields[1]} {fields[2].lstrip('$#')}")
 
     if not lines:

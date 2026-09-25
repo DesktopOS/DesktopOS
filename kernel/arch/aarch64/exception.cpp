@@ -20,9 +20,8 @@
 namespace desktop::kernel {
 namespace {
 
-// The exception classes this kernel can say something useful about. Anything not here is reported
-// by number, which is more honest than guessing: the list in the architecture reference is long and
-// most of it describes features this system does not enable.
+// Exception classes we can describe. Others are reported by number: most of the architecture's list
+// covers features this system does not enable.
 const char *describeExceptionClass(uint64_t esr) {
   switch (exceptionClass(esr)) {
   case kEsrUnknown:
@@ -74,16 +73,13 @@ bool isAbort(uint64_t esr) {
   }
 }
 
-// The data and instruction fault status code, ESR[5:0]. The four fault types that page tables can
-// produce are graded in the top four bits with the translation level in the low two, which is what
-// makes a "translation fault at level 0" mean something quite different from one at level 3: the
-// first says nothing on the path exists, the last says the page itself does not.
+// The data and instruction fault status code, ESR[5:0], read as six bits. The four page table fault
+// types are in the top four bits and the translation level in the low two, so a translation fault
+// at level 0 (no path exists) means something quite different from one at level 3 (the page itself
+// is missing). Codes above the table faults, such as external aborts, need all six bits.
 //
-// Read as six bits and not, as the imported DesktopRPI decoder did, as two. Masking the type to two
-// bits happens to be right for the four table faults and silently misreports everything above them
-// -- an external abort would have been announced as an address size fault.
-// The four fault types page tables produce, as the top four bits of the status code. Named because
-// two of them are questions the address space can answer and the printout is not the only reader.
+// The four page table fault types are named because two of them are faults the address space can
+// resolve, and the log message is not their only reader.
 constexpr uint64_t kFaultAddressSize = 0b0000;
 constexpr uint64_t kFaultTranslation = 0b0001;
 constexpr uint64_t kFaultAccessFlag = 0b0010;
@@ -132,10 +128,9 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
     unsigned level;
     auto status = describeFaultStatus(esr, level);
 
-    // The write-not-read bit only means anything for a data abort. An instruction abort is a fetch,
-    // and the bit is not defined for it -- reporting "read access" there is not wrong so much as
-    // beside the point, and it reads as though the code had dereferenced the address rather than
-    // tried to run it.
+    // The write-not-read bit is only defined for data aborts. An instruction abort is a fetch, and
+    // calling it a read would suggest the code dereferenced the address rather than tried to
+    // execute it.
     const char *access = instructionAbort(esr)        ? "fetch from"
                          : (esr & kAbortWriteNotRead) ? "write to"
                                                       : "read from";
@@ -145,12 +140,11 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
   }
 }
 
-// A fault in user mode is the process's problem: report it and destroy the process rather than
-// bringing the system down with it. In the kernel the same fault is a kernel bug and there is
-// nothing to blame it on, so it panics.
+// A fault in user mode is the process's problem: report it and end the process rather than the
+// system. In the kernel the same fault is a kernel bug, so it panics.
 //
-// The process and not only the faulting thread, for the reason kernel/arch/x86_64/exception.cpp
-// gives: what a fault leaves unreasonable is shared.
+// The whole process ends, not just the faulting thread, for the reason given in
+// kernel/arch/x86_64/exception.cpp: what the fault leaves inconsistent is shared.
 void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (fromUserMode(frame)) {
     DbgPrintf("%s in process %u (%s) at %p (syndrome %lx)", what, currentProcess()->getId(),
@@ -164,14 +158,13 @@ void terminateOrPanic(const char *what, TrapFrame *frame) {
   panic(what, frame);
 }
 
-// Whether the address space could have an answer to this. A translation fault is a page that is not
-// there, which inside a reservation is where a page comes from; a permission fault on a write is a
-// copy-on-write page reaching the write it has been waiting for. Anything else -- an address size
-// fault, an access flag fault, an external abort, an alignment fault -- describes an access no
-// mapping would have permitted, or memory that has already gone wrong.
+// Whether the address space might resolve this fault. A translation fault is a missing page, which
+// is how pages inside a reservation are produced; a permission fault on a write may be a
+// copy-on-write page. Anything else (address size, access flag, external abort, alignment) is an
+// access no mapping permits, or memory that has already gone wrong.
 //
-// The write-not-read bit is only defined for a data abort, so a permission fault on a fetch is
-// asked about as a fetch rather than having bit 6 read for an answer it does not carry.
+// The write-not-read bit is only defined for data aborts, so a permission fault on a fetch is
+// treated as a fetch rather than reading bit 6.
 bool resolvable(uint64_t esr) {
   switch (faultType(esr)) {
   case kFaultTranslation:
@@ -186,12 +179,11 @@ bool resolvable(uint64_t esr) {
 }
 } // namespace
 
-// Where a page comes from. The address space is asked first, and only what it declines is a
-// failure -- a missing page inside a reservation is the ordinary case, not the exceptional one.
+// Asks the address space to resolve the fault; only faults it declines are failures, since a
+// missing page inside a reservation is the normal case.
 //
-// Unlike the x86-64 counterpart there is no faulting-address register to read before anything else
-// can overwrite it: FAR_EL1 was saved into the frame by the vector entry, so this can take its
-// time.
+// Unlike x86-64, there is no fault address register to read before it is overwritten: the vector
+// entry already saved FAR_EL1 into the frame.
 void pageFaultHandler(TrapFrame *frame) {
   auto esr = frame->errorCode;
   auto address = frame->faultAddress;
@@ -202,9 +194,9 @@ void pageFaultHandler(TrapFrame *frame) {
   auto write = !fetch && (esr & kAbortWriteNotRead);
 
   if (fromUserMode(frame) && resolvable(esr) && (address < kUserAddressLimit)) {
-    // The exceptions stop here. Nothing catches on the way out of an exception handler, so one
-    // leaving would unwind into an EL0 program counter with no unwind information and reach
-    // std::terminate -- taking the system down over a process that ran out of memory.
+    // Exceptions must not leave the fault handler: nothing catches them on the way out, and
+    // unwinding into an EL0 program counter with no unwind information would reach std::terminate
+    // and bring the system down over one process running out of memory.
     try {
       auto result = currentProcess()->addressSpace().fault(pointer, write, fetch);
       if (result.resolved) {
@@ -238,27 +230,25 @@ void pageFaultHandler(TrapFrame *frame) {
 
 uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   switch (static_cast<ExceptionVector>(vector)) {
-  // A synchronous exception is three different things wearing one vector, and ESR_EL1 is what tells
-  // them apart. The entry stubs cannot ask -- thirty-two instructions is not enough to save a frame
-  // in, let alone decide anything -- so the question is asked here.
+  // A synchronous exception can be several things sharing one vector, distinguished by ESR_EL1. The
+  // entry stubs have 32 instructions, not enough to decide anything, so it is decided here.
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
-    // Interrupts come back on first, and this is not a detail. Taking an exception sets PSTATE.I
-    // whatever the priority mask says, and a synchronous exception is a continuation of the
-    // interrupted code rather than something that interrupted it: what runs below is a system call
-    // or a fault being resolved, both of which block, allocate, and ask the scheduler to choose
-    // again. A wait that asks from behind a closed PSTATE.I is never descheduled -- the software
-    // generated interrupt it raises on itself is not delivered until the return to EL0, by which
-    // time the wait has already given up and reported a timeout it never took.
+    // Re-enable interrupts first. Taking an exception sets PSTATE.I regardless of the priority
+    // mask, but a synchronous exception continues the interrupted code: what runs below is a system
+    // call or fault resolution, which can block, allocate and reschedule. A wait issued with
+    // PSTATE.I set is never descheduled: the software-generated interrupt it raises on itself is
+    // not delivered until the return to EL0, by which point the wait has reported a timeout it
+    // never took.
     //
-    // The x86-64 port says the same thing by giving int 0x80 a trap gate rather than an interrupt
-    // gate, and by the sti at the top of its page fault handler. Everything ESR_EL1 and FAR_EL1 had
-    // to say is in the frame by now, so there is nothing left for a nested exception to overwrite.
+    // The x86-64 port does the same by giving int 0x80 a trap gate and by the sti at the top of its
+    // page fault handler. ESR_EL1 and FAR_EL1 are already saved in the frame, so a nested exception
+    // cannot lose them.
     asm volatile("msr daifclr, #2" ::: "memory");
 
     switch (exceptionClass(frame->errorCode)) {
-    // Only from EL0. Nothing in the kernel executes svc, so one taken at EL1 is not a call being
-    // made but an instruction stream that has gone somewhere it should not be.
+    // Only from EL0. The kernel never executes svc, so one taken at EL1 means execution has gone
+    // somewhere it should not.
     case kEsrSvcAarch64:
       if (fromUserMode(frame)) {
         systemCallHandler(frame);
@@ -292,12 +282,12 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   case ExceptionVector::kCurrentSerror:
   case ExceptionVector::kLowerSerror:
     // Asynchronous, so the frame points at whatever was running rather than at the access that
-    // caused it. Usually an external abort on a write that had already been retired.
+    // caused it. Usually an external abort on an already retired write.
     reportException(vector, frame);
     panic("System error", frame);
 
   // The kernel runs on SP_EL1, so an exception taken on SP_EL0 means SPSel was cleared, which
-  // nothing does. Reported separately because the frame it arrives on is not one to trust.
+  // nothing does. Reported separately because the frame cannot be trusted.
   case ExceptionVector::kCurrentSpelZeroSynchronous:
   case ExceptionVector::kCurrentSpelZeroIrq:
   case ExceptionVector::kCurrentSpelZeroFiq:
@@ -316,18 +306,17 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
 
 namespace boot {
 void initializeExceptionHandling() {
-  // start.S has already pointed VBAR_EL1 here, so that a fault during the rest of boot is reported
-  // rather than silently resetting. Setting it again is what makes this function mean what its name
-  // says rather than being a comment about somewhere else.
+  // start.S already set VBAR_EL1 so faults during early boot are reported rather than silently
+  // resetting. Setting it again here keeps this function correct on its own.
   asm volatile("msr vbar_el1, %0\n"
                "isb" ::"r"(&exceptionVectors));
 
-  // The interrupt protection level lives in a GIC system register, and nothing may take a lock
-  // until it holds something sensible.
+  // The interrupt protection level lives in a GIC system register, and no lock may be taken until
+  // it holds a valid value.
   initializeInterruptProtection();
 
-  // Unmask system errors. IRQs stay masked until there is an interrupt controller to have raised
-  // them; SError is a report about memory that has already gone wrong, and losing it buys nothing.
+  // Unmask SError. IRQs stay masked until there is an interrupt controller to raise them; an SError
+  // reports memory that has already gone wrong, and masking it gains nothing.
   asm volatile("msr daifclr, #4" ::: "memory");
 }
 } // namespace boot

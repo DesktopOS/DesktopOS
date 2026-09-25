@@ -11,23 +11,21 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-// The step between _start and main. __dlapi_enter is the C library's own initialisation: in a
-// statically linked image it is the dynamic linker's start-up path, which allocates the thread
-// control block, lays out thread local storage from the PT_TLS segment, and runs .init_array. It
-// finds the image's program headers through __ehdr_start rather than through the auxiliary vector,
-// which is why the kernel does not have to supply AT_PHDR.
+// The step between _start and main. __dlapi_enter is the C library's initialization; in a
+// statically linked image it is the dynamic linker's startup path, which allocates the thread
+// control block, lays out thread-local storage from PT_TLS and runs .init_array. It finds the
+// program headers through __ehdr_start, so the kernel does not need to supply AT_PHDR.
 extern "C" void __dlapi_enter(uintptr_t *entryStack);
 
 extern char **environ;
 
-// What a global C++ object's destructor is registered against, so that __cxa_finalize can run the
-// destructors belonging to one shared object without running everybody's. mlibc leaves this to
-// crtbegin.o in a static build, which is a file GCC ships as part of libgcc; nothing here links
-// libgcc, so the definition is supplied where the rest of the start-up code is.
+// The handle global destructors are registered against, so __cxa_finalize can run one shared
+// object's destructors without running everyone's. In a static build mlibc expects crtbegin.o (part
+// of libgcc) to define it; nothing here links libgcc, so it is defined with the rest of the startup
+// code.
 //
-// Null is what crtbegin.o uses for an executable -- only the shared object variant points it at
-// itself -- and the visibility matters: the compiler always emits references to this symbol as
-// hidden, so a default-visibility definition does not satisfy them.
+// Null, as crtbegin.o uses for an executable. It must be hidden, since the compiler always
+// references this symbol as hidden and a default-visibility definition does not satisfy that.
 extern "C" {
 [[gnu::visibility("hidden")]] void *__dso_handle = nullptr;
 }
@@ -38,12 +36,11 @@ extern "C" void __mlibc_entry(uintptr_t *entryStack,
 
   __dlapi_enter(entryStack);
 
-  // mlibc::entry_stack is filled in from the same stack by a constructor that __dlapi_enter ran, so
-  // the arguments are read from there rather than parsed a second time here.
+  // A constructor run by __dlapi_enter fills mlibc::entry_stack from the same stack, so the
+  // arguments are read from there.
   //
-  // The program's name is what its log lines are tagged with, which is what almost every call site
-  // that says anything about itself already spells out by hand. Set here because this is where the
-  // name is, and before main because a program's first line should carry it like every other.
+  // The program's name tags its log lines. It is set before main so the program's first line
+  // carries it.
   if (mlibc::entry_stack.argc > 0) {
     desktop::base::setLogTag(mlibc::entry_stack.argv[0]);
   }

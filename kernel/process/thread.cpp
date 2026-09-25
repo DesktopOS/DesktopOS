@@ -12,10 +12,9 @@
 
 namespace desktop::kernel {
 
-// The slice each latency class asks for, in microseconds. Policy rather than interface: these are
-// the numbers kernel/scheduling-design.md starts from, and the wake path they have to be worth
-// paying for is eight microseconds, so even the shortest of them is two orders of magnitude clear
-// of what a switch costs.
+// Time slice for each latency class, in microseconds. These are the starting values from
+// kernel/scheduling-design.md. The measured wake path is about 8 us, so even the shortest slice is
+// two orders of magnitude above the cost of a switch.
 constexpr uint_fast64_t kInteractiveSlice = 1000;
 constexpr uint_fast64_t kNormalSlice = 3000;
 constexpr uint_fast64_t kBackgroundSlice = 9000;
@@ -23,26 +22,25 @@ constexpr uint_fast64_t kBackgroundSlice = 9000;
 ThreadQueue *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock;
 
-// One level's share of a processor, which the threads competing at that level divide between them.
+// Per-priority-level fairness state.
 //
-// Strict priority still separates the levels: a level with anything in it is served before any
-// level below it, because the kernel's own threads depend on that. The reaper is above everything
-// that can make work for it so that memory comes back before whatever freed it runs again, and the
-// reclaim sweep is below everything that runs because somebody asked for something so that it
-// cannot take time from the fault it is trying to help. Fairness is what happens *within* a level,
-// which is where nearly every thread in the system is -- see kernel/scheduling-design.md.
+// Levels are still strictly prioritized: a non-empty level is always served before any level below
+// it, and the kernel's own threads rely on that. The reaper runs above anything that can create
+// work for it, so memory is returned before the freeing thread runs again, and the reclaim sweep
+// runs below all request-driven work so it cannot slow the faults it is trying to help. Within a
+// level, threads share the processor fairly (EEVDF); see kernel/scheduling-design.md.
 struct FairLevel {
-  // This level's virtual clock. It advances by the service delivered divided by the number of
-  // threads dividing it, so a thread that has had exactly its share sits exactly here.
+  // The level's virtual clock. It advances by the service delivered divided by the number of
+  // competing threads, so a thread that has had exactly its fair share has a virtual runtime equal
+  // to this.
   uint64_t virtualTime;
 
-  // Service delivered that was too small to divide, kept so that it is not lost. Without it the
-  // clock falls behind by most of a microsecond per switch, and a clock that falls behind is one
-  // that eventually calls nothing eligible.
+  // Remainder of service too small to divide among the competitors. Carrying it keeps the clock
+  // from drifting behind by up to a microsecond per switch, which would eventually leave no thread
+  // eligible.
   uint64_t undivided;
 
-  // Threads counted against this level: every thread that is ready or running here. The running one
-  // counts, because it is dividing the processor with the rest of them.
+  // Number of ready or running threads at this level.
   uint_fast32_t competitors;
 };
 
@@ -59,25 +57,23 @@ static uint_fast64_t sliceOf(Thread::Latency latency) {
   }
 }
 
-// Whether this thread has had no more than its share of its level, which is what makes it a
-// candidate. A thread whose virtual runtime has not passed its level's virtual time is owed time.
+// Whether a thread has had no more than its share of its level: its virtual runtime has not passed
+// the level's virtual time.
 //
 // The scheduler lock must be held.
 bool Thread::eligible(const Thread &thread) {
   return thread.virtualRuntime_ <= Fair[thread.fairLevel_].virtualTime;
 }
 
-// Which thread a level should run next: of those owed time, the one whose slice ends soonest.
+// Picks the next thread to run at a level: the eligible thread with the earliest deadline.
 //
-// The fallback matters. Virtual time is divided and so is approximate, and a level whose clock has
-// fallen a little behind every thread in it would have nothing eligible and a queue full of threads
-// -- so when nothing is owed time, the earliest deadline is taken anyway. A processor never idles
-// with work queued because of arithmetic.
+// If no thread is eligible, the earliest deadline is taken anyway. Virtual time is approximate
+// because of the division, and a clock that has drifted slightly behind every thread would
+// otherwise leave the processor idle with work queued.
 //
-// A walk rather than a tree. The design calls for an augmented tree at O(log n), and that is the
-// right structure for hundreds of runnable threads; this system runs single digits, where the walk
-// is both faster and very much easier to be sure of. The tree is the change to make when a level
-// routinely holds more than a handful -- the policy above it does not change.
+// This is a linear scan. The design calls for an augmented tree with O(log n) selection, which is
+// worth it with hundreds of runnable threads; with the single-digit counts seen here the scan is
+// faster and simpler. Switch to the tree if levels start routinely holding more than a handful.
 //
 // The scheduler lock must be held.
 Thread *Thread::pickFair(int level) {
@@ -87,8 +83,7 @@ Thread *Thread::pickFair(int level) {
   for (auto &thread : *RunQueue[level]) {
     auto owed = eligible(thread);
 
-    // Anything owed time beats anything that is not, and between two of a kind the nearer deadline
-    // wins.
+    // Eligible threads beat ineligible ones; otherwise the earlier deadline wins.
     if (!best || (owed && !bestEligible) ||
         ((owed == bestEligible) && (thread.virtualDeadline_ < best->virtualDeadline_))) {
       best = &thread;
@@ -99,26 +94,25 @@ Thread *Thread::pickFair(int level) {
   return best;
 }
 
-// How long the thread running on a processor has had it since it was switched in.
+// Time the thread running on a processor has had since it was switched in.
 static uint_fast64_t quantumOf(ProcessorControlBlock *pcb) {
   auto start = pcb->quantumStart.load();
   auto now = getMonotonicTicks();
   return (now > start) ? (now - start) : 0;
 }
 
-// Which level a thread is queued at, which while it is competing is the level it joined rather than
-// whatever its priority says now. A priority changed underneath a competing thread must not move it
-// to a queue it was never counted against, or the count and the queue disagree and a level ends up
-// dividing a processor between threads that are not in it.
+// The run queue a thread is on. While a thread is competing this is the level it joined, not its
+// current priority: moving it to a queue it is not counted against would make the level's
+// competitor count wrong.
 //
 // The scheduler lock must be held.
 int Thread::levelOf(Thread &thread) {
   return thread.competing_ ? thread.fairLevel_ : static_cast<int>(thread.getAbsolutePriority());
 }
 
-// Whether anything is queued that could take a processor away from a thread of this level. Anything
-// at or above it can: schedule() preempts the lowest level running anywhere, weighing slices only
-// against an equal, and a queue below it is never a reason to interrupt it.
+// Whether anything queued could preempt a thread at this level. Only threads at or above the level
+// can: schedule() preempts the lowest level running anywhere and compares slices only within the
+// same level.
 //
 // The scheduler lock must be held.
 static bool preemptionPending(int priority) {
@@ -131,9 +125,9 @@ static bool preemptionPending(int priority) {
   return false;
 }
 
-// Whether a processor is sitting in its idle thread. A processor that has not reached its first
-// switch has neither, and comparing the two nulls would call it idle and send it an interrupt it is
-// not yet able to take.
+// Whether a processor is running its idle thread. A processor that has not made its first switch
+// has neither thread set; comparing the two nulls would report it idle and send it an interrupt it
+// cannot take yet.
 static bool isIdle(ProcessorControlBlock *pcb) {
   return pcb->currentThread && (pcb->currentThread == pcb->idleThread.get());
 }
@@ -143,18 +137,16 @@ void Thread::schedule() {
   size_t queued = 0;
   int selected = -1;
 
-  // Nothing is running on this processor yet, which is only the case while it is being started: the
-  // run queue is still being built and the scheduler has never been asked to run. Whoever is
-  // building it asks once when it is done, so that queueing a second thread is possible -- a kick
-  // from here would hand the processor over on the first one and never come back to queue the rest.
+  // No thread is running on this processor yet, which only happens while it is being started. Its
+  // starter calls schedule() once the run queue is built; kicking the processor from here would
+  // switch to the first queued thread before the rest are queued.
   if (!currentPcb()->currentThread) {
     return;
   }
 
   Spinlock::Region lock(SchedulerLock);
 
-  // The highest priority queue with anything in it, which is what every decision below is made
-  // against: a lower queue is never a reason to interrupt a thread the higher one could not.
+  // The highest non-empty priority. A lower queue is never a reason to interrupt a thread.
   int waiting = -1;
   for (auto priority = kMaxPriority; priority >= 0; --priority) {
     queued += RunQueue[priority]->size();
@@ -164,18 +156,15 @@ void Thread::schedule() {
     }
   }
 
-  // Nothing is waiting for a processor, so there is nothing to take one away from.
   if (waiting == -1) {
     return;
   }
 
-  // Idle processors first, and without regard to the quantum below. An idle thread has nothing to
-  // lose by being interrupted, so there is no thrashing for that quantum to prevent -- waiting it
-  // out would leave a processor halted with work already queued. Preferring them also keeps a
-  // processor doing real work from being the one interrupted while another sits in a halt.
+  // Kick idle processors first, ignoring the quantum. Interrupting an idle thread costs nothing,
+  // and waiting would leave a processor halted while work is queued. It also avoids interrupting a
+  // busy processor while another is halted.
   //
-  // As many as there is work for, rather than the first one found. Each of these is one thread's
-  // wakeup, and stopping early would leave the rest of them halted until something asked again.
+  // Kick one per queued thread, not just the first idle processor found.
   uint_fast64_t idleProcessors = 0;
   size_t woken = 0;
   for (uint_fast32_t i = 0; (i < processorCount()) && (woken < queued); ++i) {
@@ -195,9 +184,8 @@ void Thread::schedule() {
     return;
   }
 
-  // Find the lowest priority thread currently running on any processor. A processor is counted
-  // from the moment it is allocated, which is before it is started, so one that has not yet
-  // reached its first switch has nothing running on it and nothing to preempt.
+  // Find the lowest priority running on any processor. Processors are counted from allocation,
+  // before they are started, so skip any that have not made their first switch.
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     if (!pcb(i)->currentThread) {
       continue;
@@ -211,15 +199,12 @@ void Thread::schedule() {
     return;
   }
 
-  // Of those, the one with least claim to the processor it is on: a thread that has already used
-  // the slice it was given before one that still has slice left, and between two of a kind
-  // whichever has taken the most of the level so far.
+  // Among processors running that priority, choose the victim: a thread that has used up its slice
+  // before one that has not, and among those, whichever has received the most service.
   //
-  // Service taken rather than the deadline. A thread that has overrun by a long way still carries
-  // the deadline it was given when its slice began, which is old and therefore early, so ranking
-  // victims by a late deadline picks the thread most recently given a turn and leaves alone the one
-  // that never gave one up -- which is how a processor ends up held by a single thread for as long
-  // as it cares to run.
+  // Ranking by deadline instead would not work. A thread that has overrun keeps the deadline set
+  // when its slice began, which is early, so the thread most recently given a slice would be picked
+  // while a thread that never yields keeps its processor indefinitely.
   bool victimSpent = false;
   uint64_t victimService = 0;
   uint64_t victimDeadline = 0;
@@ -230,12 +215,9 @@ void Thread::schedule() {
       continue;
     }
 
-    // The time it has had since it was switched in, which is not in its virtual runtime yet: that
-    // is brought up to date when a thread is switched *off* a processor, so a running thread's own
-    // figure is always as of the moment it started. Asking without this addition is asking whether
-    // the thread had used up its slice by the time it was given one, which it never had -- so
-    // nothing was ever spent, nothing was ever preempted for it, and a processor kept one thread
-    // for as long as it cared to run.
+    // Add the time since it was switched in. Virtual runtime is only updated when a thread is
+    // switched off, so without this a running thread never appears to have used its slice and is
+    // never preempted.
     auto had = running->virtualRuntime_ + quantumOf(pcb(i));
     auto spent = had >= running->virtualDeadline_;
     if ((selected == -1) || (spent && !victimSpent) ||
@@ -252,35 +234,26 @@ void Thread::schedule() {
     return;
   }
 
-  // Whether the best thread waiting really should take that processor.
+  // Decide whether the best waiting thread should take the victim's processor.
   //
-  // Above the victim's level there is nothing to weigh: strict priority separates the levels, so it
-  // goes now. At the victim's own level the two are dividing one processor, and what settles it is
-  // whose slice ends sooner -- a thread that is owed time and would finish sooner than the one
-  // running takes over, and otherwise the running thread keeps the processor until its slice is up.
+  // If it is at a higher level, it preempts immediately. At the same level, the thread with the
+  // earlier deadline wins: an eligible waiting thread whose slice ends sooner preempts, otherwise
+  // the running thread keeps the processor until its slice ends. This lets threads with short
+  // slices be served promptly without interrupting threads with long ones needlessly.
   //
-  // That is what replaces a fixed minimum quantum. The old rule made every wakeup at a thread's own
-  // level wait out a tenth of the running thread's slice or more, whatever either of them was for.
-  // This one asks the question the slice was chosen to answer, so a thread that asked for a short
-  // slice is served promptly and one that asked for a long one is not interrupted for nothing.
-  //
-  // A victim that has already spent its slice is the case that has to go through whatever the
-  // deadlines say. Its turn is over, and the thread to run next is whichever selection picks --
-  // which is how a thread that asked for a long slice is served at all: its deadline is far off by
-  // construction, so a rule that only ever preempted for a nearer one would leave it queued behind
-  // threads that keep renewing theirs, for as long as they cared to keep running.
+  // A victim that has used up its slice is always preempted. Otherwise a thread with a long slice,
+  // whose deadline is far off by construction, could be kept waiting indefinitely behind threads
+  // that keep renewing nearer deadlines.
   if ((waiting == lowestPriority) && !victimSpent) {
     auto *candidate = pickFair(waiting);
 
     if (!candidate || (candidate->virtualDeadline_ >= victimDeadline)) {
-      // Nothing worth interrupting for yet, so ask to be brought back when the victim's slice ends
-      // rather than dropping the request. The victim may have no timer of its own: completeSwitch
-      // arms one only when something was already queued, and a thread handed a processor at a
-      // moment when nothing was waiting is never timed at all. Left here, the threads in the queue
-      // would be waiting on a decision that nothing was going to make again.
+      // Not worth preempting yet, so ask to be called again when the victim's slice ends. The
+      // victim may have no timer: completeSwitch only arms one if something was already queued, so
+      // dropping the request here could leave the queued threads waiting forever.
       //
-      // On this processor, for the reason the wakeup case gives: a comparator belongs to the
-      // processor that owns it, and the decision is made here before anything is interrupted.
+      // The timer is armed on this processor, since a comparator belongs to the processor that owns
+      // it and the decision is made here.
       requestPreemption(getMonotonicTicks() + victimRemaining);
       return;
     }
@@ -290,12 +263,11 @@ void Thread::schedule() {
   invokeScheduler(selected);
 }
 
-// A thread onto a run queue, which is the one place that happens.
+// Adds a thread to a run queue. All enqueuing goes through here.
 //
-// The links live in the thread, so a thread already on a queue being put on one again overwrites
-// them: the first queue loses everything behind it and the thread is on neither. What that looks
-// like afterwards is a thread that is ready and never runs, arbitrarily far from whatever queued it
-// twice -- so it is worth the pointer test to name the path that did it.
+// The queue links are stored in the thread, so enqueuing a thread that is already queued corrupts
+// the first queue and leaves the thread on neither. The symptom is a ready thread that never runs,
+// far from the cause, so check and panic here.
 //
 // The scheduler lock must be held.
 static void enqueue(Thread &thread, uint_fast8_t priority) {
@@ -309,47 +281,38 @@ static void enqueue(Thread &thread, uint_fast8_t priority) {
   RunQueue[priority]->push_back(thread);
 }
 
-// A thread starting to compete for a level, which is every transition into ready from something
-// that was not already competing: being started, and being woken from a wait.
+// Adds a thread to its level's fair share accounting. Called whenever a thread becomes ready
+// without already competing: when it starts and when it wakes from a wait.
 //
-// The virtual runtime is carried forward but never moved back, so sleeping earns nothing. A thread
-// that is behind -- owed time it did not take -- gives that up here rather than banking it, because
-// a thread that could bank it could sleep in a loop and collect an arbitrary claim on a processor.
-// A thread that is ahead keeps the debt, which is what stops the same loop from clearing one.
+// A thread's virtual runtime can be carried forward but never moved back, so sleeping earns no
+// credit. A thread that is behind (owed time it did not use) loses most of that lag here; otherwise
+// a thread could sleep in a loop to build up an arbitrary claim on the processor. A thread that is
+// ahead keeps its debt, so the same loop cannot clear it.
 //
-// Low latency does not come from that credit. It comes from the slice, which sets how near the
-// deadline is and so how soon selection comes back -- entitlement and latency kept apart, which is
-// the whole point of doing it this way.
+// Low latency comes from a short slice, which puts the deadline near, not from accumulated credit.
 //
 // The scheduler lock must be held.
 void Thread::joinFair(Thread &thread, int level) {
   assert(!thread.competing_);
 
-  // Virtual runtime only means anything against the clock it was measured on. Every level runs its
-  // own, at a rate set by how many threads are dividing that level, so a thread arriving from
-  // somewhere else brings a number that says nothing here -- and a thread whose old level ran
-  // faster would arrive looking like it had taken far more than its share and be left ineligible
-  // for as long as it took this level's clock to catch up, which is to say starved.
+  // Virtual runtime is only meaningful against the clock it was measured on. Each level's clock
+  // runs at a rate set by its competitor count, so a thread arriving from a faster level would look
+  // far ahead of its share and could starve until this level's clock caught up.
   if (thread.fairLevel_ == level) {
-    // The level it left, so it comes back where it was -- but no further behind the clock than one
-    // slice, and debt it ran up is kept.
+    // Returning to the same level: keep its position, but at most one slice behind the clock, and
+    // keep any debt.
     //
-    // That bound is the whole of how a wakeup gets served promptly. Being a little behind the clock
-    // is what puts a thread's deadline in front of the deadline of whatever is running: a thread
-    // already on a processor was eligible when it was chosen, so its own deadline is at most a
-    // slice past the clock, and a waking thread pinned exactly *to* the clock can therefore never
-    // be preferred to it. Pinned there, nothing woken ever preempts anything, and every reply waits
-    // for the slice of whichever thread sent it -- which on one processor is every message in the
-    // system arriving a slice late.
+    // Allowing up to one slice of lag is what lets a waking thread preempt. The running thread was
+    // eligible when chosen, so its deadline is at most a slice past the clock; a waking thread
+    // placed exactly at the clock could never have an earlier deadline. Without the lag, nothing
+    // woken would preempt, and on one processor every reply would wait for the sender's slice to
+    // end.
     //
-    // One slice and no more, because unbounded this is an entitlement machine: a thread that sleeps
-    // while the clock runs on would come back arbitrarily far behind it and hold a processor until
-    // the gap closed. A slice is what any thread gets in its turn, so a slice is the most that
-    // sleeping can be worth.
+    // The lag is bounded to one slice so that sleeping cannot build an arbitrarily large claim.
     auto behind = std::min(Fair[level].virtualTime, thread.slice_);
     thread.virtualRuntime_ = std::max(thread.virtualRuntime_, Fair[level].virtualTime - behind);
   } else {
-    // A level it has no history at, so there is no lag to carry and nothing owed either way.
+    // New level with no history: start at the clock.
     thread.virtualRuntime_ = Fair[level].virtualTime;
   }
 
@@ -360,8 +323,8 @@ void Thread::joinFair(Thread &thread, int level) {
   thread.virtualDeadline_ = thread.virtualRuntime_ + thread.slice_;
 }
 
-// And a thread giving up on one, which is blocking or dying. Its virtual runtime stays where it is,
-// to be carried to whatever it joins next.
+// Removes a thread from fair share accounting when it blocks or exits. Its virtual runtime is kept
+// for the next level it joins.
 //
 // The scheduler lock must be held.
 void Thread::leaveFair(Thread &thread) {
@@ -374,8 +337,8 @@ void Thread::leaveFair(Thread &thread) {
   --Fair[thread.fairLevel_].competitors;
 }
 
-// Charges a thread for the processor time it has just had, and moves its level's clock on by that
-// time divided between the threads sharing it.
+// Charges a thread for processor time it has just used, and advances its level's clock by that time
+// divided among the competitors.
 //
 // The scheduler lock must be held.
 void Thread::chargeFair(Thread &thread, uint64_t elapsed) {
@@ -386,14 +349,14 @@ void Thread::chargeFair(Thread &thread, uint64_t elapsed) {
   auto &level = Fair[thread.fairLevel_];
   thread.virtualRuntime_ += elapsed;
 
-  // The running thread is one of the competitors, so there is always at least one.
+  // The running thread is a competitor, so the count is nonzero.
   assert(level.competitors);
   level.undivided += elapsed;
   level.virtualTime += level.undivided / level.competitors;
   level.undivided %= level.competitors;
 }
 
-// Slice expiry, deferred out of the timer interrupt as internal/kernel.h describes.
+// Deferred from the timer interrupt; see internal/kernel.h.
 void sliceExpired(void *context) { Thread::schedule(); }
 
 void reschedule() { currentPcb()->sliceExpiredDpc.queue(); }
@@ -435,12 +398,11 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
 }
 
 Thread::~Thread() {
-  // Every wait block is taken down by processWaitBlocks on the way through terminateSelf. One left
-  // here would still be linked into some other object's waiter list, naming a thread that is gone.
+  // processWaitBlocks removes every wait block on the way through terminateSelf. One left here
+  // would still be linked into another object's waiter list.
   assert(awaiting_.empty());
 
-  // A thread freed while still on a run queue leaves the queue pointing into memory that has been
-  // given back, and the next walk of it reads whatever now lives there.
+  // A thread freed while on a run queue leaves the queue pointing at freed memory.
   if (ThreadQueueHook::is_linked()) {
     char message[96];
     snprintf(message, sizeof(message), "Thread %llu was destroyed while on a run queue",
@@ -466,8 +428,8 @@ void Thread::addToRunQueue() {
   {
     Spinlock::Region lock(SchedulerLock);
 
-    // Joined before it is queued, because queueing is what makes it selectable and selection reads
-    // the deadline this sets.
+    // Join before enqueuing: enqueuing makes the thread selectable, and selection reads the
+    // deadline that joinFair sets.
     joinFair(*this, priority);
     enqueue(*this, priority);
   }
@@ -483,10 +445,9 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
   auto thread = (new Thread(NextId++, currentProcess(), address, context, nullptr, nullptr))
                     ->makeShared<Thread>();
 
-  // Registered with the process here rather than in the constructor, which is what makes the thread
-  // findable by a process exit. A process that is already ending refuses it, and the throw then
-  // destroys a finished object and gives back its kernel stack -- where a constructor throwing past
-  // the allocation would leave it behind.
+  // Registered with the process here rather than in the constructor. If the process is already
+  // ending it refuses the thread, and the throw then destroys a fully constructed object and frees
+  // its kernel stack; a throw from the constructor would leak it.
   thread->process_->addThread(thread.get());
   return thread;
 }
@@ -497,10 +458,8 @@ ThreadRef Thread::create(const ProcessRef &process, void *entryPoint, void *stac
     throw InvalidParameterException();
   }
 
-  // Both are loaded by the iretq that puts the thread in ring three. An address outside the lower
-  // half is not canonical, and iretq faults on one before the privilege change -- which would be a
-  // fault with a kernel code segment, indistinguishable from a kernel bug, rather than the thread's
-  // own problem.
+  // Both are loaded by the iretq into ring three. A non-canonical address would fault before the
+  // privilege change, with a kernel code segment, which looks like a kernel bug.
   if (!isUserRange(entryPoint, 1) || !isUserRange(stackTop, 1)) {
     throw InvalidParameterException();
   }
@@ -525,8 +484,8 @@ uint_fast8_t Thread::getAbsolutePriority() {
 
 handle Thread::getId() { return id_; }
 
-// The fixed top of the kernel stack, which is where a trap from user mode has to land. This is not
-// kernelStackPointer_: that tracks where the thread is currently suspended and moves as it runs.
+// The fixed top of the kernel stack, where traps from user mode land. Unlike kernelStackPointer_,
+// this does not move.
 void *Thread::kernelStackTop() const {
   return addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize);
 }
@@ -541,9 +500,9 @@ void Thread::setLatency(Latency latency) {
   latency_ = latency;
   slice_ = sliceOf(latency);
 
-  // The deadline in force belongs to the slice already running and is left alone. Moving it here
-  // would let a thread ask for a shorter slice over and over, each time pulling its deadline in
-  // front of everything else, and be selected for as long as it kept asking.
+  // The current deadline belongs to the slice already running and is not changed. Otherwise a
+  // thread could repeatedly request a shorter slice to keep pulling its deadline ahead of
+  // everything else.
 }
 
 void Thread::charge(uint64_t microseconds) {
@@ -558,23 +517,21 @@ Thread::State Thread::getState() { return static_cast<State>(state_.load()); }
 void Thread::setThreadPointer(void *address) {
   threadPointer_ = address;
 
-  // Take effect now as well as on the next switch: the thread that is setting this is the one
-  // running, and it returns to ring three from the system call without going through the scheduler.
+  // Apply it now as well: the calling thread is the one running, and it returns to ring three from
+  // the system call without passing through the scheduler.
   if (this == currentThread()) {
     writeThreadPointer(address);
   }
 }
 
 int Thread::processWaitBlocks(bool abandonAll) {
-  // One list for every object this walks, delivered once at the end. Giving a count back can be
-  // what a watcher of that object was waiting for, and none of that may happen inside the object
-  // lock this takes below.
+  // Notifications from every object, delivered at the end. Returning a count can wake a watcher of
+  // that object, which must not happen while holding the object lock taken below.
   Object::Notifications pending;
 
-  // Every block comes off its object before any of them is answered for, because taking one off is
-  // what settles whether it was signalled: a block no signaller can still reach is a block whose
-  // answer will not change. Only then is there a first signalled block to name, and until there is,
-  // there is no telling which of the others are counts to give back.
+  // Remove every block from its object first. Removal settles whether a block was signalled, since
+  // no signaller can reach it afterwards; only then can the first signalled block be found and the
+  // other counts returned.
   for (const auto &block : awaiting_) {
     auto object = block->object;
     Spinlock::Region lock(object->lock_);
@@ -584,9 +541,9 @@ int Thread::processWaitBlocks(bool abandonAll) {
     }
   }
 
-  // The first block that was signalled, which is the object this wait acquired. There is none when
-  // the caller says every block is abandoned: either an object was found already signalled before
-  // any of these were registered, and its count was taken there, or nothing was acquired at all.
+  // The first signalled block is the object this wait acquired. There is none when abandonAll is
+  // set: either an object was already signalled before any blocks were registered and its count was
+  // taken there, or nothing was acquired.
   const WaitBlock *acquired = nullptr;
   if (!abandonAll) {
     for (const auto &block : awaiting_) {
@@ -597,10 +554,10 @@ int Thread::processWaitBlocks(bool abandonAll) {
     }
   }
 
-  // One object satisfies a wait, and every other object this thread queued for is abandoned -- the
-  // ones ahead of it just as much as the ones behind, and all of them when the wait timed out or
-  // was abandoned outright. Each of those took a count when it registered that no longer has a
-  // waiter behind it, and a count left taken is one the next waiter blocks for and never sees.
+  // Every other object this thread waited on is abandoned, before or after the acquired one, and
+  // all of them if the wait timed out or was abandoned. Counting objects took a count at
+  // registration, which must be returned or the next waiter will block on a count that is never
+  // delivered.
   for (const auto &block : awaiting_) {
     auto object = block->object;
     if ((block.get() == acquired) || (object->kind_ != Object::Kind::kCounting)) {
@@ -609,35 +566,29 @@ int Thread::processWaitBlocks(bool abandonAll) {
 
     Spinlock::Region lock(object->lock_);
 
-    // A block that was signalled was handed its count by a signaller, so giving that count back has
-    // to go back through the signal path: there may be another waiter for it to wake. One that was
-    // not signalled was handed nothing, and the count it took when it registered goes straight
-    // back.
+    // A signalled block was given its count by a signaller, so return it through the signal path,
+    // which may wake another waiter. An unsignalled block's count is returned directly.
     if (block->signalled) {
-      // The locked form: this is inside the object's own critical section, and the lock is not
-      // recursive.
+      // The object lock is already held and is not recursive.
       object->signalLocked(1, INT_MAX, pending);
     } else {
       ++object->signal_;
     }
   }
 
-  // The timer's block carries -1, so a wait that only its deadline satisfied reports a timeout the
-  // same way one that acquired nothing at all does.
+  // The timer's block has number -1, so a wait satisfied only by its deadline reports a timeout,
+  // like a wait that acquired nothing.
   int ret = acquired ? acquired->number : -1;
   awaiting_.clear();
 
-  // Every way out of a wait comes through here, which is why the timeout is taken back here. A wait
-  // satisfied before its deadline would otherwise leave this thread's timer armed, and the next
-  // wait it makes would be one arming a timer that is already counting down to an answer nobody
-  // is waiting for.
+  // Every wait ends here, so cancel the timeout here. Otherwise a wait satisfied before its
+  // deadline would leave the timer armed into the next wait.
   timer_->cancel();
 
   // The state may have been WaitAborted.
   state_ = State::kRunning;
 
-  // With no object lock held, which is the whole reason they were collected rather than delivered
-  // where they were produced.
+  // Delivered with no object lock held.
   pending.flush();
   return ret;
 }
@@ -648,8 +599,7 @@ void Thread::selectThread() {
 
   Spinlock::Region lock(SchedulerLock);
 
-  // The highest level with anything in it, and within that level whichever thread the fair
-  // scheduler says is next. Strict priority between the levels, fairness inside one.
+  // Strict priority between levels, fair scheduling within the highest non-empty one.
   for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
       continue;
@@ -663,9 +613,8 @@ void Thread::selectThread() {
   if (!selected && current && (current->state_ == State::kRunning)) {
     return;
   } else if (selected) {
-    // Named rather than asserted. A thread on a run queue in any other state is the scheduler
-    // having lost track of it, and which state it was in is the whole of what the report is worth:
-    // the states differ by who was meant to be moving it next, so the wrong one names the path.
+    // A thread on a run queue in any other state means the scheduler lost track of it. Panic with
+    // the state rather than asserting, since the state identifies which path went wrong.
     auto state = selected->state_.load();
     if ((state != State::kReady) && (state != State::kWaitAborted) &&
         (state != State::kWaitProcessing)) {
@@ -678,25 +627,22 @@ void Thread::selectThread() {
     selected = currentPcb()->idleThread.get();
   }
 
-  // The incoming thread's quantum starts now, and the outgoing thread is charged for the one that
-  // has just ended.
+  // Start the incoming thread's quantum and charge the outgoing thread for the one that ended.
   //
-  // Charged here rather than in completeSwitch because this is the only point that holds both ends
-  // of it: the clock is already being read to start the next quantum, and by the time the switch
-  // completes the start the charge would need has been overwritten. So the accounting costs an
-  // exchange where there was a store, two relaxed adds, and no clock read that was not happening
+  // This is done here rather than in completeSwitch because this is the only point that has both
+  // the start of the previous quantum and the current time; by completeSwitch the start has been
+  // overwritten. The cost is an exchange instead of a store and two relaxed adds; the clock is read
   // anyway.
   auto now = getMonotonicTicks();
   auto start = currentPcb()->quantumStart.exchange(now);
 
-  // A processor reaching its first switch has no quantum behind it, and the difference from zero
-  // would charge the whole time since boot to whatever happened to be running.
+  // A processor making its first switch has no previous quantum. Charging from zero would bill all
+  // time since boot to the running thread.
   if (current && start && (now > start)) {
     auto elapsed = now - start;
 
-    // The idle thread belongs to the system process, so charging it there would have an idle
-    // machine reporting the kernel as consuming all of it. It goes to the processor instead, which
-    // is also the shape of the question being asked: how much of this processor is doing nothing.
+    // The idle thread belongs to the system process, so charging it there would make an idle
+    // machine look like the kernel was busy. Count it as processor idle time instead.
     if (current == currentPcb()->idleThread.get()) {
       currentPcb()->idleMicroseconds.fetch_add(elapsed, std::memory_order_relaxed);
     } else {
@@ -705,12 +651,10 @@ void Thread::selectThread() {
     }
   }
 
-  // The incoming thread's slice. A thread picked up with its slice already spent is starting a new
-  // one, which is where the deadline moves; a thread preempted part way through keeps the deadline
-  // it had, so the rest of its slice is still owed to it and it is still ahead of threads whose
-  // slices start later.
+  // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted
+  // partway through keeps its deadline and the remainder of its slice.
   //
-  // The idle thread competes for nothing and has no deadline to renew.
+  // The idle thread does not compete and has no deadline.
   if (selected->competing_ && (selected->virtualRuntime_ >= selected->virtualDeadline_)) {
     selected->virtualDeadline_ = selected->virtualRuntime_ + selected->slice_;
   }
@@ -722,39 +666,33 @@ void Thread::selectThread() {
 
   currentPcb()->currentThread = selected;
 
-  // What a reader of another processor's control block is allowed to look at. kIdleProcessor rather
-  // than the system process's identity, because an idle processor and a processor running a kernel
-  // thread are different answers and only the second is time the kernel spent.
+  // Published for readers of other processors' control blocks. kIdleProcessor is used rather than
+  // the system process's ID so idle time is distinguishable from kernel threads running.
   auto incoming = (selected == currentPcb()->idleThread.get())
                       ? uint64_t{desktop::kIdleProcessor}
                       : uint64_t{selected->process()->getId()};
   currentPcb()->runningProcessId.store(incoming, std::memory_order_relaxed);
 
-  // What no program can say about itself: which thread this processor is about to run. It is what
-  // turns a set of spans into a picture, because a span waiting on another process and a span
-  // computing look identical until something says the thread was not on a processor.
+  // Record which thread this processor is switching to. Without this, a span waiting on another
+  // process and a span that is computing look the same in a trace.
   //
-  // On the clock read above rather than one of its own, which is the trade the processor time
-  // beside it already makes: the record costs an append to this processor's buffer and nothing
-  // else.
+  // Uses the clock value read above, so the only cost is an append to this processor's buffer.
   if (traceEnabled(TraceCategory::kSched)) {
     traceRecord(TraceKind::kSwitch, TraceCategory::kSched, nullptr, selected->getId(), incoming,
                 now);
   }
 
-  // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
-  // user mode lands on the right one.
+  // Point the TSS at the incoming thread's kernel stack, so the next trap from user mode lands
+  // there.
   setKernelStack(selected->kernelStackTop());
 
-  // Restore the incoming thread's fs base. It is a processor register rather than part of the trap
-  // frame, so nothing else puts it back, and a user thread that returned to ring three with another
-  // thread's fs would read that thread's errno and stack guard. Kernel threads never dereference
-  // fs, so zero is the right thing for them rather than a value to be skipped.
+  // Restore the incoming thread's fs base. It is a register, not part of the trap frame, so nothing
+  // else restores it; otherwise a user thread would see another thread's errno and stack guard.
+  // Kernel threads never use fs, so zero is correct for them.
   writeThreadPointer(selected->threadPointer_);
 
-  // Load the incoming thread's address space. The upper half is shared and global, so the switch
-  // only costs the outgoing process's user translations -- and nothing at all when the two threads
-  // belong to the same process, which is the common case.
+  // Load the incoming thread's address space. The upper half is shared and global, so switching
+  // only flushes the user translations, and nothing when both threads are in the same process.
   auto process = selected->process_.get();
   if (process != currentPcb()->currentProcess) {
     currentPcb()->currentProcess = process;
@@ -762,18 +700,15 @@ void Thread::selectThread() {
     switchAddressSpace(currentPcb()->pageDirectory);
   }
 
-  // And whatever I/O ports it holds. Outside the test above rather than inside it, because a
-  // processor can be started while its control block already names the process it is about to run:
-  // there would then be no change to notice, and the ports would stay shut for the life of the
-  // thread. It costs two loads when neither process holds any, which is every switch but a
-  // driver's.
+  // And its I/O port permissions. This is outside the check above because a processor can start
+  // with its control block already naming the process it will run, in which case no change is
+  // detected and the ports would stay closed. It costs two loads when neither process holds ports.
   setIoPortPermissions(process);
 
-  // Nothing is done with the outgoing thread here. This processor is still standing on its kernel
-  // stack -- the call frame this function is executing in is on it, and so is the return into the
-  // scheduler stub -- so a thread put back on a run queue now could be picked up by another
-  // processor and resumed on the stack this one is using. It is handed to completeSwitch, which the
-  // stub calls once the incoming stack pointer is loaded.
+  // The outgoing thread is not touched here. This processor is still on its kernel stack (this
+  // frame and the return into the scheduler stub are on it), so requeueing the thread now would let
+  // another processor resume it on the same stack. completeSwitch handles it after the stub loads
+  // the incoming stack pointer.
   currentPcb()->previousThread = current;
 
   lock.release();
@@ -783,9 +718,8 @@ void Thread::completeSwitch() {
   auto previous = currentPcb()->previousThread;
   currentPcb()->previousThread = nullptr;
 
-  // Nothing was switched away from, which is the idle thread being selected again because there is
-  // still nothing to run. It is both the outgoing and the incoming thread, so publishing it would
-  // move it out of the state it is currently running in.
+  // Nothing was switched away from: the idle thread was reselected. Publishing it would change the
+  // state it is running in.
   if (!previous || (previous == currentPcb()->currentThread)) {
     return;
   }
@@ -800,12 +734,11 @@ void Thread::completeSwitch() {
 
     switch (previous->state_.load()) {
     case State::kRunning:
-      // Preempted with work left to do, so it goes back on a queue to be run again.
+      // Preempted with work left, so requeue it.
       previous->state_ = State::kReady;
 
-      // Except an idle thread, which belongs to one processor and is reached through its control
-      // block rather than through a queue. On a shared queue another processor could take it and
-      // run it on the kernel stack this one idles on, and both would be standing on it.
+      // Except the idle thread, which belongs to one processor and is reached through its control
+      // block. On a shared queue, another processor could run it on the same kernel stack.
       if (previous != currentPcb()->idleThread.get()) {
         enqueue(*previous, levelOf(*previous));
       }
@@ -826,18 +759,16 @@ void Thread::completeSwitch() {
         assert(expected == State::kWaitAborted);
         enqueue(*previous, levelOf(*previous));
       } else {
-        // Blocked, so it is no longer dividing a processor with anything.
+        // Blocked, so it no longer competes.
         leaveFair(*previous);
       }
       break;
     }
 
     case State::kTerminating:
-      // The moment the processor stops standing on the stack the reaper is about to free, which is
-      // also the moment the reaper may have it. Handing it over anywhere earlier would give the
-      // reaper a thread that still has instructions to run, and the reaper would have to wait for
-      // it -- which on one processor is a thread at passive level waiting for another thread to be
-      // scheduled, and it is the reaper's own priority that keeps it from being.
+      // Hand the thread to the reaper now that this processor is off its stack. Handing it over
+      // earlier would make the reaper wait for the thread to finish running, which on one processor
+      // deadlocks: the reaper's own higher priority keeps the thread from being scheduled.
       previous->state_.store(State::kTerminated, std::memory_order_release);
       leaveFair(*previous);
       reapable = previous;
@@ -847,40 +778,36 @@ void Thread::completeSwitch() {
       assert(false);
     }
 
-    // If anything is waiting that could take this processor back, ask for a timer so that the
-    // incoming thread is preempted when its slice is up rather than holding on until something else
-    // happens to become ready. Asked after the outgoing thread is back on its queue, which is what
-    // makes a switch between two threads of the same level count.
+    // If anything queued could preempt the incoming thread, arm a timer for the end of its slice.
+    // This is checked after the outgoing thread is requeued, so a switch between two threads at the
+    // same level counts.
     auto *incoming = currentPcb()->currentThread;
     timerNeeded = preemptionPending(levelOf(*incoming));
 
-    // What is left of the incoming thread's slice, which selectThread has already renewed if the
-    // last one was spent. The idle thread has no slice; a processor that picked it up with work
-    // queued is sent back through the scheduler below instead of being timed.
+    // The remainder of the incoming thread's slice (selectThread has already renewed it if it was
+    // used up). The idle thread has no slice; if it was picked with work queued, the processor goes
+    // back through the scheduler below instead.
     if (incoming->competing_) {
       remainingSlice = incoming->virtualDeadline_ - incoming->virtualRuntime_;
     }
 
-    // This processor is about to halt with work already on a queue. The incoming thread was chosen
-    // before the outgoing one was put back, so the queue this processor found empty is not empty
-    // any more, and nothing else is going to notice.
+    // The incoming thread was chosen before the outgoing one was requeued, so this processor may be
+    // about to idle with work queued. Nothing else would notice.
     idleWithWork = timerNeeded && isIdle(currentPcb());
   }
 
-  // Outside the scheduler lock, because handing a thread over signals a semaphore: that wakes the
-  // reaper, which puts it on a run queue, which takes the lock this has just given up.
+  // Outside the scheduler lock: handing over a thread signals a semaphore that wakes the reaper,
+  // which takes this lock to enqueue it.
   if (reapable) {
     reapThread(reapable);
   }
 
-  // This processor's own deadline for the thread it has just taken on, armed on this processor's
-  // own comparator. Nothing else has to reach it and no other processor is interrupted for it.
+  // Armed on this processor's own comparator; no other processor is interrupted.
   if (timerNeeded && remainingSlice) {
     requestPreemption(getMonotonicTicks() + remainingSlice);
   }
 
-  // Asked here rather than left to the timer above, which would halt the processor for a quantum
-  // with a runnable thread queued. The scheduler sends this processor back through selectThread.
+  // Reschedule now instead of halting for a slice with a runnable thread queued.
   if (idleWithWork) {
     schedule();
   }
@@ -893,10 +820,9 @@ void Thread::setPriority(Priority priority) {
 }
 
 void Thread::start() {
-  // A compare and exchange rather than a test, because requestTerminate claims a thread that has
-  // never run by taking it out of the same state. Exactly one of the two wins: either the thread
-  // runs and dies at its first return to ring three, or it is handed straight to the reaper and
-  // this reports that there was nothing to start.
+  // Compare-and-exchange because requestTerminate claims a never-started thread from the same
+  // state. Exactly one wins: either the thread runs and dies at its first return to ring three, or
+  // it goes straight to the reaper and this throws.
   std::underlying_type<State>::type expected = State::kSuspended;
   if (!state_.compare_exchange_strong(expected, State::kReady)) {
     throw InvalidOperationException();
@@ -909,20 +835,17 @@ void Thread::start() {
 void Thread::requestTerminate() {
   terminate_.store(true, std::memory_order_release);
 
-  // The thread asking is one of the threads being asked, whenever a process ends itself. There is
-  // nothing to push: it is running, and the flag above is what its own trap return tests. The
-  // callers that know they are ending their own process do not even get that far -- they terminate
-  // themselves as their next step, rather than briefly returning a dead process to ring three.
+  // A process ending itself: the calling thread is one of those being terminated. It is running,
+  // and its own trap return checks the flag. Callers that know they are ending their own process
+  // terminate themselves directly instead.
   if (this == currentThread()) {
     return;
   }
 
-  // A thread that was created and never started has no reference of its own, is on no run queue and
-  // will never reach a trap return, so there is nothing to push it towards one. It is already in
-  // the state the reaper waits for, and goes there directly.
+  // A thread that was never started has no reference of its own, is on no run queue and will never
+  // reach a trap return. Hand it straight to the reaper.
   //
-  // The exchange is what makes this happen once: two exits racing would otherwise both hand the
-  // same thread over.
+  // The exchange ensures this happens once if two exits race.
   std::underlying_type<State>::type suspended = State::kSuspended;
   if (state_.compare_exchange_strong(suspended, State::kTerminated)) {
     reference();
@@ -930,12 +853,11 @@ void Thread::requestTerminate() {
     return;
   }
 
-  // Everything else has to run again before it can die: it may be holding kernel state that only it
-  // can unwind. What is left is getting it to a return to ring three, where the flag above is
-  // tested.
+  // Any other thread must run again before it dies, since it may hold kernel state only it can
+  // unwind. Get it to a return to ring three, where the flag is checked.
   //
-  // The state dance is Object::wake's, without the wait block bookkeeping -- the thread clears its
-  // own blocks when it resumes, and this is an abandoned wait rather than a satisfied one.
+  // This follows Object::wake's state transitions without the wait block bookkeeping: the thread
+  // clears its own blocks when it resumes, and this abandons the wait rather than satisfying it.
 retry:
   std::underlying_type<State>::type expected = State::kWaitProcessing;
   if (state_.compare_exchange_strong(expected, State::kWaitAborted) ||
@@ -951,14 +873,13 @@ retry:
 
   expected = State::kWaiting;
   if (state_.compare_exchange_strong(expected, State::kReady)) {
-    // Woken with nothing signalled. The wait returns unsatisfied, the system call it is inside
-    // unwinds as it would on a timeout, and the trap return is where the thread dies.
+    // Woken with nothing signalled. The wait returns unsatisfied, the system call unwinds as on a
+    // timeout, and the thread dies at the trap return.
     addToRunQueue();
     return;
   }
 
-  // Running, on this processor or another one. Ask the scheduler to run there, so that the thread
-  // reaches a trap return promptly rather than whenever it next happens to leave the kernel.
+  // Running on some processor. Interrupt it so the thread reaches a trap return promptly.
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     if (pcb(i)->currentThread == this) {
       invokeScheduler(i);
@@ -973,9 +894,8 @@ void Thread::terminateSelf() {
   assert(currentThread() == this);
 
   {
-    // Everything below gives memory back rather than taking it, and a thread that is ending because
-    // the machine ran out is the one case where it has to be able to. Closed before the thread is
-    // descheduled, which it does not return from.
+    // Everything below frees memory, and a thread ending because memory ran out must still be able
+    // to run it. The region closes before the thread is descheduled, which does not return.
     MemoryReserve::Region reserve;
 
     // Remove all wait blocks as if a wait is being abandoned.
@@ -985,23 +905,18 @@ void Thread::terminateSelf() {
     signal();
   }
 
-  // Now that all termination tasks are complete, ask to be descheduled. A Terminating thread is
-  // never added back to a ready queue, and the scheduler hands it to the reaper once it has
-  // switched off this stack -- see completeSwitch, which is the only place that may, because
-  // everything the reaper does to a thread is unsafe while a processor is still standing on it.
+  // Ask to be descheduled. A Terminating thread is never requeued, and completeSwitch hands it to
+  // the reaper once the processor is off this stack. Nothing the reaper does is safe while a
+  // processor is still on the thread's stack.
   //
-  // The reference Thread::start took travels with it. It stood for this thread's residency on a run
-  // queue and its own execution, and everything left to give back -- the kernel stack under this
-  // stack pointer, and the address space it is mapped beside -- is freed from somewhere that is not
-  // standing on it. The thread also stays in the process's list until the reaper takes it out,
-  // which is what keeps the process from being taken apart while the scheduler still has to load
-  // its page directory to run the instructions below.
+  // The reference taken by Thread::start goes with it. The kernel stack and address space are freed
+  // from elsewhere. The thread stays in its process's list until the reaper removes it, which keeps
+  // the process alive while the scheduler still needs its page directory to run the code below.
   state_.store(State::kTerminating, std::memory_order_release);
   invokeScheduler(-1);
 
-  // The scheduler interrupt is what ends this thread, and it cannot be delivered with interrupts
-  // off -- which is how the trap return and the exception handlers reach here. Nothing resumes past
-  // the wait: this thread is never selected again.
+  // The scheduler interrupt ends this thread, and it cannot arrive with interrupts off, which is
+  // how the trap return and exception handlers get here. This thread is never selected again.
   idleForever();
 }
 } // namespace desktop::kernel

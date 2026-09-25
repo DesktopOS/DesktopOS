@@ -17,16 +17,15 @@
 
 namespace desktop::filesystem {
 
-// FAT32, said in the terms library/filesystem asks for.
+// FAT32 in the terms library/filesystem uses.
 //
-// The decoding is all in fat.cpp and does no reading; this does the reading and no decoding. That
-// split is what keeps the awaits in one file and the byte layout in the other, and it is the reason
-// a second format is a second file of the same shape rather than a second copy of everything above
-// it.
+// All decoding is in fat.cpp, which does no reading; this file reads and does no decoding. That
+// keeps the awaits in one file and the byte layout in another, so a second format is a second file
+// of the same shape rather than a copy of everything above it.
 //
-// A file's inode here is its first cluster, which is what a directory record holds and what the
-// chain is walked from. A file of no length is written with no first cluster and so has inode zero;
-// every one of them shares a cache entry, which costs a page of zeroes nobody reads.
+// A file's inode is its first cluster, which its directory record holds and its chain starts from.
+// A zero-length file has no first cluster, so inode zero; all such files share a cache entry, which
+// costs one unread page of zeros.
 class FatFormat : public Format {
 public:
   const char *name() const override { return "FAT32"; }
@@ -54,79 +53,72 @@ public:
                            const std::string &to, Entry &into) override;
 
 private:
-  // The clusters something occupies, in order.
+  // The clusters an object occupies, in order.
   //
-  // **Shared rather than pointed at.** Every caller here holds what it got back across a disk read,
-  // and this service answers several requests at once -- so a chain the cache dropped or replaced
-  // while somebody was reading it would be a chain that went away under them. A reference keeps it
-  // alive for exactly as long as anybody is still using it, and forgetting one only means the cache
-  // stops handing it out.
+  // Shared rather than referenced: callers hold the result across disk reads, and this service
+  // handles several requests at once, so a chain the cache dropped or replaced during a read would
+  // disappear from under its reader. Shared ownership keeps it alive while in use; forgetting it
+  // only stops the cache from returning it.
   using Chain = std::shared_ptr<const std::vector<uint32_t>>;
 
-  // One record of a directory, found by name: which records it occupies and what it says.
+  // One directory entry found by name: the records it occupies and their contents.
   struct Located {
     fat::Entry entry;
     bool found = false;
   };
 
-  // Reads a directory and finds one name in it, keeping where its records are. The scan is the same
-  // one list() does, and it is done again rather than cached because a listing is a snapshot and
-  // this is about to change what it saw.
+  // Reads a directory and finds one name, recording where its records are. Uses the same scan as
+  // list(), repeated rather than cached, since a listing is a snapshot and the caller is about to
+  // change it.
   base::Async<Located> locate(Reader &reader, Inode directory, const std::string &name);
 
-  // Reads, changes and writes back the run of records at `first`, a block at a time. `edit` is
-  // handed each record of the run in turn.
+  // Reads, modifies and writes back the run of records at `first`, a block at a time, passing each
+  // record to `edit`.
   base::Async<bool> editRecords(Reader &reader, Chain chain, uint32_t first, uint32_t count,
                                 const std::function<void(uint8_t *, uint32_t)> &edit);
 
-  // The entry at a cluster, and writing one. Reading is what a chain walk does; writing mirrors the
-  // change to every copy of the table, because a volume carries more than one so that a torn write
-  // can be recovered from and that only works if every write reaches all of them.
+  // Reads and writes FAT entries. Writes go to every FAT copy, since volumes keep several so torn
+  // writes can be recovered, which only works if every write reaches all of them.
   base::Async<bool> setEntry(Reader &reader, uint32_t cluster, uint32_t value);
 
-  // How many clusters the table says are free, counted once and kept.
+  // The number of free clusters according to the FAT, counted once and cached.
   //
-  // Scanned lazily rather than at mount, because df is the only caller and a mount that never gets
-  // asked should not pay for it. Kept afterwards and maintained as clusters move, so the scan
-  // happens once per mount at most.
+  // Counted on first request rather than at mount, since only df asks, and maintained as clusters
+  // are allocated and freed, so the scan happens at most once per mount.
   base::Async<bool> countFree(Reader &reader);
   uint64_t freeClusters_ = 0;
   bool countedFree_ = false;
 
-  // A cluster nothing is using, taken and marked as the end of a chain. Zero when the volume is
-  // full.
+  // Allocates an unused cluster, marked as a chain end. Zero when the volume is full.
   base::Async<uint32_t> takeCluster(Reader &reader);
 
-  // Gives a run of clusters back, starting at `from` and following the chain to its end.
+  // Frees the chain starting at `from`.
   base::Async<bool> freeChain(Reader &reader, uint32_t from);
 
-  // Makes a file's chain at least `clusters` long, extending it from wherever it ends. `first` is
-  // its first cluster on the way in and on the way out, which is not the same number for a file
-  // that had none.
+  // Extends a file's chain to at least `clusters` long. `first` is the file's first cluster on
+  // entry and exit; the two differ for a file that had none.
   base::Async<bool> extendChain(Reader &reader, uint32_t &first, size_t clusters);
 
-  // The two records every subdirectory begins with, naming itself and its parent. Nothing here
-  // reads them -- a directory handle is the capability and there is nothing for ".." to mean -- but
-  // a directory without them is one every other system calls corrupt.
+  // The two records every subdirectory starts with, naming itself and its parent. Nothing here
+  // reads them (a directory handle is the capability, so ".." has no meaning), but other systems
+  // consider a directory without them corrupt.
   base::Async<bool> makeDotRecords(Reader &reader, uint32_t cluster, Inode parent,
                                    uint64_t modified);
 
-  // Writes the free-cluster hints back, when the volume carries any. A wrong hint costs a search
-  // that starts in the wrong place and nothing else, so a failure here is not a failure to write.
+  // Writes the free-cluster hints back, if the volume has any. A wrong hint only affects where the
+  // next search starts, so failure here does not fail the write.
   base::Async<bool> saveHints(Reader &reader);
 
-  // A short name nothing in `directory` already answers to, and the long records that go with it
-  // when the name is not one a short record can carry on its own.
+  // A short name no entry in `directory` uses, plus the long records needed when the name cannot be
+  // stored as a short name alone.
   base::Async<bool> nameFor(Reader &reader, Inode directory, const std::string &name,
                             fat::Name &into);
 
   // Where a name's records will go: a run of `count` free records in `directory`, growing it by a
-  // cluster when there is nowhere they fit. Answers with the record index, or the directory's own
-  // length when it could not be grown.
+  // cluster if needed. Returns the record index, or the directory's length if it could not grow.
   base::Async<bool> makeRoom(Reader &reader, Inode directory, unsigned count, uint32_t &first);
 
-  // The chain a file or directory occupies, walked once and kept. Forgotten when it changes,
-  // because what it describes has moved.
+  // The chain a file or directory occupies, walked once and cached. Dropped when it changes.
   base::Async<Chain> chainOf(Reader &reader, Inode file);
   void forgetChain(Inode file);
 
@@ -135,7 +127,7 @@ private:
   std::string identifier_;
   std::vector<std::pair<Inode, Chain>> chains_;
 
-  // What the volume last said about its free space, and whether anything has changed it since.
+  // The volume's last reported free space, and whether it has changed since.
   fat::FreeHints hints_;
   bool hintsRead_ = false;
   bool hintsDirty_ = false;

@@ -10,9 +10,9 @@
 namespace desktop::base {
 namespace {
 
-// One pointer, set once by the library that can reach the Loader and read by the Waitpid system
-// dependency. Not atomic and not locked, for the reason the one in files.cpp is not: it is written
-// before the program's own code runs, from a static constructor, and only ever read afterwards.
+// Set once by the library that can reach the Loader, and read by the Waitpid sysdep. Neither atomic
+// nor locked, as in files.cpp: it is written by a static constructor before the program's code
+// runs, and only read afterward.
 const SpawnOperations *Installed = nullptr;
 } // namespace
 

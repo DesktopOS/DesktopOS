@@ -31,49 +31,47 @@ bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; 
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
 
-// What a thread gets when the caller did not ask for a size. Upstream's default, and the same two
-// megabytes glibc and musl use.
+// Default stack size when none is requested: upstream's default, and the same 2 MiB glibc and musl
+// use.
 constexpr size_t kDefaultStackSize = 0x200000;
 constexpr size_t kPageSize = 0x1000;
 } // namespace
 
-// thread_entry.S. Declared as a function taking nothing because there is no signature that
-// describes it: it is entered by the kernel rather than called, with its arguments already on the
-// stack, and the only thing done with the name here is taking its address.
+// thread_entry.S. Declared as taking nothing because no signature describes it: the kernel enters
+// it with arguments already on the stack, and only its address is used.
 extern "C" void __mlibc_start_thread();
 
-// The first thing a new thread runs that is written in C rather than assembly. Not in namespace
-// mlibc: thread_entry.S calls it by this name.
+// The first C code a new thread runs. Not in namespace mlibc, since thread_entry.S calls it by this
+// name.
 //
-// Nothing above the control block installation may touch anything thread-local. A new thread starts
-// with fs at zero -- the kernel restores a thread pointer on every switch, and this one has not
-// been given one yet -- so a thread-local read here would be a null dereference. That includes
-// errno, and it would include the stack protector canary if user mode were compiled with one; it is
-// not, which is what lets this be an ordinary function rather than more assembly.
+// Nothing before the control block is installed may touch thread-local state: a new thread starts
+// with fs at zero (the kernel restores a thread pointer on every switch, and this one has none
+// yet), so a thread-local read would be a null dereference. That includes errno, and would include
+// the stack protector canary if user mode used one; it does not, so this can be an ordinary
+// function.
 extern "C" void __mlibc_enter_thread(void *entry, void *user_arg, Tcb *tcb) {
   if (mlibc::sysdep<TcbSet>(tcb)) {
     __ensure(!"sys_tcb_set() failed");
   }
 
-  // The identifier is the parent's to write, and it does so after the call that started this thread
-  // returned -- which may be after this thread is already running. Zero is the value it has until
-  // then, and it is never a real one, so waiting for it to change is the handshake. mlibc's locks
-  // compare identifiers to decide who holds them, so running before this would be running with an
-  // identifier shared with every other thread that had not been told its own yet.
+  // The parent writes the thread ID after the creating call returns, which may be after this thread
+  // is running. It is zero until then, never a real ID, so waiting for it to change is the
+  // handshake. mlibc's locks compare IDs to identify holders, so running earlier would share an ID
+  // with every other thread not yet told its own.
   while (!__atomic_load_n(&tcb->tid, __ATOMIC_RELAXED)) {
     mlibc::sysdep<FutexWait>(&tcb->tid, 0, nullptr);
   }
 
   mlibc::allocatorThreadInit();
 
-  // Cancellation is enabled only now, for the same reason: a cancel arriving earlier would be one
-  // acted on by a thread that is not yet fully itself.
+  // Cancellation is only enabled now, for the same reason: an earlier cancel would be acted on by a
+  // thread not yet fully set up.
   __atomic_fetch_or(&tcb->cancelBits, tcbCancelEnableBit, __ATOMIC_RELAXED);
 
   tcb->invokeThreadFunc(entry, user_arg);
 
-  // Runs the thread's cleanup handlers, its thread-local destructors and its key destructors, then
-  // reaches the ThreadExit sysdep below. It does not return.
+  // Runs cleanup handlers, thread-local destructors and key destructors, then reaches the
+  // ThreadExit sysdep below. Does not return.
   mlibc::thread_exit(tcb->returnValue);
 }
 
@@ -86,17 +84,15 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
   }
 
   if (*stack) {
-    // A stack the caller placed with pthread_attr_setstack. It owns the memory and is entitled to
-    // get it back, so nothing here allocates, protects or frees. POSIX makes its guard the caller's
-    // responsibility, and pthread_attr_getguardsize has to report that this implementation added
-    // none.
+    // A stack the caller provided with pthread_attr_setstack. The caller owns the memory, so
+    // nothing here allocates, protects or frees it. POSIX makes the guard the caller's
+    // responsibility, and pthread_attr_getguardsize must report that none was added.
     *guard_size = 0;
     *stack_base = *stack;
   } else {
-    // The guard is a whole number of pages even when pthread_attr_setguardsize asked for less than
-    // one. It sits below the usable stack on both supported architectures, whose stacks grow down.
-    // Overflow is an allocation failure from pthread_create's point of view, and is caught before
-    // either the address space or the caller's result is changed.
+    // The guard is rounded up to whole pages even if less was requested. It is below the usable
+    // stack on both architectures, whose stacks grow down. Overflow is reported as an allocation
+    // failure to pthread_create, before the address space or the caller's result change.
     if (*guard_size > SIZE_MAX - (kPageSize - 1)) {
       return EAGAIN;
     }
@@ -112,9 +108,9 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
       return EAGAIN;
     }
 
-    // The allocation begins read/write because that is its immutable protection ceiling. Taking
-    // access away from the low pages can then be undone by the same mapping machinery, while an
-    // allocation made inaccessible initially could never be raised for the usable stack.
+    // Allocated read/write because that is its permanent protection ceiling. Removing access from
+    // the guard pages can then be done with the same mapping calls, whereas an allocation starting
+    // inaccessible could never be made writable for the usable stack.
     if (*guard_size &&
         sysdep<VmProtect>(reinterpret_cast<void *>(allocated), *guard_size, PROT_NONE)) {
       desktop::base::release(allocated, allocationSize);
@@ -124,16 +120,14 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *stack_base = reinterpret_cast<void *>(allocated);
   }
 
-  // The three words the trampoline reads, written in the reverse of the order it takes them. Three
-  // rather than two because this port's threads install their own control block: the kernel is told
-  // an entry point and a stack and nothing else, and only one argument register survives the trap
-  // return, so everything else travels here.
+  // The words the trampoline reads, pushed in reverse order. Three rather than two because threads
+  // here install their own control block: the kernel is only given an entry point and stack, and
+  // only one argument register survives the trap return, so everything else is passed here.
   //
-  // How many words the stack pointer is then moved by is the architecture's business, and the two
-  // differ. x86-64 pops three, which is what puts the stack pointer back on a sixteen byte boundary
-  // -- the top is aligned and three pushes leave it eight past one. AArch64 cannot do that:
-  // SCTLR_EL1.SA faults on a misaligned stack pointer the moment it is used, so the trampoline
-  // never sees one, and a fourth word is reserved here to keep the alignment through the call.
+  // How far the trampoline then moves the stack pointer differs by architecture. x86-64 pops three,
+  // which restores 16-byte alignment (the top is aligned and three pushes leave it eight off).
+  // AArch64 cannot: SCTLR_EL1.SA faults on a misaligned stack pointer when used, so a fourth word
+  // is reserved here to keep alignment through the call.
   auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *guard_size +
                                           *stack_size);
 
@@ -149,17 +143,16 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
 }
 
 int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
-  // Nothing in the control block is read here: what the new thread needs from it, it takes off its
-  // own stack. It is a parameter because ports whose kernel installs the block during the clone
-  // pass it through to that call.
+  // The control block is not read here; the new thread takes what it needs from its stack. It is a
+  // parameter for ports whose kernel installs the block during clone.
   (void)tcb;
 
-  // Suspended, which is the whole reason the interface separates creation from starting: the
-  // identifier below has to be readable before anything runs, and a thread that had already started
-  // could reach its own control block first.
+  // Created suspended, which is why the interface separates creation from starting: the ID below
+  // must be readable before the thread runs, and a started thread could reach its control block
+  // first.
   //
-  // The argument register goes unused. threadCreate offers one and three values have to arrive, so
-  // they travel on the stack instead and this is null rather than one of the three.
+  // The argument register is unused: threadCreate offers one but three values are needed, so they
+  // go on the stack and this passes null.
   desktop::ThreadHandle thread;
   auto result = desktop::base::threadCreate(desktop::kCurrentProcess,
                                             reinterpret_cast<void *>(__mlibc_start_thread), stack,
@@ -174,16 +167,15 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
     result = desktop::base::threadStart(thread);
   }
 
-  // Whichever way this went. A running thread holds a reference of its own, so the handle that
-  // named it here has done everything it was for.
+  // Either way, drop this handle: a running thread holds its own reference.
   if (thread.isValid()) {
     desktop::base::handleClose(thread);
   }
 
   if (failed(result)) {
-    // Logged rather than only returned. mlibc's thread_create discards what this hands back and
-    // reports success regardless, so a caller would otherwise see pthread_create succeed and then
-    // wait forever in pthread_join for a thread that was never made.
+    // Logged as well as returned: mlibc's thread_create ignores the result and reports success, so
+    // a caller would otherwise see pthread_create succeed and wait forever in pthread_join for a
+    // thread that does not exist.
     infoLogger() << "mlibc: could not create a thread, error " << errorOf(result) << frg::endlog;
     return errorOf(result);
   }
@@ -193,23 +185,19 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
 }
 
 void Sysdeps<ThreadExit>::operator()() {
-  // This thread and not the process. Exit is the other one: it is where the C library's exit ends
-  // up, and exit ends a program.
+  // Ends this thread only; the Exit sysdep ends the program.
   //
-  // The code is zero because a thread's is not readable anywhere -- what a thread returned is in
-  // its control block, which is where pthread_join reads it from, and the kernel has nowhere to
-  // keep a second answer.
+  // The code is zero because the kernel has nowhere to keep a thread's result: pthread_join reads
+  // it from the control block.
   allocatorThreadDone();
   desktop::base::exitThread(0);
 }
 
-// The identifier of the calling thread, read from the kernel rather than from the control block.
-// mlibc asks this only before a control block exists, and caches it there; everything afterwards
-// compares the cached value.
+// The calling thread's ID, from the kernel rather than the control block. mlibc only asks before a
+// control block exists and caches the answer there.
 //
-// Without it every thread would answer with the constant mlibc falls back to, and mlibc's locks
-// decide who holds them by comparing identifiers -- so every thread would look like the holder of
-// every lock any of them had taken.
+// Without it every thread would report mlibc's fallback constant, and since mlibc's locks identify
+// holders by ID, every thread would appear to hold every lock.
 namespace {
 
 pid_t currentThreadId() {

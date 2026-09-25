@@ -14,36 +14,28 @@
 namespace desktop::kernel {
 class Pte {
 public:
-  // The numeric values are load bearing. Bit 0 of a page table entry is the
-  // hardware present bit, so only a type the hardware should walk may have it
-  // set -- kPhysical is 1, and every software-only type must be even. The
-  // software types deliberately occupy encodings the hardware never inspects,
-  // because it stops at the present bit. Do not add an odd-valued type that is
-  // not a real hardware mapping.
+  // The numeric values matter. Bit 0 is the hardware present bit, so only types the hardware should
+  // walk may set it: kPhysical is 1 and every software-only type is even. The hardware stops at the
+  // present bit, so the software types occupy bits it never reads. Do not add an odd-valued type
+  // that is not a real hardware mapping.
   //
-  // kCompressed exhausts the even values three bits can hold. A fifth software
-  // type has to widen mType to four, which is free on both ports -- bit 3 is
-  // PWT here and AttrIndx[0] on aarch64, and neither is read on an entry the
-  // hardware does not walk.
+  // kCompressed uses the last even value three bits can hold. A fifth software type needs mType
+  // widened to four bits, which is free on both ports: bit 3 is PWT here and AttrIndx[0] on
+  // aarch64, and neither is read on an entry the hardware does not walk.
   enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4, kCompressed = 6 };
 
-  // Produces an invalid entry, and is constexpr so that the page table arrays
-  // boot fills from assembly can be declared constinit. That matters: those
-  // arrays are written before any C++ runs, so a dynamic initializer would run
-  // afterwards from .init_array and wipe live page tables. This constructor
-  // used to be deliberately empty to avoid exactly that, which worked only for
-  // as long as nobody gave the class a real one. constinit turns that standing
-  // hazard into a compile error instead of a comment.
+  // Produces an invalid entry. constexpr so the page table arrays boot fills from assembly can be
+  // constinit; they are written before any C++ runs, and a dynamic initializer would run later from
+  // .init_array and wipe them.
   constexpr Pte() : mAsInt(0) {}
 
-  // Builds a complete entry in one expression. Attributes that are not part of
-  // every mapping (Global) chain off the result:
+  // Builds a complete entry in one expression. Attributes not part of every mapping (Global) chain
+  // off the result:
   //
   //     Pte(Pte::Type::kPhysical, physical, permissions, cache).global(true)
   //
-  // The parameters are named perm and cacheType rather than permissions and
-  // cache because the setters they feed carry those names, and a parameter
-  // would hide the member function it is trying to call.
+  // The parameters are named perm and cacheType because permissions and cache are the setters they
+  // feed, and a parameter with the same name would hide them.
   constexpr explicit Pte(enum Type type, physaddr_t address = 0,
                          MemoryPermissions perm = MemoryPermissions::kRead,
                          MemoryCache cacheType = MemoryCache::kWriteBack)
@@ -70,14 +62,12 @@ public:
     cache(cacheType);
   }
 
-  // A level 3 entry that maps kLargePageSize bytes directly rather than pointing
-  // at a level 2 table.
+  // A level 3 entry mapping kLargePageSize bytes directly instead of pointing at a level 2 table.
   //
-  // The page size bit is bit 7, which in a leaf entry is PAT. That aliasing is
-  // why this is a named factory rather than another Type: the two meanings of
-  // the bit cannot coexist, so a large page cannot express kWriteCombining, and
-  // cache() has no way to tell which kind of entry it is looking at. Callers
-  // that need a write-combining large mapping have to build a level 2 table.
+  // The page size bit is bit 7, which in a leaf is PAT. Because the two meanings conflict, this is
+  // a separate factory rather than another Type: a large page cannot be kWriteCombining, and
+  // cache() cannot tell which kind of entry it has. A write-combining large mapping needs a level 2
+  // table.
   static constexpr Pte largePage(physaddr_t address, MemoryPermissions permissions,
                                  MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kLargePageSize == 0);
@@ -89,12 +79,11 @@ public:
     return pte;
   }
 
-  // A level 2 entry that maps kMediumPageSize bytes directly rather than pointing at a level 1
-  // table. Bit 7 is the page size bit at this level too, so the same restriction holds: a medium
-  // page cannot express kWriteCombining either. It could in principle -- PAT moves to bit 12 for a
-  // level 2 leaf, which a 2 MiB aligned frame number leaves clear -- but cache() writes bit 7
-  // whatever kind of entry it is given, and teaching it the difference is not worth doing for a
-  // mapping boot replaces as soon as it can build level 1 tables.
+  // A level 2 entry mapping kMediumPageSize bytes directly instead of pointing at a level 1 table.
+  // Bit 7 is the page size bit here too, so a medium page cannot be kWriteCombining either. It
+  // could in principle (PAT moves to bit 12 in a level 2 leaf, which a 2 MiB aligned frame leaves
+  // clear), but cache() always writes bit 7, and boot replaces these mappings as soon as it can
+  // build level 1 tables.
   static constexpr Pte mediumPage(physaddr_t address, MemoryPermissions permissions,
                                   MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kMediumPageSize == 0);
@@ -140,11 +129,11 @@ public:
     return *this;
   }
 
-  // Grants ring three access. The processor demands this bit at every level of the walk, not just
-  // on the leaf, so an intermediate table on the path to a user page needs it too.
+  // Grants ring three access. The processor requires this bit at every level of the walk, so
+  // intermediate tables on the path to a user page need it too.
   //
-  // A user mapping must never also be global: global entries survive the cr3 reload that switches
-  // address spaces, so one left behind would stay visible to the next process.
+  // User mappings must never be global: global entries survive the cr3 reload that switches address
+  // spaces and would stay visible to the next process.
   constexpr Pte &user(bool user) {
     assert(present());
     assert(!user || !hardware.mGlobal);
@@ -154,9 +143,9 @@ public:
 
   constexpr bool user() const { return hardware.mUser; }
 
-  // A copied page belongs to this address space rather than to the pageset a copy-on-write
-  // mapping still names. Kept in a bit the processor ignores so that changing hardware
-  // permissions does not erase the ownership decision.
+  // A copied page belongs to this address space rather than to the pageset a copy-on-write mapping
+  // still refers to. Stored in a bit the processor ignores, so changing permissions does not lose
+  // it.
   constexpr Pte &copied(bool copied) {
     assert(present() || protectedPage() || compressed());
     hardware.mCopied = copied;
@@ -183,14 +172,12 @@ public:
     return *this;
   }
 
-  // Takes away the right to write through this entry, leaving everything else about it -- the
-  // frame, the cache type, the execute permission and whether the page was copied -- exactly as it
-  // was.
+  // Removes write permission, leaving the frame, cache type, execute permission and copied bit as
+  // they were.
   //
-  // Separate from permissions() because that one is told what a mapping allows, and this is told
-  // what one page of it is allowed right now: a page of the file cache is mapped read-only in a
-  // writable window until its first write has been asked about, and goes back to being so every
-  // time it is written back. See services/files.md.
+  // Separate from permissions(), which sets what a mapping allows; this sets what one page
+  // currently allows. A file cache page is mapped read-only in a writable mapping until its first
+  // write is approved, and again each time it is written back. See services/files.md.
   constexpr Pte &readOnly() {
     assert(present());
     hardware.mWrite = false;
@@ -211,15 +198,14 @@ public:
 
   constexpr bool present() const { return hardware.mPresent; }
 
-  // A physical page retained behind kNoAccess. The processor sees an invalid entry, while the
-  // kernel keeps enough information to restore or release the page later.
+  // A physical page kept behind kNoAccess. The processor sees an invalid entry, but the kernel can
+  // still restore or free the page.
   constexpr bool protectedPage() const {
     return software.mType == static_cast<uint64_t>(Type::kProtected);
   }
 
-  // Whether a write through this entry is allowed. The permissions setter above is not readable
-  // back -- kRead and kNoAccess share an encoding -- so this asks the one question a caller
-  // reaching a page some other way has to ask for itself.
+  // Whether writes through this entry are allowed. permissions() cannot be read back (kRead and
+  // kNoAccess share an encoding), so this answers the one question callers need.
   constexpr bool writable() const { return hardware.mWrite; }
 
   constexpr bool reserved() const {
@@ -238,9 +224,9 @@ public:
     return pte;
   }
 
-  // Whether this names a compressed page. The processor sees an invalid entry either way; what
-  // separates this from kProtected is that there is no frame, so physicalAddress() must not be
-  // asked and every walk that frees what an entry names has to check this first.
+  // Whether this is a compressed page. The hardware sees an invalid entry either way; unlike
+  // kProtected there is no frame, so physicalAddress() must not be called and any walk that frees
+  // what an entry refers to must check this first.
   constexpr bool compressed() const {
     return software.mType == static_cast<uint64_t>(Type::kCompressed);
   }
@@ -286,9 +272,9 @@ private:
       uint64_t mIgnored3 : 12;
     } protectedEntry;
 
-    // The handle sits inside the frame number field above, at bits 12 to 47, which is where the
-    // aarch64 port's own field is exactly. The copied bit is where hardware.mCopied is, so that
-    // copied() reads the same bit whatever kind of entry it is looking at.
+    // The handle occupies the frame number field, bits 12 to 47, the same position as on aarch64.
+    // The copied bit is at the same position as hardware.mCopied, so copied() reads it from any
+    // kind of entry.
     struct {
       uint64_t mType : 3;
       uint64_t mIgnored : 6;
@@ -302,14 +288,12 @@ private:
   };
 } Packed(8);
 
-// The whole class is a view onto one hardware page table entry. Anything that
-// changes the size silently corrupts every page table in the system.
+// This class is a view onto one hardware entry. Changing its size would corrupt every page table.
 static_assert(sizeof(Pte) == sizeof(uint64_t));
 
-// Constant-evaluate the constructor, which is what lets boot build page tables
-// at compile time rather than poking them from assembly. These also pin down
-// the encoding: a hardware type must set the present bit, a software type must
-// not, and the frame number has to survive a round trip.
+// Constant-evaluate the constructor, which lets boot build page tables at compile time. These also
+// pin down the encoding: hardware types set the present bit, software types do not, and the frame
+// number round-trips.
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).present());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).physicalAddress() ==
               0x1000);
@@ -317,21 +301,22 @@ static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 
-// What pins the compressed encoding is a run-time check in kernel/memory/compress_test.cpp and not
-// a static_assert here. Every assertion above reads back the same union member its constructor
-// wrote; a compressed entry is written through one member and read through two others, and reading
-// across a union is not something a constant expression may do. The checks are the same ones.
-// The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
+// The compressed encoding is checked at run time in kernel/memory/compress_test.cpp rather than
+// here: every assertion above reads back the union member its constructor wrote, but a compressed
+// entry is written through one member and read through two others, which a constant expression
+// cannot do.
+//
+// The user bit is off by default, and setting it leaves the rest of the entry unchanged.
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());
 static_assert(
     Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).physicalAddress() ==
     0x1000);
 
-// Walks `root` -- the physical address of a level 4 table, which need not be the loaded one -- to
-// the level 1 entry covering `address`, or nullptr if no table on the way exists. The walk goes
-// through the direct map rather than through getPte, which reads the recursive self map and so can
-// only reach the address space that is currently loaded.
+// Walks `root` (the physical address of a level 4 table, not necessarily the loaded one) to the
+// level 1 entry covering `address`, or nullptr if an intermediate table is missing. Walks through
+// the direct map rather than getPte, which uses the recursive self map and can only reach the
+// loaded address space.
 Pte *findUserPte(physaddr_t root, void *address);
 
 void freePte(void *address);

@@ -15,18 +15,18 @@ namespace desktop::kernel {
 
 HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
 
-// Through clear() rather than by letting the vector destruct, so that the one place a table gives
-// everything up is the same whether a process was taken apart or simply stopped being referenced.
-// Ordinarily there is nothing left by now: Process::teardown clears the table when the last thread
-// of the process dies, which is what breaks a handle a process holds to itself.
+// Releases through clear() rather than the vector's destructor, so a table is emptied the same way
+// whether its process was torn down or just stopped being referenced. Usually the table is already
+// empty: Process::teardown clears it when the last thread dies, which breaks handles a process
+// holds to itself.
 HandleTable::~HandleTable() { clear(); }
 
 void HandleTable::clear() {
-  // One slot at a time, so that releasing a table allocates nothing. The process has no threads by
-  // the time it reaches here, so nothing can add a new handle behind the cursor.
+  // One slot at a time, so releasing a table allocates nothing. The process has no threads by now,
+  // so nothing can add a handle behind the cursor.
   for (uint32_t slot = 0;; ++slot) {
-    // Both deliberately outlive the lock below. Dropping the last object reference runs arbitrary
-    // kernel code, and cancelling a binding reaches the lock of whatever it watched.
+    // Both outlive the lock below: dropping the last object reference runs arbitrary kernel code,
+    // and cancelling a binding takes the watched object's lock.
     ObjectRef released;
     Bindings detached;
 
@@ -71,8 +71,8 @@ void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *value
 
   Spinlock::Region lock(lock_);
 
-  // Every slot first, so that the loop below cannot stop halfway with some of a message's handles
-  // installed and the rest of them nowhere.
+  // Reserve every slot first, so the loop below cannot stop halfway with only some of a message's
+  // handles installed.
   reserveLocked(count);
 
   for (size_t i = 0; i < count; ++i) {
@@ -91,8 +91,8 @@ handle HandleTable::installLocked(ObjectRef object, HandleRights rights) {
   auto slot = firstFree_;
   firstFree_ = entries_[slot].nextFree;
 
-  // Skipping zero on wrap is what keeps handle zero invalid. A slot that has never been used
-  // carries generation zero, so this is also what gives a fresh one its first generation.
+  // Skipping zero on wrap keeps handle zero invalid. A never-used slot has generation zero, so this
+  // also gives it its first generation.
   if (!++entries_[slot].generation) {
     entries_[slot].generation = 1;
   }
@@ -105,8 +105,8 @@ handle HandleTable::installLocked(ObjectRef object, HandleRights rights) {
 }
 
 void HandleTable::reserveLocked(size_t count) {
-  // Counted rather than kept, because the free list is walked no further than the request: an
-  // ordinary add asks for one and looks at one entry.
+  // Counted as needed rather than maintained: the free list is only walked as far as the request,
+  // so an ordinary add looks at one entry.
   size_t available = 0;
   for (auto slot = firstFree_; (slot != kEndOfFreeList) && (available < count);
        slot = entries_[slot].nextFree) {
@@ -123,9 +123,9 @@ void HandleTable::reserveLocked(size_t count) {
     throw OutOfMemoryException();
   }
 
-  // Reserved in one go, so that the only thing here which can throw does so before the free list
-  // has been touched. The push_backs afterwards cannot: the capacity is already there, and
-  // boost::intrusive_ptr moves rather than copies.
+  // Reserve in one step so the only thing that can throw does so before the free list changes. The
+  // push_backs afterwards cannot throw: the capacity exists and boost::intrusive_ptr moves rather
+  // than copies.
   entries_.reserve(entries_.size() + shortfall);
 
   while (shortfall--) {
@@ -137,13 +137,13 @@ void HandleTable::reserveLocked(size_t count) {
 HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
                                           TransferredHandle *taken, const Object *const *forbidden,
                                           size_t forbiddenCount) {
-  // Outlives the lock, for the reason clear() gives.
+  // Outlives the lock, as in clear().
   Bindings detached;
 
   Spinlock::Region lock(lock_);
 
-  // Checked in full before anything is removed, so that the pass below cannot stop halfway and
-  // leave the caller having lost the handles it named ahead of the one that was wrong.
+  // Check everything before removing anything, so the pass below cannot stop halfway after the
+  // caller has lost the handles before a bad one.
   for (size_t i = 0; i < count; ++i) {
     auto entry = find(values[i]);
     if (!entry) {
@@ -160,8 +160,8 @@ HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
       }
     }
 
-    // Slot rather than handle, because two values naming one slot cannot both be valid -- so this
-    // is the same list twice over rather than a caller that happened to write a stale value down.
+    // Compared by slot rather than handle, since two values for one slot cannot both be valid; this
+    // catches the same handle listed twice.
     for (size_t j = 0; j < i; ++j) {
       if ((values[j] & kSlotMask) == (values[i] & kSlotMask)) {
         return TakeResult::kRefused;
@@ -169,12 +169,12 @@ HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
     }
   }
 
-  // No reference is dropped here, only moved out, so this does not run a destructor under the lock
-  // -- which is the thing remove() and clear() go out of their way to avoid.
+  // No reference is dropped here, only moved, so no destructor runs under the lock (which remove()
+  // and clear() are careful to avoid).
   //
-  // The bindings do not travel with the handle. What was asked for was to be told on a port of this
-  // process, by a holder that is giving the handle away, so the binding ends here rather than
-  // reporting to a process that no longer has anything to do with it.
+  // Bindings do not travel with the handle. They were requested on a port of this process by a
+  // holder that is now giving the handle away, so they end here rather than reporting to a process
+  // that no longer has anything to do with them.
   for (size_t i = 0; i < count; ++i) {
     auto entry = find(values[i]);
     taken[i].object = std::move(entry->object);
@@ -195,15 +195,15 @@ HandleTable::Entry *HandleTable::find(handle value) {
   auto generation = static_cast<uint16_t>(value >> kGenerationShift);
   size_t slot = value & kSlotMask;
 
-  // Testing the generation before indexing anything is what refuses handle zero.
+  // Checking the generation first rejects handle zero.
   if (!generation || (slot >= entries_.size())) {
     return nullptr;
   }
 
   auto &entry = entries_[slot];
 
-  // The object test refuses a handle whose slot has been freed but not yet reused, which is why
-  // the generation only has to advance when a slot is taken again.
+  // The object check rejects a handle whose slot was freed but not yet reused, so the generation
+  // only needs to advance when a slot is reused.
   if (!entry.object || (entry.generation != generation)) {
     return nullptr;
   }
@@ -211,10 +211,10 @@ HandleTable::Entry *HandleTable::find(handle value) {
   return &entry;
 }
 
-// Exclusive rather than shared, even though this reads. Spinlock::previousIrql_ is a single
-// non-atomic member that every acquirer writes, so concurrent shared holders arriving at different
-// levels lower to whichever one won. It is benign today only because the one other shared caller
-// arrives at passive level; a shared lookup is worth having once that is fixed.
+// Exclusive rather than shared, even though this only reads. Spinlock::previousIrql_ is a single
+// non-atomic member written by every acquirer, so shared holders arriving at different levels would
+// restore whichever level won. It only works now because the one other shared caller arrives at
+// passive level; shared lookups are worth enabling once that is fixed.
 ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
   Spinlock::Region lock(lock_);
   auto entry = find(value);
@@ -223,8 +223,8 @@ ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
     return ObjectRef();
   }
 
-  // Read under the same acquisition as the reference, so the rights a caller goes on to check are
-  // the ones belonging to the handle it resolved rather than to whatever a slot holds afterwards.
+  // Read under the same acquisition as the reference, so the caller checks the rights of the handle
+  // it resolved.
   rights = entry->rights;
   return entry->object;
 }
@@ -256,7 +256,7 @@ ObserverRef HandleTable::unbind(handle value, const Port *port, uintptr_t key) {
     }
 
     if (next->matches(entry->object.get(), port, key)) {
-      // The reference the list held, taken without adding one.
+      // Adopt the list's reference.
       ObserverRef found(&*next, false);
       bindings.erase_after(itr);
       return found;
@@ -266,8 +266,8 @@ ObserverRef HandleTable::unbind(handle value, const Port *port, uintptr_t key) {
 
 void HandleTable::cancelBindings(Bindings &bindings, SystemCallError reason) {
   while (!bindings.empty()) {
-    // The reference the list held, taken without adding one, so that what cancel() drops is the
-    // source's and this is what is left holding it while that happens.
+    // Adopt the list's reference, so this one keeps the observer alive while cancel() drops the
+    // source's.
     ObserverRef observer(&bindings.front(), false);
     bindings.pop_front();
     observer->cancel(reason);
@@ -275,10 +275,10 @@ void HandleTable::cancelBindings(Bindings &bindings, SystemCallError reason) {
 }
 
 bool HandleTable::remove(handle value) {
-  // Deliberately outlives the lock below. Dropping the last reference destroys the object, and a
-  // destructor is arbitrary kernel code: Thread's takes the pool lock, Object::close takes its
-  // parent's lock, and an object holding a handle to this same process would re-enter this table
-  // and deadlock on a lock that does not recurse.
+  // Outlives the lock below. Dropping the last reference runs the object's destructor, which is
+  // arbitrary kernel code: Thread's takes the pool lock, Object::close takes its parent's lock, and
+  // an object holding a handle to this process would re-enter this table and deadlock on a
+  // non-recursive lock.
   ObjectRef released;
   Bindings detached;
 

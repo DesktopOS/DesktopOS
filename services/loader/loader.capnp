@@ -22,78 +22,77 @@ interface Loader {
              environment   :List(Text))
          -> (process :UInt32 $Rpc.handle(process));
 
-  # Loads a shared object into the calling process and returns what it took to do so.
+  # Loads a shared object into the calling process.
   #
-  # The caller is the process this channel was opened from -- a Loader connection is per-process, so
-  # there is no way to ask for an object to be placed anywhere else. `name` is a soname, looked up
-  # in the same place the caller's own libraries came from.
+  # The target is the process this channel was opened from; a Loader connection is per-process, so
+  # there is no way to name another. `name` is a soname, looked up where the caller's own libraries
+  # came from.
   #
-  # `objects` is what was newly placed, dependencies first, so that running their initialisers in
-  # order runs a dependency before whatever needed it. It is empty for a name already loaded, which
-  # is not an error: the reference count moves and `base` names what was already there.
+  # `objects` lists what was newly placed, dependencies first, so running their initializers in
+  # order initializes each dependency before its dependents. It is empty for a name already loaded,
+  # which is not an error: the reference count increases and `base` refers to the existing object.
   #
-  # `base` is where the named object was placed, and is what closeObject takes back. Zero is never a
-  # valid answer; a failure is reported as an error instead. kNotFound is a name no library
-  # directory holds, kBadFormat an image this cannot place, and kNoCall an object needing something
-  # this cannot give it after start-up -- thread-local storage of its own.
+  # `base` is the named object's address, which closeObject takes. It is never zero; failures are
+  # errors. kNotFound: no library directory has the name. kBadFormat: the image cannot be placed.
+  # kNoCall: the object needs thread-local storage, which cannot be added after startup.
   openObject @1 (name :Text, global :Bool) -> (base :UInt64, objects :List(Object));
 
-  # Ends every program of one kind, and says what is left.
+  # Ends every program in a scope and reports what is left.
   #
-  # Only the Loader holds a process handle, so this is the only place a program that will not go can
-  # be made to. Deliberately not a way to end one program: what asks for this is a machine stopping,
-  # and naming a victim is a different facility with different rules.
+  # Only the Loader holds process handles, so this is the only way to end a program that will not
+  # exit. It deliberately cannot target one program: it exists for shutdown, and killing a chosen
+  # process is a different facility with different rules.
   #
-  # Every session in scope is waited for, up to `graceMilliseconds`, in the expectation that
-  # something has already asked it to stop -- the compositor's advisory close, for a program with a
-  # window. What has not gone by then is terminated, and a short settle follows so that the memory
-  # is actually back before the reply. `keep` names programs that are not touched at all, by the
-  # program name their manifest declares: a stop that ended the Logger before the last step could be
-  # logged would be one nobody could read afterwards. The caller is never ended by its own request.
+  # Each session in scope is given up to `graceMilliseconds` to exit, on the assumption that it has
+  # already been asked to (for example, by the compositor's advisory close for windowed programs).
+  # Anything left is terminated, followed by a short settle so the memory is released before the
+  # reply. `keep` lists programs, by manifest program name, that are left alone, so that, for
+  # example, the Logger survives to record the last shutdown step. The caller is never ended by its
+  # own request.
   #
-  # `ended` is how many went on their own, `terminated` how many had to be made to, and `remaining`
-  # how many are still there afterwards -- which is not an error, because a program that will not
-  # die is not a reason to leave a disk dirty. See services/power.md.
+  # `ended` counts programs that exited on their own, `terminated` those that were killed, and
+  # `remaining` those still running afterward. Remaining programs are not an error, since one that
+  # will not die is no reason to leave a disk dirty. See services/power.md.
   #
-  # kAccess for a caller that is not the program declaring the `power` service. The Loader knows
-  # which session asked because it minted that session; nothing in this message says who is calling.
+  # kAccess if the caller is not the program declaring the `power` service. The Loader identifies
+  # the caller by the session it created; nothing in the message identifies it.
   endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text))
       -> (ended :UInt32, terminated :UInt32, remaining :UInt32);
 
-  # Releases one reference taken by openObject. kNotFound for a base nothing was opened at.
+  # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #
-  # The object stays mapped. Nothing is unloaded while the process lives -- see library/loader.md
-  # for what unloading would additionally have to undo.
+  # The object stays mapped; nothing is unloaded while the process lives. See library/loader.md for
+  # what unloading would require.
   closeObject @2 (base :UInt64) -> ();
 }
 
-# Which programs a stop is about.
+# Which programs a stop applies to.
 #
-# A session that provides a service is a service and everything else is an app, which is the same
-# distinction the Loader already draws to decide what can be opened by name. `Console` is both a
-# declared service and an application; an instance somebody launched provides nothing and is an app
-# here, and the declared one is a service.
+# A session that provides a service is a service; everything else is an app, the same distinction
+# the Loader uses to decide what can be opened by name. `Console` is both a declared service and an
+# application: a user-launched instance provides nothing and counts as an app, while the declared
+# one is a service.
 enum ProgramScope {
   apps @0;
   services @1;
 }
 
-# One object the Loader has placed in a running process, as that process needs to see it.
+# One object the Loader placed in a running process, as that process needs to see it.
 #
-# The same fields desktop::base::Module carries for an object placed before start-up, less the
-# thread-local ones: an object with a PT_TLS is refused by openObject rather than described here.
+# The same fields as desktop::base::Module, minus the thread-local ones, since openObject refuses
+# objects with PT_TLS.
 struct Object {
-  # What the object calls itself, which is its soname.
+  # The object's soname.
   name @0 :Text;
 
-  # Where it was placed, and where its program headers landed within it. Both are addresses in the
-  # calling process; nothing here means anything in the Loader.
+  # Where it was placed and where its program headers are. Both are addresses in the calling
+  # process.
   base @1 :UInt64;
   phdrs @2 :UInt64;
   phdrCount @3 :UInt64;
 
-  # What has to run before anything in the object is called. The Loader cannot call into the process
-  # it placed this in, so running these is the caller's, in the order they arrive.
+  # Initializers to run before anything in the object is called. The Loader cannot call into the
+  # process, so the caller runs them in the order they arrive.
   initArray @4 :UInt64;
   initCount @5 :UInt64;
 }

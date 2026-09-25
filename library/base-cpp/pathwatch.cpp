@@ -20,20 +20,19 @@
 namespace desktop::vfs {
 namespace {
 
-// How long to wait before walking again after a watch failed for a reason that walking again does
-// not fix by itself, such as a service that is not answering.
+// How long to wait before walking again after a watch fails for a reason a new walk will not fix,
+// such as a service that is not answering.
 constexpr uint64_t kRetryDelay = 1000000;
 
-// What following one directory ended with.
+// How following one directory ended.
 enum class Outcome {
-  // Walk again from the root: the next component appeared, or the directory went.
+  // Walk again from the root: the next component appeared, or the directory was removed.
   kWalk,
 
-  // The same, after kRetryDelay.
+  // Like kWalk, after kRetryDelay.
   kRetry,
 
-  // Nothing further will be reported: the watch was destroyed, or the path is somewhere that
-  // cannot change.
+  // Nothing further will be reported: the watch was destroyed, or the path cannot change.
   kStop,
 };
 
@@ -67,17 +66,17 @@ struct PathWatch::State {
   Changed changed;
   uint64_t settle;
 
-  // Set by the destructor. Everything below checks it after each wait, because the watch can be
-  // destroyed while this waits and from inside `changed`.
+  // Set by the destructor. Checked after each wait, since the watch can be destroyed during a wait
+  // or from inside `changed`.
   bool stopped = false;
 
-  // What paths are walked from, held for as long as this follows one.
+  // The root paths are walked from, held while following.
   ChannelHandle rootChannel;
   uint64_t rootDevice = 0;
   std::unique_ptr<base::rpc::Client> rootTransport;
   std::unique_ptr<rpc::Directory::Client> root;
 
-  // The transport a watch is outstanding on, so that the destructor can cancel it.
+  // The transport with an outstanding watch, so the destructor can cancel it.
   base::rpc::Client *watching = nullptr;
 
   base::Timer timer;
@@ -89,7 +88,7 @@ struct PathWatch::State {
     co_return !stopped;
   }
 
-  // Calls back, and answers whether following should go on. The callback may destroy the watch.
+  // Calls back and returns whether to keep following. The callback may destroy the watch.
   bool notify() {
     changed();
     return !stopped;
@@ -101,8 +100,8 @@ namespace {
 base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &directory,
                             const std::vector<std::string> &components, size_t depth);
 
-// Walks to the deepest directory on the way to the path's last component, watches it, and walks
-// again whenever that stops being the right directory to watch.
+// Walks to the deepest existing directory on the way to the path's last component, watches it, and
+// walks again whenever it is no longer the right directory to watch.
 base::Task run(std::shared_ptr<PathWatch::State> state) {
   auto &following = *state;
 
@@ -119,15 +118,14 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
   }
 
   if (components.empty() || (following.path.front() != '/')) {
-    base::logWarning("%s is not an absolute path to something, so there is nothing to follow.",
-                     following.path.c_str());
+    base::logWarning("%s is not an absolute path; not following it.", following.path.c_str());
     co_return;
   }
 
   if (auto status = openRoot(following.rootChannel, following.rootDevice);
       status != SystemCallError::kSuccess) {
-    base::logWarning("Following %s needs the namespace, which answered %ld.",
-                     following.path.c_str(), static_cast<long>(status));
+    base::logWarning("Cannot follow %s: the namespace returned %ld.", following.path.c_str(),
+                     static_cast<long>(status));
     co_return;
   }
 
@@ -138,7 +136,7 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
 
   auto last = components.size() - 1;
   while (!following.stopped) {
-    // The deepest directory that is there, which is the root when nothing below it is.
+    // The deepest directory that exists, which is the root when nothing below it does.
     auto depth = last;
     ChannelHandle held;
     for (; depth > 0; --depth) {
@@ -189,8 +187,8 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
   base::handleClose(following.rootChannel);
 }
 
-// Watches one directory: the one holding the path's last component when `depth` is that
-// component's index, and otherwise a directory the path has not reached yet, for the next one.
+// Watches one directory: the one holding the path's last component when `depth` is that component's
+// index, and otherwise a directory the path has not reached yet, waiting for the next component.
 base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &directory,
                             const std::vector<std::string> &components, size_t depth) {
   auto &executor = state.executor;
@@ -199,8 +197,8 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
   const auto &next = components[depth];
   auto last = depth == components.size() - 1;
 
-  // The count first and what the path names second, so that a change between the two is one the
-  // watch below reports.
+  // Read the count first and the path's target second, so a change between the two is reported by
+  // the watch below.
   auto described = co_await directory.infoRequest().send();
   if (stopped) {
     co_return Outcome::kStop;
@@ -211,7 +209,7 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
   auto seen = described.results().getChanges();
 
   if (!last) {
-    // Made between the walk and the count, which no change after the count will report.
+    // Opened between the walk and the count, so no change after the count will be missed.
     auto opened =
         co_await openPath(executor, root, prefixOf(components, depth + 1), state.rootDevice);
     auto reached = opened.ok() && opened.directory.isValid();
@@ -243,8 +241,8 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
         co_return Outcome::kStop;
       }
 
-      // The directory, or its volume, went. What the path named went with it, and walking again
-      // finds where to wait for it to come back.
+      // The directory or its volume was removed, and the path's target with it. Walking again finds
+      // where to wait for it to return.
       if ((status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled)) {
         co_return (last && !state.notify()) ? Outcome::kStop : Outcome::kWalk;
       }
@@ -268,8 +266,8 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
       co_return Outcome::kWalk;
     }
 
-    // Changes that arrive while this settles are covered by the call after it, so the count is
-    // taken again rather than having the next watch report them a second time.
+    // Changes arriving while this settles are covered by the next call, so the count is read again
+    // rather than having the next watch report them twice.
     if (state.settle) {
       if (!co_await state.pause(state.settle)) {
         co_return Outcome::kStop;
@@ -301,7 +299,7 @@ PathWatch::~PathWatch() {
   state_->stopped = true;
 
   // Each of these resumes whatever the coroutine is waiting on, which then sees `stopped`. The
-  // coroutine holds the state, so what it resumes into is still there.
+  // coroutine holds the state, so it remains valid.
   if (state_->watching) {
     state_->watching->stop();
   }

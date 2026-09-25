@@ -10,47 +10,46 @@
 #include <desktop/lz4.h>
 #include <kernel/compress.h>
 
-// A store of variable length blocks, made out of whole pages and reached through the direct map.
+// A store of variable-length blocks, built from whole pages and accessed through the direct map.
 //
-// The shape is the physical allocator's, one level down: a page carries the description of what is
-// in it, so a block's address alone says which size class it belongs to and there is no side table
-// to keep in step. See kernel/memory/compression.md.
+// Structured like the physical allocator one level down: each page describes its own contents, so a
+// block's address alone identifies its size class, with no side table to keep in sync. See
+// kernel/memory/compression.md.
 namespace desktop::kernel {
 namespace {
 
-// A block is a multiple of this. Fine enough that a page compressing to a little over a boundary
-// does not waste much, coarse enough that the class number fits beside the block index in a handle.
+// Block size granularity. Fine enough that a page compressing to just over a boundary wastes
+// little, coarse enough that the class number fits beside the block index in a handle.
 constexpr size_t kGranularity = 64;
 
-// The description at the front of every store page, which is what makes a block self-identifying.
-// Sized to the granularity so that the blocks after it stay aligned to it.
+// The header at the front of every store page, which makes blocks self-identifying. Sized to the
+// granularity so the blocks after it stay aligned.
 constexpr size_t kHeaderSize = 64;
 
 constexpr size_t kUsableBytes = kPageSize - kHeaderSize;
 
-// The largest class, and the one number in this file that is derived rather than chosen.
+// The largest class, the one value here that is derived rather than chosen.
 //
-// A store page holds floor(kUsableBytes / size) blocks, so **the compression ratio of a class is
-// exactly the number of blocks in its page**. A class whose page holds one block stores a page in a
-// page: it saves nothing at all and costs a decompression every time the page is touched. So the
-// largest class worth having is the largest one that fits twice, which at this granularity is
-// 1984 bytes -- and no store page anywhere ever holds less than two pages' worth.
+// A store page holds floor(kUsableBytes / size) blocks, so a class's compression ratio is exactly
+// its blocks per page. A class holding one block per page saves nothing and costs a decompression
+// on every touch, so the largest useful class is the largest that fits twice: 1984 bytes at this
+// granularity. Every store page therefore holds at least two pages' worth.
 //
-// A page that will not compress to this is left uncompressed, which costs nothing.
+// Pages that do not compress to this size are left uncompressed.
 constexpr size_t kMaxClass = (kUsableBytes / 2) / kGranularity;
 constexpr size_t kMaxBlock = kMaxClass * kGranularity;
 static_assert(kMaxBlock == 1984);
 
-// Every block carries its own compressed length, because a decompressor cannot be told how far to
-// read by a block size that has been rounded up.
+// Each block stores its compressed length, since the decompressor cannot use the rounded-up block
+// size.
 constexpr size_t kLengthPrefix = 2;
 constexpr size_t kMaxCompressed = kMaxBlock - kLengthPrefix;
 
-// The most blocks any page holds, which is the smallest class's count and what bounds the bitmap.
+// Maximum blocks in a page (the smallest class's count), which sizes the bitmap.
 constexpr size_t kMaxBlocks = kUsableBytes / kGranularity;
 static_assert(kMaxBlocks <= 64);
 
-// Where a handle keeps each part of itself.
+// Handle field widths.
 constexpr unsigned kIndexBits = 6;
 constexpr CompressedHandle kIndexMask = (CompressedHandle{1} << kIndexBits) - 1;
 constexpr unsigned kZeroBit = 35;
@@ -63,10 +62,9 @@ struct StorePage {
   uint8_t used;
   uint64_t free;
 
-  // The class's list of pages with room left, threaded through the pages themselves rather than
-  // through anything the store has to allocate. Doubly linked for the reason the physical
-  // allocator's free lists are: a page that fills up has to come out of the middle of the list,
-  // and a walk to find what points at it would be the cost of every store.
+  // The class's list of pages with free space, linked through the pages themselves so the store
+  // allocates nothing for it. Doubly linked, like the physical allocator's free lists, since a page
+  // that fills up must be removed from the middle.
   physaddr_t next;
   physaddr_t previous;
 };
@@ -75,20 +73,18 @@ static_assert(sizeof(StorePage) <= kHeaderSize);
 
 Spinlock StoreLock;
 
-// One list head per class, and nothing for class zero.
+// One list head per class; class zero is unused.
 physaddr_t Partial[kMaxClass + 1];
 
-// The compressor's working memory, which is eight kilobytes of match table and two of output.
+// The compressor's working memory: 8 KiB of match table and 2 KiB of output.
 //
-// Here rather than on the stack, which is four pages with a guard page under it: ten kilobytes in
-// one frame would leave a fault's own frames to fit in the rest, and the first thing to run off
-// the end would be the page fault handler. Here rather than allocated, because the store is
-// reached from the fault path and from under a spinlock, where there is nothing to ask.
+// Not on the stack, which is four pages with a guard page below: 10 KiB in one frame would leave
+// too little room for a fault's frames. Not allocated, because the store is reached from the fault
+// path and under a spinlock.
 //
-// It makes compression one at a time across the machine, which is what it already is -- the sweep
-// is a single thread. What it costs is that a fault releasing a block on another processor spins
-// for the length of a compression, which is microseconds. A second thread compressing is what
-// would make this a per-processor buffer instead.
+// This serializes compression across the machine, which the single sweep thread already does. The
+// cost is that a fault freeing a block on another processor may spin for one compression
+// (microseconds). A second compressing thread would need per-processor buffers.
 struct Scratch {
   Lz4Table table;
   uint8_t block[kMaxCompressed];
@@ -99,12 +95,11 @@ Scratch Working;
 std::atomic<uint64_t> CompressedPages;
 std::atomic<uint64_t> StorePages;
 
-// How many pages have been expanded back out of the store since boot.
+// Pages decompressed since boot.
 //
-// Kept for the reason faultReclaims is: a fault that expands a page and carries on looks exactly
-// like one that never wanted for memory, so without a count there is nothing to tell a machine
-// whose faults are paying for compression from one that is comfortable. It is also the number that
-// says whether the clock is picking pages that were in use -- see kernel/memory/compression.md.
+// Kept for the same reason as faultReclaims: a fault that decompresses and continues looks like one
+// that never lacked memory. It also shows whether the clock is choosing pages that were in use; see
+// kernel/memory/compression.md.
 std::atomic<uint64_t> Decompressions;
 
 StorePage *headerOf(physaddr_t page) {
@@ -126,7 +121,7 @@ physaddr_t pageOf(CompressedHandle handle) { return (handle >> kIndexBits) * kPa
 
 size_t indexOf(CompressedHandle handle) { return handle & kIndexMask; }
 
-// Takes a page out of its class's list. Called with StoreLock held.
+// Removes a page from its class's list. Called with StoreLock held.
 void unlink(physaddr_t page, StorePage &header) {
   if (header.previous) {
     headerOf(header.previous)->next = header.next;
@@ -142,7 +137,8 @@ void unlink(physaddr_t page, StorePage &header) {
   header.previous = 0;
 }
 
-// And puts one at the front of it, which is where the next store looks. Called with StoreLock held.
+// Adds a page to the front of its class's list, where the next store looks. Called with StoreLock
+// held.
 void link(physaddr_t page, StorePage &header) {
   header.previous = 0;
   header.next = Partial[header.sizeClass];
@@ -153,19 +149,19 @@ void link(physaddr_t page, StorePage &header) {
   Partial[header.sizeClass] = page;
 }
 
-// A page of the class, freshly taken from the allocator, or zero when there was none to be had.
-// Called with StoreLock held.
+// A new page for the class from the allocator, or zero if none is available. Called with StoreLock
+// held.
 physaddr_t growClass(size_t sizeClass) {
   physaddr_t page = 0;
 
   try {
-    // Not zeroed. Every byte of it that anything reads is written by a store first, and the blocks
-    // are handed out from a bitmap rather than from whatever the page happened to contain.
+    // Not zeroed: every byte read is written by a store first, and blocks are allocated from a
+    // bitmap.
     page = allocatePage(false);
   } catch (const OutOfMemoryException &) {
-    // The one place a shortage is answered rather than reported. A caller of compressPage is part
-    // way through taking an address space's entries down and has a page in its hand that it must
-    // not lose, so the only answer it can act on is "not stored".
+    // The one place a shortage is handled rather than reported: compressPage's caller is partway
+    // through unmapping an address space's entries, holds a page it must not lose, and can only act
+    // on "not stored".
     return 0;
   }
 
@@ -181,8 +177,8 @@ physaddr_t growClass(size_t sizeClass) {
   return page;
 }
 
-// Whether a page holds nothing but zeroes, read as words because a page is aligned and this runs
-// on every page the sweep looks at.
+// Whether a page is all zeroes, read as words since pages are aligned and this runs on every page a
+// sweep examines.
 bool allZero(const void *page) {
   auto *words = static_cast<const uint64_t *>(page);
   for (size_t at = 0; at < kPageSize / sizeof(*words); ++at) {
@@ -197,15 +193,14 @@ bool allZero(const void *page) {
 
 CompressedHandle compressPage(const void *page) {
   if (allZero(page)) {
-    // No block at all. A page of zeroes is what a fresh anonymous page is and what calloc leaves
-    // behind, and storing twenty-six bytes to say so would be storing something.
+    // No block at all. Fresh anonymous pages and calloc'd memory are all zeroes, and storing a
+    // block to say so would waste space.
     CompressedPages.fetch_add(1, std::memory_order_relaxed);
     return kZeroHandle;
   }
 
-  // The whole of this under the lock, because the buffer it compresses into is shared. Compressed
-  // somewhere other than its final block because the class cannot be chosen until the length is
-  // known, and a block that turned out too large would have to be handed back again.
+  // All under the lock because the compression buffer is shared. The page is compressed into the
+  // buffer rather than its final block because the class depends on the compressed length.
   Spinlock::Region lock(StoreLock);
 
   auto length = lz4Compress(static_cast<const uint8_t *>(page), kPageSize, Working.block,
@@ -229,7 +224,7 @@ CompressedHandle compressPage(const void *page) {
   header->free &= ~(uint64_t{1} << index);
   ++header->used;
 
-  // Off the list, because a page with no room left is one the next store must not look at first.
+  // A full page leaves the list so the next store does not look at it first.
   if (header->used == header->blocks) {
     unlink(store, *header);
   }
@@ -256,14 +251,13 @@ void expandCompressedPage(CompressedHandle handle, void *page) {
   auto *from = blockAt(store, header->sizeClass, indexOf(handle));
   size_t length = static_cast<size_t>(from[0]) | (static_cast<size_t>(from[1]) << 8);
 
-  // No lock. A block is written once, before its handle exists, and freed only after nothing names
-  // it any more, so the bytes cannot move while a handle is being expanded -- and the page table
-  // entry or slot the handle came out of is what keeps that true.
+  // No lock: a block is written once before its handle exists and freed only once nothing refers to
+  // it, so its bytes cannot change during expansion. The entry or slot holding the handle
+  // guarantees that.
   if (!lz4Expand(from + kLengthPrefix, length, static_cast<uint8_t *>(page), kPageSize)) {
-    // Not the answer DesktopFs gives its own expand failures, and deliberately. Those bytes came
-    // off a disk and a corrupt volume is a thing that happens; these were written by this kernel's
-    // compressor into memory nothing outside can reach, so this is the kernel disagreeing with
-    // itself and there is nothing to report it to.
+    // Unlike DesktopFs's expand failures, this panics. Those bytes came from a disk, which can be
+    // corrupt; these were written by this kernel into memory nothing else can reach, so a failure
+    // is the kernel disagreeing with itself.
     panic("A compressed page would not expand");
   }
 }
@@ -290,8 +284,7 @@ void releaseCompressedPage(CompressedHandle handle) {
       panic("A compressed page was released twice");
     }
 
-    // Back onto the list before the bit is set, so that a page which was full is reachable again
-    // by the time it has room.
+    // Relink a previously full page before setting the bit, so it is findable once it has room.
     if (header->used == header->blocks) {
       link(store, *header);
     }
@@ -304,8 +297,8 @@ void releaseCompressedPage(CompressedHandle handle) {
     unlink(store, *header);
   }
 
-  // Outside the lock, because the allocator is reached under this one everywhere else and giving a
-  // page back is the one call here that does not have to be.
+  // Outside the lock: the allocator is never called under this lock except where necessary, and
+  // freeing a page does not need to be.
   freePage(store);
   StorePages.fetch_sub(1, std::memory_order_relaxed);
 }
@@ -315,8 +308,8 @@ size_t compressedBlockBytes(CompressedHandle handle) {
     return 0;
   }
 
-  // No lock. The class of a store page is written when the page is taken and not touched again
-  // until it is given back, which cannot happen while a handle still names a block on it.
+  // No lock: a store page's class is written when the page is allocated and not changed until it is
+  // freed, which cannot happen while a handle refers to one of its blocks.
   return blockSizeOf(headerOf(pageOf(handle))->sizeClass);
 }
 

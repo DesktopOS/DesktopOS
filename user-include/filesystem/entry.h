@@ -11,25 +11,22 @@
 #include <string>
 #include <vector>
 
-// What every backend's directories have in common.
+// Directory operations common to every backend.
 //
-// A backend decides what a name costs to open -- the FAT one walks a cluster chain and waits for a
-// disk, the archive one indexes memory that is already mapped -- but what a directory *is* does not
-// vary: a list of names, each with a size and a flag saying whether it is another directory. So
-// listing one and finding a name in one are written once here, and each backend supplies only the
-// part that differs.
+// Backends differ in what opening a name costs (FAT walks a cluster chain and waits on a disk; the
+// archive indexes mapped memory), but a directory is always a list of names, each with a size and a
+// directory flag. So listing and name lookup are written once here, and backends supply the rest.
 namespace desktop::filesystem {
 
-// How many entries one list() answers with. A message is bounded and a directory is not.
+// Entries per list() reply. Messages are bounded; directories are not.
 constexpr uint32_t kListBatch = 64;
 
-// Fills a Directory::list reply from `entries`, starting at `cursor`. False when the cursor names a
-// position that is not in the directory, which is the caller having invented one rather than having
-// been given it.
+// Fills a Directory::list reply from `entries`, starting at `cursor`. False if the cursor is not a
+// position in the directory, meaning the caller invented it.
 //
-// `readOnly` is the mount's answer, which every entry carries as well as its own: what a caller
-// asks is whether writing would work, and a file's own mark says nothing about a volume that
-// refuses everything.
+// `readOnly` is the mount's setting, reported with every entry alongside the entry's own: callers
+// want to know whether writing would work, and a file's own flag says nothing about a read-only
+// volume.
 template <typename Results, typename Entries>
 bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool readOnly = false) {
   if (cursor > entries.size()) {
@@ -44,9 +41,8 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
     const auto &entry = entries[cursor + index];
     listed[index].setName(entry.name.c_str());
     listed[index].setSize(entry.size);
-    // Through the builder's own type rather than by naming the generated one, which is not visible
-    // where this template is written. The schema's Kind and Entry's are the same three values in
-    // the same order.
+    // Cast through the builder's type, since the generated type is not visible here. The schema's
+    // Kind and Entry's have the same three values in the same order.
     listed[index].setKind(static_cast<decltype(listed[index].getKind())>(entry.kind));
     listed[index].setExecutable(entry.executable);
     listed[index].setModified(entry.modified);
@@ -59,9 +55,8 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
   return true;
 }
 
-// A volume cannot hold two names that differ only in case -- the format forbids it, which is what
-// makes matching them case insensitive in the first place -- so the first that matches is the only
-// one that can.
+// A volume cannot hold two names differing only in case (the format forbids it, which is why
+// matching is case-insensitive), so the first match is the only one.
 template <typename Entries>
 const auto *findEntry(const Entries &entries, const char *name, bool directory) {
   for (const auto &entry : entries) {

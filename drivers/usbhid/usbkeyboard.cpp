@@ -33,19 +33,19 @@ namespace {
 constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 
-// What one keyboard report may say went down or came up at once. Six is what the boot report holds,
-// and a descriptor claiming far more is describing something other than a keyboard.
+// The most keys one keyboard report may report pressed or released at once. The boot report holds
+// six, and a descriptor claiming far more describes something other than a keyboard.
 constexpr unsigned kMaximumSlots = 64;
 
-// A HID keyboard says which keys are down, not that one of them is repeating: a key held is the
-// same report arriving again, or -- once Set_Idle has asked the device to speak only on change --
-// no report at all. So repeating is this driver's to do, and these are what it does it at.
+// A HID keyboard reports which keys are down, not that one is repeating: a held key is the same
+// report again, or, once Set_Idle has asked it to report only changes, no report at all. So this
+// driver generates repeats, at these rates.
 constexpr uint64_t kRepeatDelay = 500 * 1000;
 constexpr uint64_t kRepeatInterval = 33 * 1000;
 
-// The usages a keyboard sends, which stop at the driver: callers see the transport-independent Key
-// enum from keyboard.capnp. Usages below four are how a keyboard says its report is not a report --
-// that too many keys are down to name them, most of all -- and never a key.
+// The usages a keyboard sends, which stay inside the driver; callers see the transport-independent
+// Key enum from keyboard.capnp. Usages below four signal a non-report (most commonly, too many keys
+// down to list) and are never keys.
 constexpr uint32_t kUsageFirstKey = 0x04;
 constexpr uint32_t kUsageCapsLock = 0x39;
 constexpr uint32_t kUsageScrollLock = 0x47;
@@ -145,8 +145,8 @@ constexpr uint32_t kUsageCount = 256;
     return ::Key::LEFT_BRACKET;
   case 0x30:
     return ::Key::RIGHT_BRACKET;
-  // The key beside Enter on a keyboard that has one there, which is the same key as the backslash
-  // above on a keyboard that does not.
+  // The key beside Enter on keyboards that have one there, the same key as the backslash above on
+  // keyboards that do not.
   case 0x31:
   case 0x32:
     return ::Key::BACKSLASH;
@@ -203,8 +203,8 @@ constexpr uint32_t kUsageCount = 256;
   }
 }
 
-// Whether holding this key down should go on producing it. A modifier and a lock do not: what they
-// mean is that they are held, and saying so again says nothing new.
+// Whether a held key should repeat. Modifiers and locks do not: they mean "held", and repeating
+// adds nothing.
 bool repeatable(uint32_t usage) {
   return (usage >= kUsageFirstKey) && (usage < kUsageFirstModifier) && (usage != kUsageCapsLock) &&
          (usage != kUsageNumLock) && (usage != kUsageScrollLock);
@@ -223,12 +223,12 @@ struct BoundDevice {
   base::Channel readyRead;
   base::Channel readyWrite;
 
-  // Which usages the last report said were down. A HID keyboard reports its whole state every time,
-  // so what went down and what came up is the difference between two of them.
+  // The usages the last report listed as down. HID keyboards report their whole state each time, so
+  // presses and releases are the difference between consecutive reports.
   std::array<bool, kUsageCount> down = {};
 
-  // Which usage is repeating, and which repeat is the live one: a task started for an earlier key
-  // finds a generation that has moved on and ends rather than typing over the key that replaced it.
+  // The repeating usage, and the current repeat generation: a task started for an earlier key sees
+  // the generation has moved on and stops rather than repeating over its replacement.
   uint32_t repeating = 0;
   uint64_t generation = 0;
 
@@ -240,7 +240,7 @@ struct BoundDevice {
 void signalEvents(BoundDevice &device) {
   auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
   if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s could not signal keyboard input: %ld.", device.interface.name().c_str(),
+    base::logWarning("%s failed to signal keyboard input: %ld.", device.interface.name().c_str(),
                      static_cast<long>(status));
   }
 }
@@ -272,10 +272,10 @@ base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint
   }
 }
 
-// Turns one report into what changed since the last one.
+// Computes what changed since the last report.
 void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report, size_t length) {
-  // A report shorter than the descriptor says leaves fields nothing read: taken at face value that
-  // is every key in them coming up at once, which is worse than ignoring the report.
+  // A report shorter than the descriptor says leaves fields unread, which taken literally would
+  // release every key in them at once, so the report is ignored.
   if (length < device.interface.reports().length(device.interface.identifier())) {
     return;
   }
@@ -287,14 +287,14 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
     }
 
     if (field.variable) {
-      // One key per bit, which is how the modifiers are reported.
+      // One key per bit, as modifiers are reported.
       if ((field.usage < kUsageCount) && fieldValue(field, report, length)) {
         down[field.usage] = true;
       }
       continue;
     }
 
-    // An array: every slot names something that is down.
+    // An array: each slot names a key that is down.
     for (unsigned slot = 0; (slot < field.count) && (slot < kMaximumSlots); ++slot) {
       auto usage = static_cast<uint32_t>(fieldValue(field, report, length, slot));
       if ((usage >= kUsageFirstKey) && (usage < kUsageCount) && (usage >= field.usageMinimum) &&
@@ -319,9 +319,9 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
     }
   }
 
-  // What repeats is the key that went down last, and nothing at all once that key comes up. A
-  // modifier pressed while a letter is held leaves the letter repeating, which is what a keyboard
-  // does; the generation moving on is what ends the task the previous key started.
+  // The last key pressed repeats, until it is released. A modifier pressed while a letter is held
+  // leaves the letter repeating, as keyboards do; the generation change stops the previous key's
+  // task.
   if (pressed) {
     device.repeating = pressed;
     ++device.generation;
@@ -349,8 +349,8 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
     accept(executor, device, device.interface.report(), length);
   }
 
-  // Nothing more will arrive, so anything held is held no longer: a reader that saw the press must
-  // see the release, or the key is down for as long as it runs.
+  // Nothing more will arrive, so held keys are released: a reader that saw a press must see its
+  // release, or the key stays down indefinitely.
   device.repeating = 0;
   ++device.generation;
   for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
@@ -460,8 +460,8 @@ public:
       co_return;
     }
 
-    // What makes this a keyboard is that it says which keys are down. A pointer's interface is the
-    // same class on the same bus and declines this driver's list for the mirror of this reason.
+    // A keyboard is identified by reporting which keys are down. A pointer's interface has the same
+    // class on the same bus and declines this driver's device list for the mirror-image reason.
     unsigned keys = 0;
     for (const auto &field : device->interface.reports().fields()) {
       if (field.usagePage == kPageKeyboard) {
@@ -524,13 +524,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -539,6 +539,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

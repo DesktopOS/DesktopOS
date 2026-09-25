@@ -8,8 +8,8 @@
 #include <icons/controls.h>
 #include <ui/paint.h>
 
-// Apart from paint.cpp because it opens a file, which the build machine's tests do not: they read
-// the compiled set themselves and use the constructor.
+// Separate from paint.cpp because it opens a file, which the build machine's tests cannot; they
+// read the compiled set themselves and use the constructor.
 namespace desktop::ui {
 Pictures Pictures::installed() {
   auto set = drawing::Icons::open(icons::controls::kSet);

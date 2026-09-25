@@ -32,40 +32,39 @@ constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 constexpr uint32_t kStreamBatch = 32;
 
-// What Identify answers past its acknowledgement, and the byte a keyboard begins that answer with.
-// Every MF2 keyboard says 0xab and then a byte saying which of them it is, which nothing here
-// reads: what matters is that it is a keyboard and not the pointer that shares these ports.
+// The Identify reply after its acknowledgement, and the byte a keyboard's reply starts with. Every
+// MF2 keyboard replies 0xab followed by a model byte, which is not read: what matters is that it is
+// a keyboard, not the pointer on the other port.
 constexpr uint32_t kIdentifyResponses = 2;
 constexpr uint8_t kKeyboardIdentity = 0xab;
 
-// What Reset answers past its acknowledgement: the self test result and nothing else.
+// The Reset reply after its acknowledgement: only the self test result.
 constexpr uint32_t kResetResponses = 1;
 
-// The second scan code set, which is what a keyboard is asked for and what the controller then
-// translates into the first. The first is what this file decodes.
+// Scan code set 2, which the keyboard is asked to use and the controller translates into set 1,
+// which this file decodes.
 constexpr uint8_t kScanCodeSet2 = 0x02;
 
-// Set one, as the controller's translation produces it. A make is the code and a break is the same
-// code with the top bit set; 0xe0 prefixes the keys the original layout had no room for.
+// Set 1, as the controller's translation produces it. A make code is the code; a break is the same
+// code with the top bit set; 0xe0 prefixes keys added after the original layout.
 constexpr uint8_t kBreak = 0x80;
 constexpr uint8_t kExtended = 0xe0;
 
-// Pause, which is the one key that sends a sequence rather than a code: 0xe1 and then two more
-// bytes, twice. There is no Key for it, so the bytes are counted off and dropped.
+// Pause, the one key that sends a sequence rather than a code: 0xe1 then two more bytes, twice.
+// There is no Key for it, so the bytes are counted and dropped.
 constexpr uint8_t kPausePrefix = 0xe1;
 constexpr unsigned kPauseBytes = 5;
 
-// Print Screen brackets its own extended code with extended shifts, which would otherwise read as
-// somebody pressing shift. There is no Key for Print Screen either, so both are dropped.
+// Print Screen wraps its extended code in extended shift codes, which would otherwise look like
+// shift presses. There is no Key for Print Screen either, so all are dropped.
 constexpr uint8_t kFakeLeftShift = 0x2a;
 constexpr uint8_t kFakeRightShift = 0x36;
 
 constexpr size_t kCodeCount = 0x80;
 
-// The codes a set-one keyboard sends, which stop at the driver: callers see the transport-
-// independent Key enum from keyboard.capnp. A code this does not name is a key the enum has no
-// name for -- the function keys, the keypad and the modifiers a PC grew later -- and is dropped
-// rather than reported as something else.
+// The set 1 codes, which stay inside the driver; callers see the transport-independent Key enum
+// from keyboard.capnp. Codes not named here (function keys, keypad and later PC modifiers) have no
+// Key and are dropped rather than misreported.
 ::Key translateCode(uint8_t code) {
   switch (code) {
   case 0x01:
@@ -187,9 +186,8 @@ constexpr size_t kCodeCount = 0x80;
   }
 }
 
-// The same for a code the 0xe0 prefix introduced. The duplicated keys of the editing block and the
-// arrow keys are here; so are the right-hand modifiers, whose unprefixed codes are the left-hand
-// ones.
+// Codes following the 0xe0 prefix: the duplicated editing block and arrow keys, and the right-hand
+// modifiers, whose unprefixed codes are the left-hand ones.
 ::Key translateExtendedCode(uint8_t code) {
   switch (code) {
   case 0x1c:
@@ -238,15 +236,14 @@ struct BoundDevice {
   base::Channel readyRead;
   base::Channel readyWrite;
 
-  // Which codes are held down, so that a make for one already down can be reported as the repeat it
-  // is. A PS/2 keyboard produces its own typematic repeat -- unlike HID, where the driver has to
-  // invent one -- and says nothing to distinguish it from a fresh press but that no break came in
-  // between. Indexed by code with the extended codes in a table of their own, because 0xe0 0x1d and
-  // 0x1d are two different keys.
+  // Which codes are held, so a make for a key already down is reported as a repeat. PS/2 keyboards
+  // generate their own typematic repeat (unlike HID, where the driver must), distinguishable from a
+  // new press only by the absence of an intervening break. Extended codes have their own table,
+  // since 0xe0 0x1d and 0x1d are different keys.
   std::array<bool, kCodeCount> down = {};
   std::array<bool, kCodeCount> extendedDown = {};
 
-  // How many bytes of a sequence are still to be dropped, and whether the last byte was 0xe0.
+  // How many bytes of a sequence remain to be dropped, and whether the last byte was 0xe0.
   unsigned skip = 0;
   bool extended = false;
 
@@ -261,7 +258,7 @@ void signalEvents(BoundDevice &device) {
   }
 }
 
-// One byte of the stream, turned into what it says about a key.
+// Interprets one byte of the stream.
 void accept(BoundDevice &device, uint8_t byte) {
   if (device.skip) {
     --device.skip;
@@ -286,7 +283,7 @@ void accept(BoundDevice &device, uint8_t byte) {
   auto released = (byte & kBreak) != 0;
   auto code = static_cast<uint8_t>(byte & ~kBreak);
 
-  // Print Screen's brackets, which are an extended shift either side of the real code.
+  // Print Screen's wrapper codes: an extended shift on either side of the real code.
   if (extended && ((code == kFakeLeftShift) || (code == kFakeRightShift))) {
     return;
   }
@@ -370,7 +367,7 @@ public:
       }
     }
 
-    // The signal for events that were already here when this call began.
+    // Consume the signal for events already present when this call began.
     size_t bytes = 0;
     size_t handles = 0;
     (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
@@ -440,8 +437,8 @@ public:
       co_return;
     }
 
-    // What makes this a keyboard is what it says it is. The pointer on the other port answers one
-    // byte that is not this one, and declines this driver's list for the mirror of this reason.
+    // A keyboard is identified by what it reports itself as. The pointer on the other port sends a
+    // different byte and declines this driver's device list for the mirror-image reason.
     if (identity.empty() || (identity.front() != kKeyboardIdentity)) {
       device->port.detach();
       context.fail(SystemCallError::kNotFound);
@@ -475,17 +472,16 @@ public:
   }
 
 private:
-  // Reset, then the scan code set, then reporting. In that order because a reset puts the device
-  // back to its own defaults, which would undo the set, and because a device that has been told to
-  // report can interleave a key with the answer to whatever is asked next.
+  // Reset, then the scan code set, then enable reporting. Reset comes first since it restores
+  // defaults and would undo the set; reporting comes last since a reporting device can interleave
+  // keys with replies to later commands.
   base::Async<bool> start(BoundDevice &device) {
     if (!(co_await device.port.reset(kResetResponses))) {
       co_return false;
     }
 
-    // Set two, which the controller translates into set one. Asked for rather than assumed: it is
-    // the reset default, but a keyboard that came up in some other set would otherwise send codes
-    // this decodes as the wrong keys rather than as nothing.
+    // Set 2, which the controller translates into set 1. Requested explicitly though it is the
+    // reset default, since a keyboard in another set would send codes decoded as the wrong keys.
     if (!(co_await device.port.command(kSetScanCodeSet)) ||
         !(co_await device.port.command(kScanCodeSet2))) {
       co_return false;
@@ -523,13 +519,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -538,6 +534,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -14,8 +14,8 @@
 
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
-// Widened before it is printed, because the operand is emitted with the sign of the type it came
-// from: a uint8_t vector of 0xd0 would otherwise reach the assembly as -48.
+// Widened before printing, because the operand is emitted with its type's signedness: a uint8_t
+// vector of 0xd0 would otherwise reach the assembly as -48.
 #define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(uint64_t{val}))
 
 #define BLANK() asm volatile("\n->" : :)
@@ -25,11 +25,10 @@
 #define SIZE(sym, str) DEFINE(sym, sizeof(str));
 
 void desktop::kernel::asmoffsets() {
+  // In each ENTRY below, the first argument is the generated assembly symbol and the second the
+  // C++ member. The symbols are referenced from .S files and must not change.
+
   // ApStartupData
-  //
-// The first argument names the generated assembly symbol and the second
-// names the C++ member. They were one token until the members were
-// renamed; the symbols are referenced from .S files and must not move.
 #define ENTRY(sym, mem) OFFSET(Sap##sym, desktop::kernel::boot::ApStartupData, mem)
   ENTRY(Gdt, gdt);
   ENTRY(Gdtr, gdtr);
@@ -38,10 +37,6 @@ void desktop::kernel::asmoffsets() {
 #undef ENTRY
 
   // NvContext
-  //
-// The first argument names the generated assembly symbol and the second
-// names the C++ member. They were one token until the members were
-// renamed; the symbols are referenced from .S files and must not move.
 #define ENTRY(sym, mem) OFFSET(Nv##sym, desktop::kernel::NvContext, mem)
   ENTRY(Rbx, rbx);
   ENTRY(Rbp, rbp);
@@ -52,10 +47,6 @@ void desktop::kernel::asmoffsets() {
 #undef ENTRY
 
   // ProcessorControlBlock
-  //
-// The first argument names the generated assembly symbol and the second
-// names the C++ member. They were one token until the members were
-// renamed; the symbols are referenced from .S files and must not move.
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
   ENTRY(KernelStack, kernelStack);
@@ -72,9 +63,6 @@ void desktop::kernel::asmoffsets() {
 
   // TrapFrame
   SIZE(SizeofTr, desktop::kernel::TrapFrame);
-// The first argument names the generated assembly symbol and the second
-// names the C++ member. They were one token until the members were
-// renamed; the symbols are referenced from .S files and must not move.
 #define ENTRY(sym, mem) OFFSET(Tr##sym, desktop::kernel::TrapFrame, mem)
   ENTRY(Rax, rax);
   ENTRY(Rcx, rcx);
@@ -87,8 +75,8 @@ void desktop::kernel::asmoffsets() {
   ENTRY(R11, r11);
   ENTRY(Fpu, fpu);
 
-  // Where xsave64 places xmm0 within the image it writes at TrFpu. Nothing stores through this;
-  // it is what the unwind annotations point the debugger at.
+  // Where xsave64 stores xmm0 within the image at TrFpu. Nothing stores through this; the unwind
+  // annotations use it to point the debugger at the registers.
   ENTRY(Xmm, fpu.xmm);
   ENTRY(ErrorCode, errorCode);
   ENTRY(PreviousIrql, previousIrql);
@@ -99,20 +87,19 @@ void desktop::kernel::asmoffsets() {
   ENTRY(Ss, ss);
 #undef ENTRY
 
-  // The selectors the system call entry stub writes into the frame it builds. They are the ones
-  // sysretq will put back, so the definition they come from is arch/descriptor.h's rather than a
-  // second spelling in the assembly.
+  // Selectors the system call entry stub writes into its frame, which sysretq restores. Taken from
+  // arch/descriptor.h rather than spelled again in assembly.
   DEFINE(SelUserCode, desktop::kernel::kUserCodeSelector);
   DEFINE(SelUserData, desktop::kernel::kUserDataSelector);
 
-  // The vectors the entry stubs in kernel.S are built for. Each stub raises the interrupt level to
-  // its own vector's and hands the vector to the handler, so the numbers have to be the ones
-  // arch/apic.h programs the controllers with rather than a second spelling beside them.
+  // Vectors the kernel.S entry stubs are built for. Each stub raises the level to its vector's and
+  // passes the vector to the handler, so these must be the values arch/apic.h programs the
+  // controllers with.
   DEFINE(VecDpc, desktop::kernel::kDpcVector);
   DEFINE(VecIrq0, desktop::kernel::kIrq0Vector);
   DEFINE(VecTimer, desktop::kernel::kTimerVector);
   DEFINE(VecIpi, desktop::kernel::kIpiVector);
 
-  // How many interrupt line stubs kernel.S generates.
+  // Number of interrupt line stubs kernel.S generates.
   DEFINE(CountInterruptLines, desktop::kernel::kInterruptLineCount);
 }

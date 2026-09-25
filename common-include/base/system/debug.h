@@ -17,12 +17,12 @@ namespace desktop::base {
 // See services/output.md.
 SystemCall SystemCallError debugWrite(const void *buffer, size_t length, size_t *written);
 
-// Stops the kernel drawing its diagnostics into the firmware's framebuffer, for whoever is about to
-// draw there instead: two writers to one scanout produce neither picture. One way, and needing no
-// special authority -- the worst a caller achieves is silencing a debugging aid it could equally
-// have flooded. A panic draws whatever this said, there being no user space left by then.
+// Stops the kernel drawing diagnostics into the firmware framebuffer, for a caller about to draw
+// there itself (two writers on one scanout produce garbage). One-way and unprivileged: the worst a
+// caller can do is silence a debugging aid it could also have flooded. Panics still draw, since no
+// user space remains then.
 //
-// Does nothing on a machine whose diagnostics go somewhere other than a framebuffer.
+// Does nothing where diagnostics do not go to a framebuffer.
 SystemCall SystemCallError debugConsoleRelease();
 } // namespace desktop::base
 

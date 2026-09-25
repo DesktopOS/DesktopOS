@@ -7,21 +7,19 @@
  **********************************************************/
 .intel_syntax noprefix
 
-// An object with no .note.GNU-stack is taken to want an executable stack, and one such object makes
-// the whole image's stack executable. The compiler emits this for the C++ translation units; an
-// assembly one has to say so itself.
+// An object without .note.GNU-stack is assumed to need an executable stack, and one such object makes
+// the whole image's stack executable. The compiler emits the note for C++ translation units; assembly
+// must declare it explicitly.
 .section .note.GNU-stack,"",@progbits
 
 .text
 
-// The counterpart of the aarch64 file beside this one, and nothing here calls it: this compiler
-// emits the older module-and-offset pair for thread local storage on x86-64, and only emits a
-// descriptor when asked. It is here because the loader applies the same relocation on both
-// architectures, so the answer to it exists on both.
+// Static x86-64 TLS descriptor resolver. The compiler emits the module-and-offset form for
+// thread-local storage on x86-64 unless asked for descriptors, so nothing currently calls this; it
+// exists because the loader applies the same relocation on both architectures.
 //
-// The descriptor is two words, the argument is the second, and the convention is the descriptor's
-// own: the address arrives in rax rather than rdi, the offset from the thread pointer goes back in
-// rax, and every other register belongs to the caller.
+// rax points to the two-word descriptor; return its precomputed thread-pointer offset from the
+// second word in rax. The TLS descriptor convention preserves every other register.
 .global __desktop_tlsdesc_static
 .type __desktop_tlsdesc_static,@function
 __desktop_tlsdesc_static:

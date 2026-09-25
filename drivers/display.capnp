@@ -10,42 +10,39 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # The Compositor draws windows, decorations and the cursor into this framebuffer and flushes
 # damaged regions. The display interface supplies storage and presentation, not drawing operations.
 interface Display {
-  # How big the picture is and how far apart its rows are. The stride is given rather than assumed
-  # from the width, because a device is free to want its rows aligned and a caller that computed
-  # width * 4 would be writing diagonally when one did.
+  # The picture's size and row pitch. The stride is reported rather than derived from the width,
+  # since a device may align rows, and a caller computing width * 4 would then write diagonally.
   #
-  # Not fixed. A window somebody drags is a display that changes size, so the mode carries the
-  # generation it belongs to and watch() is how a caller hears about the next one.
+  # The mode can change: a resizable host window is a display that changes size, so the mode carries
+  # its generation and watch() reports the next one.
   mode @0 () -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 
-  # The pixels. Little-endian 0xXXRRGGBB: blue in the lowest byte, and the top byte ignored.
+  # The pixels, in little-endian 0xXXRRGGBB: blue in the lowest byte, top byte ignored.
   #
-  # One pageset, mapped writable by whoever holds it. Every caller gets a handle to the same one --
-  # there is one framebuffer and it is the device's -- so two programs mapping it are two programs
-  # writing to one screen, which is a thing to be arbitrated above this and not here.
+  # One pageset, mapped writable by its holder. Every caller gets a handle to the same one (there is
+  # one framebuffer, owned by the device), so two programs mapping it write to one screen;
+  # arbitrating that is a job for a layer above.
   #
-  # Its size never changes, and is the largest mode the device will serve rather than the current
-  # one. A handle already duplicated to a caller cannot be taken back, and a caller has already
-  # mapped it -- so a resize moves the mode within this memory instead of replacing it. What that
-  # costs is the memory between the two; what it buys is that a resize breaks nobody's mapping.
+  # Its size never changes and is the largest supported mode, not the current one. A handle given to
+  # a caller cannot be revoked and may already be mapped, so a resize moves the mode within this
+  # memory rather than replacing it, trading the unused memory for never breaking a mapping.
   frame @1 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
 
-  # Says a rectangle of the framebuffer has changed and should be shown.
+  # Reports that a rectangle of the framebuffer changed and should be shown.
   #
-  # Required rather than advisory: what is mapped is the driver's memory and not the device's
-  # scanout, so a write nobody flushed is a write nobody sees. A rectangle rather than the whole
-  # picture because a console scrolling a line should cost a line.
+  # Required, not advisory: the mapping is the driver's memory, not the device's scanout, so an
+  # unflushed write is never seen. A rectangle rather than the whole picture, so scrolling one line
+  # costs one line.
   #
-  # Clipped to the mode rather than refused, so that a caller which rounded a rectangle outward is
-  # not a caller that has to have got the arithmetic exactly right.
+  # Clipped to the mode rather than rejected, so a caller that rounded outward need not be exact.
   flush @2 (x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
 
-  # The next mode, whenever there is one. A fixed-mode driver can leave this pending indefinitely. Answered at once when `since` is not the generation the
-  # display is on now, and left pending until it is -- so a caller passes back what it last saw and
-  # cannot miss a change that happened while it was busy drawing.
+  # The next mode. Replies immediately when `since` differs from the current generation, otherwise
+  # waits until it changes, so a caller passing back what it last saw cannot miss a change made
+  # while it was drawing. A fixed-mode driver may never reply.
   #
-  # The generation rather than a subscription, because one display serves every caller through one
-  # service: there is nowhere to keep "what this caller has seen" that is not the caller itself.
+  # A generation rather than a subscription, since one service instance serves every caller and has
+  # nowhere to record what each has seen.
   watch @3 (since :UInt32) -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 
   # A channel speaking Gpu when the complete native accelerated path is available. CPU displays

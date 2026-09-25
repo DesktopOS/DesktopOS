@@ -18,29 +18,23 @@ OUTPUT_ARCH(aarch64)
 
 kernel_mapping_addr = 0xffffffff80000000;
 
-/* RAM on the virt board starts at 0x40000000, and QEMU puts the devicetree
-   there, padded out to a full megabyte -- so the blob occupies 0x40000000 to
-   0x40100000 and the kernel has to be loaded clear of it.  This is what the
-   old machine/qemuarm64/linker.ld was complaining about when it said that
-   asking to be loaded at the base of RAM leaves the DTB nowhere to go.
+/* RAM on the virt board starts at 0x40000000, and QEMU can place the
+   devicetree there, padded to a full megabyte, so the kernel is loaded clear
+   of 0x40000000-0x40100000.  tools/mkarm64image.py puts the boot header at
+   0x40100000.
 
-   0x40200000 rather than 0x40100000: the latter abuts the end of the padded
-   blob exactly, which is a collision waiting for the day QEMU pads it to
-   anything more.  2 MB in is also the alignment the architecture's own boot
-   protocol asks for.  */
+   0x40200000 rather than 0x40100000 also leaves room if QEMU ever pads the
+   blob further, and 2 MB is the alignment the arm64 boot protocol asks for.  */
 physical_load_addr = 0x40200000;
 virtual_load_addr = kernel_mapping_addr + physical_load_addr;
 
-/* QEMU's -kernel loader places each PT_LOAD at its p_paddr and then branches to
-   e_entry with the MMU off, so the ELF entry has to be a physical address while
-   every segment stays high-half.  Deriving it from _start is what keeps the two
-   from drifting.
+/* The boot image places each PT_LOAD at its p_paddr and enters e_entry with
+   the MMU off, so the ELF entry must be a physical address while every segment
+   stays in the high half.  Deriving it from _start keeps the two in step.
 
-   The alternative -- giving the startup code a segment of its own with a low
-   p_vaddr -- looks simpler and is a trap: kernel/memory/init.cpp maps every
-   PT_LOAD at its p_vaddr, so a low-addressed segment would have the kernel
-   mapping one of its own segments into the user half through the TTBR1
-   walker.  */
+   Giving the startup code its own low-addressed segment would not work:
+   kernel/memory/init.cpp maps every PT_LOAD at its p_vaddr, so the kernel would
+   map one of its own segments into the user half.  */
 _start_physical = _start - kernel_mapping_addr;
 ENTRY(_start_physical)
 
@@ -49,9 +43,9 @@ PHDRS
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
-      /* Declared because the script declares PHDRS at all: with an explicit
-         list nothing is synthesised, and llvm-libc's thread locals give the
-         image STT_TLS symbols that need a segment to belong to.  */
+      /* Needed because an explicit PHDRS list synthesises nothing, and
+         llvm-libc's thread locals give the image STT_TLS symbols that need a
+         segment.  */
       tls    PT_TLS FLAGS(4);
       eh_frame_hdr 0x6474e550 FLAGS(4);
 }
@@ -64,14 +58,11 @@ SECTIONS
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
      of the segment and .rodata begins directly after them.
 
-     The load address is stated as the section's own address less the mapping,
-     rather than as physical_load_addr plus SIZEOF_HEADERS, so that the two
-     cannot drift apart.  They are not the same number: the location counter is
-     put at SIZEOF_HEADERS, but the section's alignment then rounds it up, and
-     the segment's p_paddr is derived by subtracting the distance from the
-     segment's start.  Naming SIZEOF_HEADERS twice loses exactly that rounding,
-     which leaves p_paddr a few bytes below the page boundary -- and
-     markKernelPages() panics on a p_paddr that is not page aligned.  */
+     The load address is the section's address minus the mapping, not
+     physical_load_addr plus SIZEOF_HEADERS: the section's alignment rounds the
+     location counter up, and p_paddr is derived from the segment start, so
+     using SIZEOF_HEADERS twice would leave p_paddr a few bytes below the page
+     boundary, which markKernelPages() rejects.  */
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */

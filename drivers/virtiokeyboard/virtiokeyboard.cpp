@@ -46,7 +46,7 @@ constexpr size_t kConfigSubselect = 1;
 constexpr size_t kConfigSize = 2;
 constexpr size_t kConfigData = 8;
 
-// The evdev key codes the virtio input specification carries. They stop at the driver: callers see
+// The evdev key codes the virtio input specification uses. They stay inside the driver; callers see
 // the transport-independent Key enum from keyboard.capnp.
 constexpr uint16_t kKeyEnter = 28;
 constexpr uint16_t kKeyA = 30;
@@ -277,8 +277,8 @@ bool supportsKeyboard(virtio::Transport &transport) {
   transport.writeConfiguration8(kConfigSubselect, kEventKey);
   auto size = transport.readConfiguration8(kConfigSize);
 
-  // A keyboard must at least be able to produce ordinary letters, Enter and Caps Lock. This is
-  // what keeps another virtio input device, such as a tablet, from being published as a keyboard.
+  // A keyboard must at least produce letters, Enter and Caps Lock. This keeps other virtio input
+  // devices, such as tablets, from being published as keyboards.
   for (auto code : {kKeyEnter, kKeyA, kKeyCapsLock}) {
     auto byte = static_cast<size_t>(code / 8);
     if ((byte >= size) ||
@@ -293,7 +293,7 @@ bool supportsKeyboard(virtio::Transport &transport) {
 void signalEvents(BoundDevice &device) {
   auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
   if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s could not signal keyboard input: %ld.", device.name.c_str(),
+    base::logWarning("%s failed to signal keyboard input: %ld.", device.name.c_str(),
                      static_cast<long>(status));
   }
 }
@@ -591,7 +591,7 @@ private:
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        base::logError("%s could not be given an interrupt: %s.", device.name.c_str(), reason);
+        base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(), reason);
         return false;
       }
     }
@@ -661,13 +661,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -676,6 +676,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

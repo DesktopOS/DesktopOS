@@ -11,21 +11,21 @@
 namespace desktop::virtio {
 namespace {
 
-// Configuration space, as far as this reads it.
+// The configuration space registers this reads.
 constexpr size_t kStatusRegister = 0x06;
 constexpr size_t kCapabilityPointer = 0x34;
 constexpr uint16_t kStatusHasCapabilities = 1 << 4;
 
-// A capability is a two-byte header and whatever its kind adds: an identifier and the offset of the
-// next one, which is zero at the end of the chain.
+// A capability is a two-byte header (an identifier and the offset of the next capability, zero at
+// the end of the chain) followed by kind-specific fields.
 constexpr size_t kCapabilityId = 0x00;
 constexpr size_t kCapabilityNext = 0x01;
 constexpr size_t kCapabilityLength = 0x02;
 
 constexpr uint8_t kCapabilityVendor = 0x09;
 
-// A virtio capability: which structure it describes, which base address register it is in, and
-// where in that register it begins.
+// A virtio capability: which structure it describes, which base address register holds it, and its
+// offset within that register.
 constexpr size_t kVirtioType = 0x03;
 constexpr size_t kVirtioBar = 0x04;
 constexpr size_t kVirtioId = 0x05;
@@ -37,7 +37,7 @@ constexpr size_t kVirtioLengthHigh = 0x14;
 constexpr uint8_t kVirtioCapabilitySize = 16;
 constexpr uint8_t kVirtioCapability64Size = 24;
 
-// The common configuration structure, at the offsets the specification fixes.
+// The common configuration structure, at the offsets the specification defines.
 constexpr size_t kDeviceFeatureSelect = 0x00;
 constexpr size_t kDeviceFeature = 0x04;
 constexpr size_t kDriverFeatureSelect = 0x08;
@@ -53,8 +53,8 @@ constexpr size_t kQueueDescriptor = 0x20;
 constexpr size_t kQueueDriver = 0x28;
 constexpr size_t kQueueDevice = 0x30;
 
-// The one vector this uses. Every queue and the configuration change share it, because a driver
-// here has one interrupt object and reads whatever is ready when it wakes.
+// The only vector used. Every queue and the configuration change share it, since a driver here has
+// one interrupt object and reads whatever is ready when it wakes.
 constexpr uint16_t kVector = 0;
 
 uint8_t read8(volatile const uint8_t *base, size_t offset) { return base[offset]; }
@@ -96,12 +96,11 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
   pci_.probe(configuration);
 
   if (!(read16(configuration_, kStatusRegister) & kStatusHasCapabilities)) {
-    reason = "the function has no capabilities, so it is not a modern virtio device";
+    reason = "no PCI capabilities; not a modern virtio device";
     return false;
   }
 
-  // The chain, walked with a bound: a list that points back at itself would otherwise be a driver
-  // that never finishes starting.
+  // Walked with a bound, so a cyclic list cannot hang driver startup.
   auto at = read8(configuration_, kCapabilityPointer);
   for (unsigned steps = 0; at && (steps < 64); ++steps) {
     auto capability = configuration_ + at;
@@ -168,7 +167,7 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
   }
 
   if (!common_region_.present || !notify_region_.present || !interrupt_region_.present) {
-    reason = "the function has no modern virtio capabilities, so it is legacy or not virtio";
+    reason = "no modern virtio capabilities; legacy or not virtio";
     return false;
   }
 
@@ -205,7 +204,7 @@ bool PciTransport::attach(volatile uint8_t *const *bars, const char *&reason) {
   device_ = locate(device_region_);
 
   if (!common_ || !notify_ || !interrupt_) {
-    reason = "a register the function's capabilities named was not mapped";
+    reason = "a register named by a capability was not mapped";
     return false;
   }
 
@@ -257,8 +256,8 @@ bool PciTransport::negotiate(uint64_t wanted, uint64_t &settled) {
 }
 
 void PciTransport::finish() {
-  // The configuration change vector, once there is somewhere for it to go. Written here rather than
-  // with the queue's because a device may refuse it, and reading it back is the only way to know.
+  // The configuration change vector. Set separately from the queues' because a device may refuse
+  // it, and reading it back is the only way to find out.
   if (pci_.usesMsix()) {
     write16(common_, kConfigMessageVector, kVector);
   }
@@ -297,8 +296,8 @@ void PciTransport::notify(uint16_t queue) {
   write16(notify_, size_t{offset} * notifyMultiplier_, queue);
 }
 
-// Reading it is what clears it, which is the whole of acknowledging one here: there is no separate
-// register to write, unlike the MMIO transport.
+// Reading the register clears it, which acknowledges the interrupt; unlike the MMIO transport there
+// is no separate register to write.
 uint32_t PciTransport::interruptStatus() { return read8(interrupt_, 0); }
 
 void PciTransport::acknowledgeInterrupt(uint32_t) {}

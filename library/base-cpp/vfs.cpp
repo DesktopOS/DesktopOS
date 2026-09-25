@@ -17,15 +17,14 @@
 namespace desktop::vfs {
 namespace {
 
-// How many symbolic links one walk will follow before it decides there is no end to them. Sixteen
-// is not a meaningful number; the point is that there is one, because a link naming itself would
-// otherwise be a walk that never returns.
+// The maximum number of symbolic links one walk follows. The exact number does not matter; there
+// must be a limit, or a self-referencing link would walk forever.
 constexpr unsigned kMaximumFollows = 16;
 
-// Splits a path into the components a walk visits, or answers false for one this will not walk.
+// Splits a path into components, or returns false if it is not walkable.
 //
-// Owned strings rather than views into the path, because following a link rewrites the components
-// that are left and the text it rewrites them with does not outlive the call that read it.
+// Owned strings rather than views, since following a link rewrites the remaining components with
+// text that does not outlive the call that read it.
 bool components(std::string_view path, std::vector<std::string> &into) {
   size_t at = 0;
   while (at < path.size()) {
@@ -51,10 +50,10 @@ bool components(std::string_view path, std::vector<std::string> &into) {
   return true;
 }
 
-// What a name is a link to, or empty for a name that is not one.
+// A name's link target, or empty if it is not a link.
 //
-// Not a failure: every walk that meets a component it cannot open as a directory asks this, and
-// almost every one of them is asking about an ordinary file. See the note on Directory.readLink.
+// Not an error: every walk that finds a component it cannot open as a directory asks this, and
+// almost always about an ordinary file. See Directory.readLink.
 base::Async<std::string> linkTarget(rpc::Directory::Client &at, const std::string &name) {
   auto request = at.readLinkRequest();
   request.setName(name.c_str());
@@ -63,11 +62,11 @@ base::Async<std::string> linkTarget(rpc::Directory::Client &at, const std::strin
   co_return answer.ok() ? std::string(answer.results().getTarget().cStr()) : std::string();
 }
 
-// Replaces the component at `index` with what the link there named.
+// Replaces the component at `index` with the link's target.
 //
-// A target with a leading slash is walked from the root the caller started at rather than from
-// where the link was found, which is what makes an absolute link mean the same thing wherever it
-// sits. False is a walk that has followed enough of them.
+// A target with a leading slash is walked from the caller's starting root rather than from the
+// link's directory, so absolute links mean the same thing wherever they are. False when the follow
+// limit is reached.
 bool follow(std::vector<std::string> &names, size_t &index, const std::string &target,
             unsigned &follows, bool &restart) {
   if (++follows > kMaximumFollows) {
@@ -106,17 +105,16 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     co_return opened;
   }
 
-  // A path that names nothing beyond where it started. There is no handle to answer with that the
-  // caller does not already hold, and duplicating theirs would be answering a question they did not
-  // ask.
+  // A path naming nothing beyond the start. The only possible answer is a handle the caller already
+  // holds, and duplicating it was not what was asked.
   if (names.empty()) {
     opened.status = SystemCallError::kInvalid;
     co_return opened;
   }
 
-  // The transport for each directory opened along the way. Kept until the walk ends, because a
-  // Client is read by a detached coroutine holding a reference to it and stopping one is not the
-  // same as it having stopped.
+  // The transport for each directory opened along the way, kept until the walk ends: a Client is
+  // read by a detached coroutine holding a reference, and stopping it is not the same as it having
+  // stopped.
   std::vector<std::unique_ptr<base::rpc::Client>> walked;
   std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
   std::vector<ChannelHandle> passed;
@@ -128,9 +126,8 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     std::string name = names[index];
     bool restart = false;
 
-    // The last component is where the walk ends, and a caller may have wanted either kind. Ask for
-    // a file first and take a directory when there is no such file, so that a path naming a
-    // directory answers with one rather than failing.
+    // The last component can be either kind. Try a file first and fall back to a directory, so a
+    // path naming a directory returns one rather than failing.
     if (index + 1 == names.size()) {
       auto request = at->openRequest();
       request.setName(name.c_str());
@@ -158,9 +155,9 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
         break;
       }
 
-      // Neither a file nor a directory, and the name is there: a link is what is left. This costs
-      // nothing on the ordinary paths, because a directory answered above and a name that is not
-      // there said so rather than kInvalid.
+      // Neither a file nor a directory, but present: it must be a link. This costs nothing on
+      // ordinary paths, since directories were handled above and missing names return a different
+      // error than kInvalid.
       opened.status = directory.status();
       if (opened.status == SystemCallError::kInvalid) {
         auto request = at->readLinkRequest();
@@ -202,8 +199,8 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     if (!step.ok()) {
       opened.status = step.status();
 
-      // A component in the middle that is there and is not a directory. A link is followed and
-      // anything else is the error it already was.
+      // An intermediate component that exists but is not a directory. A link is followed; anything
+      // else is an error.
       if (opened.status == SystemCallError::kInvalid) {
         auto target = co_await linkTarget(*at, name);
         if (!target.empty()) {
@@ -232,7 +229,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
                                                          rpc::Directory::kInterfaceId);
     transport->start();
 
-    // Held rather than constructed on the stack: `at` names it for the rest of the walk.
+    // Kept alive, since `at` refers to it for the rest of the walk.
     walked.push_back(std::move(transport));
     passed.push_back(step.handles.directory);
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
@@ -240,8 +237,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     ++index;
   }
 
-  // Every intermediate directory is closed behind the walk. Only what the last component named is
-  // handed back, which is what makes a walk cost one handle rather than one per component.
+  // Close every intermediate directory, so a walk costs one handle rather than one per component.
   for (auto &transport : walked) {
     transport->stop();
   }
@@ -266,8 +262,8 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
   parent.name = names.back();
   names.pop_back();
 
-  // One component, so the directory it goes in is the one the walk was given. Nothing is handed
-  // back, because there is nothing to hand back that the caller does not already hold.
+  // One component, so its directory is the one the walk started from. Nothing is returned, since
+  // the caller already holds it.
   if (names.empty()) {
     parent.status = SystemCallError::kSuccess;
     co_return parent;
@@ -291,9 +287,8 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
     if (!step.ok()) {
       parent.status = step.status();
 
-      // Links are followed on the way to the parent for the reason openPath follows them: a walk
-      // that stopped at one here and not there would make creating a file somewhere mean something
-      // different from reading one there.
+      // Links are followed on the way to the parent, as in openPath, so creating a file at a path
+      // and reading from that path reach the same place.
       if (parent.status == SystemCallError::kInvalid) {
         auto target = co_await linkTarget(*at, name);
         if (!target.empty()) {
@@ -318,10 +313,10 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
       parent.device = changed;
     }
 
-    // **Nothing is started on the last one.** It is what this answers with, and the caller builds
-    // its own client over it -- so a client started here would be a second reader of a channel that
-    // speaks to one, and the two would take each other's replies. Every directory before it is
-    // opened only to reach the next, so those do get one.
+    // No client is started on the last directory. It is returned, and the caller builds its own
+    // client over it; a client started here would be a second reader on the channel, and the two
+    // would take each other's replies. Earlier directories are only opened to reach the next, so
+    // they do get clients.
     if (index + 1 == names.size()) {
       parent.status = SystemCallError::kSuccess;
       parent.directory = step.handles.directory;
@@ -339,7 +334,7 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
     ++index;
   }
 
-  // Every directory the walk passed through is closed behind it, the way openPath closes them.
+  // Close every directory passed through, as openPath does.
   for (auto &transport : walked) {
     transport->stop();
   }
@@ -399,9 +394,9 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
       continue;
     }
 
-    // A relative target is relative to the directory holding the link. Rebuilding a path from the
-    // original root deliberately walks any intermediate links again; it reaches the same
-    // capability and keeps this helper's answer independent of temporary clients used above.
+    // A relative target is relative to the link's directory. Rebuilding the path from the original
+    // root re-walks any intermediate links, reaching the same capability and keeping this helper
+    // independent of the temporary clients above.
     std::vector<std::string> names;
     if (!components(current, names) || names.empty()) {
       parent.directory = {};

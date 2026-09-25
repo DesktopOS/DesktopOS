@@ -7,14 +7,13 @@
  **********************************************************/
 #include "syscall_int.h"
 
-// Where a handle argument becomes an object. The reserved values are answered here and nowhere
-// else, so a handler reads one the same way it reads any other handle and the three special cases
-// are written once.
+// Converts handle arguments to objects. Reserved values are resolved here and nowhere else, so
+// handlers treat them like any other handle.
 namespace desktop::kernel::syscall {
 namespace {
 
-// The reserved handles compared as numbers, because each of them is a different kind and the
-// comparison operator on handles deliberately refuses to mix two.
+// Compares reserved handles as numbers, since they are different types and handle comparison
+// deliberately refuses to mix types.
 bool is(Handle value, Handle reserved) {
   return static_cast<uint64_t>(value) == static_cast<uint64_t>(reserved);
 }
@@ -40,8 +39,8 @@ ProcessRef resolve(Process &caller, ProcessHandle value, ProcessRights &rights) 
 }
 
 ThreadRef resolve(Process &caller, ThreadHandle value, ThreadRights &rights) {
-  // The one reserved handle that answers differently in each thread, which is what no handle held
-  // in a process-wide place could have done.
+  // The one reserved handle whose meaning differs per thread, which no process-wide handle could
+  // do.
   if (value == kCurrentThread) {
     rights = ThreadRights::kAll;
     return Thread::current();
@@ -60,8 +59,8 @@ AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceR
   if (value == kCurrentAddressSpace) {
     rights = AddressSpaceRights::kAll;
 
-    // Taking the address of the reference is what builds a reference to it. An address space is
-    // refcounted like everything else a handle can name, so a pointer is a whole one.
+    // Taking the pointer builds the reference; address spaces are reference counted like every
+    // other handle target.
     return AddressSpaceRef(&caller.addressSpace());
   }
 

@@ -8,34 +8,31 @@
 #pragma once
 #include <cstdint>
 
-// The arithmetic both ends of services/compositor/window.capnp do, in the one place, so that a
-// client and the compositor cannot round a size differently and disagree about how large a buffer
-// is. Nothing here reaches a channel or a system call, which is what lets the compositor's own
-// tests run on the build machine.
+// Size arithmetic shared by both ends of services/compositor/window.capnp, so a client and the
+// compositor cannot round differently and disagree about a buffer's size. Nothing here uses
+// channels or system calls, so the compositor's tests can run on the build machine.
 namespace desktop::window {
 
-// A scale of 120 is 1.0, 180 is 1.5, 240 is 2.0. A fraction because a screen is whatever density
-// it is; 120ths rather than a float because both ends multiply by it and have to reach the same
-// integer, and 120 divides every scale anybody ships. See services/windows.md.
+// A scale of 120 is 1.0, 180 is 1.5, 240 is 2.0. Integer 120ths rather than a float so both ends
+// compute the same integers; 120 divides every common scale. See services/windows.md.
 inline constexpr uint32_t kUnitScale = 120;
 
-// How many pixels a logical extent is, rounded up: a window that came out half a pixel short would
-// leave a line of the screen nobody drew.
+// Pixels for a logical extent, rounded up: a window half a pixel short would leave an undrawn line.
 constexpr uint32_t pixelsFor(uint32_t logical, uint32_t scale) {
   return static_cast<uint32_t>((static_cast<uint64_t>(logical) * scale + kUnitScale - 1) /
                                kUnitScale);
 }
 
-// And back, rounded down, so that a logical size always fits in the pixels it came from. What is
-// left over belongs to the compositor rather than to the window.
+// Logical units for a pixel extent, rounded down, so a logical size always fits in its pixels. The
+// remainder belongs to the compositor.
 constexpr uint32_t logicalFor(uint32_t pixels, uint32_t scale) {
   return scale == 0 ? 0
                     : static_cast<uint32_t>((static_cast<uint64_t>(pixels) * kUnitScale) / scale);
 }
 
-// A rectangle. Which space it is in is the caller's to know: a window's damage is in its own
-// buffer's pixels, the compositor's scene is in the output's, and a layout is in logical units.
-// Nothing here converts, which is what keeps the three from being taken for one another.
+// A rectangle. The caller tracks which space it is in: a window's damage is in its buffer's pixels,
+// the compositor's scene in the output's, and layout in logical units. Nothing here converts
+// between them.
 struct Rectangle {
   uint32_t x = 0;
   uint32_t y = 0;
@@ -48,7 +45,7 @@ struct Rectangle {
   constexpr uint32_t right() const { return x + width; }
   constexpr uint32_t bottom() const { return y + height; }
 
-  // The part of this that is also in `other`, which is empty when they do not meet.
+  // The intersection with `other`, empty if they do not overlap.
   constexpr Rectangle meet(const Rectangle &other) const {
     auto left = x > other.x ? x : other.x;
     auto top = y > other.y ? y : other.y;
@@ -62,7 +59,7 @@ struct Rectangle {
     return {left, top, edge - left, foot - top};
   }
 
-  // The smallest rectangle holding both. An empty operand contributes nothing.
+  // The smallest rectangle containing both. Empty operands contribute nothing.
   constexpr Rectangle join(const Rectangle &other) const {
     if (empty()) {
       return other;

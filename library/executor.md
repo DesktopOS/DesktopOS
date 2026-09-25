@@ -31,30 +31,28 @@ continuation delays other work on that executor.
 
 ## Mutual exclusion
 
-One thread does not make a critical section safe when it spans an `await`: the
-coroutine that suspends releases the executor, which then runs the next one.
-`AsyncMutex` in the same header is what a section like that is held across. Its
-`lock()` is awaited and yields a guard that releases at end of scope, so the
-critical section is the guard's lifetime and not the statement.
+A single thread does not protect a critical section that spans an `await`: a
+suspended coroutine releases the executor, which runs the next one. Use
+`AsyncMutex` from the same header for such sections. `lock()` is awaited and
+returns a guard that unlocks at end of scope, so the critical section lasts as
+long as the guard.
 
-Unlocking hands ownership to the longest-waiting coroutine rather than clearing
-the flag, so a coroutine that asks between the queueing and the resumption cannot
-take the lock the waiter was woken for. It is not recursive and not thread safe;
-it belongs to one executor, like everything else here.
+Unlocking hands ownership directly to the longest-waiting coroutine, so a
+coroutine that calls `lock()` between the waiter's queueing and its resumption
+cannot take the lock first. The mutex is neither recursive nor thread-safe; it
+belongs to one executor.
 
 ## Waking an executor from another thread
 
 `portSend` in [port.h](../common-include/base/system/port.h) queues a `kUser`
 packet to any port from any thread or process, and `run` takes a `stray` handler
-for packets that are not a binding's. That is the wake path, and it needs no new
-mechanism. The queue is bounded, so a full port answers `kNotReady`: send one
-idempotent "work pending" packet behind a flag rather than one packet per item,
-and let the handler drain whatever is there.
+for packets that do not belong to a binding. The port queue is bounded, so a full
+port returns `kNotReady`: send one idempotent "work pending" packet guarded by a
+flag rather than one packet per item, and have the handler drain all pending work.
 
-The ACPI service is the one service with threads today. ACPICA's event model is
-not a coroutine one -- a handler runs on the interrupt thread and blocks -- so
-event delivery is on threads of its own and the executor is left to RPC. See
-[services/acpi/acpi.md](../services/acpi/acpi.md).
+The ACPI service uses threads because ACPICA's event handlers run on the interrupt
+thread and block. Event delivery runs on its own threads and the executor handles
+only RPC. See [services/acpi/acpi.md](../services/acpi/acpi.md).
 
 ## Possible parallel execution
 

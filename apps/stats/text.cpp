@@ -16,11 +16,10 @@ namespace {
 
 constexpr uint64_t kMicrosecondsPerSecond = 1000000;
 
-// A value scaled by a divisor, as a whole part and a tenth.
+// A value divided by a divisor, as a whole part and tenths.
 //
-// Integers throughout. Rounding a scaled figure in floating point would make what this prints
-// depend on the rounding mode, which is not something a memory figure should depend on. The
-// remainder is taken before the multiply, so nothing here can overflow whatever the divisor is.
+// Integer arithmetic throughout, so the output does not depend on the floating-point rounding mode.
+// The remainder is taken before multiplying, so nothing can overflow for any divisor.
 struct Scaled {
   uint64_t whole;
   uint64_t tenths;
@@ -57,8 +56,8 @@ std::string decimal(uint64_t value) {
   return buffer;
 }
 
-// Whether `name` begins with `prefix` at a component boundary, so that "cpu" reaches "cpu.0.idle"
-// and does not reach "cpuset".
+// Whether `name` starts with `prefix` at a component boundary, so "cpu" matches "cpu.0.idle" but
+// not "cpuset".
 bool underPrefix(const std::string &name, const char *prefix) {
   if (!prefix || !*prefix) {
     return true;
@@ -72,7 +71,7 @@ bool underPrefix(const std::string &name, const char *prefix) {
   return (name.size() == length) || (name[length] == '.');
 }
 
-// The first component of a name, which is what decides what has to be read to answer it.
+// A name's first component, which decides what must be read to answer it.
 std::string firstComponent(const char *name) {
   if (!name) {
     return {};
@@ -82,8 +81,8 @@ std::string firstComponent(const char *name) {
   return dot ? std::string(name, static_cast<size_t>(dot - name)) : std::string(name);
 }
 
-// The index in a name like "cpu.1.idle", and what is left after it. False for a component that is
-// not a number.
+// The index in a name like "cpu.1.idle", and the remainder after it. False if the component is not
+// a number.
 bool indexedName(const char *name, const char *group, size_t &index, std::string &rest) {
   auto length = strlen(group);
   if ((strncmp(name, group, length) != 0) || (name[length] != '.')) {
@@ -113,7 +112,7 @@ uint64_t busyMicroseconds(const Processor &processor, uint64_t upMicroseconds) {
              : 0;
 }
 
-// One name that is not part of a list.
+// One name outside any list.
 struct Named {
   const char *name;
   std::string (*read)(const Snapshot &from);
@@ -160,7 +159,7 @@ constexpr Named kNames[] = {
      }},
 };
 
-// And one name within a list, which is the same table with the element passed in.
+// One name within a list: the same table, with the element passed in.
 struct NamedProcessor {
   const char *name;
   std::string (*read)(const Processor &of, uint64_t upMicroseconds);
@@ -222,8 +221,8 @@ constexpr NamedDevice kDeviceNames[] = {
      [](const Device &of) { return of.hasInterrupt ? decimal(of.interruptNumber) : "-"; }},
     {"registers", [](const Device &of) { return decimal(of.registerAddress); }},
 
-    // The identifiers, joined rather than indexed: a device has a handful, they are ordered most
-    // specific first, and a name per one would be a name whose count varies per device.
+    // The identifiers joined rather than indexed: a device has a few, ordered most specific first,
+    // and one name per identifier would give each device a different number of names.
     {"identifiers",
      [](const Device &of) {
        std::string joined;
@@ -248,8 +247,8 @@ constexpr NamedRegion kRegionNames[] = {
     {"free", [](const Region &of, uint64_t page) { return decimal(of.freePages * page); }},
     {"reserved", [](const Region &of, uint64_t page) { return decimal(of.reservedPages * page); }},
 
-    // The largest order that still has a block, which is the one number that says whether a large
-    // allocation would succeed. Minus one when the region has nothing at all.
+    // The largest order with a free block, the one number indicating whether a large allocation
+    // would succeed. Minus one if the region has no free blocks.
     {"largest",
      [](const Region &of, uint64_t) {
        auto largest = std::string("-1");
@@ -291,9 +290,8 @@ std::string formatBytes(uint64_t bytes) {
     ++unit;
   }
 
-  // Rounding can carry past the unit it was rounded in -- a byte short of a megabyte rounds to
-  // 1024.0 KB -- and when it does, the unit has to move with it rather than print a figure nobody
-  // writes.
+  // Rounding can carry into the next unit (a byte short of a megabyte rounds to 1024.0 KB), in
+  // which case the unit must change too.
   if ((unit < kLargest) && (scale(bytes, kUnits[unit].divisor).whole >= 1024)) {
     ++unit;
   }
@@ -366,10 +364,9 @@ MemorySummary summarise(const Memory &memory) {
   summary.compressedBytes = memory.compressedPages * memory.pageSize;
   summary.storeBytes = memory.storePages * memory.pageSize;
 
-  // What is neither free nor waiting to be taken back. Clamped rather than allowed to wrap: the
-  // three counters are read together but the cache can be given back between the kernel building
-  // the answer and anything adding it up, and a used figure of eighteen exabytes is worse than a
-  // zero.
+  // Memory neither free nor reclaimable. Clamped rather than allowed to wrap: the counters are read
+  // together, but cache can be released between the kernel building the answer and this summing it,
+  // and a used figure of eighteen exabytes is worse than zero.
   auto spare = summary.freeBytes + summary.cachedBytes;
   summary.usedBytes = (summary.totalBytes > spare) ? (summary.totalBytes - spare) : 0;
   return summary;
@@ -402,8 +399,8 @@ const char *lifecycleName(Lifecycle state) {
 }
 
 Wanted wantedFor(const char *name) {
-  // Every field named. Leaving one out would take its default, and the defaults are all true --
-  // which would make "read nothing but the memory" read everything.
+  // Every field set explicitly. An omitted field takes its default, and every default is true, so
+  // "read only memory" would read everything.
   Wanted wanted = {.memory = false,
                    .processors = false,
                    .processes = false,
@@ -431,8 +428,7 @@ Wanted wantedFor(const char *name) {
   } else if (group == "allocator") {
     wanted.allocator = true;
   } else if ((group == "cpu") || (group == "machine")) {
-    // One branch for the two, because the uptime comes back with the processors: asking what the
-    // machine has been doing is asking them.
+    // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
   }
 

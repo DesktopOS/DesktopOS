@@ -18,17 +18,16 @@
 
 namespace desktop::base::rpc {
 
-// What a channel will carry, restated here because a receiver has to size a buffer against it.
+// The channel message size limit, repeated here because receivers size buffers against it.
 inline constexpr size_t kMaxMessageSize = 65536;
 inline constexpr size_t kMaxMessageHandles = 64;
 
-// A message that has arrived, with the handles it brought.
+// A received message and its handles.
 //
-// It owns both, which is what lets a dispatch loop hand one to a handler and go back to reading:
-// the buffer a handler is decoding out of cannot be the buffer the next message lands in.
+// Owns both, so a dispatch loop can hand it to a handler and keep reading: the handler's buffer
+// must not be the one the next message arrives in.
 //
-// Held as words rather than bytes so that the payload behind the header is word aligned without
-// anything having to arrange it. Cap'n Proto reads nothing that is not.
+// Stored as words so the payload after the header is word aligned, which Cap'n Proto requires.
 class Export Message {
 public:
   Message() = default;
@@ -40,46 +39,42 @@ public:
   Message(const Message &) = delete;
   Message &operator=(const Message &) = delete;
 
-  // Reads one message, growing to fit whatever is waiting. Nothing to read is kNotReady, which is
-  // the caller's cue to wait on the channel rather than an error.
+  // Reads one message, growing the buffer to fit. Returns kNotReady if nothing is waiting, telling
+  // the caller to wait on the channel; not an error.
   //
-  // The first read offers what is already here and the second is only reached when that was not
-  // enough, which is the ask, allocate and ask again the channel interface describes.
+  // The first read uses the current buffer; the second happens only if that was too small,
+  // following the query, allocate, retry pattern the channel interface describes.
   SystemCallError receive(ChannelHandle channel);
 
-  // Reads and checks the header. Everything past this point may be believed as far as the framing
-  // goes; what the ordinal means is still the dispatcher's to decide.
+  // Reads and validates the header. After this the framing can be trusted; the dispatcher still
+  // decides what the ordinal means.
   HeaderError validate(uint64_t interfaceId);
 
   const MessageHeader &header() const { return header_; }
 
-  // The payload, for a reader to be built over. Constructing one can throw: the segment table is
-  // checked there, and a sender is free to describe segments it did not send.
+  // The payload, for building a reader over. Constructing a reader can throw, since it checks the
+  // segment table and a sender can describe segments it did not send.
   kj::ArrayPtr<const capnp::word> payload() const;
 
   const HandleInfo *handles() const { return handles_; }
   size_t handleCount() const { return handleCount_; }
 
-  // Releases every handle this still holds. A message that is refused has to do this: the kernel
-  // installed them before anything decided the message was any good, and dropping the message
-  // without them is a handle nothing will ever close.
+  // Closes every handle still held. Required when refusing a message: the kernel installed the
+  // handles before the message was validated, and dropping it without closing them would leak them.
   void closeHandles();
 
-  // Gives up the handles without closing them, for the point where they have been moved into
-  // something that owns them now.
+  // Forgets the handles without closing them, once they have been moved to an owner.
   //
-  // The other half of closeHandles, and the two are what a message's handles need: a message that
-  // was refused closes them, and one whose handles were taken forgets them. Neither is optional --
-  // skipping the first leaks, and skipping the second closes a handle the caller is still holding,
-  // which is what a reply going out of scope used to do.
+  // The counterpart of closeHandles: a refused message closes its handles, and one whose handles
+  // were taken forgets them. Skipping the first leaks; skipping the second closes handles the
+  // caller still holds.
   //
-  // Everything or nothing, because taking handles is everything or nothing: a take that leaves one
-  // unclaimed is kSurplus and does not fill anything in.
+  // All or nothing, like taking handles: a take that leaves one unclaimed fails with kSurplus and
+  // fills nothing in.
   void releaseHandles() { handleCount_ = 0; }
 
 private:
-  // Enough for the messages an interface actually sends, so that the common case is one read. A
-  // larger one grows to fit rather than being refused.
+  // Enough for typical messages, so the common case is one read. Larger messages grow the buffer.
   static constexpr size_t kInitialWords = 128;
 
   std::vector<uint64_t> words_;
@@ -89,15 +84,14 @@ private:
   HandleInfo handles_[kMaxMessageHandles] = {};
 };
 
-// Writes a header and a payload as one channel message.
+// Writes a header and payload as one channel message.
 //
-// The two are copied into one buffer rather than written separately, because a channel message is
-// the unit of delivery: two writes would be two messages, and a receiver would read a header with
-// no payload behind it.
+// Copied into one buffer rather than written separately: a channel message is the unit of delivery,
+// so two writes would be two messages.
 Export SystemCallError send(ChannelHandle channel, const MessageHeader &header,
                             capnp::MessageBuilder &payload, const Handle *handles,
                             size_t handleCount);
 
-// The same for a message with nothing but a header, which is what an error reply is.
+// A header-only message, such as an error reply.
 Export SystemCallError send(ChannelHandle channel, const MessageHeader &header);
 } // namespace desktop::base::rpc

@@ -3,9 +3,9 @@
 Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: an app-name field and a Launch button on the left, then a
 spacer, then a local-time clock, the battery if there is one, and the power icon
-against the right edge. Nothing in it is placed by hand any more, which is what
-gives the icons hit testing; a row shares what is left over among the children
-whose width is zero, and the spacer is the only one.
+at the right edge. Nothing is positioned manually, which gives the icons hit
+testing; a row divides leftover width among zero-width children, and the spacer is
+the only one.
 
 Type an installed name such as `Settings` or `Console`, then press Enter or click
 Launch. Submitting clears the field. Names are case-sensitive; bare names resolve
@@ -28,26 +28,24 @@ working directories are currently library state initialized from the environment
 
 ## Power
 
-Everything here is the [Power service's](../../services/power.md); the shell asks
-and draws, and decides nothing about stopping the machine itself.
+The [Power service](../../services/power.md) does the work; the shell only
+requests and displays, and makes no shutdown decisions itself.
 
 The power icon opens a menu offering Shut Down and Restart. The menu is an
 [overlay](../../services/windows.md#window-roles) anchored under the icon, and it
-closes when it loses the focus -- which a press anywhere else gives it.
+closes when it loses focus, which pressing anywhere else causes.
 
-The machine's own power button raises the same two choices in a centred overlay
-with a Cancel beside them. A press of that button is a question rather than an
-instruction: somebody may have leant on it, and a machine that stopped because of
-that is a machine that lost whatever was open.
+The machine's power button shows the same two choices in a centered overlay with a
+Cancel button. The button prompts rather than acting immediately, since it may have
+been pressed accidentally and shutting down would lose whatever was open.
 
-The battery is drawn only when there is one. A battery whose last full charge the
-firmware will not report is drawn as an empty outline rather than as a flat
-battery -- those are different machines.
+The battery is shown only when present. A battery whose last full charge the
+firmware does not report is drawn as an empty outline, not as a flat battery.
 
-`Shell --smoke` opens the panel, paints the bar, opens the power menu as though
-the icon had been pressed, paints that, and exits. It is what the test suite runs:
-the bar's layout and the icon's hit testing are checked on the build machine and
-the overlay protocol by the window tests, and this is the two joined up.
+`Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
+icon had been pressed, paints it, and exits. The test suite runs it: the bar's
+layout and the icon's hit testing are checked on the build machine and the overlay
+protocol by the window tests, and this covers them together.
 
 ## Console launches
 

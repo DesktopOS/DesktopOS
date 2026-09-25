@@ -6,15 +6,15 @@
 
 namespace desktop::ui {
 
-// The framework's pictures, found in the Controls icon set (icons/controls.json). Copied out of the
-// set, so the set need not outlive them. A picture the set lacks is not drawn, which is also what
-// an empty Pictures draws: the controls without their icons.
+// The framework's pictures, from the Controls icon set (icons/controls.json). Copied out of the
+// set, so the set need not outlive them. Missing pictures are not drawn, as with an empty Pictures,
+// which draws the controls without icons.
 struct Export Pictures {
   Pictures() = default;
   explicit Pictures(const drawing::Icons &set);
 
-  // The installed set, /Desktop/Icons/Controls.icons, or empty pictures when it cannot be read;
-  // drawing::Icons::open has logged why.
+  // The installed set, /Desktop/Icons/Controls.icons, or empty pictures if it cannot be read
+  // (drawing::Icons::open logs why).
   static Pictures installed();
 
   std::optional<drawing::Icon> battery;

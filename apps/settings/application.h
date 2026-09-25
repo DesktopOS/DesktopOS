@@ -122,9 +122,9 @@ private:
     if (!running_ || !*live || status != SystemCallError::kSuccess) {
       co_return;
     }
-    // Read every file again first, so that a change another writer made since the watcher last
-    // looked is refreshed into the form rather than written over. A file that will not read leaves
-    // its store as it was, and the watcher has already reported it.
+    // Reread every file first, so a change another writer made since the watcher last checked is
+    // loaded into the form rather than overwritten. A file that fails to read leaves its store
+    // unchanged, and the watcher has already reported it.
     Diagnostic error;
     for (const auto &name : registry_.domains()) {
       if (auto *store = registry_.domain(name)) {
@@ -141,8 +141,8 @@ private:
     form.status = "Preview updated; preferences saved.";
     invalidate();
   }
-  // Tells the compositor which cursor the control under the pointer wants, when that changed. A
-  // refusal changes nothing worth stopping for: the cursor stays what it was.
+  // Tells the compositor the cursor the control under the pointer wants, when it changes. A refusal
+  // is harmless: the cursor stays as it was.
   base::Async<bool> followCursor() {
     auto wanted = tree.cursor();
     if (wanted == cursor_) {
@@ -258,7 +258,7 @@ private:
                                : "Loaded settings; changes are saved under /Home/Settings.";
   }
 
-  // Follows each domain's user file while the window is open, so that a value changed by another
+  // Follows each domain's user file while the window is open, so a value changed by another
   // program, by `Settings set` or by editing the file is shown here. See Form::refresh for what
   // happens to an edit in progress.
   void follow() {
@@ -281,7 +281,7 @@ private:
   }
 
   Registry registry_;
-  // After the registry, so that they stop before the stores they reload are destroyed.
+  // Declared after the registry, so they stop before the stores they reload are destroyed.
   std::vector<std::unique_ptr<Watcher>> watchers_;
   base::Executor &executor_;
   window::Window window_;

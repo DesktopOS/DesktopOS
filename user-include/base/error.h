@@ -11,45 +11,40 @@
 #include <desktop/types.h>
 #include <exception>
 
-// The system call boundary read the other way round.
+// The system call boundary in the other direction.
 //
-// A handler in the kernel throws, and kernel/syscall/error.cpp turns whatever escaped into the
-// errno the call returns, because user mode has no unwinder to hand an exception to. What arrives
-// here is therefore a number, and everything in <base/object.h> and the object headers beside it is
-// written as though the throw had crossed: the number becomes the exception the handler would have
-// raised, and a call that has something to say returns it rather than writing through a pointer.
+// Kernel handlers throw, and kernel/syscall/error.cpp converts the escaping exception into the
+// errno the call returns, since exceptions cannot cross into user mode. The object wrappers in
+// <base/object.h> and related headers convert the number back into the exception the handler would
+// have thrown, and return results directly instead of through out parameters.
 //
-// Both conventions stay. The system call wrappers in base/system/ return SystemCallError and are
-// what the C library and anything without an unwinder are built on; this is the layer a C++ program
-// should reach for. Which one a given piece of code uses is a choice about how it wants to report,
-// not about what it can reach.
+// Both conventions remain: the base/system/ wrappers return SystemCallError and underpin the C
+// library and code without an unwinder; this layer is for C++ programs. Which to use is a choice of
+// error reporting style, not of capability.
 namespace desktop::base {
 
-// Throws the exception belonging to `error`, which must not be kSuccess -- a success has no
-// exception to raise and is InvalidParameterException, which is what asking this question of one
-// is.
+// Throws the exception for `error`, which must not be kSuccess (passing success throws
+// InvalidParameterException).
 //
-// The mapping is the ladder in kernel/syscall/error.cpp read backwards. It is not one to one: the
-// kernel collapses three kinds of bad request onto kInvalid and two kinds of malformed image onto
-// kBadFormat, so this picks the one of each that a system call is most likely to have meant.
-// Anything the enumeration does not name is UnexpectedException, which is also what kUnexpected is.
+// The inverse of kernel/syscall/error.cpp's mapping, which is not one-to-one: the kernel maps three
+// kinds of bad request to kInvalid and two kinds of malformed image to kBadFormat, so this picks
+// the most likely of each. Unnamed values, and kUnexpected, become UnexpectedException.
 [[noreturn]] Export void raise(SystemCallError error);
 
-// Raises `error` unless it is kSuccess, and the whole of what the wrappers are.
+// Throws unless `error` is kSuccess; this is essentially all the wrappers do.
 //
-// Inline so that the success path is a compare and a not-taken branch, leaving the object headers
-// as thin over the system calls as the error-code interface they sit on.
+// Inline so the success path is a compare and an untaken branch, keeping the object wrappers as
+// thin as the error-code interface.
 inline void check(SystemCallError error) {
   if (error != SystemCallError::kSuccess) {
     raise(error);
   }
 }
 
-// The kernel's errorOf on this side of the trap: the code an exception stands for.
+// The user-space counterpart of the kernel's errorOf: the code for an exception.
 //
-// It is what a catch site reports when it has to answer in the error-code convention -- an RPC
-// handler filling in a reply's status, or a C library entry point setting errno -- and what makes
-// the round trip through raise() readable. An exception this does not recognise is kUnexpected,
-// exactly as it is in the kernel.
+// For catch sites that must report an error code, such as an RPC handler setting a reply status or
+// a C library entry point setting errno. Unrecognized exceptions map to kUnexpected, as in the
+// kernel.
 Export SystemCallError errorOf(const std::exception &thrown);
 } // namespace desktop::base

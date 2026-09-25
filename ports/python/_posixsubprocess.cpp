@@ -18,15 +18,15 @@
 
 extern "C" char **environ;
 
-// A child is given channels, not descriptors, so the three below are the ones spawn() serves. -1
-// means the child is handed the corresponding stream of this process's own, which is what
-// subprocess passes when it was not asked for a pipe.
+// Children receive channels, not descriptors, so these three are the ones spawn() serves. -1 means
+// the child gets this process's corresponding stream, which subprocess passes when no pipe was
+// requested.
 static int stream_of(int descriptor) { return (descriptor < 0) ? -1 : descriptor; }
 
-// subprocess reports a failed start by reading the error pipe, which the child would have written
-// to and which exec would then have closed. Nothing execs here, so this side writes it: the format
-// is upstream's, "exception name:hex errno:description", and Lib/subprocess.py parses it back into
-// the exception it raises.
+// subprocess detects a failed start by reading the error pipe, which the child would have written
+// before exec closed it. Nothing execs here, so this side writes it, in upstream's format
+// ("exception name:hex errno:description"), which Lib/subprocess.py parses back into the exception
+// it raises.
 static void report_failure(int errpipe_write, int error, const char *what) {
   char message[256];
   int length = snprintf(message, sizeof(message), "OSError:%x:%s", error, what);
@@ -35,8 +35,8 @@ static void report_failure(int errpipe_write, int error, const char *what) {
   }
 }
 
-// argv and the environment, as spawn() wants them: an array of C strings that outlives the call.
-// The Python objects are borrowed, so the bytes each holds are kept alive by `keep`.
+// argv and the environment as spawn() expects: arrays of C strings that outlive the call. The
+// Python objects are borrowed, so `keep` holds the bytes alive.
 static int strings_of(PyObject *sequence, PyObject *keep, const char ***into, size_t *count) {
   PyObject *fast = PySequence_Fast(sequence, "argument must be a sequence");
   if (!fast) {
@@ -76,10 +76,9 @@ static int strings_of(PyObject *sequence, PyObject *keep, const char ***into, si
   return 0;
 }
 
-// A working directory is not something a process can be given here: there is no kernel record of
-// one, only what the file library keeps, and a child reads its own from PWD in the environment --
-// see the same reasoning in ports/zsh/launcher.cpp. So honouring cwd means rewriting that entry
-// rather than passing it, and a child that ignores PWD ignores cwd.
+// A process cannot be given a working directory here: the kernel records none; the file library
+// tracks it, and a child reads its own from PWD in the environment (see ports/zsh/launcher.cpp). So
+// cwd is honored by rewriting that entry, and a child that ignores PWD ignores cwd.
 static int environment_with_directory(PyObject *env_list, const char *directory, PyObject *keep,
                                       const char ***into, size_t *count) {
   PyObject *values = PyList_New(0);
@@ -114,7 +113,7 @@ static int environment_with_directory(PyObject *env_list, const char *directory,
   }
 
   if (directory) {
-    // Replaced rather than appended, because getenv answers with the first match.
+    // Replaced rather than appended, since getenv returns the first match.
     Py_ssize_t size = PyList_GET_SIZE(values);
     PyObject *replacement = PyBytes_FromFormat("PWD=%s", directory);
     if (!replacement) {
@@ -179,9 +178,9 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
     return NULL;
   }
 
-  // Each of these lives between a fork and an exec, which is a moment that does not exist here.
-  // Refused rather than ignored: a caller whose preexec_fn silently did not run, or whose child
-  // is silently in the wrong session, is worse off than one that was told.
+  // Each of these happens between fork and exec, a point that does not exist here. Rejected rather
+  // than ignored: a caller whose preexec_fn silently did not run, or whose child is silently in the
+  // wrong session, is worse off than one told of the failure.
   if (preexec_fn && (preexec_fn != Py_None)) {
     PyErr_SetString(PyExc_NotImplementedError,
                     "preexec_fn needs a moment between fork and exec, and nothing here forks");
@@ -229,9 +228,9 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
     return NULL;
   }
 
-  // Each candidate in turn, which is what os._execvpe would have done inside the child. The
-  // Loader resolves a bare name within /Desktop/Apps itself, so a name with no directory is
-  // handed over as it stands rather than joined onto every entry of PATH here.
+  // Each candidate in turn, as os._execvpe would do in the child. The Loader resolves bare names
+  // within /Desktop/Apps itself, so a name without a directory is passed as is rather than joined
+  // to each PATH entry here.
   PyObject *names = PySequence_Fast(executable_list, "executable list must be a sequence");
   if (!names) {
     PyMem_Free(envp);
@@ -260,9 +259,8 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
     }
 
     request.name = PyBytes_AS_STRING(bytes);
-    // The interpreter lock is dropped across it: a launch is several round trips to two
-    // services, and holding the lock through them would stop every other thread for the
-    // length of a process start.
+    // The interpreter lock is released during the launch: it takes several round trips to two
+    // services, and holding the lock would block every other thread for the duration.
     Py_BEGIN_ALLOW_THREADS;
     error = desktop::base::spawn(request, &id);
     Py_END_ALLOW_THREADS;
@@ -281,9 +279,8 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
 
   if (error) {
     report_failure(errpipe_write, error, strerror(error));
-    // The pipe carries the exception subprocess raises, so this answers with a pid it will
-    // then wait for and discard. Upstream does the same: a child that failed to exec is still
-    // a child that existed.
+    // The pipe carries the exception subprocess raises, so this returns a pid it will wait for and
+    // discard, as upstream does: a child that failed to exec still existed.
     return PyLong_FromLong(0);
   }
 
@@ -291,7 +288,8 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
 }
 
 static PyMethodDef methods[] = {
-    {"fork_exec", fork_exec, METH_VARARGS, "Start a program. See ports/python/_posixsubprocess.c."},
+    {"fork_exec", fork_exec, METH_VARARGS,
+     "Start a program. See ports/python/_posixsubprocess.cpp."},
     {NULL, NULL, 0, NULL},
 };
 
@@ -304,7 +302,7 @@ static struct PyModuleDef module = {
     PyModuleDef_HEAD_INIT, "_posixsubprocess", NULL, 0, methods, slots, NULL, NULL, NULL,
 };
 
-// extern "C" comes from PyMODINIT_FUNC itself when this is compiled as C++, which is what lets
-// Modules/config.c -- which is C -- declare and name it.
+// extern "C" comes from PyMODINIT_FUNC when compiled as C++, which lets Modules/config.c, which is
+// C, declare and reference it.
 
 PyMODINIT_FUNC PyInit__posixsubprocess(void) { return PyModuleDef_Init(&module); }

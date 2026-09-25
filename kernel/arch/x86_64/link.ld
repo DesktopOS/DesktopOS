@@ -12,9 +12,9 @@ PHDRS
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
-      /* Declared because the script declares PHDRS at all: with an explicit
-         list nothing is synthesised, and llvm-libc's thread locals give the
-         image STT_TLS symbols that need a segment to belong to.  */
+      /* Needed because an explicit PHDRS list synthesises nothing, and
+         llvm-libc's thread locals give the image STT_TLS symbols that need a
+         segment.  */
       tls    PT_TLS FLAGS(4);
       eh_frame_hdr 0x6474e550 FLAGS(4);
 }
@@ -27,14 +27,11 @@ SECTIONS
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
      of the segment and .rodata begins directly after them.
 
-     The load address is stated as the section's own address less the mapping,
-     rather than as physical_load_addr plus SIZEOF_HEADERS, so that the two
-     cannot drift apart.  They are not the same number: the location counter is
-     put at SIZEOF_HEADERS, but the section's alignment then rounds it up, and
-     the segment's p_paddr is derived by subtracting the distance from the
-     segment's start.  Naming SIZEOF_HEADERS twice loses exactly that rounding,
-     which leaves p_paddr a few bytes below the page boundary -- and
-     markKernelPages() panics on a p_paddr that is not page aligned.  */
+     The load address is the section's address minus the mapping, not
+     physical_load_addr plus SIZEOF_HEADERS: the section's alignment rounds the
+     location counter up, and p_paddr is derived from the segment start, so
+     using SIZEOF_HEADERS twice would leave p_paddr a few bytes below the page
+     boundary, which markKernelPages() rejects.  */
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
@@ -80,20 +77,16 @@ SECTIONS
   .eh_frame       : ONLY_IF_RO { KEEP (*(.eh_frame)) } : rodata
   .gcc_except_table   : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) } : rodata
 
-  /* Large-model read-only data (-mcmodel=large).  The stock GNU script emits
-     this down between .data and .bss, which is harmless there only because that
-     script lets ld synthesise segments from section flags.  Here the section is
-     assigned to the `rodata` phdr explicitly, so leaving it below would stretch
-     that PT_LOAD across the whole image and make it overlap `text` and `data`.
-     Keep it with the rest of the read-only data.
+  /* Large-model read-only data (-mcmodel=large).  The stock GNU script puts
+     this between .data and .bss, which only works because it lets ld
+     synthesise segments.  Here it is assigned to the `rodata` phdr, so placing
+     it there would stretch that PT_LOAD over the whole image, overlapping
+     `text` and `data`.
 
-     No address expression, for the same reason.  The stock script opens this
-     section at the next page plus the current page offset, which is what lets a
-     synthesised segment start on a page boundary and share none with the one
-     before it.  A section pinned to an existing phdr gains nothing from that,
-     and the expression costs it its natural alignment: the section then begins
-     wherever the arithmetic lands, which is not necessarily a multiple of the
-     16 bytes its contents are aligned to.  */
+     No address expression either: the stock script starts this section at the
+     next page plus the current offset so a synthesised segment starts on a
+     page boundary, which gains nothing for a section in an existing phdr and
+     could leave it misaligned for its 16-byte-aligned contents.  */
   .lrodata :
   {
     *(.lrodata .lrodata.* .gnu.linkonce.lr.*)
@@ -113,10 +106,9 @@ SECTIONS
     *(.text.startup .text.startup.*)
     *(.text.hot .text.hot.*)
     *(.text .stub .text.* .gnu.linkonce.t.*)
-    /* -mcmodel=large puts code in .ltext, and one section per function once
-       -ffunction-sections is on.  Placed rather than left to orphan handling,
-       which is free to drop a section next to the read-only data and leave a
-       function in a segment that is not executable.  */
+    /* -mcmodel=large puts code in .ltext (one section per function with
+       -ffunction-sections).  Placed explicitly, since orphan handling could put
+       it with read-only data in a non-executable segment.  */
     *(.ltext .ltext.*)
     /* .gnu.warning sections are handled specially by elf32.em.  */
     *(.gnu.warning)

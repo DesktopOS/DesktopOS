@@ -17,21 +17,21 @@
 #include <string>
 #include <vector>
 
-// A file system says where a byte is. It does not move bytes, it does not own pages, and it does
-// not know what a page fault is -- all of that is the same in every format and is written once, in
-// this library. See services/files.md.
+// A file system format only says where bytes are. It does not move bytes, own pages, or know about
+// page faults; that is common to every format and implemented once, in this library. See
+// services/files.md.
 namespace desktop::filesystem {
 
-// What a format calls one of its files, in whatever it uses to name one: FAT uses the first
-// cluster, and a format with inode numbers would use those. It is opaque here, and it is what a
-// cached file is keyed by, so two openings of one name have to produce the same value.
+// A format's identifier for a file: FAT uses the first cluster, a format with inodes would use the
+// inode number. Opaque here, and used as the file cache key, so opening one name twice must produce
+// the same value.
 using Inode = uint64_t;
 
-// What a name in a directory holds. Three kinds rather than a pair of flags, because they exclude
-// one another; the schema says the same in services/filesystem.capnp.
+// What a directory entry is. An enum rather than flags, since the kinds are exclusive; matches
+// services/filesystem.capnp.
 enum class Kind : uint8_t { kFile, kDirectory, kSymlink };
 
-// What a directory says about one of the things in it.
+// One entry of a directory.
 struct Entry {
   std::string name;
   Inode inode = 0;
@@ -41,14 +41,13 @@ struct Entry {
   // Executable attribute. Per-user permission bits are unsupported.
   bool executable = false;
 
-  // Whether this file's bytes have to be produced rather than located -- see Format::fetch. A
-  // caller that only reads files never has to know; the library asks so that it knows which of the
-  // two ways to fill a page.
+  // Whether the file's bytes must be produced rather than located (see Format::fetch). Readers
+  // never need to know; the library uses it to choose how to fill a page.
   bool compressed = false;
 
-  // When the format says it was last written, in seconds since the epoch, and whether the format
-  // says it may not be. Zero and false are what a format that records neither answers, which is
-  // "unknown" rather than 1970 -- see the note in services/filesystem.capnp.
+  // Last modification time in seconds since the epoch, and whether the entry is read-only. Formats
+  // that record neither report zero and false, meaning unknown rather than 1970 (see
+  // services/filesystem.capnp).
   uint64_t modified = 0;
   bool readOnly = false;
 
@@ -60,12 +59,12 @@ struct Entry {
 // snapshot data; they do not promise an equivalent number of writable file bytes.
 // See services/storage.md for copy-on-write and deferred-free costs.
 struct Space {
-  // The format's own block, which is not always the device's.
+  // The format's block size, not necessarily the device's.
   uint64_t blockSize = 0;
   uint64_t totalBlocks = 0;
   uint64_t freeBlocks = 0;
 
-  // Objects in use, and zero for a format that does not count them.
+  // Objects in use, or zero if the format does not count them.
   uint64_t files = 0;
 };
 
@@ -78,19 +77,16 @@ struct Extent {
 
 class Reader;
 
-// One buffer of a volume's, held for as long as this lives.
+// One buffer from a volume's pool, held for the lifetime of this object.
 //
-// Both what a read landed in and what a page of the cache is filled in, which is one class because
-// it is one thing: a page-aligned run of memory with a pageset behind it, so that a driver can be
-// pointed at it and the kernel can be handed its pages.
+// Used both for read results and for filling cache pages: a page-aligned run of memory backed by a
+// pageset, so a driver can transfer into it and the kernel can be given its pages.
 //
-// Move-only, and giving the buffer back is what its destructor is for: the paths below throw, and a
-// read that failed must not leave a mounted volume one buffer poorer.
+// Move-only; the destructor returns the buffer, so a failed read does not leak one.
 class Export Held {
 public:
-  // Written out rather than defaulted, so that every member is set in one place. A defaulted
-  // constructor over default member initialisers is the same thing to the compiler and not to the
-  // static analyser, which reads it as leaving them untouched.
+  // Written out rather than defaulted so every member is set in one place; the static analyzer
+  // treats a defaulted constructor over member initializers as leaving them unset.
   Held() : reader_(nullptr), pool_(0), index_(0) {}
   Held(Reader &reader, unsigned pool, size_t index)
       : reader_(&reader), pool_(pool), index_(index) {}
@@ -104,9 +100,8 @@ public:
 
   explicit operator bool() const { return reader_ != nullptr; }
 
-  // Where this process can reach it, and the pages behind it. The second is what goes to a driver
-  // and what is supplied to the kernel; the first is for looking at what arrived and for the parts
-  // no read covers.
+  // The buffer's address in this process, and the pageset behind it. The pageset goes to drivers
+  // and to the kernel; the address is for inspecting what arrived and filling what no read covers.
   uint8_t *data() const;
   const base::PagesetRef &pages() const;
 
@@ -116,11 +111,10 @@ private:
   size_t index_;
 };
 
-// Reading the volume, which is the half of a file system a format does not do.
+// Reads a volume: the part of a file system a format does not implement.
 //
-// Several reads of one volume can be in flight, because the block driver underneath runs several
-// transfers at once and because the callers here are page faults. A read that finds every buffer
-// taken waits for one.
+// Several reads can be in flight, since the block driver runs several transfers at once and the
+// callers are page faults. A read that finds every buffer taken waits for one.
 class Export Reader {
 public:
   Reader(base::Executor &executor, ChannelHandle volume);
@@ -129,71 +123,67 @@ public:
   Reader(const Reader &) = delete;
   Reader &operator=(const Reader &) = delete;
 
-  // Asks the volume what it is. False for one that would not answer.
+  // Queries the volume's geometry. False if it did not answer.
   base::Async<bool> describe();
 
   uint32_t blockSize() const { return blockSize_; }
   uint64_t blockCount() const { return blockCount_; }
 
-  // Whether the device underneath says it may not be written to. A mount can be read-only for
-  // reasons of its own above this -- the system volume is -- but nothing can be writable against
-  // it.
+  // Whether the device reports itself read-only. A mount can also be read-only for its own reasons
+  // (the system volume is), but nothing can be writable if the device is not.
   bool readOnly() const { return readOnly_; }
 
-  // How large a buffer is, which is what every loop over a large read is written around.
+  // The buffer size, which large reads are split around.
   size_t bufferSize() const;
 
-  // Reads into a buffer of this reader's and hands it over. A falsy answer is a read that failed;
+  // Reads into one of this reader's buffers and returns it. An empty result means the read failed.
   // `count` blocks must fit in bufferSize().
   base::Async<Held> read(uint64_t block, uint32_t count);
 
-  // An empty buffer, for a caller that will fill it itself and then hand its pages somewhere.
+  // An empty buffer for a caller that fills it and passes its pages on.
   //
-  // Its own pool, separate from the one read() draws on: filling a page of the cache asks the
-  // format where the bytes are, and that read must not be waiting for a buffer the fill is holding.
+  // From a separate pool from read()'s: filling a cache page asks the format where the bytes are,
+  // and that read must not wait for a buffer the fill is holding.
   base::Async<Held> claim();
 
-  // Reads straight into somebody else's pages, which is what filling the cache does: the driver
-  // writes where the data is wanted rather than into a buffer here that would then be copied on.
+  // Reads directly into another pageset, as cache filling does, so the driver writes the data in
+  // place instead of into a buffer that is then copied.
   base::Async<bool> readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
                              uint64_t offset);
 
-  // And the other direction, which is what writeback does: the pages the kernel collected go
-  // straight to the device rather than through a buffer here. False for a device that says it may
-  // not be written to, as well as for a transfer that failed.
+  // The reverse, used by writeback: collected pages go straight to the device. False if the device
+  // is read-only or the transfer failed.
   base::Async<bool> writeFrom(uint64_t block, uint32_t count, const base::PagesetRef &from,
                               uint64_t offset);
 
-  // Writes out a buffer of this reader's, which is what a format changing its own metadata does:
-  // read a block, alter it, write it back. `count` blocks must fit in bufferSize().
+  // Writes one of this reader's buffers, as a format updating its metadata does (read, modify,
+  // write back). `count` blocks must fit in bufferSize().
   base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
 
-  // Waits for everything already written to be on the medium.
+  // Waits until everything already written is on the medium.
   //
-  // What makes an ordering promise possible: a device may report a write complete and put the bytes
-  // down later, so a format that has to write B strictly after A calls this in between. See
+  // This is what makes write ordering possible: a device may report a write complete before the
+  // data is persistent, so a format that must write B after A calls this between them. See
   // services/storage.md.
   //
-  // True for a device that has no volatile cache to empty, which is what a driver answering kNoCall
-  // means -- there is nothing outstanding, so the promise is already kept. False is a barrier that
-  // was asked for and did not happen, and a format that was ordering writes around it has to stop
+  // True for a device with no volatile cache (a driver returning kNoCall), since nothing is
+  // outstanding. False means the barrier failed, and a format ordering writes around it must stop
   // rather than commit.
   base::Async<bool> flush();
 
   // Fills a run of blocks with zeroes.
   //
-  // Which is what a format has to do to space it has just given to a file: the blocks hold whatever
-  // was written to them before, and handing them over unread would be handing over somebody else's
-  // deleted file. It is also what makes the part of a file past what anything has written read as
-  // zeroes, which is what growing one promises.
+  // A format must do this to space it has just allocated to a file: the blocks hold old data, and
+  // exposing it would leak another file's deleted contents. It also makes the unwritten part of a
+  // grown file read as zeroes.
   base::Async<bool> zero(uint64_t block, uint32_t count);
 
-  // Makes every outstanding and future transfer fail. Used for surprise removal; no writeback is
-  // attempted because the medium is already gone.
+  // Makes every outstanding and future transfer fail. Used for surprise removal; nothing is written
+  // back, since the medium is gone.
   void cancel();
 
-  // Everything this holds, out of line so that the header costs its includers nothing but the base
-  // library. Named here rather than hidden because the buffer pools are what Held reaches through.
+  // Out of line so this header only costs includers the base library. Named because Held reaches
+  // the buffer pools through it.
   struct State;
 
 private:
@@ -201,7 +191,7 @@ private:
 
   std::unique_ptr<State> state_;
 
-  // One transfer in whichever direction, which the two above are named views of.
+  // One transfer in either direction; the two functions above are views of it.
   base::Async<bool> transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
                              uint64_t offset, bool writing);
 
@@ -210,80 +200,75 @@ private:
   bool readOnly_ = false;
 };
 
-// What a format has to know how to do.
+// The operations a file system format implements.
 class Format {
 public:
   virtual ~Format() = default;
 
-  // What this format is called, for anything that prints what it mounted.
+  // The format's name, for printing what was mounted.
   virtual const char *name() const = 0;
 
-  // Reads whatever the format keeps at the front of a volume. False for one this cannot read, which
-  // is the ordinary answer rather than a failure: it is how a volume is matched to a format.
+  // Reads the format's header from the front of a volume. False if this format cannot read it,
+  // which is how a volume is matched to a format, not an error.
   virtual base::Async<bool> probe(Reader &reader) = 0;
 
-  // What the volume calls itself, learned while probing. Empty for one that carries no label.
+  // The volume label, read while probing. Empty if there is none.
   virtual const std::string &label() const = 0;
 
-  // A stable, format-qualified identity learned while probing. Unlike a label, this is for
-  // selecting a volume rather than naming a mount point.
+  // A stable, format-qualified identity read while probing. Unlike the label, it is for selecting a
+  // volume, not naming a mount point.
   virtual const std::string &identifier() const = 0;
 
-  // Whether the volume itself refuses to be written to, whatever the device and the mount allow.
+  // Whether the volume itself refuses writes, regardless of the device and mount.
   //
-  // Asked after probe(), because it is something a format learns by reading the volume. A sealed
-  // volume answers true: a digest of a volume that then changed would be a digest of nothing, so
-  // the only way for the answer to stay true is for there to be no second answer.
+  // Called after probe(), since it is read from the volume. A sealed volume returns true: a digest
+  // of a volume that then changed would be meaningless.
   virtual bool readOnly() const { return false; }
 
-  // The directory a mount produces.
+  // The root directory's inode.
   virtual Inode root() const = 0;
 
-  // Everything in a directory, in the order the format holds it.
+  // Every entry in a directory, in the format's order.
   virtual base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) = 0;
 
-  // What a symbolic link names. False for anything that is not one, and for a format that cannot
-  // hold one -- which is what the default here says, so a format gains links by overriding this and
-  // saying Kind::kSymlink in a listing, and by nothing else.
+  // A symbolic link's target. False for anything that is not a link, and for formats without links
+  // (the default). A format supports links by overriding this and reporting Kind::kSymlink in
+  // listings.
   virtual base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) {
     (void)reader, (void)link, (void)into;
     co_return false;
   }
 
-  // Where the byte at `offset` of a file lives. A length of zero is the end of what this file has
-  // there, which is what stops the fetch loop.
+  // Where the byte at `offset` of a file is stored. A zero length marks the end of the file, which
+  // ends the fetch loop.
   virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) = 0;
 
-  // The bytes at a range of a file, for a file whose bytes are not simply somewhere on the volume.
+  // The bytes of a range of a file whose contents are not stored as-is on the volume.
   //
-  // The second entry point services/files.md anticipated. `extent` answers with a location, which
-  // is the whole of what a format has to say when the bytes on the disk are the bytes of the file;
-  // a compressed one has neither the same bytes nor the same number of them, so there is nothing a
-  // location could mean. This produces them instead.
+  // `extent` returns a location, which suffices when the bytes on disk are the file's bytes. A
+  // compressed file's stored bytes differ in content and length, so this produces them instead.
   //
-  // `into` is `length` bytes and is already zeroed, so a range that runs past the end of the file
-  // needs nothing done to it. Only called for a file a listing marked `compressed`.
+  // `into` is `length` bytes, already zeroed, so ranges past the end of the file need nothing. Only
+  // called for files a listing marked `compressed`.
   virtual base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                                   uint8_t *into) {
     (void)reader, (void)file, (void)offset, (void)length, (void)into;
     co_return false;
   }
 
-  // Everything below this line changes the volume. A format that cannot write says so by leaving
-  // them refusing, which is what the base implementations do.
+  // Everything below modifies the volume. A read-only format leaves the default implementations,
+  // which refuse.
   //
-  // They are named by parent and name rather than by inode, because what has to change is the entry
-  // the *parent* holds: a file's length, its first block and the time it was written are all
-  // recorded there, and an inode is not enough to find it. It is also what lets a file that had no
-  // blocks at all acquire some -- which for a format whose inode is its first block, as FAT's is,
-  // changes what the file is called.
+  // They take a parent directory and name rather than an inode because the parent's entry is what
+  // changes: a file's length, first block and modification time are recorded there, and an inode
+  // alone is not enough to find it. It also lets a file with no blocks acquire some, which for a
+  // format whose inode is its first block (FAT) changes the file's inode.
 
-  // Makes sure the volume has somewhere for the bytes at [offset, offset + length) of a file to go,
-  // finding room for them if it does not.
+  // Ensures the volume has space for bytes [offset, offset + length) of a file, allocating it if
+  // needed.
   //
-  // Asked before a write is allowed rather than at writeback, which is the whole reason it exists:
-  // discovering there was nowhere to put the bytes once they had already been written is the
-  // failure this avoids. `into` receives what the file's entry says afterwards.
+  // Called before a write is allowed rather than at writeback, so running out of space is
+  // discovered before the data is written. `into` receives the file's updated entry.
   virtual base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
                                      uint64_t offset, uint64_t length, uint64_t modified,
                                      Entry &into) {
@@ -292,107 +277,102 @@ public:
     co_return false;
   }
 
-  // Sets a file's length, finding room for it or giving room back. `into` receives what its entry
-  // says afterwards.
+  // Sets a file's length, allocating or freeing space. `into` receives the updated entry.
   virtual base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
                                      uint64_t size, uint64_t modified, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)size, (void)modified, (void)into;
     co_return false;
   }
 
-  // Changes only the time in a name's entry. Kept separate from truncate so that directories and
-  // symbolic links can be timestamped without pretending they have a file length to change.
+  // Changes only the modification time in an entry. Separate from truncate so directories and
+  // symbolic links can be timestamped without a file length.
   virtual base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
                                         uint64_t modified, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)modified, (void)into;
     co_return false;
   }
 
-  // Puts a new name in a directory. False for a name that already exists, one this format cannot
-  // hold, or a volume with no room for it.
+  // Adds a name to a directory. False if the name exists, cannot be represented in this format, or
+  // there is no room.
   virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                                    bool isDirectory, uint64_t modified, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)isDirectory, (void)modified, (void)into;
     co_return false;
   }
 
-  // Takes one out, and gives back whatever it occupied. A directory that still holds something is
-  // refused rather than emptied.
+  // Removes a name and frees what it occupied. A non-empty directory is refused rather than
+  // emptied.
   virtual base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) {
     (void)reader, (void)directory, (void)name;
     co_return false;
   }
 
-  // What was just written to a file, before it goes to the volume.
+  // Reports data just written to a file, before it goes to the volume.
   //
-  // A format that records nothing about the bytes themselves ignores this, which is what the
-  // default does and what FAT wants. A format whose pointers carry the checksum of what they point
-  // at cannot: the library is what moves the bytes, so the format would otherwise be recording a
-  // hash of something it never saw. This is the one place a format is told about contents, and it
-  // is told rather than asked -- it still does not decide where they go or when they are written.
+  // Formats that record nothing about contents ignore this (the default, and what FAT does). A
+  // format whose pointers carry checksums of their targets needs it: the library moves the bytes,
+  // so the format would otherwise record hashes of data it never saw. This is the only place a
+  // format sees file contents, and it is informed rather than asked; it still does not decide where
+  // or when the data is written.
   //
-  // `offset` is where in the file they belong, `bytes` is what is about to be written and stays
-  // valid only for the call, and `length` is a whole number of the format's own blocks.
+  // `offset` is the data's position in the file, `bytes` is valid only for the call, and `length`
+  // is a whole number of format blocks.
   virtual base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                                   uint64_t length) {
     (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
     co_return true;
   }
 
-  // Keeps the volume as it is now, under a name.
+  // Records the volume's current state under a name.
   //
-  // Instant, and not because it is deferred: a format that never overwrites already has every block
-  // of the current state on the disk, so keeping it is keeping a root -- a name and the header that
-  // names the tree. There is nothing to copy. A format that overwrites cannot do this at all, which
-  // is what the refusing default says.
+  // Instant without deferring work: a format that never overwrites already has every block of the
+  // current state on disk, so a snapshot is just a named root. Formats that overwrite cannot
+  // support this (the default refuses).
   //
-  // What it costs is on the other side. A block a later write stops using may still be the
-  // snapshot's, so the space cannot be given back one transaction at a time any more; see
-  // `forgetSnapshot` and services/storage.md.
+  // The cost comes later: a block a later write stops using may still belong to the snapshot, so
+  // space cannot be freed transaction by transaction; see `forgetSnapshot` and services/storage.md.
   virtual base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) {
     (void)reader, (void)name, (void)when;
     co_return false;
   }
 
-  // Every snapshot this volume holds, oldest first.
+  // Every snapshot on the volume, oldest first.
   virtual base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) {
     (void)reader, (void)into;
     co_return true;
   }
 
-  // Drops one, and takes back whatever nothing else is still using.
+  // Deletes a snapshot and frees whatever nothing else uses.
   //
-  // Which is the expensive half and is meant to be: what a block is still needed by is any live
-  // root, and working that out is a walk of all of them. It is why taking a snapshot and living
-  // with one cost nothing.
+  // This is the expensive operation, by design: finding what still uses a block means walking every
+  // live root. It is why taking and keeping snapshots is cheap.
   virtual base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) {
     (void)reader, (void)name;
     co_return false;
   }
 
-  // Puts everything this transaction changed on the volume, and does not answer until it is there.
+  // How much space the volume has. False if the format cannot say (an in-memory archive has no free
+  // space and no way to get any); not an error.
   //
-  // Called at the flush points the library already has -- File.flush, the timer, and a resize -- so
-  // a format that writes as it goes has nothing to do here. One that does not, because it never
-  // overwrites and so has to publish a whole new tree at once, does all of its writing here. See
-  // services/storage.md.
-  // How much room the volume has. False is a format that cannot say, which is a real answer rather
-  // than a failure: an archive already in memory has no free space and no way to have any.
-  //
-  // Asked rather than kept, because on some formats it costs a scan -- which is why mounting does
-  // not ask and only df does.
+  // Computed on request rather than maintained, since some formats need a scan, which is why
+  // mounting does not ask and only df does.
   virtual base::Async<bool> space(Reader &reader, Space &into) {
     (void)reader, (void)into;
     co_return false;
   }
 
+  // Writes everything this transaction changed to the volume, returning once it is there.
+  //
+  // Called at the library's existing flush points (File.flush, the timer, and a resize), so a
+  // format that writes as it goes has nothing to do. A format that never overwrites, and so must
+  // publish a whole new tree at once, does all its writing here. See services/storage.md.
   virtual base::Async<bool> commit(Reader &reader) {
     (void)reader;
     co_return true;
   }
 
-  // Gives one of them a different name, within the one directory. What it names is unchanged --
-  // same blocks, same length, same time -- so this is the entry being rewritten and nothing else.
+  // Renames an entry within a directory. The target is unchanged (same blocks, length and time);
+  // only the entry is rewritten.
   virtual base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
                                    const std::string &to, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)to, (void)into;

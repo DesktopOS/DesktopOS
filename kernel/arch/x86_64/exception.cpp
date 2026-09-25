@@ -16,22 +16,20 @@
 
 namespace desktop::kernel {
 
-// A fault in ring three is the process's problem: report it and destroy the process rather than
-// bringing the system down with it. In ring zero the same fault is a kernel bug and there is
-// nothing to blame it on, so it panics.
+// A fault in ring three is the process's problem: report it and end the process rather than the
+// system. In ring zero the same fault is a kernel bug, so it panics.
 //
-// The whole process and not only the faulting thread. A thread that has died in the middle of
-// whatever it was doing leaves the rest of the process holding whatever it was holding, with no way
-// to find out that it should stop; the state a program shares between its threads is exactly the
-// state a fault leaves unreasonable.
+// The whole process ends, not just the faulting thread. A thread that dies mid-operation leaves the
+// rest of the process holding whatever state it was changing, with no way to know, and state shared
+// between threads is exactly what a fault leaves inconsistent.
 //
-// This is what pageFaultHandler does, and every exception a program can raise for itself needs it
-// too now that a program chooses its own threads' entry points and stacks.
+// pageFaultHandler does the same, and every exception a program can raise needs it, since programs
+// choose their threads' entry points and stacks.
 static void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (frame->cs & 3) {
-    // These arrive through interrupt gates, so the interrupt flag is off. Ending a process wakes
-    // threads and asks other processors to reschedule, neither of which can be done from behind a
-    // closed interrupt flag; the fault has been recorded by now, and nothing below reads cr2.
+    // These arrive through interrupt gates, so interrupts are off. Ending a process wakes threads
+    // and asks other processors to reschedule, which needs interrupts on; the fault is already
+    // recorded and nothing below reads cr2.
     asm volatile("sti");
 
     DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what, currentProcess()->getId(),
@@ -45,8 +43,8 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
   panic(what, frame);
 }
 
-// The handlers named in arch/traps.inc have C linkage: the entry stubs in kernel.S are generated
-// from that same list, and assembly cannot spell a mangled name.
+// The handlers listed in arch/traps.inc have C linkage: the kernel.S entry stubs are generated from
+// the same list, and assembly cannot use mangled names.
 extern "C" void alignmentCheckHandler(TrapFrame *frame) {
   terminateOrPanic("Alignment check exception", frame);
 }
@@ -121,11 +119,11 @@ void terminateHandler() {
   panic("An unexpected exception has occurred");
 }
 
-// One stub serves every vector the kernel installs no handler at, so the vector is not an argument
-// and has to be asked of the controller. The in-service registers name what it has delivered and is
-// still waiting to be told the end of; the highest bit set is what is being serviced now. A
-// spurious interrupt sets none of them, and neither does an exception, so nothing in service is
-// itself the answer: the trap came from the processor or from outside the local controller.
+// One stub serves every vector without a handler, so the vector is not passed and must be read from
+// the controller. The in-service registers show what it delivered and awaits end-of-interrupt for,
+// and the highest set bit is what is being serviced. A spurious interrupt or an exception sets
+// none, so if nothing is in service the trap came from the processor or from outside the local
+// APIC.
 void unexpectedTrapHandler(TrapFrame *frame) {
   int vector = -1;
 

@@ -29,9 +29,9 @@ public:
   const Value &document() const noexcept { return document_; }
   const Value *node(std::string_view path) const noexcept;
 
-  // Whether the node at a path, or any node above it, is marked `"readOnly": true`. A read-only
-  // value is its schema default: a Store refuses a layer that sets one, so its files cannot
-  // override it and set() and reset() cannot change it.
+  // Whether the node at a path, or any ancestor, is marked `"readOnly": true`. A read-only value is
+  // always its schema default: a Store refuses layers that set one, so files, set() and reset()
+  // cannot change it.
   bool readOnly(std::string_view path) const noexcept;
 
   // Applies schema defaults without changing explicitly supplied values.

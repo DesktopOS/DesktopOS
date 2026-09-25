@@ -45,7 +45,7 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
     return;
   }
 
-  // Both, because the pixels it has left are as much of a change as the ones it has taken.
+  // Both, since the pixels it vacated changed as much as those it now covers.
   damage(existing->frame);
   existing->frame = frame;
   existing->where = content;
@@ -62,8 +62,8 @@ void Scene::raise(uint32_t window) {
       return;
     }
 
-    // Rotated rather than erased and pushed, so the windows it passes keep their order relative to
-    // each other. What it covers has to be drawn again, because it was not drawn over before.
+    // Rotated rather than erased and reinserted, so the windows it passes keep their relative
+    // order. What it now covers must be redrawn.
     auto moved = std::move(*entry);
     windows_.erase(entry);
     damage(moved.frame);
@@ -83,8 +83,7 @@ void Scene::decorate(uint32_t window, const Chrome &chrome) {
     return;
   }
 
-  // Only the caption. The border is the same border whether a window is being typed at or a button
-  // under the pointer, so redrawing it would be redrawing what nothing changed.
+  // Only the caption. The border does not change with focus or hover, so it is not redrawn.
   damage(frame_.captionOf(existing->frame));
 }
 
@@ -106,22 +105,22 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
     return;
   }
 
-  // Nothing is damaged for a window that was already being drawn. A commit says which of its pixels
-  // changed and that is what the caller passes to damageWindow; a window that swapped to the other
-  // of two buffers it had already drawn the same thing into has changed nothing.
+  // Nothing is damaged for a window already being drawn. A commit reports which pixels changed and
+  // the caller passes that to damageWindow; a window swapping to another buffer with identical
+  // content changed nothing.
   //
-  // A first buffer is different. Until one arrives the window is skipped whole, chrome included, so
-  // the damage that placed it is spent painting the background over it -- and the commit that
-  // follows damages only the content. The frame has to be marked at the moment there is something
-  // to draw it around, or a window keeps the borders it never got.
+  // A first buffer is different. Until one arrives the window is skipped entirely, chrome included,
+  // so the damage that placed it was spent painting background, and the following commit damages
+  // only the content. The frame must be marked when there is first something to draw it around, or
+  // the window never gets its borders.
   auto drawn = existing->shown();
   auto outdated = existing->outdated();
   existing->buffer = buffer;
   existing->fittedWidth = existing->where.width;
   existing->fittedHeight = existing->where.height;
 
-  // What an outdated buffer left uncovered or cropped is now the client's to draw, and a commit's
-  // damage only says what changed since its last frame.
+  // Whatever an outdated buffer left uncovered or cropped must now be drawn by the client, and a
+  // commit's damage only reports changes since its previous frame.
   if (drawn && outdated) {
     damage(existing->where);
   }
@@ -166,10 +165,9 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   const auto &where = existing->where;
   const auto &buffer = existing->buffer;
 
-  // A buffer copied pixel for pixel moves rectangle for rectangle. One that is resampled has the
-  // pixels a rectangle of it reaches found the same way draw() finds them -- by mapping the edges
-  // and rounding outward, so that a rectangle rounded here never leaves a pixel of the screen
-  // stale.
+  // An unscaled buffer maps rectangles directly. For a resampled one, the affected screen pixels
+  // are found as draw() finds them, by mapping the edges and rounding outward, so no screen pixel
+  // is left stale.
   if (buffer.pixels == nullptr || !existing->resampled()) {
     damage(Rectangle{where.x + what.x, where.y + what.y, what.width, what.height});
     return;
@@ -203,8 +201,8 @@ void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
 }
 
 void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) {
-  // The chrome first, because it is what fills the part of a window the client's buffer does not
-  // reach. Nothing of it is drawn twice: the content is painted from the buffer below.
+  // Chrome first, since it fills the part of the window the client's buffer does not. Nothing is
+  // drawn twice: the content comes from the buffer below.
   if (window.decorated()) {
     frame_.paint(canvas, window.frame, window.chrome, what);
   }
@@ -212,15 +210,15 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   const auto &buffer = window.buffer;
   const auto &where = window.where;
 
-  // What is left after the chrome. A damage rectangle covers the frame, so the buffer is copied
-  // into the part of it the content reaches and nowhere else.
+  // The area inside the chrome. A damage rectangle covers the frame, so the buffer is copied only
+  // into the part the content occupies.
   auto part = where.meet(what);
   if (part.empty()) {
     return;
   }
 
-  // An outdated buffer is copied unscaled into the corner it was drawn from, and what it does not
-  // reach is the face colour rather than whatever was under it.
+  // An outdated buffer is copied unscaled into its top-left corner, and the uncovered area is
+  // filled with the face color.
   auto target = where;
   if (!window.resampled()) {
     target.width = buffer.width;
@@ -237,8 +235,8 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   const SkPixmap pixels(
       SkImageInfo::Make(buffer.width, buffer.height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
       buffer.pixels, buffer.stride);
-  // The raster canvas consumes this borrowed image synchronously. The compositor
-  // retains the submitted buffer until composition/display completion.
+  // The raster canvas consumes this borrowed image synchronously. The compositor retains the
+  // submitted buffer until composition and display complete.
   auto image = SkImages::RasterFromPixmap(pixels, nullptr, nullptr);
   if (!image) {
     return;
@@ -261,9 +259,9 @@ Rectangle Scene::cursor() const {
     return {};
   }
 
-  // Rounded outward, so that the rectangle the arrow damages is never smaller than the arrow: a
-  // pixel left out here is a pixel of an old arrow left on the screen. The hotspot is where the
-  // pointer is, so the picture reaches that far up and to the left of it.
+  // Rounded outward so the damaged rectangle is never smaller than the arrow; a missed pixel would
+  // leave part of an old arrow on screen. The hotspot is the pointer position, so the image extends
+  // up and to the left of it by the hotspot offset.
   auto factor = cursorFactor();
   auto size = arrow_->size();
   auto hotspot = arrow_->hotspot();
@@ -294,7 +292,7 @@ void Scene::placeCursor(int32_t x, int32_t y) {
     return;
   }
 
-  // Both, because the pixels it has left are as much of a change as the ones it has taken.
+  // Both, since the pixels it vacated changed as much as those it now covers.
   damage(cursor());
   cursorX_ = x;
   cursorY_ = y;
@@ -334,8 +332,8 @@ std::vector<Rectangle> Scene::composite() {
   auto &canvas = *surface->getCanvas();
 
   for (const auto &what : damage_) {
-    // The lowest window that covers the whole of this rectangle hides everything under it, so
-    // drawing starts there and the background is not painted.
+    // The lowest window covering this entire rectangle hides everything below it, so drawing starts
+    // there and the background is skipped.
     size_t from = 0;
     bool background = true;
 
@@ -364,9 +362,8 @@ std::vector<Rectangle> Scene::composite() {
       }
     }
 
-    // Last, and over everything. A window that was redrawn under the arrow is a window that drew
-    // over it, so the arrow is put back inside every rectangle it falls in rather than only when it
-    // moved.
+    // Last, over everything. Any window redrawn under the arrow drew over it, so the arrow is
+    // redrawn in every rectangle it overlaps, not only when it moves.
     if (cursorShown_) {
       auto part = cursor().meet(what);
       if (!part.empty()) {

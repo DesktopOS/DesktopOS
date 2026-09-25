@@ -32,28 +32,27 @@ public:
   uint64_t getMinExpiration() const;
   friend void processTimers(void *context);
 
-  // What a handle to one of these permits.
+  // Rights a handle to a timer can carry.
   using Rights = TimerRights;
 
   ObjectType type() const override { return ObjectType::kTimer; }
 
-  // Arms the timer, replacing whatever it was set to. The window is what lets several timers expire
-  // in one interrupt: the timer may fire any time between the two, and a max of zero asks for it at
-  // the minimum exactly.
+  // Arms the timer, replacing any previous setting. It may fire any time between the two
+  // expirations, which lets several timers expire in one interrupt; a max of zero means exactly at
+  // the minimum.
   //
-  // This leaves the timer unsignalled, so a binding or a wait made before it is one that will hear
-  // about this expiry rather than the last one.
+  // Leaves the timer unsignalled, so a binding or wait made before this hears about this expiry,
+  // not the previous one.
   void set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
 
-  // Disarms the timer, and says whether it was armed. It does not unsignal: a timer that has
-  // already fired has fired, and a caller wanting it unsignalled sets it again.
+  // Disarms the timer and returns whether it was armed. Does not unsignal: a timer that fired has
+  // fired, and a caller wanting it unsignalled sets it again.
   //
-  // Membership of the queues is the whole of the question, and it is asked under the queue lock,
-  // because processTimers takes a timer out of them and then signals and closes it outside -- so
-  // one this does not find is already on its way out through there, and the reference the queues
-  // held belongs to that path.
+  // Only queue membership matters, checked under the queue lock: processTimers removes a timer from
+  // the queues and then signals and closes it outside the lock, so one not found here is already on
+  // that path, which owns the queues' reference.
   //
-  // The caller must hold a reference, since this drops the one the queues held.
+  // The caller must hold a reference, since this drops the queues'.
   bool cancel();
 
 private:
@@ -85,9 +84,8 @@ typedef boost::intrusive::multiset<Timer, boost::intrusive::base_hook<TimerMinHo
                                    boost::intrusive::compare<CompareTimersMin>>
     MinTimerQueue;
 
-// The pending timers, ordered by each end of the window they may expire in. The queues are here
-// rather than beside kernel/timer.cpp because the timer interrupt in arch/x86_64/time.cpp is what
-// decides when to look at them.
+// Pending timers, ordered by each end of their expiry window. Declared here rather than in
+// kernel/timer.cpp because the architecture's timer interrupt decides when to process them.
 extern MaxTimerQueue TimerQueueMax;
 extern MinTimerQueue TimerQueueMin;
 extern Spinlock TimerQueueLock;

@@ -10,22 +10,19 @@ cxxabi_library_flags = user_flags + user_visibility_flags + user_include + [
   '-I' + libcxx_src,
   '-I' + libcxxabi_src,
   '-I' + libunwind_src,
-  # libunwind reaches for dladdr to put a function name on a frame. mlibc keeps
-  # Dl_info behind its glibc option, which this build does not enable, and the
-  # name backs unw_get_proc_name -- which nothing on the path from throw to
-  # catch calls.
+  # libunwind uses dladdr to name frames. mlibc keeps Dl_info behind its glibc option, which this
+  # build does not enable, and the name only backs unw_get_proc_name, which throwing and catching
+  # never call.
   #
-  # Not _LIBUNWIND_IS_BAREMETAL, which would also switch the frame tables over
-  # to linker-defined bounds and give up the PT_GNU_EH_FRAME lookup that the
-  # eventual loader needs.
+  # Not _LIBUNWIND_IS_BAREMETAL, which would also switch frame table lookup to linker-defined bounds
+  # and give up the PT_GNU_EH_FRAME lookup that dynamically loaded objects need.
   '-D_LIBUNWIND_USE_DLADDR=0',
 ]
 
-# thread_atexit.cpp is first party and everything else here is upstream's. See
-# that file for what libc++abi leaves out on a target that is not Linux.
+# thread_atexit.cpp is first-party and everything else here is upstream. See that file for what
+# libc++abi omits on non-Linux targets.
 #
-# It is not compiled with the -w above, which is there to silence upstream's
-# warnings rather than to hide our own.
+# It is not compiled with the -w above, which silences upstream's warnings, not ours.
 cxxabi_port_library = static_library(
   'c++abi_port',
   files('thread_atexit.cpp'),
@@ -38,8 +35,8 @@ cxxabi_library = static_library(
   'c++abi',
   libcxxabi_sources + libcxxabi_user_sources + libunwind_cpp_sources + libunwind_c_sources + libunwind_asm_sources,
   link_whole: [cxxabi_port_library],
-  # The interface headers end with the generated calls.h, and mlibc's headers
-  # are reachable from here, so the generator has to have run first.
+  # The interface headers include the generated calls.h, reachable through mlibc's headers, so the
+  # generator must run first.
   sources: system_call_generated_headers,
   c_args: cxxabi_library_flags,
   cpp_args: cxxabi_library_flags + user_cxx_flags,

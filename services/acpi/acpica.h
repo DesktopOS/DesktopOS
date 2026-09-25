@@ -7,9 +7,9 @@
  **********************************************************/
 #pragma once
 
-// ACPICA's own headers. They are reached from here rather than being included directly so that the
-// C linkage and the two suppressions sit in one place: every source in this service needs them, and
-// a declaration read without the linkage produces a name the library does not define.
+// ACPICA's headers, included through this file so the C linkage and the warning suppressions are in
+// one place: every source in this service needs them, and a declaration seen without C linkage
+// names a symbol the library does not define.
 extern "C" {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"

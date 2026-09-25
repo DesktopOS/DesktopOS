@@ -51,33 +51,30 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 
-// What owns the display and decides what the screen is made of. See services/windows.md.
+// Owns the display and decides what is on screen. See services/windows.md.
 //
-// It takes the framebuffer the way the console used to, and hands every client memory of its own to
-// draw into instead. The pixels cross no channel in either direction: a client writes to a pageset
-// this minted and says which rectangle changed, and this copies that rectangle onto the screen.
+// Each client gets its own memory to draw into. Pixels never cross a channel: a client writes to a
+// pageset the compositor created and reports the changed rectangle, which is copied to the screen.
 //
-// **Nothing here uses printf.** This is underneath the console, which is what printf reaches, so a
-// line printed from inside it would be a program blocked on a service blocked on it. What it has to
-// say it says through the Logger, like every other service.
+// Nothing here uses printf. The compositor sits beneath the console that printf reaches, so
+// printing from here could deadlock. It logs through the Logger like every other service.
 namespace {
 
-// How dense the screen is taken to be, in 120ths, when settings cannot say. There is nothing to
-// ask the device: virtio-gpu negotiates no EDID, so it knows how many pixels it has and nothing
-// about how large they are. 240 is two pixels to the logical unit, which is what the schema
-// defaults to as well; this constant is only what a broken install falls back on.
+// The screen density in 120ths, used when settings are unavailable. virtio-gpu negotiates no EDID,
+// so the device reports its pixel count but not their physical size. 240 is two pixels per logical
+// unit, also the schema default; this constant is only a fallback for a broken install.
 constexpr uint32_t kFallbackScale = 240;
 constexpr uint32_t kGpuMemoryHost3d = 2;
 constexpr uint32_t kGpuBlobMappable = 1;
 
-// system.display, read once at startup and followed for as long as the compositor runs.
+// system.display, read at startup and followed while the compositor runs.
 //
-// Settings spell the scale as a multiplier a person reads and writes -- 2.0 is 200% -- and
-// everything below here counts in 120ths of a logical unit, so this is the one place the two meet.
+// Settings express the scale as a multiplier (2.0 is 200%), while everything below counts in 120ths
+// of a logical unit; this class converts between the two.
 //
-// Absent settings files are not a failure: the schema's default is the system's answer. /Home is
-// published only once its volume attaches, so a compositor that started first composes at the
-// system scale until the watcher finds the user's file there.
+// Missing settings files are not a failure: the schema default applies. /Home is published only
+// when its volume attaches, so a compositor that starts first uses the system scale until the
+// watcher finds the user's file.
 class DisplaySettings {
 public:
   DisplaySettings() {
@@ -94,7 +91,7 @@ public:
     }
   }
 
-  // The screen's density in 120ths.
+  // The screen density in 120ths.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
 
   // Calls `changed` with the new density whenever the saved scale changes, until this is destroyed.
@@ -127,28 +124,25 @@ private:
 
   std::unique_ptr<desktop::settings::Store> store_;
 
-  // After the store, so that it is destroyed first.
+  // Declared after the store so it is destroyed first.
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
 
-// The font a caption is drawn in. Bold, because that is what Windows 2000 draws one in and what the
-// frame's other measurements were taken against.
+// The caption font. Bold, matching Windows 2000, against which the frame's other measurements were
+// taken.
 //
-// Named here rather than configured: there is nothing yet that installs a font, and a compositor
-// that read the name of one from a file would be a compositor that cannot draw a caption until the
-// file says something.
+// Hard-coded rather than configured, since nothing installs fonts yet.
 constexpr const char *kTitleFont = "NotoSans-Bold";
 
-// The face for a scale, or null when there is no font to make one from -- which a caller has to
-// survive. A compositor that cannot read a font still draws every window, its borders and its
-// buttons; what it loses is the words in the caption.
+// The caption face for a scale, or null if the font is unavailable, which callers must handle.
+// Without a font the compositor still draws windows, borders and buttons, but not caption text.
 std::unique_ptr<desktop::font::Face> openTitleFace(desktop::font::Font *font, uint32_t scale) {
   if (font == nullptr) {
     return nullptr;
   }
 
-  // The title's size in logical units put through the screen's density, which is the same
-  // arithmetic every other measurement in a frame goes through. See Frame::kTitleSize.
+  // The title's logical size scaled by screen density, like every other frame measurement. See
+  // Frame::kTitleSize.
   auto pixels = desktop::window::pixelsFor(desktop::compositor::Frame::kTitleSize, scale);
   return font->at(pixels);
 }
@@ -164,24 +158,23 @@ using desktop::compositor::Seat;
 
 using desktop::compositor::WindowService;
 
-// A dragged edge in the output's pixels as a logical coordinate. Signed, because a drag can pull an
-// edge past the left or the top of the screen; the layout is what stops it there.
+// Converts a dragged edge from output pixels to a logical coordinate. Signed, since a drag can go
+// past the left or top of the screen; the layout clamps it.
 int32_t logicalPoint(int32_t pixels, uint32_t scale) {
   auto magnitude = static_cast<int32_t>(
       desktop::compositor::logicalFor(static_cast<uint32_t>(pixels < 0 ? -pixels : pixels), scale));
   return pixels < 0 ? -magnitude : magnitude;
 }
 
-// The screen, and everything on it.
+// The screen and everything on it.
 //
-// One of these for the program: there is one display, so there is one of these, which is the same
-// arrangement the console's Input has for the same reason. What it holds that the two pure classes
-// do not is the framebuffer, the device, and the windows as objects rather than as numbers.
+// One per program, since there is one display. Beyond the two pure classes, it holds the
+// framebuffer, the device, and the windows as objects.
 class Screen {
 public:
-  // Both out of line, because a vector of windows cannot be destroyed where WindowService is still
-  // only a name. The two reach into each other -- a window commits to the screen and the screen
-  // tells a window what to be -- and this is the one place that costs something.
+  // Both defined out of line, since a vector of windows cannot be destroyed where WindowService is
+  // incomplete. The two classes refer to each other: a window commits to the screen, and the screen
+  // configures windows.
   Screen(desktop::base::Executor &executor, uint32_t scale);
   ~Screen();
 
@@ -192,24 +185,24 @@ public:
   uint32_t scale() const { return scale_; }
   uint32_t generation() const { return generation_; }
 
-  // A window and its channel, or an invalid handle when one could not be made. The title is what
-  // the frame around it says; nothing else reads it.
+  // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
+  // only in the window's frame.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role);
 
-  // Drops the windows whose channels have closed. Swept rather than notified, exactly as the
-  // console sweeps its callers -- but a window's server says when its loop has ended, because a
-  // client that has gone commits no more frames and so nothing else would ask.
+  // Drops windows whose channels have closed. Swept rather than notified, like the console's
+  // callers; a window's server reports when its loop ends, since a departed client commits no more
+  // frames that would otherwise trigger a pass.
   void reap();
 
-  // Asks a window to close, which is what pressing close on its frame does. What takes it down is
-  // the client closing its channel, which reap() sweeps.
+  // Asks a window to close, as its frame's close button does. The window goes away when the client
+  // closes its channel, which reap() sweeps.
   void closeWindow(uint32_t identifier);
 
-  // Asks every window to close and answers how many were asked. See Compositor.closeAll.
+  // Asks every window to close and returns how many were asked. See Compositor.closeAll.
   uint32_t closeAllWindows();
 
-  // Which cursor a window's content wants, by name, as Window.setCursor says it. False for a name
-  // the Cursors set does not hold. Empty is the arrow.
+  // Sets a window's content cursor by name, as in Window.setCursor. False if the Cursors set lacks
+  // the name. Empty means the arrow.
   bool chooseCursor(uint32_t identifier, std::string_view name);
 
   Scene &scene() { return scene_; }
@@ -217,66 +210,65 @@ public:
 
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
-  // Takes an overlay's requested rectangle in logical units, holds it inside the screen, records it
-  // and lays everything out again. False for a window that is not an overlay, which is what makes
-  // setGeometry kNoCall for the other two kinds.
+  // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
+  // False for a window that is not an overlay, which makes setGeometry return kNoCall for other
+  // kinds.
   bool reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width, uint32_t &height);
 
-  // The most overlays one screen will hold, and how large one is before its client has said.
+  // The maximum number of overlays per screen, and an overlay's size before its client sets one.
   static constexpr size_t kMaximumOverlays = 8;
   static constexpr uint32_t kOverlayStartExtent = 1;
 
-  // Says the frame around each window has changed, whether or not the layout did.
+  // Marks every window's frame as changed, whether or not the layout changed.
   void redecorate();
 
-  // Says the display is a different size now. The windows are laid out again and told.
+  // Handles a new display size: windows are laid out again and notified.
   bool resize(uint32_t width, uint32_t height, uint32_t stride);
 
-  // Says the screen is a different density now, which is the same work as a new mode of the same
-  // pixels: the logical screen changes size, and every window is laid out again and told its scale.
+  // Handles a new screen density, which works like a new mode: the logical screen size changes, and
+  // every window is laid out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Works out where every window goes, tells the ones whose answer changed, and marks what moved.
+  // Computes every window's position, notifies those that changed, and marks what moved.
   void arrange();
 
-  // What the pointer device counts in, asked of it once at startup.
+  // The pointer device's coordinate system, queried once at startup.
   void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
 
-  // One report from each device. The cursor is moved here and nowhere else: a driver says what its
-  // device said, and where that puts the pointer on this screen is this program's arithmetic.
+  // One report from each device. Only this program moves the cursor: a driver reports what its
+  // device said, and the compositor computes where that puts the pointer.
   void pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                int32_t scrollVertical, int32_t scrollHorizontal);
   void key(uint16_t code, uint8_t action);
 
-  // Says there is something to put on the screen. One pass runs at a time and it goes round again
-  // for whatever arrived while it was waiting, so a second call while one is running is nothing.
+  // Requests a composition pass. One pass runs at a time and repeats for anything that arrived
+  // meanwhile, so calling this during a pass does nothing extra.
   void wake();
 
-  // The window with this identifier, or nothing for one that has gone. Looked up rather than held
-  // across a wait: a client can close its channel at any point, and reaping it is what makes a
-  // pointer to it stale.
+  // The window with this identifier, or null if it is gone. Looked up rather than held across
+  // waits, since a client can close its channel at any time and reaping invalidates pointers.
   WindowService *windowFor(uint32_t identifier);
 
   desktop::base::Executor &executor() { return executor_; }
 
 private:
-  // Composites, puts the result on the screen, and answers the commits it carried.
+  // Composites, presents the result, and answers the commits it included.
   desktop::base::Task present();
 
-  // Hands each event to the window the seat addressed it to. A window that has gone is one whose
-  // events go nowhere, which is what the lookup is for.
+  // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
 
-  // Works out which cursor the pointer shows and gives the scene that picture when it changed. The
-  // frame decides on its own chrome, and the client under the pointer on its content. Called after
-  // anything that can change either: a pointer report, a layout, a window choosing or going.
+  // Chooses the cursor the pointer shows and updates the scene when it changes. Frames choose their
+  // own chrome cursor and the client under the pointer chooses its content cursor. Called after
+  // anything that can change either: a pointer report, a layout, or a window choosing a cursor or
+  // going away.
   void recursor();
 
   struct Entry {
     std::unique_ptr<WindowService> service;
     std::unique_ptr<desktop::rpc::Window::Server> server;
 
-    // The cursor this window's content asked for, by name. Empty is the arrow.
+    // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
   };
 
@@ -285,8 +277,8 @@ private:
   desktop::base::Executor &executor_;
   desktop::rpc::Display::Client *display_ = nullptr;
 
-  // The whole of what the display handed out, which is its largest mode rather than its current
-  // one. Mapped once and never again: a resize moves the mode within this memory.
+  // The display's framebuffer, sized for its largest mode rather than the current one. Mapped once;
+  // a resize moves the mode within this memory.
   desktop::base::Pageset frame_;
   desktop::base::Vmar mapping_;
   uint32_t *pixels_ = nullptr;
@@ -294,32 +286,30 @@ private:
   uint32_t generation_ = 0;
   uint32_t scale_;
 
-  // The font a caption is drawn in, opened once. The mapping outlives every face made from it, so
-  // the two are held together and in this order: a Face reads through the bytes and does not own
-  // them.
+  // The caption font, opened once. The mapping must outlive every face made from it, since a Face
+  // reads the bytes without owning them, so the two are declared in this order.
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> title_;
 
-  // The pictures the frames are drawn with, opened once. The Scene copies out the icons it wants
-  // each time it is attached, so the set only has to last until then.
+  // The frame pictures, opened once. The Scene copies the icons it needs each time it is attached,
+  // so the set only needs to last until then.
   std::unique_ptr<desktop::drawing::Icons> windowIcons_;
 
-  // Every cursor in the Cursors set by name, built once: a cursor changes as the pointer crosses an
-  // edge, and building its paths each time would be building them on every such crossing. The
-  // names are what Window.setCursor accepts.
+  // Every cursor in the Cursors set, by name, built once, since the cursor changes whenever the
+  // pointer crosses an edge. These names are what Window.setCursor accepts.
   std::map<std::string, desktop::drawing::Icon, std::less<>> cursors_;
 
-  // Which of them the scene is showing. Empty until the first recursor().
+  // The cursor the scene is showing. Empty until the first recursor().
   std::string shown_;
 
-  // One overlay and where its client put it, in logical units. A vector rather than a map because
-  // there are a handful at most and the order is the order they are drawn in.
+  // One overlay and its client-chosen position in logical units. A vector rather than a map, since
+  // there are only a few and the order is draw order.
   struct Overlay {
     uint32_t window = 0;
     Rectangle area;
   };
 
-  // Where an overlay is, or nothing for a window that is not one.
+  // An overlay's record, or null for a window that is not one.
   const Overlay *overlayFor(uint32_t identifier) const;
 
   Scene scene_;
@@ -331,17 +321,17 @@ private:
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
-  // What the frames on the screen are currently drawn as. Compared against what the Seat says so
-  // that a pointer report which crosses no button redraws no caption.
+  // The frame state currently drawn, compared against the Seat's so a pointer report that crosses
+  // no button redraws no caption.
   desktop::compositor::Pointing drawn_;
 };
 
 Screen::Screen(desktop::base::Executor &executor, uint32_t scale)
     : executor_(executor), scale_(scale) {}
 
-// Holds a client's rectangle inside the screen, in logical units: moved first and shrunk only if it
-// still will not fit. Moving keeps a menu the size its content measured to, which is what a client
-// laid out against; shrinking is the answer only when the screen is smaller than the menu.
+// Clamps a client's logical rectangle to the screen: moved first, and shrunk only if it still does
+// not fit. Moving keeps a menu at the size its content was laid out for; shrinking is only for a
+// screen smaller than the menu.
 Rectangle Screen::hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const {
   auto screenWidth = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto screenHeight = desktop::compositor::logicalFor(scene_.output().height, scale_);
@@ -387,8 +377,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     return {};
   }
 
-  // Bounded so that a client cannot paper the screen with them. Nothing needs more than a menu and
-  // the dialog it came from at once, and the number is generous against that.
+  // Bounded so a client cannot fill the screen with overlays. A menu and its dialog at once is the
+  // most anything needs, and the limit is generous.
   if (overlay && (overlays_.size() >= kMaximumOverlays)) {
     return {};
   }
@@ -416,32 +406,31 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
-  // A client that has exited draws no more frames and moves no pointer, so nothing else would ask
-  // whether it is still here. The pass that wake() starts is where reaping happens, and it happens
-  // there rather than in the callback because the server saying this is a server still running.
+  // An exited client draws no frames and moves no pointer, so nothing else would trigger a pass.
+  // Reaping happens in the pass that wake() starts, not in this callback, because the server is
+  // still running when it calls back.
   server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
   server->start();
 
-  // The compositor's end is the server's from here on. It is closed by the server going away,
-  // which is what reap() does once the client's end has closed.
+  // The server owns the compositor's end from here and closes it when destroyed, which reap() does
+  // once the client's end has closed.
   (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
   if (panel) {
     panel_ = identifier;
   } else if (overlay) {
-    // Outside the layout, so it takes room from nothing. Until setGeometry says otherwise it is a
-    // small rectangle at the top left: a client that has not asked yet has not measured yet, and a
-    // window with no place at all would have nowhere for its first frame to go.
+    // Outside the layout, so it takes no space from other windows. Until setGeometry is called it
+    // is a small rectangle at the top left: the client has not measured its content yet, and the
+    // first frame needs somewhere to go.
     overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
     layout_.add(identifier);
   }
   arrange();
 
-  // After the layout, because the seat cannot be told to focus a window it has not been placed yet.
-  // A window nobody has clicked on still has to be typed at, and the newest is the one somebody
-  // just asked for.
+  // After the layout, since the seat cannot focus an unplaced window. A new window should receive
+  // typing without being clicked, so the newest one gets focus.
   std::vector<Delivery> deliveries;
   seat_.focusOn(identifier, deliveries);
   deliver(deliveries);
@@ -465,8 +454,8 @@ void Screen::reap() {
     std::erase_if(overlays_,
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
 
-    // Harmless for an overlay or the panel, neither of which the layout ever held: removing one it
-    // does not have is what holds() answers false for.
+    // Harmless for an overlay or the panel, which the layout never holds; removing an absent entry
+    // is a no-op.
     layout_.remove(identifier);
     scene_.forget(identifier);
     entry = windows_.erase(entry);
@@ -478,8 +467,8 @@ void Screen::reap() {
 uint32_t Screen::closeAllWindows() {
   uint32_t asked = 0;
   for (auto &entry : windows_) {
-    // The panel too. It is the desktop and it is a client like any other; a stop that left it
-    // drawing would be a stop with a launcher still on the screen.
+    // Including the panel: it is a client like any other, and a stop that left it running would
+    // leave a launcher on screen.
     entry.service->close();
     ++asked;
   }
@@ -493,9 +482,9 @@ void Screen::closeWindow(uint32_t identifier) {
     return;
   }
 
-  // Asked, and that is all. The window is the client's until its channel closes; what closing means
-  // -- saving, asking somebody, refusing -- is the client's too. What takes the window down is that
-  // channel going, which the server says as its loop ends and reap() sweeps.
+  // Only asks. The window belongs to the client until its channel closes, and the client decides
+  // what closing means (saving, prompting or refusing). The window is removed when the channel
+  // closes, which the server reports as its loop ends and reap() sweeps.
   desktop::base::logInfo("Asking window %u to close.", identifier);
   service->close();
 }
@@ -577,15 +566,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
 
-  // What the frames look like first, because a press that also closes a window should be seen to
-  // have gone down on it.
+  // Update the frames first, so a press that also closes a window visibly lands on it.
   if (seat_.pointing() != drawn_) {
     drawn_ = seat_.pointing();
     redecorate();
   }
 
-  // A drag says where an edge of a frame has reached, in the output's pixels. The layout works in
-  // logical units and is the one that knows whether that edge is a divider it may move.
+  // A drag reports an edge position in output pixels. The layout works in logical units and decides
+  // whether the edge is a movable divider.
   if (gesture.dragged) {
     layout_.divide(gesture.window, gesture.grip, logicalPoint(gesture.x, scale_),
                    logicalPoint(gesture.y, scale_) - (panel_ ? 36 : 0));
@@ -616,8 +604,8 @@ void Screen::arrange() {
   auto reserved = panel_ ? std::min(36u, height) : 0u;
   layout_.resize(width, height - reserved);
 
-  // An overlay whose screen shrank under it. Held again rather than left where it was, so that a
-  // menu does not end up half off the edge of a display somebody resized.
+  // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
+  // display.
   for (auto &overlay : overlays_) {
     overlay.area = hold(static_cast<int32_t>(overlay.area.x), static_cast<int32_t>(overlay.area.y),
                         overlay.area.width, overlay.area.height);
@@ -633,31 +621,30 @@ void Screen::arrange() {
       area = overlay->area;
     }
 
-    // Logical on the way in and the output's pixels from here on. The frame is inset in pixels
-    // rather than in logical units because pixelsFor(x) + pixelsFor(width) is not
-    // pixelsFor(x + width): a content rectangle worked out in logical units would be one whose
-    // edges miss the border drawn around it.
+    // Logical coordinates are converted to output pixels here. The frame is inset in pixels because
+    // pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width): a content rectangle computed in
+    // logical units would not line up with the border drawn around it.
     Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_),
                     desktop::compositor::pixelsFor(area.y, scale_),
                     desktop::compositor::pixelsFor(area.width, scale_),
                     desktop::compositor::pixelsFor(area.height, scale_)};
-    // The same rectangle twice is a window with no chrome around it, which the panel and an overlay
-    // both are: a menu draws its own edge and a frame around one would be a second border.
+    // Identical frame and content rectangles mean no chrome, as for the panel and overlays: a menu
+    // draws its own edge, and a frame would add a second border.
     auto content =
         (identifier == panel_) || overlayFor(identifier) ? frame : scene_.frame().content(frame);
 
     scene_.place(identifier, frame, content);
 
-    // And logical again on the way to the client, rounded down by logicalFor, so that a window is
-    // never told it is larger than the memory it is about to be given.
+    // Converted back to logical units for the client, rounded down by logicalFor so a window is
+    // never told it is larger than the memory it is about to receive.
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_);
     placements.push_back({identifier, frame, content, scale_});
   }
 
-  // Last in both orders, which is the whole of what makes one an overlay. Drawing follows the
-  // scene's order and pointing follows the seat's, and both take the last of them -- so without
-  // this a window made after an overlay would be over it, since place() puts a new window last.
+  // Overlays go last in both orders, which is what makes them overlays. Drawing follows the scene's
+  // order and pointing follows the seat's, and both favor the last entry; otherwise a window
+  // created after an overlay would cover it, since place() puts new windows last.
   for (const auto &overlay : overlays_) {
     scene_.raise(overlay.window);
 
@@ -670,14 +657,14 @@ void Screen::arrange() {
     }
   }
 
-  // The seat is told last, because which window is being pointed at is a question about where the
-  // windows ended up.
+  // The seat is updated last, since which window is under the pointer depends on where the windows
+  // went.
   std::vector<Delivery> deliveries;
   seat_.place(std::move(placements), deliveries);
   deliver(deliveries);
 
-  // And the frames and the cursor after that, because which one is active, which button the pointer
-  // has ended up on and which edge it is on are all what the seat has just decided.
+  // Then the frames and cursor, since the active window, the button under the pointer and the edge
+  // it is on all come from what the seat just decided.
   drawn_ = seat_.pointing();
   redecorate();
   recursor();
@@ -697,8 +684,8 @@ void Screen::redecorate() {
   }
 }
 
-// The mode and the framebuffer, asked for once at startup. A free function because it is the only
-// thing here that runs before there is a Screen to run it on.
+// Reads the mode and framebuffer once at startup. A free function because it runs before there is a
+// Screen.
 desktop::base::Task readMode(desktop::base::Executor &executor,
                              desktop::rpc::Display::Client &display, uint32_t &width,
                              uint32_t &height, uint32_t &stride, uint32_t &generation,
@@ -721,13 +708,13 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
 }
 
 bool Screen::attach(desktop::ChannelHandle device) {
-  // Before the display, because a font that cannot be read is a caption without words and not a
-  // reason to fail: Font::open has already said which file it could not open. Once, here, rather
-  // than per mode -- what a resize remakes is the face, not the mapping.
+  // Before the display, since an unreadable font only means captions without text, not a failure;
+  // Font::open has already logged which file failed. Opened once here rather than per mode, since a
+  // resize only recreates the face.
   font_ = desktop::font::Font::open(kTitleFont);
 
-  // The same for the pictures: a set that cannot be read leaves frames without glyphs and the
-  // screen without a pointer, and Icons::open has said why.
+  // Likewise for the pictures: an unreadable set leaves frames without glyphs and no pointer, and
+  // Icons::open has logged why.
   windowIcons_ = desktop::drawing::Icons::open(desktop::icons::window::kSet);
   if (auto cursors = desktop::drawing::Icons::open(desktop::icons::cursors::kSet)) {
     for (size_t index = 0; index < cursors->count(); ++index) {
@@ -753,13 +740,12 @@ bool Screen::attach(desktop::ChannelHandle device) {
   transport.stop();
 
   if (!pages.isValid()) {
-    desktop::base::logError("The display answered no framebuffer.");
+    desktop::base::logError("The display returned no framebuffer.");
     return false;
   }
 
-  // The whole of what the display handed out, which is its largest mode rather than its current
-  // one. Mapped once and never again: a resize moves the mode within this memory, so there is no
-  // moment where the screen is somewhere else.
+  // The display's framebuffer, sized for its largest mode rather than the current one. Mapped once;
+  // a resize moves the mode within this memory, so the screen never moves.
   extent_ = static_cast<size_t>(size);
 
   try {
@@ -783,9 +769,8 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
     return false;
   }
 
-  // Remade with the mode, because a scale is a property of the screen and the size of a caption
-  // follows from it. Cheap: the file is already mapped and what this costs is a face and an empty
-  // cache.
+  // Recreated with each mode, since the scale belongs to the screen and caption size follows from
+  // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
   title_ = openTitleFace(font_.get(), scale_);
 
   scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get());
@@ -808,8 +793,8 @@ bool Screen::rescale(uint32_t scale) {
 }
 
 void Screen::wake() {
-  // Set here rather than inside the pass, because a Task is queued and does not run before this
-  // returns: two calls before it started would otherwise be two passes.
+  // Set here rather than inside the pass, since a Task is queued and does not start before this
+  // returns; otherwise two calls before it started would run two passes.
   if (presenting_ || display_ == nullptr) {
     return;
   }
@@ -819,14 +804,14 @@ void Screen::wake() {
 }
 
 desktop::base::Task Screen::present() {
-  // Round again for whatever was committed while a rectangle was in flight, until a pass finds
-  // nothing marked.
+  // Repeat for anything committed while a rectangle was in flight, until a pass finds nothing
+  // marked.
   for (auto again = true; again;) {
     again = false;
 
-    // Composited first and taken together, before anything is awaited: these are the commits whose
-    // damage is in the rectangles about to go up, and one arriving during a round trip belongs to
-    // the next pass instead.
+    // Composited and collected before anything is awaited: these commits' damage is in the
+    // rectangles about to be presented, and a commit arriving during a round trip belongs to the
+    // next pass.
     auto rectangles = scene_.composite();
     std::vector<uint32_t> carried;
 
@@ -844,10 +829,10 @@ desktop::base::Task Screen::present() {
 
       auto shown = co_await request.send();
       if (!shown.ok()) {
-        // Marked again rather than forgotten, so a later pass puts up what this one could not. What
-        // was composited is in the framebuffer either way.
-        desktop::base::logWarning("Putting %ux%u at %u,%u on the screen failed with %ld.",
-                                  rectangle.width, rectangle.height, rectangle.x, rectangle.y,
+        // Marked again rather than dropped, so a later pass presents what this one could not. The
+        // composited pixels are in the framebuffer either way.
+        desktop::base::logWarning("Presenting %ux%u at %u,%u failed with %ld.", rectangle.width,
+                                  rectangle.height, rectangle.x, rectangle.y,
                                   static_cast<long>(shown.status()));
         scene_.damage(rectangle);
       }
@@ -867,14 +852,13 @@ desktop::base::Task Screen::present() {
   reap();
   presenting_ = false;
 
-  // Reaping uncovers what a window that has gone was hiding.
+  // Reaping reveals what a departed window was covering.
   if (scene_.dirty()) {
     wake();
   }
 }
 
-// The one interface a client opens. All it does is hand out windows: what a window is, is a channel
-// of its own, so there is nothing else for this to be asked.
+// The interface clients open. It only hands out windows; each window is its own channel.
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   explicit CompositorService(Screen &screen) : screen_(screen) {}
@@ -1010,11 +994,11 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor) {
   co_return;
 }
 
-// Follows the pointer for as long as this runs, and moves the cursor.
+// Follows the pointer device and moves the cursor.
 desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &screen) {
   auto axes = co_await pointer.axesRequest().send();
   if (!axes.ok()) {
-    desktop::base::logError("Asking pointer/0 what it reports in failed with %ld.",
+    desktop::base::logError("Reading pointer/0's axes failed with %ld.",
                             static_cast<long>(axes.status()));
     co_return;
   }
@@ -1044,8 +1028,8 @@ desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &
   }
 }
 
-// And the keyboard, which reaches whichever window is being typed at rather than the console
-// directly. There is one keyboard and the compositor is what decides who is listening to it.
+// Follows the keyboard, whose input goes to the focused window. There is one keyboard, and the
+// compositor decides who receives it.
 desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Screen &screen) {
   for (;;) {
     auto request = keyboard.readRequest();
@@ -1064,9 +1048,8 @@ desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Scree
   }
 }
 
-// Follows the display's mode for as long as this runs. A long-pending call and not a poll, exactly
-// as the console's was: the generation the screen is laid out for goes out with the request, and
-// the answer comes back when the device is on a different one.
+// Follows the display's mode. A long-pending call rather than a poll: the request carries the
+// generation the screen is laid out for, and the reply arrives when the device moves to another.
 desktop::base::Task watchDisplay(desktop::rpc::Display::Client &display, Screen &screen,
                                  uint32_t generation) {
   for (;;) {
@@ -1098,19 +1081,19 @@ desktop::base::Task watchDisplay(desktop::rpc::Display::Client &display, Screen 
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
-    desktop::base::logWarning("Created holding no channel, so there is no display to reach.");
+    desktop::base::logWarning("No bootstrap channel; cannot reach the display.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -1142,7 +1125,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   if (!device.isValid()) {
-    desktop::base::logError("There is no display to compose onto.");
+    desktop::base::logError("No display to compose onto.");
     return 1;
   }
 
@@ -1152,8 +1135,7 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  // Held for as long as this program runs: every frame flushes through it, so the transport is the
-  // compositor's own rather than something a caller brings.
+  // Kept for the life of the program, since every frame flushes through it.
   desktop::base::rpc::Client displayTransport(executor, device,
                                               desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(displayTransport);
@@ -1163,7 +1145,7 @@ int main(int, char *argv[], char *[]) {
   executor.spawn(probeGpu(executor));
   executor.run();
 
-  desktop::base::logInfo("%s is composing a %u by %u logical screen at a scale of %u/120.", argv[0],
+  desktop::base::logInfo("%s is composing a %ux%u logical screen at a scale of %u/120.", argv[0],
                          screen.layout().width(), screen.layout().height(), screen.scale());
 
   CompositorService compositor(screen);
@@ -1173,7 +1155,7 @@ int main(int, char *argv[], char *[]) {
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
 
-  // A scale saved while this runs is applied as it is saved.
+  // A scale saved while this runs is applied immediately.
   displaySettings.follow(executor, [&screen](uint32_t scale) {
     if (screen.rescale(scale)) {
       desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
@@ -1181,9 +1163,8 @@ int main(int, char *argv[], char *[]) {
     }
   });
 
-  // Both optional by design, and for the reason the console's keyboard already was: a screen with
-  // nothing to type at is still a screen. There is no hotplug path yet, so no retry loop belongs
-  // here.
+  // Both optional: a screen with nothing to type at is still a screen. Devices that appear later
+  // are not attached, so there is no retry loop.
   std::unique_ptr<desktop::base::rpc::Client> pointerTransport;
   std::unique_ptr<desktop::rpc::Pointer::Client> pointerClient;
   if (pointerDevice.isValid()) {
@@ -1193,7 +1174,7 @@ int main(int, char *argv[], char *[]) {
     pointerTransport->start();
     executor.spawn(readPointer(*pointerClient, screen));
   } else {
-    desktop::base::logWarning("No pointer/0 is available, so there is no cursor.");
+    desktop::base::logWarning("No pointer/0 is available; there is no cursor.");
   }
 
   std::unique_ptr<desktop::base::rpc::Client> keyboardTransport;
@@ -1210,6 +1191,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

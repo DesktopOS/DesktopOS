@@ -14,16 +14,15 @@
 #include <cstring>
 #include <vector>
 
-// What is running.
+// Lists running processes.
 //
-// The identities here name processes in a diagnostic and nothing else: there is deliberately no
-// call that turns one into a handle, so this reports and cannot act. Ending a process is the
-// business of whatever holds a handle to it.
+// Process IDs here are for display only: deliberately, nothing converts one into a handle, so this
+// can report but not act. Ending a process is up to whatever holds a handle to it.
 namespace {
 
 void usage() {
   printf("usage: ps [-a] [-t pid]\n");
-  printf("  -a      include the kernel and processes on their way out\n");
+  printf("  -a      include the kernel and exiting processes\n");
   printf("  -t pid  list that process's threads instead\n");
 }
 
@@ -48,7 +47,7 @@ int listThreads(const char *text) {
   char *end = nullptr;
   auto id = strtoull(text, &end, 10);
   if ((end == text) || *end) {
-    fprintf(stderr, "ps: \"%s\" is not a process identity.\n", text);
+    fprintf(stderr, "ps: \"%s\" is not a process ID.\n", text);
     return 1;
   }
 
@@ -78,7 +77,7 @@ int main(int argc, char *argv[], char *[]) {
       all = true;
     } else if (!strcmp(argv[argument], "-t")) {
       if (++argument == argc) {
-        fprintf(stderr, "ps: -t wants a process identity.\n");
+        fprintf(stderr, "ps: -t requires a process ID.\n");
         return 1;
       }
 
@@ -94,8 +93,8 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   desktop::stats::Snapshot snapshot;
-  // Every field named, because they all default to true: leaving one out would read the mount
-  // table and the device list on the way to printing a process list.
+  // Every field set explicitly, since all default to true: omitting one would read the mount table
+  // and device list just to print processes.
   if (!desktop::stats::read(snapshot, {.memory = true,
                                        .processors = true,
                                        .processes = true,
@@ -113,8 +112,8 @@ int main(int argc, char *argv[], char *[]) {
          "PRIVATE", "TIME", "NAME");
 
   for (const auto &process : snapshot.processes) {
-    // The kernel and anything already unwinding are left out by default. Both are real and neither
-    // is what somebody asking what is running means; -a is there for when it is.
+    // The kernel and exiting processes are hidden by default. Both are real, but neither is what
+    // someone asking what is running means; -a shows them.
     if (!all && (process.system || (process.state != desktop::stats::Lifecycle::kRunning))) {
       continue;
     }

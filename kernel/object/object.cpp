@@ -33,9 +33,9 @@ void Object::close() noexcept {
   try {
     delete this;
   } catch (const std::exception &e) {
-    // Nobody to report a failure to and nothing to report it as: the object is half destroyed, and
-    // the caller is a pointer going out of scope. Named rather than left to the terminate handler,
-    // which says what was thrown and not where from.
+    // The object is half destroyed and the caller is a pointer going out of scope, so there is no
+    // one to report to. Log the message before panicking, since the terminate handler would not say
+    // where it was thrown from.
     DbgPrintf("An object's destructor threw: %s", e.what());
     panic("An object could not be destroyed");
   } catch (...) {
@@ -53,7 +53,7 @@ void Object::signal(int count, int maxCount) {
   Notifications pending;
   signal(count, maxCount, pending);
 
-  // Outside the lock the signal was taken under, which is the whole point of collecting them.
+  // Delivered outside the lock the signal was taken under, which is why they were collected.
   pending.flush();
 }
 
@@ -80,8 +80,8 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
     return;
   }
 
-  // A level wakes everything and keeps its watchers, because what moved is a state rather than an
-  // arrival: nobody takes it, and the next move has the same everybody to tell.
+  // A level object wakes every waiter and keeps its watchers: what changed is a state, which nobody
+  // consumes, so the next change has the same watchers to notify.
   if (kind_ == Kind::kLevel) {
     if (count != 1) {
       throw InvalidParameterException();
@@ -92,17 +92,16 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
     return;
   }
 
-  // A counting object wakes up to as many waiters as specified by count, and raises the count by
-  // count as well. The sum is taken in sixty-four bits, so a count large enough to overflow it is
-  // refused by the comparison rather than wrapping past it.
+  // A counting object wakes up to `count` waiters and adds `count` to the signal. The sum is
+  // computed in 64 bits so that a count that would overflow is rejected by the comparison instead
+  // of wrapping.
   int64_t updated = static_cast<int64_t>(signal_) + count;
   if ((count < 1) || (updated > maxCount)) {
     throw InvalidParameterException();
   }
 
-  // A signal count below zero is the number of blocked waiters, since only a wait that took it
-  // below zero blocked. Those are the ones there is now something for, and any count past them
-  // raises the signal instead of waking anybody.
+  // A negative signal count is the number of blocked waiters, since only a wait that took it below
+  // zero blocked. Wake those first; any remaining count raises the signal instead.
   int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
 
   signal_ = static_cast<int>(updated);
@@ -161,18 +160,16 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   auto thread = currentThread();
   assert(thread->state_ == Thread::State::kRunning);
 
-  // Every block this wait can need, built before any object is touched. Allocation is the only
-  // thing in here that can fail, and a failure once a counting object's count has been taken would
-  // lose that count for good -- so all of it happens while there is still nothing to unwind, and
-  // registering a block below is a splice that cannot throw.
+  // Build every wait block before touching any object. Allocation is the only thing here that can
+  // fail, and failing after a counting object's count was taken would lose that count, so it all
+  // happens first; registering a block below is a splice that cannot throw.
   std::list<WaitBlockRef> blocks;
   for (int i = 0; i < number; ++i) {
     blocks.push_back(std::make_shared<WaitBlock>(objects[i], thread, i));
   }
 
-  // A deadline is one more thing to be woken by rather than a case of its own, so it needs a block
-  // like any other object. Held apart from the rest until the timer is armed, because a wait
-  // satisfied before then is one the timer never joins.
+  // A deadline is just another wakeup source, so it gets a block like any object. Kept separate
+  // until the timer is armed, since a wait satisfied before then never uses it.
   std::list<WaitBlockRef> deadline;
   if (timeout > 0) {
     deadline.push_back(std::make_shared<WaitBlock>(thread->timer_, thread, -1));
@@ -200,33 +197,32 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 
     bool signalled;
     if (objects[i]->kind_ == Kind::kBroadcast || objects[i]->kind_ == Kind::kLevel) {
-      // Read rather than taken, so a waiter on one of these leaves it as it found it for whoever
-      // else is waiting on the same state.
+      // Read, not taken, so this wait leaves the state as it found it for other waiters.
       signalled = objects[i]->signal_ != 0;
     } else {
-      // Taken as the wait is registered rather than when it is satisfied, so that the count belongs
-      // to this thread from the moment it is queued for one. Below zero is how many waiters are
-      // queued for a count that has not arrived yet.
+      // Take the count when registering rather than when satisfied, so it belongs to this thread
+      // from the moment it is queued. A negative count is the number of waiters queued for counts
+      // that have not arrived.
       --objects[i]->signal_;
       signalled = objects[i]->signal_ >= 0;
     }
 
     if (signalled) {
-      // The object is signalled (with decremented signal count if needed), so the wait is
-      // satisfied. This object's block and every block behind it go unregistered, and are let go
-      // of when this call returns.
+      // The object is signalled (and its count taken if needed), so the wait is satisfied. This
+      // object's block and all later ones are never registered, and are freed when this call
+      // returns.
       earlyAbort = i;
       thread->state_ = Thread::State::kWaitAborted;
       break;
     }
 
-    // The block built for this object, which is at the head: every object ahead of it took one, and
-    // an object found signalled stops the loop rather than taking one.
+    // This object's block is at the head: each earlier object took one, and a signalled object
+    // stops the loop without taking one.
     auto &block = *blocks.front();
     assert(block.number == i);
 
-    // Registered with the object and kept by the thread. Both move a block that already exists, so
-    // neither can fail now that the count above has been taken.
+    // Both operations move an existing block, so neither can fail now that the count has been
+    // taken.
     objects[i]->waiters_.push_back(block);
     thread->awaiting_.splice(thread->awaiting_.end(), blocks, blocks.begin());
   }
@@ -303,9 +299,9 @@ void Object::wake(int count, Notifications &pending) {
   while (count && !waiters_.empty()) {
     --count;
 
-    // Oldest first, which is what makes waiting on an object first come first served. The block
-    // belongs to the thread that is waiting, and that thread cannot reach the point where it lets
-    // go without taking this lock -- so it is here for as long as this critical section is.
+    // Oldest first, so waiting is first come, first served. The block belongs to the waiting
+    // thread, which cannot release it without taking this lock, so it stays valid for this critical
+    // section.
     auto &block = waiters_.front();
     auto thread = block.thread;
 
@@ -338,40 +334,37 @@ void Object::wake(int count, Notifications &pending) {
       continue;
     }
 
-    // The thread is not waiting any more, so somebody else is what resumes it and this must not
-    // queue it a second time. Every state it can be in by now is one it is running or runnable in,
-    // and the block taken off the list above is answered either way: a thread that was given a
-    // count and does not come back for it hands the count back through processWaitBlocks.
+    // The thread is no longer waiting, so someone else resumes it and it must not be queued twice.
+    // In every state it can be in now it is running or runnable, and the block removed above is
+    // accounted for either way: a thread given a count that does not come back for it returns the
+    // count through processWaitBlocks.
     switch (expected) {
-    // Another waker moved it, and the scheduler may have run it since.
+    // Another waker moved it, and the scheduler may already have run it.
     case Thread::State::kReady:
     case Thread::State::kRunning:
 
-    // It ran far enough to return from that wait and begin another one.
+    // It ran far enough to return from that wait and start another.
     case Thread::State::kWaitProcessing:
     case Thread::State::kWaitAborted:
     case Thread::State::kWaitCommitted:
 
-    // It is being torn down. requestTerminate takes a waiter out of its wait exactly as this does,
-    // and the thread then runs to a trap return and dies rather than coming back for a signal.
+    // It is being terminated. requestTerminate takes a waiter out of its wait just as this does,
+    // and the thread runs to a trap return and dies.
     case Thread::State::kTerminating:
     case Thread::State::kTerminated:
       break;
 
-    // Nothing else can hold a wait block: a thread reaches a waiter list from its own wait and from
-    // nowhere else, and never passes through the remaining states while it is on one. Fatal rather
-    // than asserted, because the quiet form of this is a waiter that is never queued and a thread
-    // that never wakes -- which a build with assertions compiled out would carry for as long as it
-    // ran.
+    // No other state can hold a wait block: a thread only reaches a waiter list from its own wait
+    // and never passes through other states while on one. Panic rather than assert, because
+    // otherwise this shows up as a thread that never wakes, and assertions may be compiled out.
     default:
       panic("A waiter was signalled in a state it cannot wait in");
     }
   }
 
-  // Whatever the waiters above took is theirs, so what the watchers see is what is left. A counting
-  // object handed everything that arrived to a thread that was blocked on it has nothing here to
-  // report, which is what keeps a watcher from telling a port about a message another thread has
-  // already been given.
+  // Waiters above have taken what they were given, so watchers only see what is left. If a counting
+  // object gave everything to blocked threads, there is nothing to report, so no watcher tells a
+  // port about a message another thread already received.
   if (observers_.empty() || !isSignalledLocked()) {
     return;
   }
@@ -379,15 +372,14 @@ void Object::wake(int count, Notifications &pending) {
   for (auto itr = observers_.begin(); itr != observers_.end();) {
     auto &observer = *itr;
 
-    // A broadcast object does not come back: becoming signalled is the whole event, so one packet
-    // says it and the registration is finished. A counting one is a level, and its registration
-    // outlives the packet -- what a packet from one of those means is that the count was not zero,
-    // and it is the consumer draining until there is nothing left that says how much there was.
+    // A broadcast object's binding is finished after one packet: becoming signalled is the whole
+    // event. A counting object is level-triggered and its binding outlives the packet: the packet
+    // means the count was nonzero, and the consumer drains until nothing is left.
     if (kind_ == Kind::kBroadcast) {
       itr = observers_.erase(itr);
 
-      // The list's reference goes to the delivery, or is dropped if a packet of this one is already
-      // on its way and there is nothing more to say.
+      // The list's reference passes to the delivery, or is dropped if a packet is already on its
+      // way.
       if (observer.claim()) {
         observer.count = signalCountLocked();
         pending.add(observer);
@@ -408,8 +400,8 @@ void Object::wake(int count, Notifications &pending) {
 }
 
 void Object::observe(Observer &observer) {
-  // Asked here rather than by the caller, which was handed a handle and told nothing about what it
-  // names. Something that cannot be waited on has no readiness to report and never will.
+  // Checked here rather than by the caller, which only has a handle. An object that cannot be
+  // waited on has no readiness to report.
   if (kind_ == Kind::kNone) {
     throw InvalidOperationException();
   }
@@ -421,9 +413,9 @@ void Object::observe(Observer &observer) {
     observer.reference();
     observers_.push_back(observer);
 
-    // Already ready, so there is something to say now rather than at the next signal. A binding
-    // made against something that is not going to be signalled again -- a process that has already
-    // ended, a channel holding messages nobody read -- would otherwise never report at all.
+    // Already ready, so report now rather than at the next signal. Otherwise a binding to something
+    // that will not be signalled again (a process that already exited, a channel with unread
+    // messages) would never report.
     if (isSignalledLocked() && observer.claim()) {
       observer.count = signalCountLocked();
       observer.reference();
@@ -443,12 +435,12 @@ void Object::Notifications::flush() {
     auto &observer = queued_.front();
     queued_.pop_front();
 
-    // The reference whoever queued it handed over, taken without adding one of its own.
+    // Adopt the reference the queuer handed over.
     ObserverRef held(&observer, false);
 
-    // Delivering signals the port, which can fire that port's own watchers -- and those come back
-    // to this same queue rather than to a nested flush, so a chain of bindings costs one frame
-    // however long user space made it.
+    // Delivering signals the port, which can fire that port's watchers. Those are appended to this
+    // same queue rather than flushed recursively, so a chain of bindings uses one stack frame
+    // however long it is.
     observer.port->post(observer, *this);
   }
 }

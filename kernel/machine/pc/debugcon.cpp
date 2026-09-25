@@ -9,12 +9,11 @@
 
 namespace desktop::kernel {
 
-// QEMU's debug console, which q35 carries at port 0xe9. One write per character with nothing to
-// wait for and nothing to program: it has no status register, no FIFO and no baud rate, because
-// there is no wire on the other end. That is the whole of why it is here rather than the 16550 at
-// 0x3f8, whose every byte cost a line status read and a spin to reach the same terminal.
+// QEMU's debug console, at port 0xe9 on q35. One write per character with nothing to wait for or
+// program: no status register, FIFO or baud rate. That is why it is used instead of the 16550 at
+// 0x3f8, which needs a line status read and a spin per byte.
 //
-// It exists only under QEMU. A real PC decodes nothing at 0xe9 and the write is discarded, which is
-// the same silence a machine with nothing plugged into COM1 gives.
+// Only exists under QEMU. A real PC ignores writes to 0xe9, the same as a machine with nothing on
+// COM1.
 void machineDebugPut(char c) { writePort8(0xe9, c); }
 } // namespace desktop::kernel

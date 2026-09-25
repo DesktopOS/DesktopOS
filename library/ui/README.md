@@ -52,39 +52,38 @@ at the end. There is no held button or release-triggered action to become stuck.
 changed, so callers repaint on a crossing rather than on every motion report.
 `Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
 Hover is independent of window focus and clears when its control is removed or
-disabled. Buttons draw a flat outline at rest and a raised bevel while hovered, in the
-same unit, so a button does not move or change size under the pointer. Checkboxes and
-text fields cannot be raised -- their own fill is the highlight colour, so the light
-half of a bevel would be invisible against it -- and darken their rule instead. There
-is no pressed appearance, because a press activates immediately.
+disabled. Buttons draw a flat outline at rest and a raised bevel while hovered, with
+the same width, so a button does not move or change size under the pointer. Checkboxes
+and text fields darken their outline instead, since their fill is the highlight color
+and a bevel's light half would be invisible against it. There is no pressed
+appearance, because a press activates immediately.
 
 ## Icons and alignment
 
-`Icon` is one role with a glyph rather than a role per picture, because what the
-pictures share is a fixed 32-unit square that is hit-tested, raises under the
-pointer and activates on a press. Two of them exist: a battery, filled in
-proportion to `Element::value` with a bolt across it when `checked` is set, and a
-power sign. They and the checkbox's tick come from the Controls
-[icon set](../../icons/README.md), which callers load once with `ui::Pictures::installed()` and
-pass to `ui::paint`. The battery's level is filled by code across the `level` anchor its picture
-declares. A picture the set lacks is not drawn.
+`Icon` is a single role with a glyph, since every picture behaves the same way: a
+fixed 32-unit square that is hit-tested, raises under the pointer and activates on
+a press. Two glyphs exist: a battery, filled in proportion to `Element::value` with
+a bolt when `checked` is set, and a power symbol. They and the checkbox's tick come
+from the Controls [icon set](../../icons/README.md), which callers load once with
+`ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled
+by code across the `level` anchor its picture declares. A picture missing from the
+set is not drawn.
 
-An icon with an action is a control and wears a button's raised ring; one without
-is a reading, wears nothing and is drawn in the ordinary colour rather than the
-greyed one. A negative `value` draws the battery's body and nothing in it, which
-is a reading the firmware would not give and **not** a battery that is flat.
+An icon with an action is a control and draws a button's raised ring. One without
+is a status display: no ring, and the normal color rather than the greyed one. A
+negative `value` draws an empty battery body, meaning the firmware did not report a
+level, which is distinct from a flat battery.
 
 `Tree::cursor` names the cursor the control under the pointer wants: the I-beam over a text field
 and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
 [cursors](../../services/windows.md#cursors).
 
-`Element::label` on an icon is what it is rather than what is drawn: a picture is
-a picture because there is no room for the words. Nothing shows it yet.
+`Element::label` on an icon describes it rather than being drawn. Nothing displays
+it yet.
 
-A row shares its remaining width among the children whose width is zero, so
-`spacer` -- an empty label -- is the whole of right alignment. There is no
-alignment property and this is why there does not need to be one: the desktop bar
-puts its launcher on the left and its clock and icons on the right with one.
+A row shares its remaining width among zero-width children, so `spacer` (an empty
+label) provides right alignment without an alignment property. The desktop bar uses
+one to put its launcher on the left and its clock and icons on the right.
 
 Compact fields use their label as an empty-field hint and omit the separate caption.
 The initial field accepts printable ASCII input up to 64 bytes, with insertion,
@@ -105,7 +104,8 @@ accessibility provider and semantic change delivery remain future work.
 ## Drawing and shutdown
 
 `ui::paint` takes a caller-owned `SkCanvas`, a `drawing::Text` sized for the window
-scale and the `ui::Pictures` it draws icons with. It requires no pixel mapping or presentation API. Settings separately wraps
+scale and the `ui::Pictures` it draws icons with. It requires no pixel mapping or
+presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle. Shared
 [theme colors](../../user-include/ui/theme.h) supply controls and compositor chrome.

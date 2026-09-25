@@ -16,9 +16,8 @@
 #include <string>
 #include <vector>
 
-// Every installed set, as the build compiled it out of icons/, read and drawn here. What a set
-// holds is checked against what the running system asks of it, and what the reader refuses is
-// checked against bundles broken on purpose.
+// Reads and draws every set the build compiled from icons/. Each set is checked against what the
+// running system uses from it, and the reader is checked against deliberately broken bundles.
 namespace {
 
 using desktop::drawing::Icon;
@@ -53,7 +52,7 @@ std::vector<uint8_t> readSet(std::string_view set) {
 
 constexpr uint32_t kPaper = 0xff123456;
 
-// An icon drawn at a scale onto a canvas of exactly its size there.
+// An icon drawn at a scale onto a canvas of exactly its size at that scale.
 struct Drawn {
   std::vector<uint32_t> pixels;
   uint32_t width = 0;
@@ -78,7 +77,7 @@ struct Drawn {
   }
 };
 
-// With a margin all round, so that ink outside the icon's own size is seen rather than clipped.
+// A margin on every side, so ink outside the icon's size is detected rather than clipped.
 constexpr uint32_t kMargin = 4;
 
 Drawn draw(const Icon &icon, float scale, const Palette &palette = {}) {
@@ -119,8 +118,8 @@ void everyInstalledIcon() {
     }
     check(std::string(set) + " is not empty", icons->count() > 0);
 
-    // Every icon draws at every scale the system runs at, more at a larger one, and nothing
-    // outside the size it says it is: the size is what a caller clips and damages by.
+    // Every icon draws at every scale the system uses, draws more ink at larger scales, and stays
+    // within its reported size, since callers clip and compute damage from that size.
     for (size_t index = 0; index < icons->count(); ++index) {
       std::string name(icons->name(index));
       auto icon = icons->find(name);
@@ -150,7 +149,7 @@ void names() {
     return;
   }
 
-  // What the Compositor asks for, by the names generated beside the bundles.
+  // The names the Compositor uses, generated beside the bundles.
   check("the arrow is a cursor", cursors->find(desktop::icons::cursors::kArrow).has_value());
   check("close is a window picture", window->find(desktop::icons::window::kClose).has_value());
   check("minimize is a window picture",
@@ -163,8 +162,8 @@ void names() {
   check("names are listed in byte order", window->name(0) < window->name(1));
   check("past the end is no name", window->name(window->count()).empty());
 
-  // The arrow is twelve units by nineteen with its tip at the origin, which is what the pointer's
-  // damage is computed from.
+  // The arrow is 12 by 19 units with its tip at the origin; the pointer's damage is computed from
+  // this.
   auto arrow = cursors->find(desktop::icons::cursors::kArrow);
   check("the arrow is 12 wide", arrow->size().width() == 12);
   check("and 19 tall", arrow->size().height() == 19);
@@ -178,8 +177,8 @@ void arrow() {
   }
   auto drawn = draw(*cursors->find(desktop::icons::cursors::kArrow), 2.0f);
 
-  // White inside and black at the edge, with the black inside the white's boundary: the outline is
-  // a stroke clipped to the arrow, so the tip itself is black and so is nothing beyond the arrow.
+  // White fill with a black edge inside the fill's boundary: the outline is a stroke clipped to the
+  // arrow, so the tip is black and nothing beyond the arrow is.
   check("the arrow is filled white", drawn.count(0xffffffff) > 0);
   check("and outlined in black", drawn.count(0xff000000) > 0);
   check("its tip is the outline", drawn.at(kMargin, kMargin + 2) == 0xff000000);
@@ -193,8 +192,8 @@ void palettes() {
   }
   auto close = *window->find(desktop::icons::window::kClose);
 
-  // The X is drawn in the text role. Without a palette it is the black it was authored in; with
-  // one it is whatever the palette says, and a palette naming some other role changes nothing.
+  // The X uses the text role. Without a palette it is its authored black; with one it takes the
+  // palette's color, and a palette setting another role changes nothing.
   auto authored = draw(close, 2.0f);
   auto red = draw(close, 2.0f, Palette().set("text", 0xffff0000));
   auto unrelated = draw(close, 2.0f, Palette().set("accent", 0xffff0000));
@@ -209,7 +208,7 @@ void palettes() {
   check("a role set twice is the last colour", twice.find("text") == 0xffff0000u);
   check("an unset role is not found", !twice.find("background").has_value());
 
-  // The program icon's caption is a literal colour, which no palette reaches.
+  // The program icon's caption is a literal color, which no palette affects.
   auto program = *window->find(desktop::icons::window::kProgram);
   auto plain = draw(program, 1.0f);
   auto themed =
@@ -225,8 +224,8 @@ void anchors() {
     return;
   }
 
-  // The battery leaves its level to code: a rectangle inside the body, which the body's own
-  // drawing does not cover, since the anchor's shape is not drawn.
+  // The battery leaves its level to code: a rectangle inside the body, not covered by the body's
+  // drawing, since an anchor's shape is not drawn.
   auto battery = *controls->find(desktop::icons::controls::kBattery);
   auto level = battery.anchor(desktop::icons::controls::anchors::kLevel);
   check("the battery declares its level", level.has_value());
@@ -293,7 +292,7 @@ void refusals() {
   refused("a path inside the header", [&](auto &bytes) { put(bytes, layers + 20, 4); });
   refused("a path past the end", [&](auto &bytes) { put(bytes, layers + 20, 0xfffffff0); });
 
-  // And the anchors, which only the Controls set has.
+  // Anchors, which only the Controls set has.
   auto controls = readSet(desktop::icons::controls::kSet);
   auto anchors = get(controls, 40);
   auto refusedControls = [&](const char *what, auto &&change) {
@@ -333,6 +332,6 @@ int main() {
     return 1;
   }
 
-  printf("Icon sets draw what they say.\n");
+  printf("All icon checks passed.\n");
   return 0;
 }

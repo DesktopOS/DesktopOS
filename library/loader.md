@@ -59,68 +59,63 @@ mlibc and Cap'n Proto and compare type information across object boundaries.
 
 ## Loading objects after start-up
 
-`dlopen`, `dlsym`, `dladdr`, `dlclose` and `dlerror` work. The split between the
-process and the Loader follows what needs another process's authority.
+`dlopen`, `dlsym`, `dladdr`, `dlclose` and `dlerror` are supported. Work that needs
+authority over another process is done by the Loader; everything else stays in the
+process.
 
-[library/base-cpp/objects.cpp](base-cpp/objects.cpp) holds the process's own record of
-the objects it is made of, seeded from the module table and grown by each open. Symbol
-lookup, `dladdr` and `dl_iterate_phdr` read that record and the objects' own dynamic
-sections, so they send no message. The `__dlapi_` hooks in
-[library/base/mlibc/dynamic.cpp](base/mlibc/dynamic.cpp) are forwarders to it.
+[library/base-cpp/objects.cpp](base-cpp/objects.cpp) keeps the process's record of its
+loaded objects, seeded from the module table and extended by each open. Symbol lookup,
+`dladdr` and `dl_iterate_phdr` read that record and the objects' dynamic sections, so
+they send no messages. The `__dlapi_` hooks in
+[library/base/mlibc/dynamic.cpp](base/mlibc/dynamic.cpp) forward to it.
 
-`Loader.openObject` places and binds a named object and whatever its `DT_NEEDED`
-entries reach, in the address space of the process the connection was opened from. A
-Loader connection belongs to one session, so a caller cannot name another process. The
-Loader keeps each process's object graph and the mapping of the library directory it
-came from for the lifetime of that process; without both there would be no symbol
-tables to bind a later object against. Library directories are mapped once and shared
-between processes, `/Desktop` being read-only and sealed -- which also removes the
-directory walk from every launch after the first out of an install. On 2026-09-09,
-`tools/run.py test aarch64 --headless` reported a median launch of 87.1 ms before that
-sharing and 76.9 ms after, over the suite's ten-run benchmark under QEMU's interpreter.
+`Loader.openObject` places and binds a named object and its `DT_NEEDED` closure in the
+address space of the process that opened the connection. A Loader connection belongs to
+one session, so a caller cannot name another process. The Loader keeps each process's
+object graph and its library directory mapping for the life of the process, since later
+objects are bound against those symbol tables. Library directories are mapped once and
+shared between processes, since `/Desktop` is read-only and sealed; this also skips the
+directory walk on later launches from the same install. On 2026-09-09,
+`tools/run.py test aarch64 --headless` reported a median launch of 87.1 ms without this
+sharing and 76.9 ms with it, over the suite's ten-run benchmark under QEMU TCG.
 
-The Loader cannot call into the process it placed an object in, so `openObject`'s reply
-names each new object's `DT_INIT_ARRAY` and the process runs them, dependencies first,
-before `dlopen` returns.
+The Loader cannot call into the target process, so `openObject`'s reply lists each new
+object's `DT_INIT_ARRAY`, and the process runs them, dependencies first, before `dlopen`
+returns.
 
-A name with a slash in it is a path rather than a soname. The Loader walks the
-namespace to it and maps that one file instead of answering out of the library
-directory, keeping the mapping for the life of the process as it keeps the program's
-own. Everything the object needs is still a soname and still comes from the library
-directory. This is what lets a program that finds its own objects -- CPython's
-importer, for one -- open what it found.
+A name containing a slash is a path rather than a soname. The Loader walks the
+namespace to it and maps that file instead of looking in the library directory, keeping
+the mapping for the life of the process. The object's dependencies are still sonames
+resolved from the library directory. This lets programs that locate their own objects,
+such as CPython's importer, open them.
 
-A name is an identity here: the graph is keyed by the name each object was asked for,
-and nothing compares files. The same file opened once by soname and once by path is
-therefore two objects, placed twice, with separate data. Naming one file consistently
-one way is what avoids that.
+Objects are identified by the name they were requested under; files are not compared.
+The same file opened once by soname and once by path becomes two objects, placed twice
+with separate data. Refer to each file consistently to avoid this.
 
-`RTLD_GLOBAL` and `RTLD_LOCAL` are honoured on both sides: an object opened locally
-answers lookups through its own handle and through the objects loaded with it, and not
-`RTLD_DEFAULT`. Opening the same object again with `RTLD_GLOBAL` promotes it.
-`RTLD_NOLOAD` answers only for an object already loaded. `RTLD_LAZY` and `RTLD_NOW` are
-both accepted and neither has an effect, binding being eager. `dlvsym` answers nothing:
-nothing here builds a versioned object.
+`RTLD_GLOBAL` and `RTLD_LOCAL` are honored: a locally opened object is visible through
+its own handle and the objects loaded with it, but not through `RTLD_DEFAULT`. Opening
+it again with `RTLD_GLOBAL` promotes it. `RTLD_NOLOAD` succeeds only for an object that
+is already loaded. `RTLD_LAZY` and `RTLD_NOW` are accepted and ignored, since binding is
+eager. `dlvsym` always fails, since no object here is versioned.
 
-### What runtime loading does not do
+### Limitations
 
-An object with a `PT_TLS` is refused, with `kNoCall`. Every thread-local offset the
-Loader assigns is into a block each thread allocated when it was created, and there is
-no way to reach the threads of a running process to give them another one. Supporting
-it means dynamic thread vectors, a lazily allocated block per thread, and a `TLSDESC`
-resolver that is not the static one.
+An object with `PT_TLS` is refused with `kNoCall`. Every thread-local offset the Loader
+assigns falls in a block each thread allocated at creation, and there is no way to give
+a running process's threads another one. Supporting it would need dynamic thread
+vectors, lazily allocated per-thread blocks, and a non-static `TLSDESC` resolver.
 
-`dlclose` gives back a reference and unloads nothing. The object stays mapped and its
-handle stays usable for the life of the process. Unloading would have to run the object's
-`DT_FINI_ARRAY`, run the `__cxa_atexit` registrations made against its `__dso_handle`,
-and establish that nothing outside it still holds a pointer into it -- including frame
-descriptions an unwinder has cached. Closing a handle more often than it was opened
+`dlclose` releases a reference but unloads nothing; the object stays mapped and its
+handle stays usable for the life of the process. Unloading would require running the
+object's `DT_FINI_ARRAY` and the `__cxa_atexit` registrations against its
+`__dso_handle`, and ensuring nothing outside it still points into it, including frame
+descriptions cached by the unwinder. Closing a handle more times than it was opened
 fails.
 
-Placing executable pages in a process that is already running does no instruction-cache
-maintenance, on either architecture. The same is true of the pages placed before a
-process starts, so this is not new, but a running process is where a stale line would
-first be observable. It has not been seen under QEMU or HVF.
+No instruction-cache maintenance is done when placing executable pages, on either
+architecture, whether before a process starts or while it runs. A stale line would be
+most likely in a running process. None has been observed under QEMU or HVF.
 
 ## Thread-local storage
 

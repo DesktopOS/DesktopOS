@@ -13,31 +13,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// A program that only wants memory wants <base/memory.h> instead, which is these used the way the C
-// library uses them. This is for a program placing something at an address it chose -- a loader
-// building an image, or anything that wants a range it can release in one go.
+// Programs that just want memory should use <base/memory.h>, which uses these the way the C library
+// does. This is for placing something at a chosen address, such as a loader building an image, or
+// for a range that can be released at once.
 namespace desktop::base {
 
 class AddressSpaceRef;
 class VmarRef;
 
-// An address space this holds the last word on, which for a loader is the one belonging to the
-// process it is building. Nothing owns the address space it is running in: that is
-// kCurrentAddressSpace, which is a reference and cannot be anything else.
+// An owned address space, such as a loader's handle to the process it is building. The current
+// address space (kCurrentAddressSpace) is only ever a reference.
 using AddressSpace = Owned<AddressSpaceRef>;
 
-// A reservation this holds the last word on. Closing it releases every page allocated within it and
-// returns the addresses to the address space.
+// An owned reservation. Closing it frees every page allocated in it and returns the addresses to
+// the address space.
 using Vmar = Owned<VmarRef>;
 
-// The addresses a process can reach, and what reservations are taken out of.
+// A process's addresses, from which reservations are taken.
 class AddressSpaceRef : public ObjectRef<AddressSpaceTag, AddressSpaceRef> {
 public:
   using ObjectRef::ObjectRef;
 };
 
-// A range of addresses held against everything else that might want them, and the thing memory and
-// mappings are placed in.
+// A reserved range of addresses, in which memory and mappings are placed.
 class VmarRef : public ObjectRef<VmarTag, VmarRef> {
 public:
   using ObjectRef::ObjectRef;
@@ -45,22 +43,19 @@ public:
   VmarRef(VmarHandle handle, uintptr_t start, size_t size)
       : ObjectRef(handle), start_(start), size_(size) {}
 
-  // Where the reservation begins and how far it runs. Carrying them is most of what this has over
-  // the call: every address within it is expressed against the two, and a caller holding only the
-  // handle has to carry them alongside it anyway.
+  // The reservation's start and size. Carrying them is most of what this adds over the raw handle,
+  // since every address in it is relative to them.
   //
-  // Both are zero for a reservation adopted from a handle alone, and the size is what was asked for
-  // rather than what the operating system rounded it up to -- there being no call that reports the
-  // second.
+  // Both are zero for a reservation adopted from a bare handle, and the size is what was requested,
+  // not the rounded size, since no call reports that.
   uintptr_t start() const { return start_; }
   size_t size() const { return size_; }
 
-  // Anonymous, zeroed memory within the reservation, at `requestedStart` or wherever the operating
-  // system chooses when that is zero. Protection is both its initial state and immutable ceiling.
-  // Returns where it went.
+  // Allocates zeroed anonymous memory in the reservation at `requestedStart`, or where the system
+  // chooses if zero, and returns its address. `protection` is both the initial protection and the
+  // permanent ceiling.
   //
-  // Pages are produced as they are touched, so a region larger than the memory behind it costs only
-  // the addresses until it is used.
+  // Pages are produced as touched, so an oversized region only costs addresses until used.
   uintptr_t alloc(size_t size, MemoryPermissions protection, uintptr_t requestedStart = 0) const {
     uintptr_t start = 0;
     check(vmarAlloc(handle_, requestedStart, size, static_cast<long>(protection), &start));
@@ -68,15 +63,14 @@ public:
     return start;
   }
 
-  // Gives a range back. Part of it that is already free is not an error, and this asks for no
-  // rights, so a caller can always release what it took.
+  // Releases a range. Already free parts are not an error, and no rights are needed, so a caller
+  // can always release what it took.
   void free(uintptr_t start, size_t size) const { check(vmarFree(handle_, start, size)); }
 
-  // Places a window on a pageset within the reservation. Returns where it went.
+  // Maps a pageset into the reservation and returns the address.
   //
-  // The protection and cache attributes are the enumerations they are, rather than the widened
-  // longs the call carries them as. Rights are asked of the pageset as well as of this, so a
-  // mapping is never stronger than the weaker of the two.
+  // Takes the protection and cache enumerations rather than the widened integers the call uses.
+  // Rights are checked on both handles, so a mapping is never stronger than the weaker one.
   uintptr_t map(PagesetRef pageset, size_t size, MemoryPermissions protection,
                 MemoryCache cache = MemoryCache::kWriteBack, size_t pagesetOffset = 0,
                 uintptr_t requestedStart = 0) const {
@@ -95,18 +89,16 @@ public:
     return start;
   }
 
-  // Changes the current protection of a fully mapped range. The original mapping establishes the
-  // ceiling, so a temporary downgrade can be restored but cannot grant anything new.
+  // Changes the protection of a fully mapped range. The original mapping's protection is the
+  // ceiling, so a downgrade can be undone but nothing new can be granted.
   void protect(uintptr_t start, size_t size, MemoryPermissions protection) const {
     check(vmarProtect(handle_, start, size, static_cast<long>(protection)));
   }
 
-  // Takes a range of addresses out of `addressSpace`, at `requestedStart` or wherever the operating
-  // system chooses when that is zero.
+  // Reserves a range in `addressSpace` at `requestedStart`, or where the system chooses if zero.
   //
-  // An address that is not free is AlreadyExistsException and one outside the arena is
-  // OutOfBoundsException; neither is answered with a different address, a caller that named one
-  // having done so because nothing else will do.
+  // A requested address in use throws AlreadyExistsException and one outside the arena
+  // OutOfBoundsException; a different address is never substituted.
   static Vmar reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart = 0);
 
 protected:
@@ -115,8 +107,7 @@ protected:
 };
 
 inline Vmar VmarRef::reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart) {
-  // In as well as out: the call reads what it is asked for from the same place it writes what it
-  // gave.
+  // In and out: the call reads the requested address from the same place it writes the result.
   uintptr_t start = requestedStart;
 
   VmarHandle vmar;

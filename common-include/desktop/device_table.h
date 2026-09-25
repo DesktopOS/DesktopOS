@@ -20,9 +20,9 @@ namespace desktop {
 // interrupt descriptions, I/O port ranges and NUL-terminated strings referenced by section-relative
 // offsets.
 
-// Why a blob could not be read as a device table. The reader has no failure policy of its own: the
-// kernel builds this and can fail loudly, while a program that is handed one can report it and go
-// on doing whatever it does without devices.
+// Why a blob could not be read as a device table. The reader applies no failure policy: the kernel,
+// which builds the table, can fail loudly, while a program can report it and continue without
+// devices.
 enum class DeviceTableStatus {
   kSuccess,
   kTruncated,
@@ -35,47 +35,44 @@ enum class DeviceTableStatus {
 
 const char *deviceTableStatusMessage(DeviceTableStatus status);
 
-// One window of a device's registers, as the firmware described it. A physical address, which is
-// what Platform.mmio is asked for and what pagesetCreatePhysical takes.
+// One register window as the firmware described it: a physical address, as Platform.mmio and
+// pagesetCreatePhysical take.
 struct DeviceRegister {
   uint64_t address;
   uint64_t size;
-  // The address a child of a translating bus writes into its own register. It is the same as
-  // address for an ordinary MMIO window and differs for a PCI host bridge range.
+  // The address a child of a translating bus uses for this register. The same as `address` for an
+  // ordinary MMIO window; different for a PCI host bridge range.
   uint64_t busAddress;
 };
 
-// One interrupt of a device, as the number the machine's controller uses rather than the number the
-// firmware wrote. A devicetree names a shared interrupt relative to the base of its own range and
-// ACPI names a global system interrupt; both are turned into the controller's number where they are
-// read, so that nothing downstream has to know which one it came from.
+// One interrupt, as the controller's number rather than the firmware's. Devicetree numbers shared
+// interrupts relative to their range and ACPI uses global system interrupts; both are converted
+// where read, so nothing downstream needs to know the source.
 struct DeviceInterrupt {
   uint32_t number;
   uint32_t flags;
 };
 
-// DeviceInterrupt::flags. Both are stated as the deviation from what is overwhelmingly the common
-// case, so that a firmware description carrying neither produces zero.
+// DeviceInterrupt::flags. Each describes a deviation from the common case, so a description with
+// neither produces zero.
 inline constexpr uint32_t kInterruptLevel = 1u << 0;
 inline constexpr uint32_t kInterruptActiveLow = 1u << 1;
 
-// One run of I/O ports a device decodes, on a machine that has an I/O space at all. Separate from
-// DeviceRegister because the two are reached by different instructions and handed over in different
-// ways: a register window becomes a pageset somebody maps, and a port range becomes permission to
-// execute `in` and `out` against those numbers. Nothing on aarch64 produces one.
+// A range of I/O ports a device decodes, on machines with an I/O space. Separate from
+// DeviceRegister because ports are reached with different instructions and granted differently: a
+// register window becomes a mappable pageset, a port range becomes permission to use `in` and
+// `out`. Never produced on aarch64.
 struct DevicePort {
   uint32_t base;
   uint32_t count;
 };
 
-// A validated view of the table. It owns no memory and allocates none: a node's name and
-// identifiers are the blob's own bytes, and its registers, interrupts and ports point into the
-// blob's arrays.
+// A validated view of a table. Owns and allocates no memory: names and identifiers are the blob's
+// bytes, and registers, interrupts and ports point into its arrays.
 class DeviceTable {
 public:
-  // What a node's parent says when there is none. The tree is flat on both machines today -- every
-  // device hangs off the root -- but a bus driver that publishes its children will want to say
-  // whose they are, and a parent that has to be added later is a parent nothing recorded.
+  // Parent value for nodes without one. The tree is flat on both machines today (every device is
+  // under the root), but bus drivers publishing children will need to record parents.
   static constexpr uint32_t kNoNode = 0xffffffff;
 
   // Namespaced device identifiers, in matching order. Examples:
@@ -93,8 +90,8 @@ public:
     friend class DeviceTable;
     explicit IdentifierIterator(const char *entry) : entry_(entry) {}
 
-    // Null is the end, rather than a pointer at the terminating NUL, so that a range built over a
-    // node with no identifiers at all compares equal to its own end without a special case.
+    // Null marks the end rather than a pointer to the terminating NUL, so a node with no
+    // identifiers gives an empty range without a special case.
     const char *entry_ = nullptr;
   };
 
@@ -110,8 +107,8 @@ public:
     friend class DeviceTable;
     explicit IdentifierRange(const char *list) : list_(list) {}
 
-    // NUL separated and double-NUL terminated, which is one byte of overhead for a list whose
-    // length is not stored anywhere.
+    // NUL-separated and double-NUL-terminated: one byte of overhead for a list with no stored
+    // length.
     const char *list_ = nullptr;
   };
 
@@ -119,8 +116,8 @@ public:
     uint32_t index = kNoNode;
     uint32_t parent = kNoNode;
 
-    // What the firmware called it. A devicetree node name or an ACPI path, kept for the sake of
-    // saying which device something is about and meaning nothing to a match.
+    // The firmware's name (a devicetree node name or ACPI path), for identifying the device in
+    // messages; not used for matching.
     std::string_view name;
 
     IdentifierRange identifiers;
@@ -161,9 +158,8 @@ public:
 
   Node node(uint32_t index) const;
 
-  // The first node claiming `identifier`, in table order. Enough for a caller that wants the one
-  // console or the one interrupt controller; matching every driver against every device is the
-  // Device Manager's own loop and does not go through here.
+  // The first node with `identifier`, in table order. For callers wanting the one console or
+  // interrupt controller; driver matching is the Device Manager's own loop.
   bool find(std::string_view identifier, Node &node) const;
 
 private:

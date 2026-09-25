@@ -9,22 +9,20 @@
 
 #include <sys/statvfs.h>
 
-// Three functions, and they are here rather than in ports/toybox/portability.c because they are
-// not toybox's per-system file -- they are C library surface. mlibc declares neither statfs()
-// nor cfsetspeed() in a configuration that builds only its POSIX option group, and toybox calls
-// all three.
+// C library functions toybox needs, kept separate from ports/toybox/portability.c, toybox's
+// per-system file. mlibc declares neither statfs() nor cfsetspeed() when only its POSIX option
+// group is built, and toybox calls all three.
 //
-// This is the arrangement the ioctl() entry point at the bottom of
-// library/base/mlibc/sysdeps.cpp already uses: supply the one name a program needs beside the
-// C library rather than switching on a whole option group to get it.
+// This follows the approach of the ioctl() entry point at the end of
+// library/base/mlibc/sysdeps.cpp: supply the single function a program needs beside the C library
+// rather than enabling a whole option group.
 
-// Built on statvfs(), which the C library now answers -- see the Statvfs sysdeps in
-// library/base/mlibc/sysdeps.cpp and services/stats.md. Rebuilt on it rather than reaching the
-// mount table separately, so that this and the first-party df cannot come to different numbers.
+// Built on statvfs(), which the C library implements (see the Statvfs sysdep in
+// library/base/mlibc/sysdeps.cpp and services/stats.md), rather than reading the mount table
+// separately, so this and the first-party df cannot report different numbers.
 //
-// f_type is zero and stays zero. It is the Linux spelling's format code, and a volume's format here
-// is the service that claimed it rather than a number in a table somebody has to keep -- so the
-// honest answer is "nothing to report" rather than an invented constant.
+// f_type is always zero. It is Linux's format code, and a volume's format here is the service that
+// claimed it rather than a number from a table, so zero means nothing to report.
 static int fromStatvfs(const struct statvfs *from, struct statfs *buf) {
   memset(buf, 0, sizeof(*buf));
   buf->f_bsize = from->f_bsize;
@@ -56,9 +54,8 @@ int fstatfs(int fd, struct statfs *buf) {
   return fromStatvfs(&room, buf);
 }
 
-// Set both speeds at once. There is no serial line under the console -- it is a Stream that draws
-// glyphs into a framebuffer -- so this succeeds and changes nothing, which is what tcsetattr()
-// underneath it does too.
+// Sets both speeds. There is no serial line under the console (it is a Stream drawing glyphs into a
+// framebuffer), so this succeeds without effect, as tcsetattr() does beneath it.
 int cfsetspeed(struct termios *termios, speed_t speed) {
   if (cfsetispeed(termios, speed))
     return -1;

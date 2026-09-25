@@ -25,8 +25,7 @@ namespace {
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
 
-// The hash a GNU hash table is keyed by. Five bytes of history and a multiply, which is the whole
-// of it; the value matters only in that both sides compute it the same way.
+// The GNU hash function. Only consistency between the linker and the loader matters.
 uint32_t hashName(const char *name) {
   uint32_t hash = 5381;
   for (auto cursor = name; *cursor; ++cursor) {
@@ -38,9 +37,9 @@ uint32_t hashName(const char *name) {
 
 // Finds a name in one object, or null.
 //
-// A GNU hash table is a Bloom filter, a bucket array and a chain array. The filter is what makes
-// this cheap across a graph: a name that is not here at all is usually refused by two bit tests
-// rather than by walking a chain, and most lookups against most objects are that case.
+// A GNU hash table is a Bloom filter, a bucket array and a chain array. The filter makes lookups
+// across a graph cheap: a name absent from an object, the common case, is usually rejected by two
+// bit tests without walking a chain.
 const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash) {
   auto buckets = object.hash[0];
   auto firstSymbol = object.hash[1];
@@ -55,8 +54,8 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
   auto word = filter[(hash / 64) % filterWords];
   auto mask = (uint64_t{1} << (hash % 64)) | (uint64_t{1} << ((hash >> filterShift) % 64));
 
-  // Both bits or the name is certainly absent. One bit set is what a different name that happened
-  // to share a bit leaves, which is why this proves absence and not presence.
+  // If either bit is clear, the name is certainly absent. Both bits set does not prove presence,
+  // since other names can set the same bits.
   if ((word & mask) != mask) {
     return nullptr;
   }
@@ -72,8 +71,8 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
   for (;;) {
     auto entry = chain[index - firstSymbol];
 
-    // The low bit is the end-of-chain marker rather than part of the hash, so it is masked out of
-    // both sides rather than compared.
+    // The low bit marks the end of a chain rather than being part of the hash, so it is masked out
+    // of both.
     if (((entry | 1) == (hash | 1))) {
       const auto &symbol = object.symbols[index];
       if (!strcmp(object.strings + symbol.st_name, name)) {
@@ -89,25 +88,23 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
   }
 }
 
-// The objects a name may be found in, in the order they are asked.
+// The objects a name is looked up in, in order.
 //
-// Within a group the order is the reverse of the initialisation order, which puts the object the
-// group is rooted at -- the executable in group zero, whatever was opened in any other -- ahead of
-// what it needed. That is what makes a definition in the program win over one in a library.
+// Within a group the order is the reverse of initialization order, which puts the group's root (the
+// executable in group zero, the opened object in others) ahead of its dependencies, so a definition
+// in the program overrides one in a library.
 //
-// Across groups it is the order they were loaded in, so everything the process started with answers
-// before anything opened afterwards. A group nothing else can see is not in that order at all and
-// is asked last, which is what makes two objects opened separately, each defining the same name,
-// bind to the one they each brought.
+// Groups are ordered by load, so everything the process started with is searched before anything
+// opened later. A local group is not in that order and is searched last, so two separately opened
+// objects that define the same name each bind to their own dependencies.
 using Scope = std::vector<const Object *>;
 
 Scope scopeFor(const std::vector<Object> &objects, size_t group) {
   Scope scope;
   scope.reserve(objects.size());
 
-  // How many groups there are, and whether the one being bound is already part of the global scope.
-  // Every object in a group carries the same answer to the second, this being a property of the
-  // load rather than of any one object in it.
+  // The number of groups, and whether the group being bound is already global. Every object in a
+  // group has the same global flag, since it is a property of the load.
   size_t groups = 0;
   auto reachable = false;
   for (const auto &object : objects) {
@@ -123,7 +120,7 @@ Scope scopeFor(const std::vector<Object> &objects, size_t group) {
     }
   }
 
-  // A group nothing else can see answers after everything that can be seen, and only for itself.
+  // A local group is searched after everything visible, and only for itself.
   if (!reachable) {
     for (auto i = objects.size(); i-- > 0;) {
       if (objects[i].group == group) {
@@ -135,10 +132,9 @@ Scope scopeFor(const std::vector<Object> &objects, size_t group) {
   return scope;
 }
 
-// What a name resolves to within a scope.
+// Resolves a name within a scope.
 //
-// A symbol that is undefined in an object is not a definition of it: an object referring to a name
-// it does not have is exactly what is being resolved here.
+// An undefined symbol in an object is a reference, not a definition, so it is skipped.
 const Elf64_Sym *resolve(const Scope &scope, const char *name, const Object *&definer,
                          const Object *skip = nullptr) {
   auto hash = hashName(name);
@@ -158,9 +154,8 @@ const Elf64_Sym *resolve(const Scope &scope, const char *name, const Object *&de
   return nullptr;
 }
 
-// Reads the dynamic section of an object whose headers have already been found, filling in
-// everything the tables say. False if a tag points somewhere no PT_LOAD covers, which is an object
-// describing itself wrongly rather than one this cannot handle.
+// Reads the dynamic section of an object whose headers are already read, filling in what the tables
+// describe. False if a tag points outside every PT_LOAD, meaning the object is malformed.
 bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   auto entries = static_cast<const Elf64_Dyn *>(object.at(dynamic->p_vaddr));
   if (!entries) {
@@ -169,8 +164,8 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
     return false;
   }
 
-  // Two passes, because DT_NEEDED and DT_SONAME are offsets into the string table and the tag that
-  // says where that is may come after them. Nothing else here depends on anything else.
+  // Two passes, since DT_NEEDED and DT_SONAME are string table offsets and DT_STRTAB may come after
+  // them.
   const char *strings = nullptr;
   for (auto entry = entries; entry->d_tag != DT_NULL; ++entry) {
     if (entry->d_tag == DT_STRTAB) {
@@ -209,8 +204,8 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       object.relocationCount = entry->d_un.d_val / sizeof(Elf64_Rela);
       break;
 
-    // The leading run of the table that is relative. Those need no symbol, so knowing
-    // where they stop is what lets the majority of the work skip the lookup entirely.
+    // The count of leading relative relocations. These need no symbol lookup, so knowing where they
+    // end lets most of the work skip lookups.
     case DT_RELACOUNT:
       object.relativeCount = entry->d_un.d_val;
       break;
@@ -232,9 +227,8 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       break;
 
     case DT_SONAME:
-      // What the object calls itself, which is what a DT_NEEDED elsewhere will say. It wins over
-      // the archive entry it was found under, those being the same thing today and not necessarily
-      // tomorrow.
+      // The object's own name, which DT_NEEDED entries elsewhere refer to. It overrides the archive
+      // entry name, which is currently the same but need not be.
       object.name = strings + entry->d_un.d_val;
       break;
 
@@ -255,8 +249,8 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   return true;
 }
 
-// Reads an object's headers out of wherever it was found: what it is, where its segments want to
-// be, and what it says about itself.
+// Reads an object's headers from wherever it was found: its type, its segment layout, and its
+// dynamic information.
 bool readObject(const Located &image, const char *name, Object &object) {
   const auto &payload = image.payload;
   object.name = name;
@@ -275,8 +269,7 @@ bool readObject(const Located &image, const char *name, Object &object) {
     return false;
   }
 
-  // ET_EXEC says where it goes and is loaded there; ET_DYN is placed. Nothing else is a thing this
-  // can build a process out of.
+  // ET_EXEC is loaded at its link address; ET_DYN is placed anywhere. Nothing else can be loaded.
   if ((header->e_type != ET_EXEC) && (header->e_type != ET_DYN)) {
     desktop::base::logError("%s is neither an executable nor a shared object (type %hu).", name,
                             header->e_type);
@@ -300,10 +293,9 @@ bool readObject(const Located &image, const char *name, Object &object) {
                                                       header->e_phoff);
   object.phdrCount = header->e_phnum;
 
-  // How much address space the object occupies, which is what has to be reserved for it before any
-  // of it can be placed. Measured from zero rather than from the lowest segment, so that an
-  // executable's bias stays zero and a shared object's span covers the gap its first segment
-  // leaves.
+  // The object's address span, which must be reserved before placing it. Measured from zero rather
+  // than the lowest segment, so an executable's bias stays zero and a shared object's span includes
+  // any gap before its first segment.
   const Elf64_Phdr *dynamic = nullptr;
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
@@ -335,7 +327,7 @@ bool readObject(const Located &image, const char *name, Object &object) {
   }
 
   if (!dynamic) {
-    desktop::base::logError("%s has no dynamic section, so nothing here can link it.", name);
+    desktop::base::logError("%s has no dynamic section; cannot link it.", name);
     return false;
   }
 
@@ -350,8 +342,8 @@ const void *Object::at(uintptr_t address) const {
       continue;
     }
 
-    // Against the file size rather than the memory size: what is being asked for is bytes to read,
-    // and the part of a segment past its file content is zeroes that are not in the file at all.
+    // Checked against the file size rather than the memory size, since the part of a segment past
+    // its file content is zero-filled and not in the file.
     if ((address >= phdr.p_vaddr) && (address - phdr.p_vaddr < phdr.p_filesz)) {
       return static_cast<const uint8_t *>(payload.data) + phdr.p_offset + (address - phdr.p_vaddr);
     }
@@ -361,8 +353,8 @@ const void *Object::at(uintptr_t address) const {
 }
 
 uintptr_t Object::placedHeaders() const {
-  // PT_PHDR says the answer outright. Without one, the headers are wherever the segment covering
-  // their file offset put them.
+  // PT_PHDR gives the address directly. Without it, the headers are wherever the segment covering
+  // their file offset places them.
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   uintptr_t placed = 0;
 
@@ -414,14 +406,13 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
     return false;
   }
 
-  // Breadth first from the executable, which is what puts a dependency after whatever needed it.
-  // The list is reversed at the end, so that initialising it in order runs a dependency before its
-  // dependent -- which is the only ordering guarantee there is, and the reason nothing may have a
-  // constructor that reads a global in another object.
+  // Breadth first from the executable, so each dependency comes after what needed it. The list is
+  // reversed at the end so initialization runs dependencies before dependents; that is the only
+  // ordering guarantee, so no constructor may read a global in another object.
   objects.push_back(std::move(root));
 
   for (size_t i = 0; i < objects.size(); ++i) {
-    // By value, because loading below can grow the vector and move what a reference named.
+    // Copied, since loading below can grow the vector and invalidate references.
     auto needed = objects[i].needed;
 
     for (const auto &name : needed) {
@@ -437,9 +428,9 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
         continue;
       }
 
-      // By the name the object asked for, in whatever the caller said its libraries are kept in:
-      // the archive for a program the system starts with, and a directory of the namespace for one
-      // loaded off a volume. A soname is the whole of what a DT_NEEDED says either way.
+      // Looked up by the requested name in the caller's library source: the archive for boot
+      // programs, or a namespace directory for programs from a volume. A DT_NEEDED entry is only a
+      // soname either way.
       Located found;
       if (!libraries.find(name, found)) {
         desktop::base::logError("%s has no %s, which %s needs.", libraries.describe(), name.c_str(),
@@ -462,8 +453,7 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
     }
   }
 
-  // Dependencies first. The executable was found first and is initialised last, which is what the
-  // reversal is for.
+  // Dependencies first: the executable was found first and must be initialized last.
   for (size_t i = 0, j = objects.size() - 1; i < j; ++i, --j) {
     std::swap(objects[i], objects[j]);
   }
@@ -476,17 +466,17 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "extendGraph");
   added = objects.size();
 
-  // A name the process already has is answered with what it already has. Opening one twice is
-  // ordinary -- two libraries needing a third do it -- and the second open must bind to the first
-  // object rather than place a second copy of it.
+  // A name the process already has resolves to the existing object. Opening one twice is normal
+  // (two libraries needing a third do so), and the second open must bind to the first object rather
+  // than place another copy.
   for (size_t i = 0; i < objects.size(); ++i) {
     if (objects[i].name != name) {
       continue;
     }
 
-    // Asked for globally, having been loaded some other way. What that changes is only the scope
-    // later loads resolve against, and it changes it for the whole group: an object and the ones
-    // that came in with it are reachable together or not at all.
+    // Requested globally after being loaded locally. This changes only the scope later loads
+    // resolve against, and applies to the whole group: an object and those loaded with it are
+    // visible together or not at all.
     if (global && !objects[i].global) {
       auto promoted = objects[i].group;
       for (auto &object : objects) {
@@ -498,8 +488,8 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
     return true;
   }
 
-  // One more than any group in the graph, so that nothing already bound is in the scope this one
-  // will be bound against unless it was global.
+  // One more than any existing group, so nothing already bound is in this group's scope unless it
+  // is global.
   size_t group = 0;
   for (const auto &object : objects) {
     group = object.group > group ? object.group : group;
@@ -528,10 +518,10 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
   opened.global = global;
   objects.push_back(std::move(opened));
 
-  // Breadth first from what was asked for, over the new objects only: anything already in the graph
-  // brought its own dependencies with it.
+  // Breadth first from the requested object, over the new objects only; existing objects already
+  // have their dependencies.
   for (size_t i = added; i < objects.size(); ++i) {
-    // By value, because loading below can grow the vector and move what a reference named.
+    // Copied, since loading below can grow the vector and invalidate references.
     auto needed = objects[i].needed;
 
     for (const auto &required : needed) {
@@ -571,9 +561,9 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
     }
   }
 
-  // Dependencies first within the new range, for the reason resolveGraph reverses the whole of one:
-  // the initialisers run in this order, and a dependency has to be initialised before whatever
-  // needed it. What was already in the graph keeps the order it had.
+  // Dependencies first within the new range, as resolveGraph does for the whole graph: initializers
+  // run in this order, and a dependency must be initialized before its dependents. Existing objects
+  // keep their order.
   for (size_t i = added, j = objects.size() - 1; i < j; ++i, --j) {
     std::swap(objects[i], objects[j]);
   }
@@ -586,37 +576,36 @@ namespace {
 
 // A writable range of the process being built, and this process's view of the same pages.
 //
-// Relocations are written through the second. The pages are a pageset of their own, mapped here in
-// order to be filled and mapped there once they are, so patching them is patching ordinary memory
-// this process owns rather than reaching into a process that has not started.
-// Move only, the two owned handles being what makes it so, and held in a vector that moves them
-// about. What that buys is the error paths: a graph that fails to place or to relocate part way
-// through gives back every pageset and scratch reservation it had made, which the spans going out
-// of scope is.
+// Relocations are written through the local view. The pages are a separate pageset, mapped here to
+// be filled and mapped into the target once complete, so patching them is ordinary local memory
+// access rather than reaching into another process.
+//
+// Move-only, since it owns two handles and lives in a vector. If placing or relocating a graph
+// fails partway, each span going out of scope releases its pageset and scratch reservation.
 struct Span {
   uintptr_t start = 0;
   uintptr_t limit = 0;
   uintptr_t scratch = 0;
   desktop::MemoryPermissions permissions = desktop::MemoryPermissions::kReadWrite;
 
-  // The reservation in the process being built, which is what the pages are finally mapped into.
-  // Borrowed: it belongs to the caller's list, which outlives every span.
+  // The target process's reservation, where the pages are finally mapped. Borrowed from the
+  // caller's list, which outlives every span.
   desktop::base::VmarRef vmar;
 
-  // The pages, and the reservation here that held them while they were filled. Both are this
-  // process's own and go as each span is handed over.
+  // The pages, and the local reservation used to fill them. Both are released as each span is
+  // handed over.
   desktop::base::Pageset pageset;
   desktop::base::Vmar scratchVmar;
 };
 
-// Everything placed so far, and where to write to reach a given address in it.
+// Everything placed so far, and the local address to write to reach a given target address.
 struct Placement {
   std::vector<Span> spans;
 
   void *write(uintptr_t address, size_t size) const {
     for (const auto &span : spans) {
-      // The second test before the subtraction in the third. An address past the end would
-      // otherwise wrap it to something enormous, and every size would fit in that.
+      // Test the lower bound before the subtraction in the third test; an address past the end
+      // would wrap it to a huge value that every size fits in.
       if ((address >= span.start) && (address < span.limit) && (size <= span.limit - address)) {
         return reinterpret_cast<void *>(span.scratch + (address - span.start));
       }
@@ -626,21 +615,20 @@ struct Placement {
   }
 };
 
-// Named separately from VmarRef::map because everything here names the address it wants, which that
-// call takes last so that a caller with nowhere in mind can leave it off.
+// A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
+// everything here specifies an address.
 void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
            desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
            size_t offset) {
   vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
 }
 
-// Puts one object's segments where they go.
+// Places one object's segments.
 //
-// The read-only and read-execute ones are windows onto the pageset the object came in, shared with
-// every other process built from the same image and needing no copy, which is correct only because
-// none of these objects relocates anything outside a writable segment. The writable ones become
-// pagesets of their own, filled here with the file's bytes and left mapped so that relocation can
-// patch them.
+// Read-only and read-execute segments are windows onto the object's pageset, shared with every
+// process built from the same image without copying. This is correct only because none of these
+// objects has relocations outside a writable segment. Writable segments get their own pagesets,
+// filled here with the file's bytes and left mapped so relocation can patch them.
 void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &placement) {
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
@@ -652,10 +640,10 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
     auto start = alignDown(address);
     auto limit = alignUp(address + phdr.p_memsz);
 
-    // A segment has to begin at the same distance into a page as it does into the file, or no
-    // mapping can show it where it belongs.
+    // A segment must start at the same page offset in memory as in the file, or no mapping can
+    // place it.
     if ((phdr.p_vaddr % kPageSize) != (phdr.p_offset % kPageSize)) {
-      desktop::base::logError("%s segment %llu is not congruent with its place in the file.",
+      desktop::base::logError("%s segment %llu is not page-congruent with its file offset.",
                               object.name.c_str(), static_cast<unsigned long long>(i));
       throw desktop::InvalidFormatException();
     }
@@ -680,15 +668,14 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
     span.pageset = desktop::base::Pageset::create(extent);
     span.pageset.alloc(0, extent);
 
-    // Somewhere here to fill it from, since a pageset is pages rather than addresses.
+    // A local mapping to fill it through, since a pageset has no address.
     span.scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
     span.scratch = span.scratchVmar.start();
     mapAt(span.scratchVmar, span.scratch, extent, desktop::MemoryPermissions::kReadWrite,
           span.pageset, 0);
 
-    // The file's bytes at the offset they belong at within the page range. Whatever the pageset
-    // produced beyond them is already zero, which is what the part of a segment past its file
-    // content has to be.
+    // The file's bytes at their offset within the page range. The rest of the pageset is already
+    // zero, as the part of a segment past its file content must be.
     memcpy(reinterpret_cast<void *>(span.scratch + (address - start)),
            static_cast<const uint8_t *>(object.payload.data) + phdr.p_offset, phdr.p_filesz);
 
@@ -696,10 +683,9 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
   }
 }
 
-// What a thread-local descriptor's function pointer is bound to. It is in the base library, which
-// every dynamically linked program here is bound against, and it is named rather than found by any
-// other means because the loader and the library have to agree on exactly one thing: what answers a
-// descriptor.
+// The function TLS descriptors are bound to. It is in the base library, which every dynamically
+// linked program is bound against, and is named explicitly since the loader and the library must
+// agree on it.
 constexpr const char *kTlsDescriptorResolver = "__desktop_tlsdesc_static";
 
 // Applies one object's relocations, writing through the placement rather than into the process.
@@ -709,13 +695,12 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
     auto type = ELF64_R_TYPE(entry.r_info);
     auto address = object.base + entry.r_offset;
 
-    // Every relocation these objects carry lands in a writable segment. One that does not is an
-    // object this cannot load the way it is being loaded, and is worth saying so rather than
-    // patching something that is about to be mapped read-only.
+    // Every relocation these objects carry targets a writable segment. One that does not cannot be
+    // loaded this way, and is reported rather than patching something about to be mapped read-only.
     auto at = [&](size_t size) {
       auto target = placement.write(address, size);
       if (!target) {
-        desktop::base::logError("%s has a relocation at %llx, which is not in a writable segment.",
+        desktop::base::logError("%s has a relocation at %llx outside any writable segment.",
                                 object.name.c_str(),
                                 static_cast<unsigned long long>(entry.r_offset));
         throw desktop::InvalidFormatException();
@@ -737,35 +722,33 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
     if (index) {
       auto name = object.strings + object.symbols[index].st_name;
 
-      // A copy takes its value from somewhere else by definition: the executable has room for the
-      // object in its own memory and the definition being copied is the library's. Searching itself
-      // would find the room it just made and copy it onto itself.
+      // A copy relocation always takes its value from another object: the executable reserved room
+      // for the object, and the definition being copied is the library's. Searching the executable
+      // itself would find its own reserved room.
       symbol = resolve(scope, name, definer, type == kRelocationCopy ? &object : nullptr);
 
-      // A weak reference that nothing defines is zero, which is what makes it possible to ask
-      // whether something is there.
+      // An undefined weak reference resolves to zero, which lets code test whether something
+      // exists.
       //
-      // A strong one that nothing defines is counted rather than refused, and also becomes zero. A
-      // graph rooted at a library is legitimately incomplete -- what completes it is the
-      // executable, which is where the runtime the C library asks for lives -- so the only honest
-      // thing to do before there is one is to say how many names went unanswered. Calling through
-      // such a slot faults, which is what a name that was never there has always done.
+      // An undefined strong reference is counted rather than rejected, and also becomes zero. A
+      // graph rooted at a library is legitimately incomplete until the executable completes it (the
+      // executable provides the runtime the C library needs), so the count is reported. Calling
+      // through such a slot faults.
       if (!symbol && (ELF64_ST_BIND(object.symbols[index].st_info) != STB_WEAK)) {
         ++unresolved;
       }
     }
 
-    // What a non-PIE executable does about a data object a library defines: the linker gave it room
-    // of its own and every reference, the library's included, is bound to that room. Which is what
-    // keeps there being one std::cout and one typeinfo for a type -- an identity RTTI compares by
-    // address, so two would be two types.
+    // How a non-PIE executable handles a data object a library defines: the linker reserved space
+    // in the executable, and every reference, including the library's, binds to it. This keeps one
+    // std::cout and one typeinfo per type, which matters because RTTI compares types by address.
     //
-    // The bytes come from the placement where the definition is in writable memory and has already
-    // been relocated, and from the file where it is not, a read-only segment being loaded as it was
-    // written.
+    // The bytes come from the placement if the definition is in writable memory (already
+    // relocated), and from the file otherwise, since read-only segments are loaded as written.
     if (type == kRelocationCopy) {
       if (!symbol) {
-        desktop::base::logWarning("%s copies a symbol nothing defines.", object.name.c_str());
+        desktop::base::logWarning("%s has a copy relocation for an undefined symbol.",
+                                  object.name.c_str());
         throw desktop::NotFoundException();
       }
 
@@ -777,7 +760,7 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
       }
 
       if (!source) {
-        desktop::base::logInfo("%s copies a symbol whose definition is nowhere readable.",
+        desktop::base::logInfo("%s has a copy relocation whose source is not readable.",
                                object.name.c_str());
         throw desktop::InvalidFormatException();
       }
@@ -787,26 +770,25 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
       return;
     }
 
-    // Where a thread-local symbol sits relative to the thread pointer, which is what both of the
-    // forms below are asking for. No symbol means this object's own storage rather than nothing: a
-    // thread-local that nothing outside can name still lives somewhere, and where it lives is here.
+    // A thread-local symbol's offset from the thread pointer, which both forms below need. No
+    // symbol means the object's own storage: an unnamed thread-local variable still lives in this
+    // object's block.
     auto threadOffset = [&] {
       auto owner = symbol ? definer : &object;
       return owner->tlsOffset + static_cast<intptr_t>(symbol ? symbol->st_value : 0) +
              entry.r_addend;
     };
 
-    // A descriptor is two words rather than one, so it is taken as a pair: a function for the
-    // program to call and the argument it is called with. Every object here is in the initial set
-    // and none is loaded afterwards, so the offset is known now and the function that returns it is
-    // the two-instruction one in the base library.
+    // A descriptor is two words: a function for the program to call and its argument. Every object
+    // here is in the initial set, so the offset is known now and the function is the
+    // two-instruction static resolver in the base library.
     if (type == kRelocationTlsDescriptor) {
       auto descriptor = reinterpret_cast<uint64_t *>(at(2 * sizeof(uint64_t)));
 
       const Object *resolverDefiner = nullptr;
       auto resolver = resolve(scope, kTlsDescriptorResolver, resolverDefiner);
       if (!resolver) {
-        desktop::base::logWarning("%s wants thread-local descriptors and nothing defines %s.",
+        desktop::base::logWarning("%s uses thread-local descriptors, but nothing defines %s.",
                                   object.name.c_str(), kTlsDescriptorResolver);
         throw desktop::NotFoundException();
       }
@@ -829,38 +811,38 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
       *value = symbol ? definer->base + symbol->st_value : 0;
       break;
 
-    // Which object's thread-local block the symbol is in. mlibc treats this as opaque -- it is a
-    // SharedObject * it never dereferences -- so it is the index of the object's slot in the
-    // thread's vector, which is what makes finding it later a subscript.
+    // The thread-local module of the symbol. mlibc treats this as an opaque SharedObject * it never
+    // dereferences, so it is the object's slot index in the thread's vector, making lookup a
+    // subscript.
     case kRelocationTlsModule:
-      // Writing the slot that belongs to nothing instead would resolve every access to an
-      // unnamed thread-local against a null block.
+      // Writing the unused slot instead would resolve every unnamed thread-local access against a
+      // null block.
       *value = static_cast<uint64_t>(symbol ? definer->tlsIndex : object.tlsIndex);
       break;
 
-    // And where in that block. A thread-local symbol's value is already an offset within its own
-    // object's segment, so nothing about where the object was placed comes into it.
+    // The offset within that block. A thread-local symbol's value is already an offset within its
+    // object's segment, so placement does not affect it.
     case kRelocationTlsOffset:
       *value = (symbol ? symbol->st_value : 0) + entry.r_addend;
       break;
 
-    // The same question the descriptor above answers, asked by an object that knew at link time
-    // that its block would be in the initial set and so needs no function call to find it.
+    // The same offset the descriptor above provides, for an object linked knowing its block is in
+    // the initial set, so no function call is needed.
     case kRelocationTlsPointer:
       *value = static_cast<uint64_t>(threadOffset());
       break;
 
     default:
-      desktop::base::logInfo("%s has a relocation of type %llu, which this does not apply.",
-                             object.name.c_str(), static_cast<unsigned long long>(type));
+      desktop::base::logInfo("%s has an unsupported relocation type %llu.", object.name.c_str(),
+                             static_cast<unsigned long long>(type));
       throw desktop::InvalidFormatException();
     }
 
     ++applied;
   };
 
-  // The leading run named by DT_RELACOUNT is all relative, and is most of the table.
-  // Saying so here is what keeps the symbol lookup off the majority of the work.
+  // The leading DT_RELACOUNT entries are relative, and are most of the table; handling them here
+  // keeps symbol lookup off most of the work.
   for (size_t i = 0; i < object.relocationCount; ++i) {
     apply(object.relocations[i], i < object.relativeCount);
   }
@@ -876,9 +858,9 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
 
-  // Place the executable's TLS block first: local-exec references already encode
-  // its ABI offset and cannot be relocated. Architecture helpers define offsets
-  // relative to the thread pointer. Leave TLS index zero for objects without TLS.
+  // Place the executable's TLS block first: local-exec references already encode its ABI offset and
+  // cannot be relocated. Architecture helpers define offsets relative to the thread pointer. TLS
+  // index zero is left for objects without TLS.
   size_t tlsIndex = 1;
   uint64_t tlsExtent = kTlsReserved;
 
@@ -891,13 +873,13 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     auto align = object.tlsAlign ? object.tlsAlign : 1;
 
     if (kTlsAboveThreadPointer) {
-      // Each block begins where the last one ended, rounded up to what it asked for.
+      // Each block starts where the previous one ended, rounded up to its alignment.
       tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
       object.tlsOffset = static_cast<intptr_t>(tlsExtent);
       tlsExtent += object.tlsSize;
     } else {
-      // Each block ends where the last one began, so the size is added first and the offset is the
-      // running total negated.
+      // Each block ends where the previous one began, so the size is added first and the offset is
+      // the negated running total.
       tlsExtent += object.tlsSize;
       tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
       object.tlsOffset = -static_cast<intptr_t>(tlsExtent);
@@ -916,18 +898,18 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   }
 
-  // Where everything goes, decided before anything is placed: a relocation in the first object can
-  // name a symbol in the last, so every base has to be known before any of them is used.
+  // Every base is decided before anything is placed, since a relocation in the first object can
+  // refer to a symbol in the last.
   //
-  // Reservations stay parallel to `objects`, because placeObject below pairs them by index. What
-  // the two passes change is only the order the addresses are claimed in.
+  // Reservations stay parallel to `objects`, because placeObject below pairs them by index. The two
+  // passes only change the order addresses are claimed in.
   reservations.resize(objects.size());
 
   auto reserve = [&](size_t index) {
     auto &object = objects[index];
 
-    // An executable is placed where it says; a shared object wherever there is room, which is what
-    // zero asks vmarReserve for.
+    // An executable goes at its link address; a shared object wherever there is room, which a zero
+    // start requests from vmarReserve.
     uintptr_t start = 0;
     if (object.executable) {
       for (size_t i = 0; i < object.phdrCount; ++i) {
@@ -938,7 +920,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
       }
     }
 
-    // Either way the reservation is what holds those addresses for as long as the process lives.
+    // In both cases the reservation holds those addresses for the life of the process.
     auto reservation =
         desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start);
 
@@ -952,8 +934,8 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   };
 
-  // Reserve the executable's fixed address before placing movable libraries so
-  // library allocation cannot occupy its range.
+  // Reserve the executable's fixed address before placing movable libraries so library allocation
+  // cannot occupy its range.
   for (size_t i = 0; i < objects.size(); ++i) {
     if (objects[i].executable) {
       reserve(i);
@@ -984,11 +966,11 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     relocateObject(scope, object, placement, each, missing);
     desktop::base::traceCounter(desktop::TraceCategory::kLoader, "relocations", each);
 
-    // One call rather than three, because a log line is a line and its parts have to arrive
-    // together. The clause about unanswered names is built here and is empty when there are none.
+    // One log call, so the line arrives intact. The unresolved-names clause is empty when there are
+    // none.
     char unanswered[64] = {};
     if (missing) {
-      snprintf(unanswered, sizeof(unanswered), ", %llu names unanswered",
+      snprintf(unanswered, sizeof(unanswered), ", %llu unresolved names",
                static_cast<unsigned long long>(missing));
     }
 
@@ -999,28 +981,26 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     unresolved += missing;
   }
 
-  // And only now into the process, so that it never sees a page that has not been bound.
+  // Only now mapped into the process, so it never sees an unbound page.
   //
-  // The scratch mappings go as each one is handed over, which is what stops this process from being
-  // able to write to a program it has finished building.
+  // Each scratch mapping is released as its span is handed over, so this process loses write access
+  // to a program it has finished building.
   for (auto &span : placement.spans) {
     mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
 
-    // Given up here rather than left to the end of the scope, because the point of doing it as each
-    // span is handed over is that this process loses its writable view of a program it has
-    // finished. reset() rather than close(): a hand-over that raised is already being reported, and
-    // a second failure from letting go of what it no longer needs would replace it with worse news.
+    // Released here rather than at the end of the scope, so write access is dropped as each span is
+    // handed over. reset() rather than close(): if the handover threw, that failure is already
+    // being reported, and a second one from releasing the mapping would replace it.
     span.scratchVmar.reset();
     span.pageset.reset();
   }
 
-  // The parts the linker needed writable only while they were being relocated become read-only
-  // once every object is in place. A RELRO header need not begin or end on a page boundary, while
-  // protection does, so the pages it touches are the range protected -- the linker lays the image
-  // out with anything that must remain writable on the following page.
+  // Ranges the linker needed writable only for relocation become read-only once every object is in
+  // place. A RELRO header need not be page-aligned, but protection is, so the pages it touches are
+  // protected; the linker places anything that must stay writable on the following page.
   //
-  // This happens after every mapping above because a RELRO range may cross adjacent mappings. The
-  // process has no thread yet, so it cannot observe the interval between mapping and protection.
+  // Done after all mappings above since a RELRO range may span adjacent mappings. The process has
+  // no thread yet, so nothing can observe the interval between mapping and protection.
   for (size_t i = 0; i < objects.size(); ++i) {
     const auto &object = objects[i];
 
@@ -1037,7 +1017,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
   }
 
   desktop::base::logDebug(
-      "Placed %llu objects and applied %llu relocations, %llu names unanswered.",
+      "Placed %llu objects and applied %llu relocations, %llu unresolved names.",
       static_cast<unsigned long long>(objects.size()), static_cast<unsigned long long>(applied),
       static_cast<unsigned long long>(unresolved));
 }
@@ -1049,32 +1029,28 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     return;
   }
 
-  // Thread-local storage is what the initial set can have and a later one cannot. Every offset the
-  // loader hands out is measured into a block each thread allocated when it was created, and there
-  // is no way to reach the threads of a process that is already running to give them another one.
-  // Said here rather than at the relocation that would need it, because an object with a PT_TLS
-  // fails whether or not it happens to relocate against it.
+  // Only the initial set can have thread-local storage. Every offset the loader assigns falls in a
+  // block each thread allocated at creation, and a running process's threads cannot be given
+  // another one. Checked here rather than at a relocation, since an object with PT_TLS fails
+  // whether or not it relocates against it.
   for (size_t i = added; i < objects.size(); ++i) {
     if (objects[i].tlsSize) {
       desktop::base::logWarning(
-          "%s has thread-local storage of its own, which cannot be added to the threads of a "
-          "process that is already running.",
+          "%s has thread-local storage, which cannot be added to the threads of a "
+          "running process.",
           objects[i].name.c_str());
       throw desktop::NotImplementedException();
     }
   }
 
-  // Held apart from the caller's list until every one of them is bound. A load that raises part way
-  // through gives back the addresses it had taken as this goes out of scope, which leaves the
-  // process as it was rather than holding reservations nothing describes.
+  // Kept apart from the caller's list until every object is bound. If loading throws partway, these
+  // release their addresses on scope exit, leaving the process unchanged.
   std::vector<desktop::base::Vmar> placed(objects.size() - added);
 
   for (size_t i = added; i < objects.size(); ++i) {
     auto &object = objects[i];
 
-    // Wherever there is room. Nothing here is an executable -- extendGraph refuses one -- so
-    // nothing asks for a particular address, and the process is running in the addresses it already
-    // has.
+    // Anywhere with room. extendGraph rejects executables, so nothing requests a specific address.
     auto reservation = desktop::base::Vmar::reserve(space, alignUp(object.span));
     object.base = reservation.start();
     placed[i - added] = std::move(reservation);
@@ -1085,8 +1061,8 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     placeObject(placed[i - added], objects[i], placement);
   }
 
-  // Against the whole graph rather than only the new part: what these objects refer to is mostly
-  // the C library the process was already built against.
+  // Resolved against the whole graph, not only the new part, since new objects mostly refer to the
+  // C library the process was built with.
   auto scope = scopeFor(objects, objects[added].group);
 
   size_t applied = 0;
@@ -1108,12 +1084,11 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   }
 
-  // A name nothing answers is a failure here, unlike at start-up. A graph rooted at the executable
-  // is legitimately incomplete until the executable completes it; one rooted at an object opened
-  // into a process that is already running has everything it is ever going to have, so an
-  // unanswered name is a call that would fault the moment it was made.
+  // An unresolved name is a failure here, unlike at startup. A graph rooted at the executable is
+  // legitimately incomplete until the executable completes it; an object opened into a running
+  // process has everything it will ever have, so an unresolved name would fault when called.
   if (incomplete) {
-    desktop::base::logWarning("%s leaves %llu names unanswered.", incomplete->name.c_str(),
+    desktop::base::logWarning("%s has %llu unresolved names.", incomplete->name.c_str(),
                               static_cast<unsigned long long>(unresolved));
     throw desktop::UnresolvedSymbolException();
   }
@@ -1124,9 +1099,8 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     span.pageset.reset();
   }
 
-  // As in loadGraph, after every mapping: a RELRO range may cross two of them. Unlike loadGraph
-  // there are threads running while this happens, but none of them can reach an object whose
-  // address it has not been told yet.
+  // As in loadGraph, after every mapping, since a RELRO range may span two. Unlike loadGraph,
+  // threads are running, but none can reach an object whose address it has not been given.
   for (size_t i = added; i < objects.size(); ++i) {
     const auto &object = objects[i];
 
@@ -1153,8 +1127,8 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
                                  const std::vector<Object> &objects, uintptr_t &address) {
-  // The names go after the table, in the same page, so that one mapping carries the whole of it and
-  // a name is reachable from the process rather than being a pointer into the loader.
+  // The names follow the table in the same mapping, so one mapping holds everything and the names
+  // are readable by the process rather than pointers into the loader.
   size_t names = 0;
   for (const auto &object : objects) {
     names += object.name.size() + 1;
@@ -1166,8 +1140,8 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
   auto pageset = desktop::base::Pageset::create(extent);
   pageset.alloc(0, extent);
 
-  // Where it will be read, decided before it is written: the table names its own strings, and an
-  // address in it has to be the one the process will see rather than the one here.
+  // The target address is chosen before writing, since the table points at its own strings and
+  // those addresses must be the process's, not this one's.
   auto vmar = desktop::base::Vmar::reserve(space, extent);
   auto start = vmar.start();
 
@@ -1191,15 +1165,14 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     module.initArray = object.initArray ? object.base + object.initArray : 0;
     module.initCount = object.initCount;
 
-    // The program headers as the process sees them, which is not where they were read from and is
-    // not the file offset the header gives either. An executable maps file offset zero at its link
-    // address, so the two differ by exactly the thing placedHeaders works out.
+    // The program headers' address in the process, which is neither where they were read from nor
+    // the file offset the header gives. An executable maps file offset zero at its link address,
+    // and placedHeaders accounts for that difference.
     module.phdrs = object.placedHeaders();
 
     if (!module.phdrs) {
-      desktop::base::logError(
-          "%s does not load its own program headers, which nothing could then walk.",
-          object.name.c_str());
+      desktop::base::logError("%s does not load its own program headers, so they cannot be walked.",
+                              object.name.c_str());
       throw desktop::InvalidFormatException();
     }
 
@@ -1215,8 +1188,8 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     module.tlsIndex = object.tlsIndex;
 
     if (object.tlsSize) {
-      // Where the template is in the loaded image, so that a thread built later can copy it without
-      // anything but the process's own memory.
+      // The template's address in the loaded image, so later threads can copy it from the process's
+      // own memory.
       for (size_t j = 0; j < object.phdrCount; ++j) {
         if (object.phdrs[j].p_type == PT_TLS) {
           module.tlsImage = object.base + object.phdrs[j].p_vaddr;
@@ -1224,8 +1197,8 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
         }
       }
 
-      // How far from the thread pointer this object's storage reaches, on whichever side of it the
-      // architecture puts the blocks. The largest of them is how much room a thread has to make.
+      // How far this object's storage extends from the thread pointer, on whichever side the
+      // architecture places it. The maximum is how much space each thread must allocate.
       auto reach = kTlsAboveThreadPointer ? static_cast<uint64_t>(object.tlsOffset) + object.tlsSize
                                           : static_cast<uint64_t>(-object.tlsOffset);
 
@@ -1235,16 +1208,15 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     }
   }
 
-  // Read while it is still reachable. Closing the reservation below takes the mapping with it, so
-  // what is said about the table afterwards has to have been read from it before.
+  // Read while still mapped, since closing the reservation below unmaps it.
   auto count = table->count;
   auto initial = table->tlsInitialSize;
   auto slots = table->tlsSlots;
 
   mapAt(vmar, start, extent, desktop::MemoryPermissions::kRead, pageset, 0);
 
-  // Read-only over there and gone from here on the way out. Nothing in the process writes it, and
-  // this process has no further use for it once it has been said.
+  // Read-only in the process and unmapped here on exit. Nothing in the process writes it, and this
+  // process is done with it once it is logged.
   address = start;
   desktop::base::logDebug(
       "  %llu modules at %llx: %llu bytes of thread-local storage in %llu slots.",

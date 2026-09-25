@@ -18,7 +18,7 @@ namespace desktop::stats {
 enum class Pressure : uint8_t { kNormal, kWarning, kCritical };
 enum class Lifecycle : uint8_t { kRunning, kExiting, kExited };
 
-// Collapsed from the scheduler's own ten; see services/stats/stats.capnp.
+// Simplified from the scheduler's ten states; see services/stats/stats.capnp.
 enum class ThreadState : uint8_t { kStarting, kReady, kRunning, kWaiting, kEnding };
 
 struct Thread {
@@ -26,12 +26,12 @@ struct Thread {
   uint64_t processorMicroseconds = 0;
   ThreadState state = ThreadState::kWaiting;
 
-  // As the kernel numbers them, which is signed: idle is -8 and critical is 8. The absolute one is
-  // what the scheduler runs it at, being this adjusted by its process's.
+  // As the kernel numbers them (signed: idle is -8, critical 8). The absolute priority is what the
+  // scheduler runs it at: this adjusted by its process's priority.
   int32_t priority = 0;
   uint8_t absolutePriority = 0;
 
-  // Whether it is answering a pager request, which is the one thing a thread must not wait for.
+  // Whether it is handling a pager request, which a thread must never wait on.
   bool servicingPager = false;
 };
 
@@ -52,7 +52,7 @@ struct Processor {
   uint32_t number = 0;
   uint64_t idleMicroseconds = 0;
 
-  // The process whose thread it is running, meaningful only when it is not idle.
+  // The process whose thread is running; only meaningful when not idle.
   uint64_t runningProcessId = 0;
   bool idle = true;
 };
@@ -66,9 +66,8 @@ struct Process {
   bool system = false;
   uint32_t threads = 0;
 
-  // Already corrected for the quantum this process is in the middle of. The service does that, so
-  // that every caller does not have to know the kernel charges a thread only when it gives a
-  // processor up.
+  // Already corrected for the process's current quantum by the service, so callers need not know
+  // the kernel only charges a thread when it gives up the processor.
   uint64_t processorMicroseconds = 0;
   uint64_t residentPages = 0;
   uint64_t privatePages = 0;
@@ -83,45 +82,44 @@ struct Mount {
   // The volume, as the partition layer names it, or the literal "archive".
   std::string source;
 
-  // What the format calls itself, and the service that answered for it.
+  // The format's name, and the service that implements it.
   std::string format;
   std::string service;
 
-  // The st_dev half of the pair stat() reports.
+  // The st_dev value stat() reports.
   uint64_t device = 0;
   bool readOnly = false;
   std::string label;
   std::string identifier;
 };
 
-// How much room a volume has, in the format's own blocks.
+// Volume space, in the format's blocks.
 struct Space {
-  // The format's own block, not the device's: a FAT volume reports clusters.
+  // The format's block size, not the device's: a FAT volume reports clusters.
   uint64_t blockSize = 0;
   uint64_t totalBlocks = 0;
 
-  // **Not how many bytes can be written**, and on a copy-on-write volume not close: writing a byte
-  // of an existing file spends blocks for the data, for every pointer node above it and for the
-  // object table, and a block a snapshot still holds is not free after the file that used it is
-  // gone. It answers "how full is this volume" and promises nothing about the next write. See
-  // services/storage.md.
+  // Not the number of writable bytes, and on a copy-on-write volume not close to it: writing to an
+  // existing file uses blocks for the data, for each pointer node above it and for the object
+  // table, and blocks a snapshot still holds are not freed when the file using them is deleted.
+  // This says how full the volume is, not whether the next write fits. See services/storage.md.
   uint64_t freeBlocks = 0;
 
-  // Objects in use, and zero for a format that does not count them.
+  // Objects in use, or zero if the format does not count them.
   uint64_t files = 0;
 };
 
-// One device the Device Manager has bound.
+// One device bound by the Device Manager.
 struct Device {
-  // What the manager calls it, which is what opening one takes: "block/0", "keyboard/0".
+  // The manager's name for it, used to open it: "block/0", "keyboard/0".
   std::string name;
   std::string deviceClass;
 
-  // What the firmware called it, and what it answers to. The first means nothing to a match.
+  // The firmware's name for it, and its identifiers. The name plays no part in matching.
   std::string firmwareName;
   std::vector<std::string> identifiers;
 
-  // The service name of the driver that took it.
+  // The service name of the driver bound to it.
   std::string driver;
 
   uint64_t registerAddress = 0;
@@ -137,8 +135,8 @@ struct Region {
   uint64_t freePages = 0;
   uint64_t reservedPages = 0;
 
-  // Free blocks of each order, index zero being one page. What tells a machine short of memory from
-  // one merely short of contiguous memory.
+  // Free blocks per order, index zero being one page. Distinguishes a machine short of memory from
+  // one short of contiguous memory.
   std::vector<uint32_t> freeBlocks;
 };
 
@@ -154,15 +152,15 @@ struct Allocator {
   std::vector<Region> regions;
   Pool pool;
 
-  // Pages parked in a processor's magazine, which is why the regions' free pages and what
-  // readMemory reports do not agree.
+  // Pages cached in processor magazines, which is why the regions' free pages and readMemory
+  // disagree.
   uint64_t magazinePages = 0;
 };
 
-// Everything one screen needs, taken as close together as separate calls allow.
+// Everything one screen needs, read as close together in time as separate calls allow.
 //
-// A struct rather than three calls at each site because most callers want more than one of them and
-// all of them want the uptime: every ratio worth printing is taken against it.
+// One struct rather than several calls because most callers want more than one part, and all want
+// the uptime, which every ratio is computed against.
 struct Snapshot {
   Memory memory;
   std::vector<Processor> processors;
@@ -173,28 +171,27 @@ struct Snapshot {
   uint64_t upMicroseconds = 0;
 };
 
-// Each of these answers false when the service could not be reached or refused, having said why
-// through the log. There is no error code, because there is nothing a caller could do differently:
-// what it wanted to print is not available.
+// Each returns false if the service could not be reached or refused, after logging why. There is no
+// error code, since callers could not act differently: the data is simply unavailable.
 Export bool readMemory(Memory &into);
 Export bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds);
 Export bool readProcesses(std::vector<Process> &into);
 Export bool readMounts(std::vector<Mount> &into);
 
-// Every device, or every device of one class. An empty class names all of them.
+// Every device, or every device of one class. An empty class means all.
 Export bool readDevices(std::vector<Device> &into, const char *deviceClass = "");
 Export bool readAllocator(Allocator &into);
 
-// The threads of one process. False for an identity no live process has, which includes one that
-// ended since it was listed.
+// The threads of one process. False if no live process has that ID, including one that exited since
+// it was listed.
 Export bool readThreads(uint64_t process, std::vector<Thread> &into);
 
-// How much room the volume mounted at `target` has. False for a target nothing is mounted at, and
-// for a format that cannot say.
+// Space on the volume mounted at `target`. False if nothing is mounted there or the format cannot
+// say.
 Export bool readSpace(const char *target, Space &into);
 
-// All three. `wanted` says which parts to fill, so that a program printing memory does not pay for
-// a process list.
+// All parts at once. `wanted` selects which to fill, so printing memory does not cost a process
+// list.
 struct Wanted {
   bool memory = true;
   bool processors = true;

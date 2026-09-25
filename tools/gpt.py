@@ -14,43 +14,41 @@ import uuid
 
 SECTOR_SIZE = 512
 
-# The geometry MS-DOS assumed and every partitioning tool still writes into a CHS field nothing has
-# read this century. It is here so the field is consistent rather than because it means anything.
+# The geometry MS-DOS assumed, which partitioning tools still write into CHS fields nothing has read in decades. Present
+# only for consistency.
 HEADS = 255
 SECTORS_PER_TRACK = 63
 
 PARTITION_TYPE_FAT32_LBA = 0x0C
 
-# What an EFI system partition is marked with in a master boot record. UEFI firmware looks for this
-# type when it boots a disk partitioned that way, and reads \EFI\BOOT\BOOTX64.EFI off it.
+# The MBR type marking an EFI system partition. UEFI firmware looks for it when booting an MBR-partitioned disk, and
+# reads \EFI\BOOT\BOOTX64.EFI from it.
 PARTITION_TYPE_ESP = 0xEF
 
-# And what marks the whole disk as GPT-partitioned, so that a reader which only understands a master
-# boot record sees one partition covering everything rather than free space it might write into.
+# The type marking a disk as GPT-partitioned, so an MBR-only reader sees one partition covering the disk rather than
+# free space to write into.
 PARTITION_TYPE_PROTECTIVE = 0xEE
 
-# What a desktopfs partition is marked with. 0x7f is the type set aside for a system that has not
-# been given one of its own, which is exactly what this is: nothing else reads it, and the partition
-# layer does not match on it -- a volume says what it holds in its first block, and a byte in a
-# table that had to agree with that would be a second place for the answer to be wrong.
+# The MBR type for a desktopfs partition. 0x7f is reserved for systems without an assigned type, which fits: nothing
+# else reads it, and the partition layer does not match on it, since a volume identifies its contents in its first
+# block, and a table byte that had to agree would be a second place to be wrong.
 PARTITION_TYPE_DESKTOPFS = 0x7F
 
 BOOTABLE = 0x80
 
-# The GUID an EFI system partition carries in a GPT, from the UEFI specification.
+# The GUID of an EFI system partition in a GPT, from the UEFI specification.
 GPT_TYPE_ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 
-# What this writer puts on a partition that is not an ESP: "Microsoft basic data", which is what
-# everything uses for a partition whose contents speak for themselves.
+# The type used for non-ESP partitions: "Microsoft basic data", conventional for partitions whose contents identify
+# themselves.
 GPT_TYPE_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
 
-# The namespace the disk and partition GUIDs are derived in. They have to be stable across builds --
-# a rebuilt image whose GUIDs moved is a different disk to any firmware that recorded a boot entry
-# for it -- so they are a function of the volume serial rather than random.
+# The namespace for deriving disk and partition GUIDs. They must be stable across builds, since a rebuilt image with new
+# GUIDs is a different disk to firmware that recorded a boot entry for it, so they derive from the volume serial.
 GPT_NAMESPACE = uuid.UUID("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
 
-# A GPT header is 92 bytes of a sector, and the array behind it is 128 entries of 128 bytes: 32
-# sectors, which with the header and the protective record is the 34 in front and the 33 behind.
+# A GPT header occupies 92 bytes of a sector, and the entry array after it is 128 entries of 128 bytes: 32 sectors,
+# which with the header and the protective MBR makes 34 sectors at the start and 33 at the end.
 GPT_HEADER_SIZE = 92
 GPT_ENTRY_SIZE = 128
 GPT_ENTRY_COUNT = 128
@@ -61,11 +59,10 @@ GPT_SIGNATURE = b"EFI PART"
 
 
 class Partition:
-    """One partition to place: where it starts, how long it is, and what it is called.
+    """One partition to place: its start, length and name.
 
-    `kind` is a GUID for a GPT and a type byte for a master boot record; a caller writing both
-    supplies both. `serial` distinguishes this partition from the others on the same disk when its
-    identifier is derived, so it has to differ between them.
+    `kind` is a GUID for GPT or a type byte for MBR; a caller writing both supplies both. `serial` distinguishes this
+    partition from others on the disk when deriving its identifier, so it must be unique among them.
     """
 
     def __init__(
@@ -88,7 +85,7 @@ class Partition:
 
 
 def chs(lba: int) -> bytes:
-    """The three-byte cylinder/head/sector encoding of an LBA, saturated the way the spec asks."""
+    """The three-byte cylinder/head/sector encoding of an LBA, saturated as the specification requires."""
     cylinder, remainder = divmod(lba, HEADS * SECTORS_PER_TRACK)
     head, index = divmod(remainder, SECTORS_PER_TRACK)
 
@@ -99,7 +96,7 @@ def chs(lba: int) -> bytes:
 
 
 def partition_entry(first_lba: int, sectors: int, kind: int, bootable: bool) -> bytes:
-    """One sixteen-byte slot of the table."""
+    """One 16-byte table slot."""
     entry = bytearray(16)
     entry[0] = BOOTABLE if bootable else 0
     entry[1:4] = chs(first_lba)
@@ -113,8 +110,8 @@ def partition_entry(first_lba: int, sectors: int, kind: int, bootable: bool) -> 
 def partitions(entries: list[tuple[int, int, int, bool]]) -> bytes:
     """The 512 bytes at LBA 0 for up to four partitions.
 
-    A slot of no type is unused, which is how a table with one partition in it says that the other
-    three are not partitions of zero blocks -- so the slots past the end are simply left zeroed.
+    A slot with no type is unused, so unused slots past the last partition are left zeroed rather than describing
+    zero-block partitions.
     """
     if len(entries) > 4:
         raise ValueError("a master boot record holds four partitions")
@@ -139,7 +136,7 @@ def master_boot_record(
 
 
 def stable_guid(purpose: str, serial: str) -> uuid.UUID:
-    """A GUID that is the same every time this image is built, and different for each purpose."""
+    """A GUID identical across builds and distinct for each purpose."""
     return uuid.uuid5(GPT_NAMESPACE, f"{purpose}:{serial}")
 
 
@@ -166,9 +163,9 @@ def gpt_header(
 ) -> bytes:
     """The 92-byte header, with both checksums filled in.
 
-    The header's own checksum covers the header alone with that field zeroed, which is why it is
-    computed last and over a copy that is exactly `GPT_HEADER_SIZE` long -- a reader that hashes the
-    whole sector, or that leaves the field in, gets a different answer and rejects the disk.
+    The header's checksum covers only the header, with that field zeroed, so it is computed last over a copy exactly
+    `GPT_HEADER_SIZE` long; a reader hashing the whole sector, or including the field, gets a different value and
+    rejects the disk.
     """
     header = bytearray(
         GPT_SIGNATURE
@@ -193,11 +190,10 @@ def gpt_header(
 
 
 def guid_partition_table(disk_sectors: int, entries: list[Partition], serial: str) -> list[tuple[int, bytes]]:
-    """The whole of a GPT as (LBA, bytes) to write: protective record, both headers, both arrays.
+    """The whole GPT as (LBA, bytes) pairs to write: the protective MBR, both headers and both arrays.
 
-    `serial` identifies the disk itself, and each partition's own identifier is derived from its
-    own. The array is always GPT_ENTRY_COUNT slots whatever is in it, because both the header's
-    checksum and the backup's position are computed over the whole of it.
+    `serial` identifies the disk, and each partition's identifier is derived from its own. The array always has
+    GPT_ENTRY_COUNT slots regardless of contents, since the header checksum and the backup's position cover all of it.
     """
     array = b"".join(
         gpt_entry(
@@ -222,7 +218,7 @@ def guid_partition_table(disk_sectors: int, entries: list[Partition], serial: st
         if entry.first_lba < first_usable or entry.first_lba + entry.sectors - 1 > last_usable:
             raise ValueError(f"partition {entry.label} does not fit between the two partition tables")
 
-    # A protective record names one partition of the whole disk, saturated at what four bytes hold.
+    # A protective MBR describes one partition spanning the disk, saturated at the four-byte maximum.
     protective = partitions([(1, min(disk_sectors - 1, 0xFFFFFFFF), PARTITION_TYPE_PROTECTIVE, False)])
 
     return [

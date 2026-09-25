@@ -26,8 +26,7 @@ typedef boost::intrusive_ptr<Port> PortRef;
 // per signal. Packet keys are opaque to the kernel.
 class Port : public Object {
 public:
-  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
-  // resolved a port can only check a port's rights.
+  // Rights a handle to a port can carry. HandleTable::lookup reads the type from here.
   using Rights = PortRights;
 
   ObjectType type() const override { return ObjectType::kPort; }
@@ -36,82 +35,78 @@ public:
 
   static PortRef create();
 
-  // Queues a packet, or returns false if the port is full. The bound is what stops a sender from
-  // spending the kernel's memory on a waiter that has stopped keeping up, and false is an ordinary
-  // answer rather than an exception because a full port is a state the sender can act on.
+  // Queues a packet, or returns false if the port is full. The limit keeps a sender from spending
+  // kernel memory on a waiter that has fallen behind; a full port is a normal state the sender can
+  // act on, so it is not an exception.
   //
-  // This is where a kernel sender goes. What may be sent is decided by portSend, which accepts one
-  // type of packet; nothing about a type is checked here.
+  // Used by kernel senders. portSend restricts user senders to one packet type; nothing is checked
+  // here.
   bool send(const PortPacket &packet);
 
-  // Queues a watcher's packet, having been told it fired. It cannot fail and cannot allocate: the
-  // packet is the watcher's own storage, made when the binding was, so what bounds the packets the
-  // kernel produces is how many bindings there are rather than how big the ring below is. That ring
-  // belongs to senders alone.
+  // Queues a fired watcher's packet. Cannot fail or allocate: the packet lives in the watcher,
+  // allocated with the binding, so kernel packets are bounded by the number of bindings rather than
+  // the ring below, which is only for senders.
   //
-  // The signal it raises goes into the caller's list rather than being delivered here, because
-  // delivering it can fire this port's own watchers, and a chain of those is as long as user space
-  // made it.
+  // The resulting signal is added to the caller's list rather than delivered here, since delivering
+  // it can fire this port's own watchers, and that chain can be arbitrarily long.
   void post(Observer &observer, Object::Notifications &pending);
 
-  // Queues a pager request. Its storage belongs to the request, so this is not bounded by the
-  // user-sender ring and cannot fail after the fault has committed to waiting for it.
+  // Queues a pager request. Its storage belongs to the request, so it is not limited by the sender
+  // ring and cannot fail after the fault has committed to waiting.
   void post(PagerRequest &request);
 
-  // The most one call will hand back. It bounds an array of the below on a kernel stack that is
-  // four pages and has an unwinder's worth of frames to fit alongside it.
+  // The most packets one call returns. Bounds an array of Delivery on a four-page kernel stack that
+  // must also fit an unwinder's frames.
   static constexpr size_t kMaxBatch = 16;
 
-  // A packet on its way out, and the binding it came from if it came from one. The binding is held
-  // so that it can be offered its source again once the packet has really been delivered.
+  // An outgoing packet, and the binding it came from, if any. The binding is kept so it can be
+  // rearmed once the packet has been delivered.
   struct Delivery {
     PortPacket packet;
     ObserverRef observer;
     PagerRequestRef pager;
   };
 
-  // Claims up to max packets, waiting for the first. The timeout is in microseconds, with -1
-  // waiting for as long as it takes and 0 claiming only what is already there. Zero back means the
-  // timeout was reached.
+  // Claims up to max packets, waiting for the first. The timeout is in microseconds: -1 waits
+  // indefinitely, 0 only claims what is already queued. Returns zero on timeout.
   //
-  // Nothing leaves the queues here. A claim is a promise that this many are there and are this
-  // caller's to take, which is what lets a caller that turns out not to be able to accept them hand
-  // the promise back instead of putting packets it has already taken somewhere they will fit.
+  // Nothing is dequeued here. A claim reserves packets for this caller, so a caller that cannot
+  // accept them can return the claim instead of having to requeue packets it already took.
   size_t claimPackets(size_t max, int64_t timeout);
 
-  // Takes packets already claimed. It cannot fail and cannot wait: the claims say they are there.
+  // Dequeues packets already claimed. Cannot fail or wait, since the claims guarantee they are
+  // there.
   void take(Delivery *deliveries, size_t number);
 
-  // Gives claims back, for a caller that could not accept what it asked for. Nothing was taken, so
-  // there is nothing to put anywhere -- which is the whole reason claiming and taking are separate.
+  // Returns unused claims. Nothing was dequeued, so nothing needs putting back; this is why
+  // claiming and taking are separate.
   void giveBack(size_t number);
 
-  // Told that the packets really reached whoever asked for them, so each binding among them may be
-  // offered its source again. No lock may be held: this reaches the sources' locks.
+  // Called once packets have actually reached the caller, so each binding among them can be
+  // rearmed. No lock may be held, since this takes the sources' locks.
   void rearm(Delivery *deliveries, size_t number);
 
 private:
-  // How many packets a sender may leave queued. Every port pays for all of them at creation, since
-  // the ring below is sized once, so this is memory a port costs rather than a limit it reaches.
+  // How many packets senders may leave queued. The ring is allocated at creation, so this is memory
+  // every port costs rather than a limit it grows to.
   //
-  // The packets bindings produce are not in the ring -- each of those lives in the binding that
-  // made it -- so this bounds one process shouting at another and nothing else.
+  // Binding packets are not in the ring (each lives in its binding), so this only limits one
+  // process flooding another.
   static constexpr size_t kMaxPackets = 64;
 
   explicit Port(std::vector<PortPacket> packets);
 
-  // The lock must not be held. Wakes one waiter, having been told a packet is there to be taken.
+  // Wakes one waiter for a newly available packet. The lock must not be held.
   void announce();
 
-  // A ring sized at creation rather than a queue that grows, so that sending allocates nothing: a
-  // kernel sender reaches send from places where it cannot afford to allocate or to have an
-  // exception come back at it.
+  // A fixed ring rather than a growing queue, so sending never allocates: kernel senders call send
+  // from places that cannot allocate or handle an exception.
   std::vector<PortPacket> packets_;
   size_t head_;
   size_t count_;
 
-  // Watchers that have fired, in the order they fired. The hook is the watcher's own, so queueing
-  // one allocates nothing and cannot be refused.
+  // Fired watchers, in firing order. The hook belongs to the watcher, so queueing allocates nothing
+  // and cannot fail.
   boost::intrusive::slist<Observer, boost::intrusive::base_hook<QueueHook>,
                           boost::intrusive::cache_last<true>>
       ready_;
@@ -120,16 +115,16 @@ private:
                           boost::intrusive::cache_last<true>>
       pagerReady_;
 
-  // Which of the three queues the next packet comes from. Rotating rather than preferring one,
-  // because a port kept busy by one producer would otherwise starve the others.
+  // Which of the three queues supplies the next packet. Rotating, so a port kept busy by one
+  // producer does not starve the others.
   unsigned nextQueue_;
 
-  // Its own lock rather than Object::lock_, for the reason AddressSpace and HandleTable each have
-  // one: that lock is taken by Object::waitMultiple on arbitrary objects, and putting this queue
-  // inside that set would order a port against every object in the system.
+  // Separate from Object::lock_, as in AddressSpace and HandleTable: Object::waitMultiple takes
+  // that lock on arbitrary objects, and nesting this queue inside it would order ports against
+  // every object.
   //
-  // It is never held across a signal, which is what keeps the two unnested: send fills a slot,
-  // releases this, and only then tells the object a packet is there.
+  // Never held across a signal, so the two never nest: send fills a slot, releases this, then
+  // signals.
   Spinlock packetsLock_;
 };
 } // namespace desktop::kernel

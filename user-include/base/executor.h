@@ -18,47 +18,44 @@
 
 namespace desktop::base {
 
-// One suspended await, living in the frame of the coroutine that is waiting.
+// One suspended await, stored in the waiting coroutine's frame.
 //
-// This is what a binding's key points at, rather than the coroutine handle itself, because the
-// packet carries a status and the coroutine has to be able to read it: the key is the only thing
-// that comes back, so it has to name something with room for the answer.
+// A binding's key points at this rather than at the coroutine handle because the packet carries a
+// status the coroutine needs, and the key is all that comes back.
 struct Operation {
   std::coroutine_handle<> handle;
   SystemCallError status = SystemCallError::kSuccess;
 
-  // Set when the coroutine that was waiting has gone and a packet naming this is still on its way.
-  // The executor throws it away rather than following the handle, which is why this outlives the
-  // frame it was awaited in: a level source can report once more between the packet that woke the
-  // coroutine and the coroutine finishing, and that report names this.
+  // Set when the waiting coroutine is gone but a packet referring to this may still arrive. The
+  // executor discards such packets instead of resuming the handle, which is why this outlives the
+  // frame: a level source can report once more between the packet that woke the coroutine and the
+  // coroutine finishing.
   bool abandoned = false;
 };
 
-// A coroutine that runs to completion on an executor and is not waited for.
+// A detached coroutine that runs to completion on an executor.
 //
-// The frame destroys itself when it finishes, which is what makes it detached: nothing holds a
-// handle to it afterwards, so there is nothing to close and nothing to leak.
+// The frame destroys itself when finished, so nothing holds a handle to it afterwards.
 struct Task {
-  // The names below are the language's rather than a style choice: the compiler looks each of them
-  // up by spelling when it rewrites a coroutine, so they stay snake_case.
+  // These names are required by the language (the compiler looks them up by spelling), so they stay
+  // snake_case.
   struct promise_type {
     Task get_return_object() {
       return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
     }
 
-    // Suspended before its first line, so that spawning is queueing rather than running: a task
-    // that ran to its first await inside spawn would be one whose caller it stole.
+    // Suspended before its first line, so spawning only queues the task rather than running it
+    // inside the caller.
     std::suspend_always initial_suspend() const noexcept { return {}; }
 
     std::suspend_never final_suspend() const noexcept { return {}; }
     void return_void() const noexcept {}
 
-    // A task is detached: final_suspend is suspend_never, so the frame destroys itself and nothing
-    // holds a handle to it afterwards. There is therefore nobody to deliver an exception to, and
-    // nowhere to store one that would ever be read.
+    // A task is detached (final_suspend is suspend_never), so there is nobody to deliver an
+    // exception to.
     //
-    // std::terminate rather than a trap, so that it goes the way an exception escaping any other
-    // detached context goes -- through the terminate handler, which reports before it aborts.
+    // std::terminate rather than a trap, so it goes through the terminate handler like any other
+    // escaped exception, which reports before aborting.
     void unhandled_exception() const noexcept { std::terminate(); }
   };
 
@@ -72,41 +69,39 @@ class Export Executor {
 public:
   Executor();
 
-  // No destructor: the port closes itself, which is the whole of what there was to do.
+  // No destructor: the port closes itself.
 
-  // Whether the port was created. There is nothing to run on if it was not.
+  // Whether the port was created; without it there is nothing to run on.
   //
-  // Asked rather than raised, because an executor is a member of things that are built before
-  // anything is in a position to answer a failure -- and because a program with nowhere to wait has
-  // nothing to do but say so and exit.
+  // Reported rather than thrown, because executors are members of objects constructed before
+  // anything can handle a failure, and a program with nothing to wait on can only report and exit.
   bool valid() const { return port_.valid(); }
 
   PortHandle port() const { return port_.handle(); }
 
-  // Queues a continuation to be resumed by the thread running this. Full means resuming it here
-  // instead, which is deeper on the stack but never drops work.
+  // Queues a continuation to be resumed by this executor's thread. If the queue is full it is
+  // resumed immediately instead, deeper on the stack but never dropped.
   void ready(std::coroutine_handle<> handle);
 
   // Queues a task's first step.
   void spawn(Task task) { ready(task.handle); }
 
-  // Resumes what is ready, then waits for something to become ready, until stopped. Packets that
-  // are not a binding's are handed to `stray`, which may be null.
+  // Resumes ready continuations, then waits for more, until stopped. Packets not belonging to a
+  // binding go to `stray`, which may be null.
   void run(void (*stray)(const PortPacket &) = nullptr);
 
-  // Ends the loop. It is read between packets, so a run that is inside a wait ends when that wait
-  // does.
+  // Ends the loop. Checked between packets, so a run inside a wait ends when the wait does.
   void stop() { running_ = false; }
 
-  // Resumes what is ready, and whatever that readies in turn, until nothing is. Never waits on the
-  // port and ignores stop(). Called outside run(), after stopping a transport or window: those
-  // queue their waiters rather than resume them, and this runs them while everything they reference
-  // still exists. A continuation that readies itself forever keeps this from returning.
+  // Resumes ready continuations, and whatever they make ready, until none remain. Never waits on
+  // the port and ignores stop(). Called outside run() after stopping a transport or window, which
+  // queue their waiters rather than resuming them, so they run while everything they reference
+  // still exists. A continuation that keeps readying itself prevents this from returning.
   void drain();
 
 private:
-  // Bounded because user space has no growable container to spare and a queue that could fail to
-  // grow would be one that dropped a continuation. Overflow resumes inline instead.
+  // Bounded because a queue that could fail to grow would drop continuations. Overflow resumes
+  // inline instead.
   static constexpr size_t kQueued = 64;
 
   std::coroutine_handle<> queued_[kQueued];
@@ -116,20 +111,18 @@ private:
   bool running_ = false;
 };
 
-// A mutex a coroutine waits at rather than blocks at.
+// A mutex coroutines wait on without blocking the thread.
 //
-// The executor is single threaded, so this is not about two processors: it is about two coroutines
-// interleaved across a suspension. A driver that owns one bounce buffer and one command register
-// has a critical section that spans an await, and nothing about a single thread keeps a second
-// caller out of it -- the first one suspends, and the executor runs the second.
+// The executor is single-threaded, so this protects against coroutines interleaving across a
+// suspension, not other processors: a driver with one bounce buffer and one command register has a
+// critical section spanning an await, and while the first caller is suspended the executor may run
+// a second.
 //
-// Ownership is handed to the next waiter rather than released, for the reason the queue exists at
-// all: a waiter resumed through the ready queue would otherwise find the lock taken by whoever
-// arrived in between.
+// Ownership is handed directly to the next waiter rather than released, since a waiter resumed
+// through the ready queue would otherwise find the lock taken by someone who arrived in between.
 class Export AsyncMutex {
 public:
-  // Releases the lock when it goes out of scope. Move-only, and a moved-from guard releases
-  // nothing.
+  // Releases the lock when destroyed. Move-only; a moved-from guard releases nothing.
   class Export Guard {
   public:
     Guard() = default;
@@ -147,7 +140,7 @@ public:
   public:
     explicit Awaiter(AsyncMutex &mutex) : mutex_(mutex) {}
 
-    // Named by the language rather than by choice, as in the promise types above.
+    // Name required by the language, as in the promise types above.
     bool await_ready();
     void await_suspend(std::coroutine_handle<> waiter);
     Guard await_resume() { return Guard(&mutex_); }
@@ -158,8 +151,8 @@ public:
 
   explicit AsyncMutex(Executor &executor) : executor_(executor) {}
 
-  // `auto held = co_await mutex.lock();` -- the guard has to be kept, or the section ends at the
-  // semicolon.
+  // `auto held = co_await mutex.lock();` The guard must be kept, or the critical section ends at
+  // the semicolon.
   Awaiter lock() { return Awaiter(*this); }
 
 private:
@@ -175,19 +168,18 @@ private:
 
 // Suspends until the object reports ready on the executor's port.
 //
-// What comes back is the packet's status: kSuccess for a source that became ready, and kCanceled
-// for a handle that was closed while this was waiting -- which is why awaiting one is worth
-// checking rather than assuming.
+// Returns the packet's status: kSuccess when the source became ready, or kCanceled if the handle
+// was closed while waiting, so the result should be checked.
 //
-// A counting source may report when there is nothing left to read, since whether it is still ready
-// is asked as the previous packet is delivered. Whoever awaits one reads until the source says it
-// is empty rather than assuming a packet means an item.
+// A counting source may report when nothing is left, since readiness is rechecked as the previous
+// packet is delivered. Awaiters should read until the source reports empty rather than assuming one
+// packet means one item.
 class Export Awaitable {
 public:
   Awaitable(Executor &executor, Handle object) : executor_(executor), object_(object) {}
   ~Awaitable();
 
-  // Named by the language, like the promise above.
+  // Name required by the language, as above.
   bool await_ready() const noexcept { return false; }
 
   bool await_suspend(std::coroutine_handle<> handle) noexcept;
@@ -200,11 +192,11 @@ private:
   Executor &executor_;
   Handle object_;
 
-  // Not in this object, and therefore not in the coroutine frame, because a packet naming it can
-  // still be on its way when the frame goes.
+  // Allocated separately from this object, and so from the coroutine frame, because a packet
+  // referring to it can still arrive after the frame is gone.
   Operation *operation_ = nullptr;
 
-  // Why there is no operation, for a binding that could not be made.
+  // Why there is no operation, when the binding could not be made.
   SystemCallError status_ = SystemCallError::kSuccess;
 };
 } // namespace desktop::base

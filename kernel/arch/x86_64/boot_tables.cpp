@@ -13,9 +13,9 @@
 
 namespace desktop::kernel::boot {
 
-// The trampoline the application processors start on. A processor coming out of INIT-SIPI starts in
-// real mode and can only be sent somewhere it can address, so these are below 1 MB, and they have
-// to match what startup.S was assembled to run at.
+// The application processor trampoline. Processors leaving INIT-SIPI start in real mode and can
+// only address the first megabyte, so it is below 1 MiB, at the address startup.S was assembled
+// for.
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
@@ -31,36 +31,32 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
   return table;
 }();
 
-// The level 4 table cannot be built this way. Its entries hold the physical
-// addresses of other tables, which are linker-resolved symbols, and
-// reinterpret_cast is not allowed in a constant expression -- so boot.asm
-// still fills it in. It is constinit so that it is guaranteed to reach .bss by
-// static initialization: a dynamic initializer would run afterwards, from
-// .init_array, and wipe what boot.asm wrote.
+// The level 4 table cannot be built this way: its entries hold the physical addresses of other
+// tables, which are linker-resolved, and reinterpret_cast is not allowed in a constant expression,
+// so boot.asm fills it in. constinit guarantees static initialization; a dynamic initializer would
+// run later from .init_array and wipe what boot.asm wrote.
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
 
-// The level 2 table the aperture is reached through. A gigabyte page at level 3 would be one entry,
-// but the gigabyte the firmware framebuffer falls in is not the framebuffer: it also holds the
-// local APIC, the I/O APIC, whatever else the firmware put at the top of the 32-bit address space,
-// and address space nothing decodes at all. One entry over that is one memory type for all of it,
-// and a guess for everything but the aperture. This table maps the aperture and leaves the rest of
-// the gigabyte absent, so that a stray access to it faults rather than reaching a device.
+// The level 2 table the framebuffer aperture is mapped through. A 1 GiB page at level 3 would be
+// one entry, but the gigabyte containing the framebuffer also holds the local APIC, the I/O APIC,
+// other firmware devices at the top of the 32-bit space, and undecoded space, all of which would
+// get one memory type. This table maps only the aperture and leaves the rest absent, so stray
+// accesses fault instead of reaching a device.
 //
-// boot.S fills this in as well, for the markers it paints before there is any C++, and points the
-// same two level 3 entries at it. Both agree on the layout because both derive it from the
-// framebuffer's base and extent.
+// boot.S also fills this in, for the markers it paints before any C++ runs, and points the same two
+// level 3 entries at it. Both derive the layout from the framebuffer's base and size, so they
+// agree.
 constinit Pte Aperture2[512] Aligned(kPageSize) = {};
 
-// Reaches a physical range through the boot page tables, before the kernel's own address space
-// exists. Entry 509 is spare -- 0 is the identity map the 32-bit path runs in and 510 is the
-// kernel's alias -- so the level 2 table there names the gigabyte the range falls in.
+// Maps a physical range through the boot page tables, before the kernel's own address space exists.
+// Entry 509 is spare (0 is the identity map the 32-bit path runs in, 510 the kernel's alias), so
+// the level 2 table there maps the gigabyte containing the range.
 //
-// Strongly uncached rather than write combining: a medium page's PAT bit is the page size bit as
-// far as Pte is concerned, and strong uncached is in any case the one type no memory type range
-// register can weaken into a cacheable one. That matters more than the speed does -- a cacheable
-// view of device memory is a machine check on some processors, and a machine check is an
-// unannounced reset wherever CR4.MCE is still clear. This mapping exists to put boot's first words
-// on screen, and is replaced by machineMapEarlyDevices with small pages once there is an
+// Strong uncacheable rather than write-combining: for a medium page Pte treats the PAT bit as the
+// page size bit, and strong uncacheable is the one type no MTRR can weaken into cacheable. That
+// matters more than speed: a cacheable view of device memory is a machine check on some processors,
+// and with CR4.MCE still clear a machine check is a silent reset. This mapping only exists to show
+// boot's first output, and machineMapEarlyDevices replaces it with small pages once there is an
 // allocator.
 void *archMapBootAperture(physaddr_t physical, size_t size) {
   constexpr unsigned kApertureEntry = 509;
@@ -77,25 +73,24 @@ void *archMapBootAperture(physaddr_t physical, size_t size) {
             .global(true);
   }
 
-  // Not global: the bit means something only in an entry that maps a page, and this one names a
-  // table. Intel ignores it there, AMD requires it to be zero.
+  // Not global: the bit only applies to entries mapping a page, and this one points to a table.
+  // Intel ignores it there; AMD requires it to be zero.
   Identity3[kApertureEntry] =
       Pte(Pte::Type::kPhysical, virtualAddressToPhysical(Aperture2), MemoryPermissions::kReadWrite);
   invalidateTlb();
 
-  // Entry 510 is the kernel's own gigabyte at kernel_mapping_addr, so 509 is the gigabyte below it.
+  // Entry 510 is the kernel's gigabyte at kernel_mapping_addr, so 509 is the gigabyte below it.
   auto address = reinterpret_cast<uintptr_t>(&__kernel_mapping_start) - kLargePageSize;
   return reinterpret_cast<void *>(address + (physical - base));
 }
 
 void archPrepareKernelAddressSpace() {
-  // Allocate a new level 4 page table. Not global, for the reason above: every use of this entry
-  // names a table rather than a page.
+  // Allocate a new level 4 page table. Not global, since this entry points to a table.
   Pte level4 = Pte(Pte::Type::kPhysical, virtualAddressToPhysical(KernelPageDirectory),
                    MemoryPermissions::kReadWriteExecute);
 
-  // Add the self-map and the direct map to the new page table. Reaching it is
-  // a plain addition now that the direct map covers all of physical memory.
+  // Add the self map and the direct map to the new table. The direct map now covers all of physical
+  // memory, so reaching it is a plain addition.
   auto level4pte = static_cast<Pte *>(physicalAddressToVirtual(level4.physicalAddress()));
   level4pte[256] = level4;
   level4pte[510] = Initial4[510];
@@ -105,9 +100,8 @@ void archPrepareKernelAddressSpace() {
   invalidateTlb();
 }
 
-// Two pages below 1 MB for the application processor trampoline, because a processor coming out of
-// INIT-SIPI starts in real mode and can only be sent somewhere it can address. The addresses have
-// to match what startup.S was assembled to run at.
+// Two pages below 1 MiB for the AP trampoline: processors leaving INIT-SIPI start in real mode and
+// can only address the first megabyte. The addresses must match what startup.S was assembled for.
 void archReserveBootPages() {
   markPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), size_t{2} * kPageSize);
 }
@@ -116,8 +110,8 @@ void archActivateKernelAddressSpace() {
   // Start using the newly-constructed page tables.
   switchPageTables(Initial4[256].physicalAddress());
 
-  // Identity map the AP startup pages. After the switch, because the trampoline runs with paging
-  // off and needs the two addresses to mean the same thing in the address space it will enter.
+  // Identity-map the AP startup pages. Done after the switch because the trampoline enables paging
+  // and needs these addresses to mean the same thing in the address space it enters.
   mapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), size_t{2} * kPageSize,
                MemoryPermissions::kReadWrite);
 }

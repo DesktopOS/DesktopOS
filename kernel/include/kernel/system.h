@@ -15,12 +15,12 @@ namespace desktop::kernel {
 class System;
 using SystemRef = boost::intrusive_ptr<System>;
 
-// The root of authority over operations that do not begin with another kernel object. There is no
-// syscall that creates one: boot gives the initial Loader the only all-rights handle, and ordinary
-// handle duplication and transfer are how weaker names travel from there.
+// The root of authority for operations that do not start from another kernel object. No system call
+// creates one: boot gives the initial Loader the only all-rights handle, and weaker handles are
+// derived by ordinary duplication and transfer.
 //
-// It carries no state and is not waitable. Its identity is the authority; the rights belong to the
-// handle naming it, as they do for every other object.
+// It has no state and cannot be waited on. The object's identity is the authority; the rights
+// belong to the handle, as for every object.
 class System : public Object {
 public:
   using Rights = SystemRights;

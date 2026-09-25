@@ -63,19 +63,18 @@ class WindowService : public desktop::rpc::Window::Service {
   }
 
 public:
-  // Where an overlay may put itself, or nothing for a window whose place is not its own. It takes
-  // the rectangle the client asked for and answers with the one it was granted, in logical units.
+  // Positions an overlay, or returns false for a window that does not choose its own position.
+  // Takes the client's requested logical rectangle and returns the granted one.
   //
-  // A callback rather than a pointer back to the Screen: what this needs is one question answered,
-  // and the Screen is a type this header does not see.
+  // A callback rather than a pointer to the Screen, whose type this header does not see.
   using Reposition = std::function<bool(int32_t &, int32_t &, uint32_t &, uint32_t &)>;
 
-  // Which cursor this window's content wants, by name. False for a name there is no cursor for.
-  // A callback for the reason Reposition is one: the cursors and the pointer are the Screen's.
+  // Sets this window's content cursor by name; false for an unknown name. A callback like
+  // Reposition, since the cursors and pointer belong to the Screen.
   using Recursor = std::function<bool(std::string_view)>;
 
-  // The longest cursor name a client may send. Longer than any name in the set, and short enough
-  // that holding one per window costs nothing.
+  // The longest cursor name a client may send: longer than any name in the set, and short enough
+  // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
 
   WindowService(Scene &scene, std::function<void()> wake, uint32_t identifier, std::string title,
@@ -86,14 +85,15 @@ public:
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
 
-  // What this window was last told to be. The generation moves only when one of the other three
-  // does, so a client that passes back what it drew for is asking about a real change.
+  // The configuration last sent to this window. The generation changes only when one of the other
+  // three fields does, so a client passing back the generation it drew for is asking about a real
+  // change.
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
   uint32_t scale() const { return scale_; }
   uint32_t generation() const { return generation_; }
 
-  // Says it is a different size or density now. Nothing happens when it is neither.
+  // Handles a new size or density. Does nothing if neither changed.
   void reconfigure(uint32_t width, uint32_t height, uint32_t scale) {
     if (width == width_ && height == height_ && scale == scale_) {
       return;
@@ -112,18 +112,18 @@ public:
     }
   }
 
-  // Marks the commits whose damage the pass about to run has taken. One arriving after this is the
-  // next pass's, and answering it with this one would be telling a client its frame is on the
-  // screen before it has been drawn.
+  // Marks the commits whose damage the upcoming pass has taken. A commit arriving afterward belongs
+  // to the next pass; answering it with this one would tell the client its frame is on screen
+  // before it is drawn.
   void carry() {
     for (auto &pending : committing_) {
       pending.carried = true;
     }
   }
 
-  // Asks the client to close, once. A request and not an order: the window is the client's until
-  // its channel closes, and nothing here forces one that does not answer. A client that ignores it
-  // keeps its window, which is the honest cost of the client owning what it draws in.
+  // Asks the client to close, once. A request, not an order: the window belongs to the client until
+  // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
+  // its window.
   void close() {
     if (closing_) {
       return;
@@ -136,7 +136,7 @@ public:
     post(event);
   }
 
-  // Queues one event, and answers a read that was waiting for one.
+  // Queues one event, and completes a read waiting for one.
   void post(const desktop::compositor::Event &event) {
     if (event.kind == desktop::compositor::Input::kFocused) {
       focused_ = true;
@@ -172,7 +172,7 @@ public:
     }
   }
 
-  // Answers those, now that what they drew is on the screen.
+  // Answers those commits, now that their frames are on screen.
   void presented() {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
       if (!pending->carried) {
@@ -199,7 +199,7 @@ public:
     }
 
     if (input_.empty()) {
-      // Kept, which is what keeping the call pending is -- exactly as a console keeps a read.
+      // Kept pending, as the console keeps a read.
       reading_.push_back(std::move(context));
       co_return;
     }
@@ -209,9 +209,9 @@ public:
   }
 
   desktop::base::rpc::Handled configure(ConfigureContext context) override {
-    // A client that is behind is told at once, and one that is not waits. The generation rather
-    // than a subscription, for the reason Display.watch gives: there is nowhere to keep what a
-    // particular client has been told that is not the client.
+    // A client that is behind is answered immediately; one that is current waits. Uses the
+    // generation rather than a subscription, as Display.watch does, since only the client knows
+    // what it was last told.
     if (context.params().getSince() != generation_) {
       answer(context);
       co_return;
@@ -242,8 +242,8 @@ public:
       co_return;
     }
 
-    // What was granted, which the caller compares against what it asked for. The size it will
-    // draw into arrives separately, through configure, because the reposition may have changed it.
+    // The granted rectangle, which the caller compares with its request. The drawable size arrives
+    // separately through configure, since repositioning may have changed it.
     context.results().setX(x);
     context.results().setY(y);
     context.results().setWidth(width);
@@ -302,8 +302,8 @@ public:
           buffer.mapping.map(buffer.pages, extent, desktop::MemoryPermissions::kReadWrite,
                              desktop::MemoryCache::kWriteBack, 0, buffer.mapping.start()));
 
-      // The client's own handle to the same pages. It may write them, and it may not shrink them:
-      // a pageset only ever grows, so the size answered here is the size this keeps reading.
+      // The client's handle to the same pages. It may write them but cannot shrink them, since a
+      // pageset only grows, so the size returned here remains valid.
       copy = buffer.pages
                  .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
                             desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve)
@@ -385,9 +385,8 @@ public:
     scene_.show(identifier_, {buffer->pixels, buffer->width, buffer->height, buffer->stride,
                               pending.context.params().getScale()});
 
-    // A window showing its first frame has all of itself to show. After that a commit says which
-    // of its pixels changed, and a client that changed none has committed a frame that looks like
-    // the last one -- which is a thing to answer, not a thing to draw.
+    // A window's first frame is shown in full. After that, a commit reports which pixels changed,
+    // and a commit that changed none is answered without drawing anything.
     if (first) {
       scene_.damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
     } else {
@@ -399,9 +398,8 @@ public:
 
     committing_.push_back(std::move(pending));
 
-    // Not awaited. A handler that suspended here would be a frame holding a context whose server
-    // the client can close from under it, and there is nothing for the caller to learn from this
-    // coroutine that the reply does not already carry.
+    // Not awaited. A handler suspended here would hold a context whose server the client can close,
+    // and this coroutine has nothing to report that the reply does not already carry.
     wake_();
     co_return;
   }
@@ -438,8 +436,8 @@ private:
       built.setScrollVertical(event.scrollVertical);
       built.setScrollHorizontal(event.scrollHorizontal);
 
-      // The one place the seat's numbers become the device classes' enums again. Which of the two
-      // `code` holds is what the kind says.
+      // Converts the seat's numeric codes back to the device classes' enums; the kind says which
+      // one `code` holds.
       if (event.kind == desktop::compositor::Input::kKey) {
         built.setKey(static_cast<::Key>(event.code));
         built.setKeyAction(static_cast<::KeyAction>(event.action));

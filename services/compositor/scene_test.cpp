@@ -11,8 +11,8 @@
 #include <stdio.h>
 #include <vector>
 
-// What a screen is made of is arithmetic over memory, and arithmetic over memory needs no display
-// to check. The Scene composites into an ordinary allocation here and the pixels are read back.
+// Composition is arithmetic over memory, so no display is needed. The Scene composites into an
+// ordinary allocation and the pixels are read back.
 namespace {
 
 using desktop::compositor::testing::arrow;
@@ -43,8 +43,7 @@ void checkRectangle(const char *what, const desktop::compositor::Rectangle &got,
   }
 }
 
-// A screen, and a picture to put on it. Both are plain vectors: what a Scene needs is somewhere to
-// write and somewhere to read, and neither has to come from a display.
+// A screen and a picture, both plain vectors, since a Scene only needs memory to write and read.
 struct Picture {
   Picture(uint32_t width, uint32_t height, uint32_t color)
       : pixels(static_cast<size_t>(width + 7) * height, color), width(width), height(height) {}
@@ -71,8 +70,8 @@ struct Picture {
   }
 };
 
-// How many pixels of the screen hold a color, which is the cheapest way to say "this covered
-// exactly what it should have".
+// The number of screen pixels holding a color, the cheapest way to check that something covered
+// exactly what it should.
 size_t count(const Picture &screen, uint32_t color) {
   size_t found = 0;
   for (uint32_t y = 0; y < screen.height; ++y) {
@@ -86,7 +85,7 @@ size_t count(const Picture &screen, uint32_t color) {
   return found;
 }
 
-// What Windows 2000 puts behind everything, which is the Scene's own default.
+// The Windows 2000 desktop color, the Scene's default background.
 constexpr uint32_t kBackground = 0x003a6ea5;
 constexpr uint32_t kRed = 0x00ff0000;
 constexpr uint32_t kGreen = 0x0000ff00;
@@ -143,8 +142,8 @@ int main() {
   using desktop::compositor::Rectangle;
   using desktop::compositor::Scene;
 
-  // The scale arithmetic. Rounded up one way and down the other, so that a logical size always
-  // fits in the pixels it came from and a window is never half a pixel short of its own screen.
+  // Scale arithmetic, rounding up one way and down the other, so a logical size always fits the
+  // pixels it came from and a window is never half a pixel short of its screen.
   checkValue("1.0 of 1280", pixelsFor(1280, 120), 1280);
   checkValue("2.0 of 1280", pixelsFor(1280, 240), 2560);
   checkValue("1.5 of 1280", pixelsFor(1280, 180), 1920);
@@ -172,8 +171,7 @@ int main() {
     check("an empty rectangle is held by nothing", !whole.holds(Rectangle{50, 50, 0, 10}));
   }
 
-  // Attaching damages the whole screen: a framebuffer this has not written to cannot be assumed to
-  // hold what it held.
+  // Attaching damages the whole screen, since the framebuffer's existing contents are unknown.
   {
     Picture screen(64, 32, kNothing);
     Scene scene;
@@ -189,7 +187,7 @@ int main() {
     checkValue("compositing nothing shows nothing", scene.composite().size(), 0);
   }
 
-  // One window filling the screen, which is the case the console takes.
+  // One window filling the screen, as the console does.
   {
     Picture screen(64, 32, kNothing);
     Picture red(64, 32, kRed);
@@ -205,8 +203,8 @@ int main() {
     checkValue("leaves no background", count(screen, kBackground), 0);
   }
 
-  // A window smaller than the screen leaves the rest to the compositor. Something has to own the
-  // strip a layout did not cover, and it is not the window.
+  // A window smaller than the screen leaves the rest to the compositor, which owns any strip the
+  // layout did not cover.
   {
     Picture screen(64, 32, kNothing);
     Picture green(32, 16, kGreen);
@@ -225,8 +223,8 @@ int main() {
     check("or below it", screen.at(8, 20) == kBackground);
   }
 
-  // Two windows, the newer on top, and what happens when it goes away. Uncovering is a redraw out
-  // of the buffer the compositor kept, not a question put to the client.
+  // Two windows, the newer on top, and removing it. Uncovering redraws from the buffer the
+  // compositor kept rather than asking the client.
   {
     Picture screen(64, 32, kNothing);
     Picture red(64, 32, kRed);
@@ -252,8 +250,8 @@ int main() {
     checkValue("and the window under it comes back", count(screen, kRed), 64u * 32);
   }
 
-  // A window with no buffer yet is not drawn and does not hide what is under it. A window exists
-  // from createWindow and is visible from its first commit.
+  // A window without a buffer is not drawn and does not hide what is below. A window exists from
+  // createWindow and is visible from its first commit.
   {
     Picture screen(64, 32, kNothing);
     Picture red(64, 32, kRed);
@@ -269,9 +267,9 @@ int main() {
     checkValue("a window that has not committed shows nothing", count(screen, kRed), 64u * 32);
   }
 
-  // And the frame around it is drawn once there is. The damage that placed a window is spent while
-  // there is nothing to draw, so a window's first buffer is what marks its chrome; the commit that
-  // carries it says only which of the content's pixels changed.
+  // Its frame is drawn once it has a buffer. The damage that placed the window was spent while
+  // there was nothing to draw, so the first buffer marks the chrome; the commit itself only reports
+  // which content pixels changed.
   {
     Picture screen(64, 32, kNothing);
 
@@ -297,13 +295,13 @@ int main() {
     checkValue("so the content is drawn", count(screen, kRed), content.width * content.height);
     checkValue("and nothing of the background is left", count(screen, kBackground), 0);
 
-    // A second buffer is not: what changed is what the commit said changed.
+    // A later buffer does not: only the committed damage changes.
     scene.show(1, red.asBuffer(kUnitScale));
     check("a later buffer is not", !scene.dirty());
   }
 
-  // A window given content of another size keeps its buffer unscaled until the client commits one
-  // for the new size: cropped when it shrank, and the face colour where it grew.
+  // A window whose content size changes keeps its buffer unscaled until the client commits one for
+  // the new size: cropped if it shrank, filled with the face color if it grew.
   {
     constexpr uint32_t kFace = 0x00d4d0c8;
     Picture screen(64, 32, kNothing);
@@ -338,7 +336,7 @@ int main() {
     checkValue("rather than squeezing it", count(screen, kBackground), 64u * 32 - 16u * 8);
   }
 
-  // Damage in a window's own pixels reaches the screen where that window is.
+  // Damage in a window's pixels reaches the screen where that window is.
   {
     Picture screen(64, 32, kNothing);
     Picture red(32, 16, kRed);
@@ -357,8 +355,8 @@ int main() {
     checkRectangle("offset by where the window is", shown[0], Rectangle{10, 7, 1, 1});
     checkValue("and the pixel changed", screen.at(10, 7), kGreen);
 
-    // Clipped to the screen rather than refused: a caller that rounded a rectangle outward should
-    // not have to have got the arithmetic exactly right.
+    // Clipped to the screen rather than rejected, so a caller that rounded outward need not be
+    // exact.
     scene.damageWindow(1, Rectangle{0, 0, 1000, 1000});
     shown = scene.composite();
     checkValue("damage past the edge is clipped", shown.size(), 1);
@@ -368,8 +366,8 @@ int main() {
     check("damage to a window nothing placed", !scene.dirty());
   }
 
-  // A buffer shown for content of another size is scaled to fill it. This is what a client that
-  // could not draw at the scale it was told gets shown as until the right frame arrives.
+  // A buffer shown for a different content size is scaled to fill it, which is how a client that
+  // could not draw at the requested scale is shown until the correct frame arrives.
   {
     Picture screen(64, 32, kNothing);
     Picture small(2, 2, kRed);
@@ -388,7 +386,7 @@ int main() {
     checkValue("the last pixel of that quarter", screen.at(31, 15), kGreen);
     checkValue("and the one after it", screen.at(32, 15), kRed);
 
-    // Damage in the buffer's pixels covers every screen pixel it reaches, rounded outward.
+    // Damage in buffer pixels covers every screen pixel it touches, rounded outward.
     small.put(1, 1, kBlue);
     scene.damageWindow(1, Rectangle{1, 1, 1, 1});
     auto shown = scene.composite();
@@ -397,8 +395,8 @@ int main() {
     checkValue("and it was drawn", screen.at(63, 31), kBlue);
   }
 
-  // Damage collapses rather than growing without bound. A frame is cheaper to over-copy than to
-  // describe, and the alternative is a flush per entry.
+  // Damage collapses rather than growing without bound, since over-copying is cheaper than an
+  // unbounded list with a flush per entry.
   {
     Picture screen(256, 256, kNothing);
     Scene scene;
@@ -423,18 +421,18 @@ int main() {
                    Rectangle{0, 0, static_cast<uint32_t>(Scene::kMaximumDamage) * 2 + 1,
                              static_cast<uint32_t>(Scene::kMaximumDamage) * 2 + 1});
 
-    // A rectangle already inside one that is marked is not a second rectangle.
+    // A rectangle inside one already marked is not added.
     scene.damage(Rectangle{0, 0, 100, 100});
     scene.damage(Rectangle{10, 10, 10, 10});
     shown = scene.composite();
     checkValue("damage already covered", shown.size(), 1);
 
-    // And one entirely off the screen is not damage at all.
+    // A rectangle entirely off screen is not damage.
     scene.damage(Rectangle{1000, 1000, 10, 10});
     check("damage off the screen", !scene.dirty());
   }
 
-  // Moving a window damages what it left as well as what it took.
+  // Moving a window damages both where it was and where it is.
   {
     Picture screen(64, 32, kNothing);
     Picture red(16, 16, kRed);
@@ -457,9 +455,9 @@ int main() {
     check("a window placed where it is", !scene.dirty());
   }
 
-  // The cursor is drawn over everything, and moving it damages what it left as well as what it
-  // took. Nothing is saved underneath it: a composite is a redraw out of the window buffers, so
-  // putting it back is drawing it again rather than restoring anything.
+  // The cursor is drawn over everything, and moving it damages both positions. Nothing is saved
+  // beneath it: compositing redraws from window buffers, so restoring what was under it is just
+  // drawing again.
   {
     Picture screen(64, 32, kNothing);
     Picture red(64, 32, kRed);
@@ -477,10 +475,9 @@ int main() {
     auto shown = scene.composite();
     checkValue("one rectangle for it", shown.size(), 1);
     checkRectangle("where it is", shown[0], scene.cursor());
-    // The arrow is a path, so its tip is a blended pixel rather than the outline exactly. What can
-    // be checked is where the ink starts: the point given is covered and neither pixel outside it
-    // is, which is what having the tip at that point means. Its left edge, which falls on whole
-    // pixels, is the outline itself.
+    // The arrow is a path, so its tip is a blended pixel rather than exactly the outline. The check
+    // is where the ink starts: the given point is covered and neither neighboring pixel outside it
+    // is. The left edge, which falls on whole pixels, is the outline itself.
     check("the arrow starts at the point given", screen.at(10, 4) != kRed);
     checkValue("with nothing of it above that point", screen.at(10, 3), kRed);
     checkValue("or left of it", screen.at(9, 4), kRed);
@@ -494,8 +491,8 @@ int main() {
     checkValue("what it left is the window again", screen.at(10, 4), kRed);
     checkValue("and it is drawn where it went", screen.at(30, 15), 0x00000000);
 
-    // A window redrawn under the arrow draws over it, so the arrow goes back inside that rectangle
-    // rather than only when it moved.
+    // A window redrawn under the arrow draws over it, so the arrow is redrawn in that rectangle,
+    // not only when it moves.
     scene.damageWindow(1, Rectangle{28, 8, 8, 8});
     (void)scene.composite();
     checkValue("the arrow survives a redraw beneath it", screen.at(30, 15), 0x00000000);
@@ -506,8 +503,8 @@ int main() {
     checkValue("and the window comes back", screen.at(30, 10), kRed);
   }
 
-  // A decorated window is a frame with the client's buffer inside it. The chrome is the
-  // compositor's and the content is the client's, and neither writes over the other.
+  // A decorated window is a frame around the client's buffer. The chrome belongs to the compositor
+  // and the content to the client, and neither overwrites the other.
   {
     Picture screen(200, 200, kNothing);
     Scene scene;
@@ -531,11 +528,11 @@ int main() {
     check("and neither is the caption", screen.at(content.x, frame.y + 1) != kRed);
     checkValue("outside the frame is the desktop", screen.at(10, 10), kBackground);
 
-    // The frame is what hides what is under it, not the content: a window uncovered by another's
-    // caption has to be redrawn there too.
+    // The frame, not the content, hides what is below, so an area uncovered by another window's
+    // caption is redrawn too.
     checkValue("nothing of the screen under the frame shows through", count(screen, kNothing), 0);
 
-    // Saying what the chrome looks like marks the caption and nothing else.
+    // Setting the chrome state damages only the caption.
     desktop::compositor::Chrome chrome;
     chrome.title = "Console";
     chrome.active = true;
@@ -549,7 +546,7 @@ int main() {
     check("saying the same thing twice", !scene.dirty());
   }
 
-  // An undecorated window is one whose frame is its content, and nothing is drawn around it.
+  // An undecorated window's frame is its content, with nothing drawn around it.
   {
     Picture screen(200, 200, kNothing);
     Picture red(160, 160, kRed);
@@ -568,7 +565,7 @@ int main() {
     checkValue("all of it is the client's", count(screen, kRed), 160u * 160);
   }
 
-  // At a scale the arrow is bigger, because a cursor is a physical size the way a glyph is.
+  // At a larger scale the arrow is bigger, since a cursor has a physical size like a glyph.
   {
     Picture screen(64, 32, kNothing);
     Scene scene;
@@ -587,7 +584,8 @@ int main() {
     checkValue("twice as wide", large.width, single.cursor().width * 2);
   }
 
-  // Another cursor is placed by its own hotspot, and changing it damages both pictures' pixels.
+  // Another cursor is positioned by its own hotspot, and changing cursors damages both images'
+  // pixels.
   {
     Picture screen(100, 100, kNothing);
     Scene scene;
@@ -616,8 +614,8 @@ int main() {
     checkRectangle("no picture covers nothing", scene.cursor(), {});
   }
 
-  // An overlay is drawn over a window made after it, which is what raise() is for: place() puts a
-  // new window last, and last is what is drawn on top.
+  // An overlay is drawn over a window created after it, which is what raise() does: place() puts
+  // new windows on top.
   {
     Picture screen(100, 100, kNothing);
     Picture red(100, 100, kRed);
@@ -641,7 +639,7 @@ int main() {
     checkValue("and the rest is still the window under it", count(screen, kGreen),
                100u * 100 - 50u * 50);
 
-    // Raising what is already on top changes nothing and damages nothing.
+    // Raising the top window changes and damages nothing.
     scene.raise(1);
     check("raising the top window is not a change", !scene.dirty());
   }

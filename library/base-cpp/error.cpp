@@ -10,10 +10,9 @@
 #include <exception>
 #include <new>
 
-// The one place user space's exceptions and the kernel's error codes meet, and the mirror of
-// kernel/syscall/error.cpp. Keeping it a single function rather than a throw at each call site is
-// what lets the object wrappers be a check() around a system call, and what makes the choice of
-// exception for a given errno readable in one place.
+// Maps kernel error codes to user space exceptions and back; the counterpart of
+// kernel/syscall/error.cpp. Keeping the mapping in one function lets the object wrappers be a
+// check() around each system call.
 namespace desktop::base {
 
 void raise(SystemCallError error) {
@@ -22,9 +21,8 @@ void raise(SystemCallError error) {
     throw NotFoundException();
 
   case SystemCallError::kBadFormat:
-    // The kernel raises this for a malformed image and for one naming a symbol it could not
-    // resolve. Only the first is a shape a caller can do anything about, so it is the one an errno
-    // on its own becomes.
+    // The kernel returns this both for a malformed image and for one with an unresolved symbol.
+    // Only the first is actionable by a caller, so that is what the errno maps to.
     throw InvalidFormatException();
 
   case SystemCallError::kBadFile:
@@ -34,10 +32,9 @@ void raise(SystemCallError error) {
     throw NotReadyException();
 
   case SystemCallError::kNoMemory:
-    // Not std::bad_alloc, though the kernel answers that with the same errno. What failed is a
-    // request the kernel could not satisfy, which is what OutOfMemoryException says; std::bad_alloc
-    // is what this process's own operator new says, and a catch site is entitled to tell them
-    // apart.
+    // Not std::bad_alloc, although the kernel maps that to the same errno. OutOfMemoryException
+    // means the kernel could not satisfy a request; std::bad_alloc means this process's operator
+    // new failed, and a catch site may want to distinguish them.
     throw OutOfMemoryException();
 
   case SystemCallError::kAccess:
@@ -47,9 +44,8 @@ void raise(SystemCallError error) {
     throw AlreadyExistsException();
 
   case SystemCallError::kInvalid:
-    // The kernel reaches kInvalid from a bad argument, an operation that makes no sense on what it
-    // was given, and a zero divisor. A system call produces the first far more often than either of
-    // the others, so that is what an errno arriving alone is read as.
+    // The kernel returns kInvalid for a bad argument, an operation that makes no sense on its
+    // target, and division by zero. A system call almost always means the first.
     throw InvalidParameterException();
 
   case SystemCallError::kOutOfBounds:
@@ -68,15 +64,14 @@ void raise(SystemCallError error) {
     throw CanceledException();
 
   case SystemCallError::kSuccess:
-    // Nothing failed, so there is nothing to raise. Reaching here is a caller asking the wrong
-    // question rather than a call that went wrong, and saying so is better than throwing something
-    // that would be caught as though the call had failed.
+    // Success is not an error. Reaching here is a caller bug, and throwing something that would be
+    // caught as a failed call would hide it.
     throw InvalidParameterException();
 
   case SystemCallError::kUnexpected:
   default:
-    // kUnexpected, and every errno the enumeration does not name -- which the cast in
-    // base::write can produce, the C library's errno being wider than what the kernel returns.
+    // kUnexpected, and any errno the enumeration does not name, which the cast in base::write can
+    // produce since the C library's errno range is wider than the kernel's.
     throw UnexpectedException();
   }
 }
@@ -84,12 +79,10 @@ void raise(SystemCallError error) {
 SystemCallError errorOf(const std::exception &thrown) {
   auto *exception = &thrown;
 
-  // dynamic_cast for the reason the kernel uses one: which errno a failure becomes is a decision
-  // belonging to the system call boundary, and a virtual would put it in common-include where
-  // nothing else needs it.
+  // dynamic_cast, as in the kernel: the errno a failure maps to is decided at the system call
+  // boundary, and a virtual function would put that decision in common-include.
   //
-  // Ordered so that raise()'s choices come first, since a round trip through it is what most
-  // callers of this are completing.
+  // Ordered so raise()'s exceptions come first, since round-tripping through it is the common case.
   if (dynamic_cast<const NotFoundException *>(exception)) {
     return SystemCallError::kNotFound;
   }
@@ -127,8 +120,8 @@ SystemCallError errorOf(const std::exception &thrown) {
     return SystemCallError::kCanceled;
   }
 
-  // The rest of the hierarchy, which raise() does not produce but a program throwing on its own
-  // behalf may. The kernel answers each of these with the same errno.
+  // The rest of the hierarchy, which raise() does not produce but a program may throw itself. The
+  // kernel maps each of these to the same errno.
   if (dynamic_cast<const InvalidFormatException *>(exception)) {
     return SystemCallError::kBadFormat;
   }
@@ -142,8 +135,8 @@ SystemCallError errorOf(const std::exception &thrown) {
     return SystemCallError::kInvalid;
   }
 
-  // std::bad_alloc for the reason the kernel names it: operator new raises it, and so does anything
-  // built out of a container, so it reaches a catch site that never mentioned it.
+  // std::bad_alloc, as in the kernel: operator new and every container raise it, so it can reach a
+  // catch site that never mentions it.
   if (dynamic_cast<const std::bad_alloc *>(exception)) {
     return SystemCallError::kNoMemory;
   }

@@ -10,9 +10,9 @@
 namespace desktop::base {
 namespace {
 
-// One entry per signal the C library numbers, in fixed storage. A table rather than a container:
-// this is written from sigaction() and read from a read that was interrupted, and neither is a
-// place to allocate.
+// One entry per signal number the C library defines, in fixed storage rather than a container,
+// since it is written from sigaction() and read after an interrupted read, neither of which should
+// allocate.
 constexpr int kSignals = 128;
 
 struct sigaction Actions[kSignals];
@@ -26,8 +26,8 @@ bool setSignalAction(int signal, const struct sigaction *action, struct sigactio
     return false;
   }
 
-  // Read before written, so that a caller passing the same signal both ways -- which is how a
-  // program installs a handler and remembers what to put back -- gets what was there.
+  // Read before writing, so a caller passing the same action for both (the usual way to install a
+  // handler and save the old one) gets the previous value.
   if (previous) {
     if (Recorded[signal]) {
       *previous = Actions[signal];
@@ -57,16 +57,16 @@ bool deliverSignal(int signal) {
       return false;
     }
 
-    // Enough of one to say which signal it is. There is no sender, no faulting address and no
-    // status to report, because these terminal read events have none of them.
+    // Only the signal number: these terminal read events have no sender, faulting address or
+    // status.
     siginfo_t information = {};
     information.si_signo = signal;
     action.sa_sigaction(signal, &information, nullptr);
     return true;
   }
 
-  // SIG_DFL is a null handler and there is no default action to take; SIG_IGN is the program
-  // saying so itself.
+  // SIG_DFL is a null handler and there is no default action to take; SIG_IGN ignores it
+  // explicitly.
   if (!action.sa_handler || (action.sa_handler == SIG_IGN)) {
     return false;
   }

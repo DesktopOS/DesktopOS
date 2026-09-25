@@ -14,13 +14,12 @@
 namespace desktop::acpi {
 namespace {
 
-// One resource out of a device's _CRS.
+// One resource from a device's _CRS.
 //
-// Memory windows, I/O port ranges and interrupts are what a driver can be handed; everything else
-// is dropped, a resource nothing can be given being better left out than published as if it could
-// be. Ports are carried because ioPortsGrant can hand one over -- see
-// common-include/base/system/ioport.h -- and the legacy devices a PC still has, the PS/2 controller
-// among them, are reachable no other way.
+// Only memory windows, I/O port ranges and interrupts, which can be granted to a driver; other
+// resources are dropped rather than published as if they could be. Ports are included because
+// ioPortsGrant can grant them (see common-include/base/system/ioport.h), and legacy PC devices such
+// as the PS/2 controller are reachable no other way.
 ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
   auto &device = *static_cast<Device *>(context);
 
@@ -30,8 +29,8 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
     }
   };
 
-  // Ports above the sixteen bits an x86 I/O address has are not something a descriptor can mean, so
-  // a range that does not fit is dropped rather than truncated into one that names other hardware.
+  // Ports beyond x86's 16-bit I/O space cannot be meant, so a range that does not fit is dropped
+  // rather than truncated into one naming other hardware.
   auto ports = [&](uint64_t start, uint64_t length) {
     if (length && (start + length <= 0x10000)) {
       device.ports.push_back(
@@ -39,12 +38,11 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
     }
   };
 
-  // Triggering and polarity are spelled the way ACPI spells them rather than the way they read:
-  // ACPI_LEVEL_SENSITIVE is zero and ACPI_EDGE_SENSITIVE is one, which is the opposite way round
-  // from every other encoding of the same idea in this tree.
+  // Trigger mode and polarity use ACPI's encoding: ACPI_LEVEL_SENSITIVE is zero and
+  // ACPI_EDGE_SENSITIVE is one, the opposite of every other encoding in this tree.
   //
-  // Only the first interrupt of the first descriptor is kept. A device that names several is naming
-  // the lines it could be configured onto, and there is one handle to hand over.
+  // Only the first interrupt of the first descriptor is kept. A device naming several is listing
+  // lines it could be configured onto, and there is one handle to hand over.
   auto interrupt = [&](uint32_t number, UINT8 triggering, UINT8 polarity, bool isaNumbering) {
     if (device.interrupt.present) {
       return;
@@ -59,10 +57,9 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
       flags |= kInterruptActiveLow;
     }
 
-    // An IRQ descriptor names an ISA interrupt and an extended one names a global system interrupt.
-    // They are the same number only for a line the MADT published no override for; where it did,
-    // the firmware moved the line and said so there, and publishing the number the device used to
-    // have would hand a driver a line nothing raises.
+    // An IRQ descriptor names an ISA interrupt and an extended one a global system interrupt. They
+    // match only for lines without a MADT override; where there is one, the firmware remapped the
+    // line, and publishing the original number would give a driver a line nothing raises.
     if (isaNumbering) {
       interruptOverride(number, number, flags);
     }
@@ -71,8 +68,8 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
   };
 
   switch (resource->Type) {
-  // Both spellings of a fixed port range. The first is what a device with a decode width declares
-  // and the second is the ten-bit ISA form; QEMU's namespace uses the first for every one of them.
+  // Both encodings of a fixed port range: the first declares a decode width, the second is the
+  // 10-bit ISA form. QEMU's namespace uses the first throughout.
   case ACPI_RESOURCE_TYPE_IO:
     ports(resource->Data.Io.Minimum, resource->Data.Io.AddressLength);
     break;
@@ -89,9 +86,9 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
     address(resource->Data.Memory32.Minimum, resource->Data.Memory32.AddressLength);
     break;
 
-  // The three address descriptors are one shape at three widths, and each of them describes memory,
-  // I/O or bus numbers depending on a field. A bus-number range is the third and is dropped: it
-  // says which buses a bridge forwards, which is not a resource anything is handed.
+  // The three address descriptors are one layout at three widths, each describing memory, I/O or
+  // bus numbers depending on a field. Bus-number ranges say which buses a bridge forwards, which is
+  // not a grantable resource, so they are dropped.
   case ACPI_RESOURCE_TYPE_ADDRESS16:
     if (resource->Data.Address16.ResourceType == ACPI_MEMORY_RANGE) {
       address(resource->Data.Address16.Address.Minimum,
@@ -148,15 +145,13 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
   return AE_OK;
 }
 
-// One device out of the namespace.
+// One namespace device.
 //
-// _HID first and then every _CID, which is the order the specification puts them in and so the
-// order a match should walk: a device's hardware identifier says what it is, and its compatible
-// identifiers say what else it can be driven as.
+// _HID first, then every _CID, in the specification's order, which is also the order a match should
+// use: the hardware ID says what the device is, and compatible IDs say what else can drive it.
 //
-// A device with neither is not written down. AcpiGetDevices reports every object of device type
-// whether or not it has an identifier, and one that has none is something the firmware used to
-// organise its own namespace.
+// A device with neither is skipped. AcpiGetDevices reports every device-type object whether or not
+// it has an identifier, and those without one are firmware organizational nodes.
 ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   auto &found = *static_cast<std::vector<Device> *>(context);
 
@@ -203,27 +198,26 @@ Device describeDevice(void *handle) {
     return device;
   }
 
-  // The full path, which is what a person reading the log recognises a device by. Truncated rather
-  // than dropped if it does not fit: a namespace this deep is not something to lose the device
-  // over.
+  // The full path, which is how a reader of the log recognizes the device. Truncated rather than
+  // dropped if too long.
   char path[128] = {};
   ACPI_BUFFER buffer = {sizeof(path), path};
   if (ACPI_SUCCESS(AcpiGetName(object, ACPI_FULL_PATHNAME, &buffer))) {
     device.name = path;
   }
 
-  // A device with no _CRS is not an error. Plenty describe themselves entirely through methods and
-  // have nothing memory mapped at all, and the identifiers are still worth publishing.
+  // A device without _CRS is not an error. Many describe themselves entirely through methods and
+  // map nothing, and their identifiers are still worth publishing.
   char crs[] = METHOD_NAME__CRS;
   AcpiWalkResources(object, crs, readResource, &device);
 
-  // A PCI host bridge's first register window is its configuration space, which is what the virt
-  // board's devicetree already makes the first entry of its own bridge's reg. It is not in _CRS --
-  // that describes what the bridge forwards rather than how it is programmed -- so it comes from
-  // the MCFG table and goes in front of what _CRS gave.
+  // A PCI host bridge's first register window is its configuration space, matching the virt board's
+  // devicetree, which lists it first in the bridge's reg. _CRS describes what the bridge forwards,
+  // not how it is programmed, so the window comes from the MCFG and is placed ahead of the _CRS
+  // entries.
   //
-  // One rule on both machines: a driver that claims a host bridge maps registers[0] and is looking
-  // at configuration space.
+  // The rule is the same on both machines: a driver claiming a host bridge maps registers[0] and
+  // finds configuration space.
   if ((device.identifiers.front() == "acpi:PNP0A03") ||
       (device.identifiers.front() == "acpi:PNP0A08")) {
     auto segment = evaluateInteger(object, METHOD_NAME__SEG);
@@ -243,7 +237,7 @@ Device describeDevice(void *handle) {
       device.registers.insert(device.registers.begin(),
                               {.address = window.address, .size = window.size});
     } else {
-      base::logError("%s has no MCFG entry, so nothing can enumerate it.", device.name.c_str());
+      base::logError("%s has no MCFG entry; cannot enumerate it.", device.name.c_str());
     }
   }
 

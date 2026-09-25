@@ -25,52 +25,48 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// How much one buffer holds. As much as one page fault asks the pager for, so that a request is
-// filled in one buffer and supplied in one call. The block driver underneath moves less than this
-// per transfer and says how much it moved, which is why every loop here is written around
-// `transferred` rather than around asking for the whole thing.
+// Buffer size: as much as one page fault requests from the pager, so a request is filled in one
+// buffer and supplied in one call. The block driver may transfer less per request and reports how
+// much, so the loops here work from `transferred`.
 constexpr size_t kBufferSize = 16 * kPageSize;
 
-// How many of them, per pool. Several rather than one, because the driver runs several transfers at
-// once and a volume with a single buffer could use none of that, and because the callers here are
-// page faults. Each is a pageset, a reservation and a mapping held for as long as the volume is
-// mounted, so this is also what one mounted volume costs in address space.
+// Buffers per pool. Several, since the driver runs several transfers at once and the callers are
+// page faults. Each is a pageset, reservation and mapping held while the volume is mounted, so this
+// is also what a mounted volume costs in address space.
 constexpr size_t kBuffers = 4;
 
-// The two pools. A read the format makes draws on the first; a page of the cache being filled holds
-// one of the second for as long as the reads that fill it take, and those reads are format reads --
-// so one pool would be a fill waiting for a buffer it is itself holding.
+// The two pools. Format reads use the first; a cache fill holds one from the second while the
+// format reads that fill it run, so a single pool could leave a fill waiting for a buffer it holds.
 constexpr unsigned kReadPool = 0;
 constexpr unsigned kFillPool = 1;
 constexpr unsigned kPools = 2;
 
-// Reads already made, kept because a format asks for the same blocks over and over. Both of them
-// walk from a root for every operation -- desktopfs down its object table, fat along its allocation
-// table -- so the blocks near that root are read once per path component of every call. A test run
-// read 2,217 distinct blocks 180,817 times, and each of those was a round trip to the block driver
-// and a transfer from the device.
+// A cache of completed reads, since formats read the same blocks repeatedly. Both formats walk from
+// a root on every operation (desktopfs its object table, FAT its allocation table), so blocks near
+// the root are read once per path component per call. One test run read 2,217 distinct blocks
+// 180,817 times, each a round trip to the block driver and the device.
 //
-// Thirty-two entries take 98% of the repeats and four thousand take 98.8%, because the repeats sit
-// at the top of a tree rather than spread over the volume. So the size below buys a hit rate; it is
-// not an attempt to hold a working set, and growing it is not what would make it hit more.
+// 32 entries capture 98% of the repeats and 4096 capture 98.8%, since repeats cluster at the top of
+// the tree. So this size buys a hit rate; it is not meant to hold a working set, and growing it
+// would not help much.
 constexpr size_t kCacheEntries = 32;
 
-// What may go in one. Metadata is read a filesystem block at a time, and a stream read is as much
-// as a whole buffer holds -- so this is above the first and well below the second, because caching
-// stream bytes would evict the metadata with bytes nothing asks for twice.
+// The largest cacheable read. Metadata is read a filesystem block at a time, and stream reads are a
+// whole buffer, so this sits between them: caching stream data would evict metadata with bytes
+// nobody reads twice.
 constexpr size_t kCacheableBytes = 8192;
 
 struct CacheEntry {
   uint64_t block = 0;
 
-  // Zero for an entry holding nothing, which is what a write that overlapped it leaves behind.
+  // Zero for an empty entry, as an overlapping write leaves it.
   uint32_t count = 0;
   uint64_t stamp = 0;
   std::vector<uint8_t> bytes;
 };
 
-// Somewhere for a read to land before it is looked at. Made at mount rather than per operation,
-// because one costs a pageset, a reservation and a mapping.
+// Where a read lands before it is examined. Created at mount rather than per operation, since each
+// costs a pageset, reservation and mapping.
 struct Buffer {
   base::Pageset pages;
   base::Vmar reservation;
@@ -88,17 +84,16 @@ struct Buffer {
 
 class BufferAwaiter;
 
-// One pool of them: the buffers, which are free, and who is waiting for one.
+// One pool: its buffers, the free ones, and the waiters.
 struct Pool {
   std::vector<std::unique_ptr<Buffer>> buffers;
 
-  // A fixed free list rather than a growable one, because giving a buffer back happens in ~Held, on
-  // the way out of a read that may itself be failing.
+  // A fixed free list, since buffers are returned in ~Held, possibly while a read is failing.
   size_t free[kBuffers] = {};
   size_t freeCount = 0;
 
-  // Reads with nowhere to land yet, in arrival order. A buffer is handed straight to the front of
-  // this rather than marked free, so that a read arriving in between cannot take the one somebody
+  // Reads waiting for a buffer, in arrival order. A released buffer goes straight to the first
+  // waiter rather than being marked free, so a newly arriving read cannot take the buffer someone
   // was woken for.
   std::deque<BufferAwaiter *> waiting;
 
@@ -112,8 +107,7 @@ struct Pool {
 };
 } // namespace
 
-// Everything one reader holds, out of line so that the header costs its includers nothing but the
-// base library.
+// Per-reader state, out of line so the header costs includers only the base library.
 struct Reader::State {
   base::Executor &executor;
   base::Channel channel;
@@ -125,8 +119,8 @@ struct Reader::State {
   CacheEntry cache[kCacheEntries];
   uint64_t stamp = 0;
 
-  // Bumped by every write. A read that was in flight across one cannot be cached, because what the
-  // device answered it with and what the volume now holds are not decidably the same thing.
+  // Incremented by every write. A read in flight across a write is not cached, since the device's
+  // answer may not match what the volume now holds.
   uint64_t writes = 0;
 
   CacheEntry *cached(uint64_t block, uint32_t count);
@@ -149,9 +143,8 @@ struct Reader::State {
   void release(unsigned pool, size_t index) noexcept;
 };
 
-// Exactly the read that was made, rather than any read covering it. A format asks for a block the
-// same way every time -- one call site, one length -- so matching the length as well costs nothing
-// and saves this from having to know what a subrange of a transfer means.
+// Matches only the exact read made, not any read covering it. Formats request a given block the
+// same way every time, so matching the length too costs nothing and avoids handling subranges.
 CacheEntry *Reader::State::cached(uint64_t block, uint32_t count) {
   for (auto &entry : cache) {
     if (entry.count && (entry.block == block) && (entry.count == count)) {
@@ -163,9 +156,8 @@ CacheEntry *Reader::State::cached(uint64_t block, uint32_t count) {
   return nullptr;
 }
 
-// Least recently used, and an empty entry before any of them. Nothing is evicted for being old:
-// thirty-two entries against a volume is small enough that a linear pass is cheaper than a
-// structure that would have to be kept ordered.
+// Replaces the least recently used entry, preferring an empty one. A linear pass over 32 entries is
+// cheaper than keeping them ordered.
 void Reader::State::cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length) {
   auto *victim = &cache[0];
   for (auto &entry : cache) {
@@ -179,8 +171,8 @@ void Reader::State::cacheStore(uint64_t block, uint32_t count, const uint8_t *fr
     }
   }
 
-  // A cache is what a volume can do without. Under memory pressure the allocation this needs is one
-  // the pager wants more, and dropping the entry is the whole of the recovery.
+  // The cache is optional. Under memory pressure the pager needs this allocation more, and dropping
+  // the entry is all the recovery needed.
   try {
     victim->bytes.assign(from, from + length);
   } catch (const std::bad_alloc &) {
@@ -193,12 +185,11 @@ void Reader::State::cacheStore(uint64_t block, uint32_t count, const uint8_t *fr
   victim->stamp = ++stamp;
 }
 
-// Everything a write touches, whether or not the write is an overwrite. desktopfs writes new blocks
-// rather than changing old ones, so this mostly fires on a block that has been freed and handed out
-// again -- which is the case that would otherwise serve the previous owner's bytes.
+// Invalidates everything a write touches, overwrite or not. desktopfs writes new blocks rather than
+// modifying old ones, so this mostly fires for a freed block that was reallocated, which would
+// otherwise serve the previous owner's data.
 //
-// The capacity is kept. An entry that has just been invalidated is one the next store is likely to
-// want, and giving the memory back only to ask for it again is two allocations for nothing.
+// The entry's capacity is kept, since an invalidated entry is likely to be reused soon.
 void Reader::State::cacheDrop(uint64_t block, uint32_t count) {
   ++writes;
 
@@ -211,7 +202,7 @@ void Reader::State::cacheDrop(uint64_t block, uint32_t count) {
 
 namespace {
 
-// Waits for a buffer of one pool and answers with its index.
+// Waits for a buffer from one pool and returns its index.
 class BufferAwaiter {
 public:
   BufferAwaiter(Reader::State &state, unsigned pool) : state_(state), pool_(pool) {}
@@ -254,9 +245,8 @@ void Reader::State::release(unsigned pool, size_t index) noexcept {
 }
 
 Held &Held::operator=(Held &&other) noexcept {
-  // Swapped rather than given back and then taken over. Whatever this was holding goes back when
-  // `other` is destroyed, which is the one place a buffer is ever released and is also why this
-  // needs no self-assignment check.
+  // Swapped rather than released and taken: whatever this held is released when `other` is
+  // destroyed, the only place a buffer is ever released, so no self-assignment check is needed.
   std::swap(reader_, other.reader_);
   std::swap(pool_, other.pool_);
   std::swap(index_, other.index_);
@@ -264,10 +254,9 @@ Held &Held::operator=(Held &&other) noexcept {
 }
 
 Held::~Held() {
-  // The analyser reads a coroutine promise's `T value{}` as leaving its members untouched, so every
-  // co_return of one of these looks to it like a swap against garbage and the branch below is where
-  // it says so. Held has one constructor and it sets all three members; there is nothing here to
-  // fix.
+  // The analyzer treats a coroutine promise's `T value{}` as leaving members uninitialized, so
+  // every co_return of a Held looks to it like a swap with garbage, reported at the branch below.
+  // Held's one constructor sets all three members; there is nothing to fix.
   //
   // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Branch)
   if (reader_) {
@@ -301,20 +290,18 @@ base::Async<bool> Reader::describe() {
   blockSize_ = described.results().getBlockSize();
   blockCount_ = described.results().getBlockCount();
 
-  // What the device says about itself, which is the innermost of the reasons a volume may not be
-  // written to. A mount can refuse for reasons of its own above this; nothing can allow it against
-  // this.
+  // The device's own read-only flag, the innermost reason a volume may be read-only. A mount can
+  // refuse writes for its own reasons, but nothing can allow them against this.
   readOnly_ = described.results().getReadOnly();
   co_return blockSize_ != 0;
 }
 
-// What one transfer asks for, whichever direction it goes in. A read and a write are two generated
-// types rather than one with a field in it, so the loop below cannot be written once by holding a
-// request -- but everything a request has to say can be, and this is it.
+// The parameters of one transfer in either direction. Reads and writes are separate generated
+// request types, so the loop cannot hold one request, but it can share this.
 //
-// The buffer is duplicated per transfer, because sending a handle gives it away and this pageset is
-// wanted again. The shape that avoids it is a buffer registered once and named by later calls,
-// which drivers/block.capnp names as the thing to add when something does enough of this.
+// The buffer is duplicated per transfer, since sending a handle gives it away and this pageset is
+// reused. The alternative is a buffer registered once and named in later calls, which
+// drivers/block.capnp describes as the addition to make if this becomes costly.
 template <typename Request>
 static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint64_t offset,
                              const base::PagesetRef &buffer) {
@@ -334,16 +321,14 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::P
     co_return false;
   }
 
-  // Before the write goes rather than after it lands. What is on the volume is in doubt from the
-  // moment the request is sent, and an entry answering from the old bytes in between is the one
-  // thing this cache must never do.
+  // Invalidate before sending the write, not after it lands: the volume's contents are uncertain
+  // from the moment the request is sent, and the cache must never serve old data in between.
   if (writing) {
     state_->cacheDrop(block, count);
   }
 
-  // One loop for both directions. Written twice it would be two places for the bounds arithmetic to
-  // be wrong in, and a test that reads would exercise only one of them -- which is the reasoning
-  // the block driver's own transfer() gives for the same shape.
+  // One loop for both directions, as the block driver's own transfer() does, so the bounds
+  // arithmetic exists once and read tests exercise the write path too.
   for (uint32_t done = 0; done < count;) {
     auto at = block + done;
     auto left = count - done;
@@ -408,9 +393,8 @@ base::Async<bool> Reader::write(uint64_t block, uint32_t count, const Held &held
   co_return co_await writeFrom(block, count, held.pages(), 0);
 }
 
-// The one path that goes through the cache. readInto below fills a page of the file cache, which is
-// as much as a buffer holds of bytes read once and held by the pager afterwards -- so it has both
-// nothing to gain here and everything already in it to lose.
+// The only path through the cache. readInto fills file cache pages, a buffer's worth of data read
+// once and then held by the pager, which would gain nothing and evict everything.
 base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   if (!count || (size_t{count} * blockSize_ > kBufferSize)) {
     co_return Held();
@@ -419,8 +403,8 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   auto length = size_t{count} * blockSize_;
   auto cacheable = length <= kCacheableBytes;
 
-  // A buffer even for a hit, because what a caller is given is a Held and the bytes have to be
-  // somewhere it can keep. The copy is what a round trip to another process cost instead.
+  // A buffer even on a hit, since callers receive a Held and need somewhere to keep the bytes. The
+  // copy replaces a round trip to another process.
   Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
 
   if (cacheable) {
@@ -447,8 +431,7 @@ base::Async<bool> Reader::flush() {
     co_return false;
   }
 
-  // A read-only volume has nothing outstanding to make durable, and answering true saves every
-  // caller a special case for the mount it is least likely to be testing.
+  // A read-only volume has nothing to make durable. Returning true saves callers a special case.
   if (readOnly_) {
     co_return true;
   }
@@ -466,8 +449,8 @@ base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
     co_return true;
   }
 
-  // The read pool rather than the fill pool, because filling a page of the cache holds one of those
-  // for its whole life and this is called from underneath one.
+  // The read pool rather than the fill pool, since a cache fill holds a fill buffer for its whole
+  // duration and this is called beneath one.
   Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
   memset(held.data(), 0, kBufferSize);
 

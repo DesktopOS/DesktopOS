@@ -39,7 +39,7 @@ constexpr size_t kEventOffset = kPageSize;
 constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 
-// The evdev event types and codes the virtio input specification carries. They stop at the driver:
+// The evdev event types and codes the virtio input specification uses. They stay inside the driver;
 // callers see the transport-independent enums from pointer.capnp.
 constexpr uint16_t kEventSync = 0;
 constexpr uint16_t kEventKey = 1;
@@ -65,12 +65,12 @@ constexpr size_t kConfigSubselect = 1;
 constexpr size_t kConfigSize = 2;
 constexpr size_t kConfigData = 8;
 
-// Where the maximum lives inside the abs_info the device answers with: min, max, fuzz, flat and
-// resolution, four bytes each.
+// Where the maximum is within the abs_info the device returns: min, max, fuzz, flat and resolution,
+// four bytes each.
 constexpr size_t kAbsoluteMaximum = kConfigData + 4;
 
-// How many button changes one report may carry before the rest are dropped. Three, because three is
-// how many this interface names.
+// How many button changes one report may carry before the rest are dropped: three, the number of
+// buttons this interface defines.
 constexpr size_t kMaximumButtons = 3;
 
 struct VirtioEvent {
@@ -95,11 +95,11 @@ struct BufferedEvent {
   }
 };
 
-// What the device has said since the last sync.
+// Events received since the last sync.
 //
-// A report is the unit here rather than an event, because a report is what the hardware produces: a
-// movement and the button that went down during it arrive between the same two syncs because that
-// is when they happened, and splitting them would invent an order the device did not have.
+// The report is the unit rather than the event, since that is what the hardware produces: a
+// movement and a button press in the same report happened together, and splitting them would invent
+// an order.
 struct Report {
   ::Motion motion = ::Motion::NONE;
   int32_t x = 0;
@@ -162,14 +162,14 @@ struct BoundDevice {
   base::Channel readyRead;
   base::Channel readyWrite;
 
-  // What the device reports in. An absolute device counts in its own units and the compositor
-  // scales them onto whatever screen it has, so the range is answered rather than a size in pixels.
+  // The device's coordinate range. An absolute device reports in its own units and the compositor
+  // scales them to its screen, so the range is reported rather than a pixel size.
   bool absolute = false;
   uint32_t axisWidth = 0;
   uint32_t axisHeight = 0;
 
-  // Where an absolute device last said it was. Held across reports because a device that only moved
-  // in one axis sends only that axis, and a position with one coordinate is not a position.
+  // The absolute device's last position, kept across reports, since a device that moved along one
+  // axis sends only that axis.
   int32_t absoluteX = 0;
   int32_t absoluteY = 0;
 
@@ -214,13 +214,12 @@ uint32_t axisRange(virtio::Transport &transport, uint16_t axis) {
 
 // Whether this is a pointing device, and which kind.
 //
-// A left button is what says it points at something, and it is what keeps a keyboard from being
-// published as a pointer -- the mirror of the letters-and-Caps-Lock check the keyboard driver makes
-// to keep a tablet out of its own list.
+// A left button indicates a pointer and keeps keyboards from being published as pointers, the
+// mirror of the letters-and-Caps-Lock check the keyboard driver uses to exclude tablets.
 //
-// Absolute is decided by the axes and not by whether the device reports relative events at all: a
-// tablet sends its wheel as a relative event while its position is absolute, so asking "does it
-// have EV_REL" would call every tablet a mouse.
+// Absolute is decided by the axes, not by whether the device sends relative events: a tablet
+// reports its wheel as relative while its position is absolute, so checking for EV_REL would
+// classify every tablet as a mouse.
 bool supportsPointer(BoundDevice &device) {
   auto &transport = *device.transport;
 
@@ -238,8 +237,8 @@ bool supportsPointer(BoundDevice &device) {
       return true;
     }
 
-    // An absolute device whose range the configuration space will not give up is one nothing can
-    // scale onto a screen, so it is declined rather than guessed at.
+    // An absolute device whose range cannot be read from configuration space cannot be scaled to a
+    // screen, so it is declined rather than guessed.
     return false;
   }
 
@@ -250,15 +249,15 @@ bool supportsPointer(BoundDevice &device) {
 void signalEvents(BoundDevice &device) {
   auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
   if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s could not signal pointer input: %ld.", device.name.c_str(),
+    base::logWarning("%s failed to signal pointer input: %ld.", device.name.c_str(),
                      static_cast<long>(status));
   }
 }
 
 void push(BoundDevice &device, const BufferedEvent &event) {
-  // Where the pointer is now is the whole of what a reader wants, so a position that nobody has
-  // read yet is replaced rather than queued behind. Only an absolute one: a relative report is a
-  // distance, and dropping one moves the pointer somewhere it was never told to go.
+  // A reader only wants the current position, so an unread absolute position is replaced rather
+  // than queued. Only absolute: a relative report is a distance, and dropping one would move the
+  // pointer incorrectly.
   if (event.motion == ::Motion::ABSOLUTE && event.motionOnly() && !device.events.empty() &&
       device.events.back().motion == ::Motion::ABSOLUTE && device.events.back().motionOnly()) {
     device.events.back() = event;
@@ -272,10 +271,10 @@ void push(BoundDevice &device, const BufferedEvent &event) {
   device.events.push_back(event);
 }
 
-// Turns what has arrived since the last sync into reports a caller can read.
+// Converts events since the last sync into reports.
 //
-// One event, unless the report changed more than one button -- and then the motion goes with the
-// first, because it happened once.
+// One report, unless several buttons changed; then the motion goes with the first, since it
+// happened once.
 void flush(BoundDevice &device) {
   auto &report = device.report;
   if (report.empty()) {
@@ -310,7 +309,7 @@ void flush(BoundDevice &device) {
   report = {};
 }
 
-// Takes one evdev event into the report being built. True when that report is now complete.
+// Adds one evdev event to the report being built. True when the report is complete.
 bool accept(BoundDevice &device, const VirtioEvent &event) {
   auto &report = device.report;
   auto value = static_cast<int32_t>(event.value);
@@ -344,7 +343,7 @@ bool accept(BoundDevice &device, const VirtioEvent &event) {
     return false;
 
   case kEventKey: {
-    // Two is autorepeat, which a button does not have.
+    // Two is autorepeat, which buttons do not have.
     if (value > 1) {
       return false;
     }
@@ -666,7 +665,7 @@ private:
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        base::logError("%s could not be given an interrupt: %s.", device.name.c_str(), reason);
+        base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(), reason);
         return false;
       }
     }
@@ -736,13 +735,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -751,6 +750,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

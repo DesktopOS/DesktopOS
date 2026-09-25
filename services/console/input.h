@@ -14,27 +14,27 @@
 
 namespace desktop::console {
 
-// How the console is reading, which is what termios calls the line discipline.
+// The input mode, which termios calls the line discipline.
 //
-// The defaults are what a console has always done: it edits the line, it echoes it, and a reader
-// sees it when Enter does. See services/terminal.md for what raw mode is and is not.
+// The defaults are the traditional console behavior: line editing and echo, with the line delivered
+// on Enter. See services/terminal.md for what raw mode covers.
 struct Mode {
   bool canonical = true;
   bool echo = true;
 
-  // Carried so that a caller's read, edit and write of the mode round-trips. Nothing delivers a
-  // signal, and a read waits for one byte whatever this says.
+  // Stored so a caller's read-modify-write of the mode round-trips. No signals are delivered, and a
+  // read waits for one byte regardless.
   bool signals = true;
   uint8_t minimum = 1;
 };
 
-// US keyboard translation and the one input queue shared by the console's callers.
+// US keyboard translation and the single input queue shared by the console's callers.
 //
-// Display and RPC are deliberately outside it, which makes every editing rule exercisable without
-// either a device or another process.
+// Display and RPC are kept outside, so every editing rule can be tested without a device or another
+// process.
 //
-// The mode is here rather than beside a caller because there is one keyboard and one screen, so
-// there is one of these -- which is what a tty has always been.
+// The mode lives here rather than per caller because there is one keyboard and one screen, so there
+// is one of these, as with a traditional tty.
 class Input {
 public:
   static constexpr size_t kMaximumLine = 4096;
@@ -54,16 +54,16 @@ public:
 
   bool readable() const { return mode_.canonical ? !lines_.empty() : !bytes_.empty(); }
 
-  // What a reader may have. In canonical mode this is at most one committed line: a small count
-  // consumes a prefix and leaves its remainder at the front, and zero or no complete line answers
+  // Returns what a reader may have. In canonical mode this is at most one committed line: a small
+  // count takes a prefix and leaves the rest at the front, and zero or no complete line returns
   // empty. In raw mode it is whatever has been typed, up to count.
   std::string read(size_t count);
 
   const Mode &mode() const { return mode_; }
 
-  // Changes it, carrying whatever has been typed and not yet read into the new discipline rather
-  // than dropping it: somebody who typed ahead while a program was starting typed it at this
-  // terminal, and which discipline the program then asked for is not their business.
+  // Changes the mode, carrying anything typed but not yet read into the new discipline rather than
+  // dropping it: input typed ahead while a program was starting belongs to this terminal regardless
+  // of the mode the program then chooses.
   void setMode(const Mode &mode);
 
 private:
@@ -78,13 +78,13 @@ private:
   bool control() const { return leftControl_ || rightControl_; }
   bool alt() const { return leftAlt_ || rightAlt_; }
 
-  // Everything typed and not yet read, taken out of whichever discipline holds it.
+  // Everything typed and not yet read, removed from whichever discipline holds it.
   std::string drain();
 
   // Drops every byte and line waiting to be read, as an ISIG interrupt does.
   void discard();
 
-  // And put back into whichever holds it now.
+  // Puts bytes back into the current discipline.
   void fill(const std::string &bytes);
 
   bool leftShift_ = false;
@@ -97,12 +97,12 @@ private:
 
   Mode mode_;
 
-  // Canonical mode: the line being typed, and the committed lines nobody has read yet.
+  // Canonical mode: the line being edited, and committed lines not yet read.
   std::string editing_;
   std::deque<std::string> lines_;
   size_t lineOffset_ = 0;
 
-  // Raw mode: the bytes nobody has read yet, with no line boundaries in them.
+  // Raw mode: unread bytes, with no line boundaries.
   std::string bytes_;
 
   size_t queued_ = 0;

@@ -13,22 +13,21 @@
 #include <cstring>
 #include <vector>
 
-// How full each volume is.
+// Shows how full each volume is.
 //
-// **What this prints is not how much can be written**, and on this system's own format it is not
-// close. A copy-on-write volume spends new blocks for the data, for every pointer node on the path
-// down to it and for a page of the object table, so writing one byte of an existing file costs more
-// than one block -- and a block a snapshot still points at is not free after the file that used it
-// is deleted. A hundred megabytes free followed by a write of a hundred megabytes failing is the
-// ordinary case rather than a bug.
+// The free figure is not how much can be written, and on this system's own format it is far from
+// it. A copy-on-write volume allocates new blocks for the data, for every pointer node on the path
+// to it and for an object table page, so writing one byte of an existing file costs more than one
+// block, and blocks a snapshot references are not freed when the file using them is deleted.
+// Showing 100 MB free and then failing a 100 MB write is expected.
 //
-// It is printed anyway because "how full is this volume" is a real question and this is the honest
-// answer to it. -v says so on the way past, and services/storage.md says it at length.
+// It is printed because how full a volume is remains a real question, and this answers it
+// accurately. -v prints a note about it, and services/storage.md explains in detail.
 namespace {
 
 void usage() {
   printf("usage: df [-v] [target]\n");
-  printf("  -v  also note what free space does and does not promise\n");
+  printf("  -v  also explain what the free figure means\n");
   printf("With a target, reports only the volume mounted there.\n");
 }
 } // namespace
@@ -71,8 +70,8 @@ int main(int argc, char *argv[], char *[]) {
 
     desktop::stats::Space space;
     if (!desktop::stats::readSpace(mount.target.c_str(), space) || !space.blockSize) {
-      // A format that cannot say is a row with no numbers rather than a row that is not there: the
-      // volume is mounted and that is worth seeing.
+      // A format that cannot report space gets a row without figures rather than no row, since the
+      // volume is still mounted.
       printf("%-18s %10s %10s %10s %6s  %s\n", mount.target.c_str(), "-", "-", "-", "-",
              mount.source.c_str());
       continue;
@@ -93,10 +92,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (verbose) {
-    printf("\nFree space is blocks nothing reachable points at, which is not bytes you can\n");
-    printf("write: a copy-on-write volume spends blocks for the data, for the pointers above\n");
-    printf("it and for the object table, and a snapshot holds blocks a deletion does not\n");
-    printf("give back. See services/storage.md.\n");
+    printf("\nFree space counts blocks nothing reachable references, which is not the number of\n");
+    printf("bytes you can write: a copy-on-write volume allocates blocks for the data, for the\n");
+    printf("pointers above it and for the object table, and snapshots keep blocks that a\n");
+    printf("deletion would otherwise free. See services/storage.md.\n");
   }
 
   return 0;

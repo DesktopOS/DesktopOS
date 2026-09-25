@@ -79,13 +79,13 @@ Compression has its own category so frequent pager events do not consume its tra
 capacity. Compare timings only under equivalent workloads and QEMU settings.
 
 `compressSelfTest` runs from `initializeMemory` on every boot and covers the entry
-encoding, the codec and store accounting, including that the store gives back every
-page it took. The sweep itself is not covered: nothing tests that the reclaim thread
-picks candidates and compresses the anonymous memory or pagesets of a live process
-under real pressure. The test-suite cases that did were removed on 2026-09-10 for
-being intermittent. They raced to hold free memory inside the band between
-`LowWater` and the `LowWater / 2` floor below which `compressPages` declines to run,
-and any change to how much memory the rest of the system holds moved them out of it.
+encoding, the codec and store accounting, including that the store returns every
+page it took. The sweep itself is not tested: nothing checks that the reclaim thread
+selects and compresses a live process's anonymous memory or pagesets under real
+pressure. A test would have to hold free memory between `LowWater` and the
+`LowWater / 2` floor below which `compressPages` does not run, and any change in how
+much memory the rest of the system uses moves it out of that band, so such tests are
+intermittent.
 
 The store does not compact partially occupied pages, and a page is released only
 when its last block is freed. There is no boot option to disable compression and no

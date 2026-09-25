@@ -38,15 +38,14 @@ static const struct capability kStrings[] = {
     {"AB", "\33[48;5;%dm"}, // Indexed background color.
 };
 
-// The name the shell has to be told to ask for. TERM is set to this by whoever starts a shell on
-// the console; anything else is a terminal this cannot describe, and saying so is what keeps a
-// captured stream in a test on the plain reader.
+// The terminal name the shell looks up. Whoever starts a shell on the console sets TERM to it; any
+// other name is a terminal this cannot describe, which keeps a captured stream in a test on the
+// plain reader.
 //
-// The name is xterm-256color, which is what every terminal emulator calls itself and what the
-// table below actually implements: ANSI sequences and a 256 entry palette. It used to be
-// `desktop`, a name of this console's own, and the trouble with a name nobody else uses is that a
-// program meeting it has nowhere to look -- CPython's line editor keeps built-in capability tables
-// keyed by name, found nothing for `desktop`, and fell back to a dumb terminal.
+// xterm-256color, the name terminal emulators use and what the table below implements: ANSI
+// sequences and a 256-entry palette. A name unique to this console would leave programs with
+// nothing to match; CPython's line editor, for example, keeps built-in capability tables keyed by
+// name and falls back to a dumb terminal for unknown names.
 static const char kTerminal[] = "xterm-256color";
 
 static int windowSize(int *columns, int *rows) {
@@ -68,7 +67,7 @@ int tgetent(char *buffer, const char *name) {
 }
 
 int tgetnum(char *name) {
-  // Indexed SGR colors are the palette the console implements.
+  // Indexed SGR colors, the palette the console implements.
   if (!strcmp(name, "Co")) {
     return 256;
   }
@@ -89,9 +88,9 @@ int tgetnum(char *name) {
 }
 
 int tgetflag(char *name) {
-  // The screen wraps a character written in the last column, and a backspace from the first column
-  // moves to the end of the line above. Both are true of services/console/console.cpp, and a shell
-  // told otherwise would leave a column unused and redraw a wrapped line from the wrong place.
+  // The screen wraps a character written in the last column, and backspace from the first column
+  // moves to the end of the previous line. Both hold for services/console/console.cpp, and a shell
+  // told otherwise would leave a column unused and redraw wrapped lines from the wrong place.
   return !strcmp(name, "am") || !strcmp(name, "bw");
 }
 
@@ -115,9 +114,9 @@ int tputs(const char *text, int affected, int (*output)(int)) {
 }
 
 char *tgoto(const char *capability, int column, int row) {
-  // Color is the only parameterised capability. zsh passes the same value as both arguments, and
-  // the traditional termcap spelling has one decimal substitution, so this need not become a
-  // general terminfo expression interpreter.
+  // Color is the only parameterized capability. zsh passes the same value for both arguments, and
+  // the traditional termcap form has one decimal substitution, so this need not be a general
+  // terminfo expression interpreter.
   static char expanded[32];
   if (!strcmp(capability, "\33[38;5;%dm")) {
     snprintf(expanded, sizeof(expanded), "\33[38;5;%dm", column);

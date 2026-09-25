@@ -36,10 +36,9 @@ DEFAULT_PARTITION_OFFSET = 1024 * 1024
 # "DTOP", which mtools renders as the volume serial 4454-4F50.
 VOLUME_SERIAL = "44544f50"
 
-# 2000-01-01 UTC. Any fixed instant would do -- the point is that it is fixed, so that copying a
-# rebuilt binary in does not change these bytes. Not 1980-01-01, which is the earliest a FAT
-# directory entry can express and so lands before the epoch in any timezone west of Greenwich,
-# where mtools wraps it round to 2107.
+# 2000-01-01 UTC. Any fixed instant works; it only needs to be fixed so copying in a rebuilt binary does not change
+# these bytes. Not 1980-01-01, the earliest a FAT directory entry can express, which falls before the epoch in time
+# zones west of Greenwich, where mtools wraps it to 2107.
 FIXED_TIMESTAMP = 946684800
 
 
@@ -84,8 +83,8 @@ class Volume:
         self.serial = serial
         self.made = {"/"}
         self.environment = dict(os.environ)
-        # mtools otherwise complains that the sector count is not a whole number of tracks, which is
-        # true of every image whose size is a round number of bytes.
+        # mtools otherwise complains that the sector count is not a whole number of tracks, which is true of every image
+        # with a round byte size.
         self.environment["MTOOLS_SKIP_CHECK"] = "1"
         self.environment.setdefault("SOURCE_DATE_EPOCH", str(FIXED_TIMESTAMP))
 
@@ -98,8 +97,8 @@ class Volume:
             raise SystemExit(1)
 
     def format(self, sectors: int) -> None:
-        # -c 1 is one sector per cluster, which is the most clusters a volume this size can hold, and
-        # -H is the hidden sector count: where in the disk this volume starts, which the BPB records.
+        # -c 1 is one sector per cluster, the most clusters a volume this size can hold, and -H is the hidden sector
+        # count: the volume's starting offset on the disk, recorded in the BPB.
         settings = {
             "-c": "1",
             "-T": str(sectors),
@@ -205,8 +204,8 @@ def main() -> int:
     disk_sectors = options.size // SECTOR_SIZE
     first_lba = options.partition_offset // SECTOR_SIZE
 
-    # A GPT keeps its backup in the last sectors of the disk, so the partition stops short of them.
-    # An MBR has nothing behind the partition and it runs to the end.
+    # A GPT keeps its backup in the disk's last sectors, so the partition stops short of them; with an MBR it runs to
+    # the end.
     reserved = GPT_RESERVED_SECTORS if options.scheme == "gpt" else 0
     sectors = disk_sectors - reserved - first_lba
     if sectors <= 0:

@@ -23,15 +23,15 @@
 #include <unistd.h>
 #include <vector>
 
-// What the machine is doing now.
+// Shows what the machine is doing.
 //
-// A redraw loop and not a curses program. There is no terminfo here, and the console understands
-// enough of CSI -- see services/console/escape.cpp -- that clearing the screen and going home is
-// two escapes. Anything beyond that is a library this does not need.
+// A redraw loop, not a curses program. There is no terminfo, and the console understands enough CSI
+// (see services/console/escape.cpp) that clearing the screen and homing the cursor takes two
+// escapes.
 //
-// **Every share is a delta taken here.** The service holds no state, so what it reports is a total
-// since boot; a share of the machine is the difference between two of those over the time between
-// them, and the client is the only place that has both.
+// Every share is computed here as a delta. The service is stateless, so it reports totals since
+// boot; a share is the difference between two totals over the time between them, and only the
+// client has both.
 namespace {
 
 constexpr unsigned kDefaultDelayMilliseconds = 1500;
@@ -41,7 +41,8 @@ void usage() {
   printf("usage: top [-n count] [-d seconds] [-b]\n");
   printf("  -n count    redraw this many times and stop\n");
   printf("  -d seconds  wait this long between redraws, default 1.5\n");
-  printf("  -b          print one plain screen and stop, which is what a pipe gets anyway\n");
+  printf("  -b          print one plain screen and stop (the default when output is not a "
+         "terminal)\n");
   printf("Press q to quit.\n");
 }
 
@@ -55,10 +56,10 @@ uint64_t nowMicroseconds() {
          (static_cast<uint64_t>(now.tv_nsec) / 1000);
 }
 
-// The terminal, put back the way it was found.
+// Restores the terminal's original mode.
 //
-// A guard rather than a pair of calls, because every path out of the loop has to restore it: a
-// program that left canonical mode off would leave the shell after it reading a key at a time.
+// A guard rather than paired calls, since every exit path must restore it: leaving canonical mode
+// off would leave the next shell reading one key at a time.
 class RawTerminal {
 public:
   explicit RawTerminal(bool wanted) {
@@ -67,7 +68,7 @@ public:
     }
 
     auto raw = saved_;
-    // Each cast separately: the constants are signed, so combining them first is a bitwise
+    // Each cast separately: the constants are signed, so combining them first would be a bitwise
     // operation on signed operands.
     raw.c_lflag &= ~(static_cast<tcflag_t>(ICANON) | static_cast<tcflag_t>(ECHO));
     raw.c_cc[VMIN] = 0;
@@ -92,7 +93,7 @@ private:
   bool held_ = false;
 };
 
-// How many rows there are to fill, or zero when nothing says.
+// The number of rows available, or zero if unknown.
 unsigned rowsOfTerminal() {
   winsize size = {};
   if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) || !size.ws_row) {
@@ -102,10 +103,9 @@ unsigned rowsOfTerminal() {
   return size.ws_row;
 }
 
-// Whether a key was pressed and it was q, or -- when the input is a terminal -- whether that
-// terminal has ended. A terminal that has gone reads as the end of its input, and leaving on that
-// is what stops the next screen being drawn at a console window somebody has closed. A redirected
-// input that is merely empty is not a reason to leave, so this asks only of a terminal.
+// Whether q was pressed, or, when input is a terminal, whether the terminal has closed. A closed
+// terminal reads as end of input, and exiting then stops drawing to a closed console window. Empty
+// redirected input is not a reason to exit, so this only applies to terminals.
 bool quitRequested(bool terminalInput) {
   pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
   if (poll(&waiting, 1, 0) <= 0) {
@@ -137,15 +137,15 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
          processors, (processors == 1) ? "" : "s", now.processes.size(),
          (now.processes.size() == 1) ? "" : "es");
 
-  // Per processor, over the interval rather than since boot, which is the number that changes when
-  // something starts running.
+  // Per processor, over the interval rather than since boot, so the figure responds when something
+  // starts running.
   printf("cpu ");
   for (size_t index = 0; index < processors; ++index) {
     auto idle = now.processors[index].idleMicroseconds;
     auto wasIdle = (index < before.idleMicroseconds.size()) ? before.idleMicroseconds[index] : idle;
 
-    // Busy is what the interval was less what it spent idle, so the idle counter is the one
-    // subtracted -- there is no busy counter anywhere, deliberately.
+    // Busy time is the interval minus idle time, so the idle counter is subtracted; there is
+    // deliberately no busy counter.
     auto idled = (idle > wasIdle) ? (idle - wasIdle) : 0;
     auto busy = (elapsed > idled) ? (elapsed - idled) : 0;
     printf(" %zu:%s", index, formatPercent(busy, elapsed ? elapsed : 1).c_str());
@@ -158,7 +158,7 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
          pressureName(now.memory.pressure));
   printf("\n");
 
-  // Busiest first, which is what somebody looking at this wants at the top of it.
+  // Busiest first.
   std::vector<const desktop::stats::Process *> ordered;
   ordered.reserve(now.processes.size());
   for (const auto &process : now.processes) {
@@ -187,8 +187,8 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
   printf("%6s %6s %4s %7s %10s %10s  %s\n", "PID", "PPID", "THR", "CPU", "RESIDENT", "TIME",
          "NAME");
 
-  // One row per line there is room for. Zero rows means nothing said how tall the screen is, which
-  // is what a pipe answers, and then everything is printed.
+  // One row per available line. Zero rows means the screen height is unknown, as for a pipe, and
+  // then everything is printed.
   auto room = rows ? (rows - kHeaderLines) : now.processes.size();
   size_t printed = 0;
 
@@ -247,15 +247,14 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
-  // A pipe gets one plain screen, because a redraw loop into something that is not a screen is a
-  // file full of escape sequences nobody asked for. Saying -b asks for the same thing on a
-  // terminal.
+  // A pipe gets one plain screen, since a redraw loop into something that is not a screen produces
+  // a file full of escape sequences. -b requests the same on a terminal.
   auto interactive = !batch && isatty(STDOUT_FILENO);
   if (!interactive && !limit) {
     limit = 1;
   }
 
-  // Whether the end of the input means anything, which it does only when the input is a terminal.
+  // Whether end of input is meaningful, which it is only for a terminal.
   auto terminalInput = isatty(STDIN_FILENO);
 
   RawTerminal raw(interactive);
@@ -270,7 +269,7 @@ int main(int argc, char *argv[], char *[]) {
                                     .mounts = false,
                                     .devices = false,
                                     .allocator = false})) {
-      fprintf(stderr, "top: could not read the machine.\n");
+      fprintf(stderr, "top: could not read machine statistics.\n");
       return 1;
     }
 
@@ -278,16 +277,15 @@ int main(int argc, char *argv[], char *[]) {
     auto elapsed = before.taken ? (taken - before.taken) : 0;
 
     if (interactive) {
-      // Home and clear, which is the whole of what this needs from a terminal.
+      // Home and clear, all this needs from a terminal.
       printf("\033[H\033[2J");
     }
 
     draw(now, before, elapsed, interactive ? rowsOfTerminal() : 0);
     fflush(stdout);
 
-    // The terminal can go while this is running -- somebody closes the console window -- and then
-    // there is nothing left to draw on. A redraw loop that ignored that would go on sampling the
-    // machine forever with nowhere to put the answer.
+    // The terminal can close while this runs (someone closes the console window), leaving nothing
+    // to draw on. Ignoring that would sample the machine forever with nowhere to show it.
     if (ferror(stdout)) {
       return 1;
     }
@@ -297,13 +295,12 @@ int main(int argc, char *argv[], char *[]) {
       break;
     }
 
-    // Woken by a keystroke or by the delay, whichever comes first, so that q is answered at once
-    // rather than at the end of the interval.
+    // Woken by a keystroke or the delay, whichever comes first, so q takes effect immediately.
     if (interactive) {
       pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
       if ((poll(&waiting, 1, static_cast<int>(delay)) < 0) && (errno != EINTR)) {
-        // A stream that cannot say whether it has input is one that has gone, and it says so at
-        // once: waiting on it again is what would turn the delay into a busy loop.
+        // A stream that cannot report whether it has input has closed, and reports that
+        // immediately; waiting on it again would turn the delay into a busy loop.
         return 1;
       }
       if (quitRequested(terminalInput)) {

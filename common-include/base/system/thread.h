@@ -12,41 +12,34 @@
 
 namespace desktop::base {
 
-// Creates a thread of `process`, suspended. It begins at `entryPoint` in ring three, with
-// `stackTop` in the stack pointer and `argument` in the first argument register, and does not run
-// until threadStart. Creating it suspended is what leaves a window to prepare whatever it will
-// find.
+// Creates a suspended thread in `process`. It will start in ring three at `entryPoint`, with
+// `stackTop` as its stack pointer and `argument` in the first argument register, once threadStart
+// is called. Starting suspended leaves time to prepare what it needs.
 //
-// The kernel allocates no stack. A thread's stack is memory in the address space like any other,
-// which the caller has already placed and knows the extent of; the kernel would have to guess at
-// both the size and the address.
+// The kernel allocates no stack: the caller has already placed the stack in the address space and
+// knows its address and size.
 //
-// Neither address is read here, and neither has to be mapped yet -- a thread whose stack is not
-// there faults in ring three, which is its own problem -- but both have to be in user space.
+// Neither address is read here or needs to be mapped yet (a missing stack faults in ring three, the
+// thread's own problem), but both must be in user space.
 SystemCall SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stackTop,
                                         void *argument, ThreadHandle *handle);
 
-// Runs a thread created by threadCreate. A thread that has already been started is kInvalid rather
-// than a silent success.
+// Starts a thread created by threadCreate. Starting one already started returns kInvalid.
 SystemCall SystemCallError threadStart(ThreadHandle thread);
 
-// The identifier of the thread a handle names. It is unique among the threads that exist at any
-// one moment; a number belonging to a thread that has ended may be given to a later one, so it
-// names a thread rather than outliving it.
+// The thread's ID. Unique among existing threads; an exited thread's ID may be reused.
 //
-// Reading it needs no right beyond holding the handle, for the reason processGetExitCode needs
-// none: which thread something is reveals nothing to a caller that already names it.
+// Needs no right beyond the handle, as with processGetExitCode.
 //
-// The C library keeps this in each thread's control block and compares it to decide which thread
-// holds a lock, which is the only thing in user space that reads it today.
+// The C library stores this in each thread's control block to identify lock owners; nothing else in
+// user space reads it today.
 SystemCall SystemCallError threadGetId(ThreadHandle thread, uint64_t *id);
 
-// Destroys the calling thread. Takes an exit code and does not return.
+// Ends the calling thread with an exit code; does not return.
 [[noreturn]] SystemCall void exitThread(long code);
 
-// Sets the calling thread's thread pointer, which on x86_64 is the base of fs. Takes the address
-// the thread control block sits at. It is read back through fs-relative addressing by every
-// thread-local access the C library makes.
+// Sets the calling thread's thread pointer (the fs base on x86_64) to the address of its thread
+// control block, which the C library's thread-local accesses read through.
 SystemCall SystemCallError setThreadPointer(void *address);
 } // namespace desktop::base
 

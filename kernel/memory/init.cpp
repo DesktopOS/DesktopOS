@@ -12,24 +12,23 @@
 
 namespace desktop::kernel::boot {
 
-// How much of physical memory the direct map can name: one level 3 table of one gigabyte pages.
+// Physical memory the direct map can reach: one level 3 table of 1 GiB pages.
 static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSize;
 
-// Where a range is cut into separate regions.
+// Physical addresses at which ranges are split into separate regions.
 //
-// Four gigabytes, so that a request bounded below it -- which is what a device that addresses
-// thirty-two bits will want -- is a choice of region rather than a search inside one. The cut is
-// free: the largest block the allocator forms is four megabytes and is aligned to itself, so no
-// block it could ever build straddles a boundary this coarse. A cut at sixteen megabytes for ISA
-// would be free for the same reason, and is one entry away when something needs it.
+// 4 GiB, so a request limited below it (as for a 32-bit DMA device) selects a region instead of
+// searching inside one. The split costs nothing: the allocator's largest block is 4 MiB and
+// self-aligned, so no block can straddle a boundary this coarse. A 16 MiB split for ISA DMA would
+// be equally free if something needs it.
 static constexpr physaddr_t kRegionBoundaries[] = {0x100000000};
 
-// Level 2 tables for the gigabytes a region only partly covers. Two per run of memory at most, its
-// first gigabyte and its last, and a machine needs one run below the 32-bit hole and one above it.
-// Statically allocated because this runs before there is anything to allocate from.
+// Level 2 tables for gigabytes a region only partly covers: at most two per run of memory (its
+// first and last gigabyte), and a machine typically has one run below the 32-bit hole and one
+// above. Statically allocated because this runs before there is an allocator.
 static constexpr size_t kPartialGigabytes = 8;
-// constinit for the same reason Initial4 is: these are written while the direct map is being built,
-// and a dynamic initializer would run afterwards from .init_array and wipe a live page table.
+// constinit for the same reason as Initial4: these are written while the direct map is built, and a
+// dynamic initializer would run later from .init_array and wipe a live page table.
 alignas(kPageSize) constinit static Pte DirectMap2[kPartialGigabytes][512] = {};
 constinit static size_t PartialGigabytesUsed = 0;
 
@@ -59,23 +58,20 @@ static bool regionsTouch(physaddr_t start, physaddr_t end) {
   return false;
 }
 
-// Builds the global, non-executable direct map over the regions, which have to be built already: a
-// gigabyte no region touches is left unmapped, a gigabyte one covers entirely is one entry, and a
-// gigabyte holding the boundary between RAM and whatever is beside it gets a level 2 table so that
-// the mapping stops where the memory does.
+// Builds the global, non-executable direct map from the regions, which must already exist. A
+// gigabyte no region touches is left unmapped, one fully covered is a single entry, and one
+// containing a boundary between RAM and something else gets a level 2 table so the mapping stops
+// where memory does.
 //
-// What that is worth is that the direct map no longer blankets the 32-bit MMIO hole. Mapping
-// straight through to the top of RAM put a writable, write-back gigabyte over the whole of it --
-// the local APIC, the I/O APIC and the firmware framebuffer included, each of which is also mapped
-// with an uncached or write-combining attribute by the code that owns it. Two views of one page
-// with two cache types is architecturally undefined; see the same rule enforced for user mappings
-// in syscall/vmar.cpp. With 512 MiB there was one entry and the question never arose.
+// This keeps the direct map out of the 32-bit MMIO hole. Mapping straight to the top of RAM would
+// put a writable, write-back mapping over the local APIC, I/O APIC and firmware framebuffer, which
+// their owners also map uncached or write-combining. Two mappings of one page with different cache
+// types are architecturally undefined; syscall/vmar.cpp enforces the same rule for user mappings.
 //
-// A 2 MiB page is mapped if a region reaches into it at all, rather than only if a region covers
-// it: every page the database hands out has to be reachable through physicalAddressToVirtual, and
-// a region edge is page aligned rather than 2 MiB aligned. So an alias can still survive at the
-// two ends of a run of memory. It is bounded by 2 MiB there instead of by a gigabyte, and ending it
-// entirely needs level 1 tables and the same argument one level further down.
+// A 2 MiB page is mapped if a region touches it at all, since every page the database hands out
+// must be reachable through physicalAddressToVirtual and region edges are only page aligned. So an
+// alias of up to 2 MiB can remain at each end of a run of memory. Removing it entirely would need
+// level 1 tables.
 static void initializeDirectMap() {
   for (size_t i = 0; i < countof(DirectMap3); ++i) {
     auto start = i * kLargePageSize;
@@ -110,10 +106,9 @@ static void initializeDirectMap() {
 
   invalidateTlb();
 
-  // Every page the database will hand out has to be reachable through the map just built. Mapping
-  // whole gigabytes could not get this wrong; stopping at the edge of a region can, and would do it
-  // silently -- the first symptom otherwise is a fault on a page the allocator believes in, a long
-  // way from here. Two reads per region, through the map, so a gap faults at the line that made it.
+  // Verify that every page the database will hand out is reachable through the new map. Stopping at
+  // region edges can get this wrong silently, with the first symptom a fault far from here. Reading
+  // the first and last page of each region makes a gap fault at this line instead.
   for (size_t which = 0; which < RegionCount; ++which) {
     auto &region = Regions[which];
     auto last = region.base + (uint64_t{region.pages} - 1) * kPageSize;
@@ -122,11 +117,11 @@ static void initializeDirectMap() {
   }
 }
 
-// The ranges as the allocator needs them: page aligned, sorted, disjoint, with anything the direct
-// map cannot reach cut off and anything a region boundary crosses cut in two.
+// Converts the boot ranges into what the allocator needs: page aligned, sorted and disjoint, with
+// anything beyond the direct map's reach removed and anything crossing a region boundary split.
 //
-// Everything here runs before there is a direct map to write metadata through, so it touches
-// nothing but the caller's array and this one.
+// Runs before there is a direct map for metadata, so it touches only the caller's array and this
+// one.
 static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRange *normalized) {
   size_t result = 0;
 
@@ -134,14 +129,14 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
     auto start = alignUp(ranges[i].start, kPageSize);
     auto end = alignDown(ranges[i].start + ranges[i].size, kPageSize);
 
-    // Rounding inwards leaves a page that is partly available and partly not out of the database
-    // altogether, which is what the old markPageRangeFree did and is the safe direction.
+    // Rounding inward excludes partially available pages from the database, which is the safe
+    // direction.
     if (end <= start) {
       continue;
     }
 
-    // A machine with more memory than the direct map can name should boot on the memory the
-    // kernel can reach rather than refuse to start.
+    // A machine with more memory than the direct map can reach should boot on what it can reach
+    // rather than refuse to start.
     if (start >= kDirectMapLimit) {
       continue;
     }
@@ -156,7 +151,7 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
       panic("The memory map provided by the boot loader has more ranges than this kernel expects");
     }
 
-    // Insertion sort, because there is no allocator yet and there never are many.
+    // Insertion sort, since there is no allocator yet and there are only a few ranges.
     size_t at = result++;
     while (at && (normalized[at - 1].start > start)) {
       normalized[at] = normalized[at - 1];
@@ -166,8 +161,7 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
     normalized[at] = MemoryRange{start, end - start};
   }
 
-  // Ranges that touch describe one run of memory, and a run split in two would refuse to coalesce
-  // across the seam for the rest of the system's life.
+  // Merge touching ranges. A run split in two would never coalesce across the seam.
   size_t merged = 0;
   for (size_t i = 0; i < result; ++i) {
     if (merged &&
@@ -184,8 +178,8 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
   return merged;
 }
 
-// Cuts the normalized ranges at the region boundaries, in place. Sorted input stays sorted,
-// because a range only ever becomes two ranges in the same place.
+// Splits the normalized ranges at the region boundaries, in place. Sorted input stays sorted, since
+// a range only splits where it is.
 static size_t splitRanges(MemoryRange *ranges, size_t count) {
   for (auto boundary : kRegionBoundaries) {
     for (size_t i = 0; i < count; ++i) {
@@ -211,19 +205,18 @@ static size_t splitRanges(MemoryRange *ranges, size_t count) {
   return count;
 }
 
-// Where each region's two bytes a page live.
+// Places each region's page database (two bytes per page).
 //
-// At the top of the region they describe, so that a machine with several banks does not pile all
-// of its metadata into one of them, and so that the array is inside the memory whose existence
-// justifies it. A region has to be smaller than its own metadata -- two pages or fewer -- before
-// this fails, and one that is borrows the room from whichever region has the most left.
+// At the top of the region it describes, so a machine with several banks does not put all its
+// metadata in one, and each array lives in the memory it describes. Only a region smaller than its
+// own metadata (two pages or fewer) cannot hold it, and borrows space from the region with the most
+// room left.
 //
-// Carving does not change a region's page count. The array covers the whole region including
-// itself, which is what keeps this from being a fixed point to iterate towards.
+// Carving out the array does not change the region's page count. The array describes the whole
+// region, including itself, so there is no fixed point to iterate toward.
 static void placeRegionMetadata() {
-  // Static rather than automatic, as in initializePageDatabase and for the same reason: three
-  // arrays of kMaxRegions entries are more than InitialStack holds. Boot is single threaded and
-  // runs this once.
+  // Static rather than on the stack, as in initializePageDatabase: three arrays of kMaxRegions
+  // entries exceed InitialStack. Boot is single-threaded and runs this once.
   static physaddr_t cursor[kMaxRegions];
   for (size_t i = 0; i < RegionCount; ++i) {
     cursor[i] = Regions[i].base + uint64_t{Regions[i].pages} * kPageSize;
@@ -232,8 +225,8 @@ static void placeRegionMetadata() {
   static size_t fallbacks[kMaxRegions];
   size_t fallbackCount = 0;
 
-  // Self-hosted first, so that a region falling back cannot take the room another region was
-  // always going to need.
+  // Regions that can hold their own metadata first, so a region that falls back cannot take space
+  // another region needs.
   for (size_t i = 0; i < RegionCount; ++i) {
     auto pages = static_cast<uint32_t>(
         alignUp(uint64_t{Regions[i].pages} * sizeof(PageInfo), kPageSize) / kPageSize);
@@ -275,8 +268,8 @@ static void placeRegionMetadata() {
 }
 
 void initializePageDatabase(const MemoryRange *ranges, size_t count) {
-  // Static rather than automatic: kMaxRegions entries of this is several kilobytes, and
-  // InitialStack is twelve. Boot is single threaded and runs this once.
+  // Static rather than on the stack: kMaxRegions entries of this are several kilobytes, and
+  // InitialStack is twelve. Boot is single-threaded and runs this once.
   static MemoryRange normalized[kMaxRegions];
   auto regions = normalizeRanges(ranges, count, normalized);
   regions = splitRanges(normalized, regions);
@@ -292,14 +285,14 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
 
   RegionCount = regions;
 
-  // Everything below writes through the direct map, so it has to exist first. It is built out of
-  // the regions, which is why RegionCount is set above rather than after.
+  // Everything below writes through the direct map, so build it first. It is built from the
+  // regions, which is why RegionCount is set above.
   initializeDirectMap();
   placeRegionMetadata();
 
-  // Every page available, then the metadata arrays taken back out. Two passes, because an array
-  // belonging to a region too small to hold it lives in another region whose own array has to be
-  // initialized before anything is written into it.
+  // Mark every page available, then take the metadata arrays back out. Two passes, because an array
+  // for a region too small to hold it lives in another region whose own array must be initialized
+  // first.
   for (size_t i = 0; i < RegionCount; ++i) {
     auto &region = Regions[i];
 
@@ -341,10 +334,10 @@ void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermiss
 void initializeMemory() {
   initializePool();
 
-  // Mark the page at address 0 as reserved, so that 0 can be used as an invalid physical address.
+  // Reserve the page at physical address 0, so 0 can serve as an invalid physical address.
   //
-  // Only if it is available to begin with. On a board whose RAM does not start at zero -- which is
-  // every ARM board -- there is no region containing it, and getPageInfo says so.
+  // Only if it exists: on boards whose RAM does not start at zero (every ARM board), no region
+  // contains it.
   auto zero = getPageInfo(0);
   if (zero && (zero->state == PageState::kAvailable)) {
     markPageRangeInUse(0, kPageSize);
@@ -356,16 +349,14 @@ void initializeMemory() {
   dumpPhysicalMemory();
 
 #ifdef DBG
-  // Before archPrepareKernelAddressSpace, which is the first caller the allocator has. Starting
-  // from a heap nothing has touched is what lets the test assert that every block count comes back
-  // exactly as it was.
+  // Before archPrepareKernelAddressSpace, the allocator's first user. Starting from an untouched
+  // heap lets the test assert that every block count returns exactly to its starting value.
   physicalSelfTest();
 #endif
 
   archPrepareKernelAddressSpace();
 
-  // Iterate through the kernel segments and map the ranges with small pages and appropriate
-  // permissions.
+  // Map each kernel segment with small pages and the appropriate permissions.
   for (ElfW(Half) i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
     auto phdr = KernelExecutable.phdr(i);
     if (phdr->p_type == PT_LOAD) {
@@ -387,9 +378,8 @@ void initializeMemory() {
     }
   }
 
-  // The page database needs no mapping of its own. It lives in the direct map,
-  // which the new page table inherits along with everything else global, and
-  // which the switch below does not disturb.
+  // The page database needs no mapping of its own: it lives in the direct map, which the new page
+  // table inherits as a global mapping and which the switch below does not affect.
 
   machineMapEarlyDevices();
   archActivateKernelAddressSpace();
@@ -397,32 +387,28 @@ void initializeMemory() {
   dumpPoolMemory();
 
 #ifdef DBG
-  // After archActivateKernelAddressSpace and not before it, because reserveMapping builds page
-  // tables in whichever address space is loaded. Unlike the physical test this one cannot assume it
-  // is starting from nothing -- the early device mappings above are already reservations -- so it
-  // compares against a snapshot of its own rather than against empty.
+  // After archActivateKernelAddressSpace, because reserveMapping builds page tables in the loaded
+  // address space. The early device mappings above are already reservations, so the test compares
+  // against its own snapshot rather than an empty pool.
   poolSelfTest();
   heapSelfTest();
 
-  // Last, because it is the only one of these built on the heap the two above have just finished
-  // proving: a pageset is an object, and a contiguous one holds a block of the allocator the
-  // physical test has already been over.
+  // Last, because it relies on the heap and allocator tested above: a pageset is an object, and a
+  // contiguous one holds an allocator block.
   pagesetSelfTest();
   pagerSelfTest();
 
-  // After the physical allocator, whose pages the store is made of, and after the heap, since a
-  // failure here should not be the first thing either of those is asked to survive.
+  // After the physical allocator (the store is made of its pages) and the heap, so a failure here
+  // is not the first thing either is tested against.
   compressSelfTest();
 #endif
 }
 
-// Reserved rather than in use, despite the name, because nothing reserved at boot is ever given
-// back: not the kernel image, not the trampoline, not the boot archive, whose pageset has no
-// destructor. Saying so in the page state is what turns an accidental free of the kernel's own
-// text into a panic instead of a corruption.
+// Marked reserved rather than in use, because nothing reserved at boot is ever freed (the kernel
+// image, the trampoline, the boot archive). An accidental free of the kernel's own text then panics
+// instead of corrupting memory.
 void markPageRangeInUse(physaddr_t address, size_t size) {
-  // Ensure that the entirety of the pages involved are marked, even if the specified range
-  // contains partial pages.
+  // Mark every page the range touches, including partial pages.
   auto pages = pagesInSpan(address, size);
   address = pageAlign(address);
 
@@ -433,10 +419,8 @@ void markPageRangeInUse(physaddr_t address, size_t size) {
     auto region = findRegion(page);
     auto info = region ? &region->info[page / kPageSize - region->basePfn] : nullptr;
 
-    // The page must exist in the memory map, and it must not already be doing something else. A
-    // page that is reserved already is not something else: the ranges boot withholds overlap by
-    // nature -- GRUB places the multiboot structure in the page the kernel's bss ends in -- and
-    // reserving one twice says the same thing about it both times.
+    // The page must be in the memory map and not already in another state. Already reserved is
+    // fine, since the ranges boot withholds can overlap.
     if (!info ||
         ((info->state != PageState::kAvailable) && (info->state != PageState::kReserved))) {
       panic("The memory map provided by the boot loader is invalid");

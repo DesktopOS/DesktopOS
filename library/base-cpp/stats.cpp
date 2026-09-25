@@ -20,11 +20,10 @@
 
 // The client half of services/stats/stats.capnp.
 //
-// Here rather than in a library of its own because every program that wants any of it wants it the
-// way a program wants the descriptor table: synchronously, from ordinary straight-line code. A
-// shared object would mean a soname, an entry in the system libraries, and a NEEDED in every small
-// utility, to carry a few hundred lines -- and the C library will want this too, for statfs, for
-// sysinfo and for sysconf(_SC_NPROCESSORS_ONLN).
+// Part of libbase-cpp rather than a separate library, since its callers want it synchronously from
+// ordinary code, and a separate shared object would add a soname and a NEEDED entry to every small
+// utility for a few hundred lines. The C library will also need it for statfs, sysinfo and
+// sysconf(_SC_NPROCESSORS_ONLN).
 namespace desktop::stats {
 namespace {
 
@@ -298,8 +297,8 @@ base::Task readThreadsFrom(base::Executor &executor, rpc::Stats::Client &stats, 
 
     auto answer = co_await request.send();
     if (!answer.ok()) {
-      // A process that ended since it was listed is the ordinary case rather than a failure, so it
-      // is not logged as one; the caller is told false and decides.
+      // A process that exited after it was listed is normal, so it is not logged; the caller gets
+      // false and decides.
       if (answer.status() != SystemCallError::kNotFound) {
         base::logError("Reading the thread list failed with %ld.",
                        static_cast<long>(answer.status()));
@@ -338,8 +337,8 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
 
   auto answer = co_await request.send();
   if (!answer.ok()) {
-    // A format that cannot say is an ordinary answer rather than a failure, so it is not logged as
-    // one: the caller is told false and decides what to print.
+    // A format that cannot report free space is not a failure, so it is not logged; the caller gets
+    // false and decides what to print.
     if ((answer.status() != SystemCallError::kNoCall) &&
         (answer.status() != SystemCallError::kNotFound)) {
       base::logError("Reading free space failed with %ld.", static_cast<long>(answer.status()));
@@ -361,9 +360,9 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
 
 // The channel, opened once and kept.
 //
-// Built from an explicit call rather than a static constructor. A constructor here would open the
-// statistics service in every program that links this library, which is every program -- see the
-// note in library/README.md about what a static constructor in a shared object costs.
+// Opened by an explicit call rather than a static constructor, which would connect to the
+// statistics service in every program linking this library (all of them). See library/README.md on
+// the cost of static constructors in shared objects.
 class Connection {
 public:
   rpc::Stats::Client *client() {
@@ -374,7 +373,7 @@ public:
 
     auto bootstrap = base::bootstrapChannel();
     if (!bootstrap.isValid() || !executor_.valid()) {
-      base::logError("No service registry, so nothing to ask about the machine.");
+      base::logError("No service registry; cannot reach the statistics service.");
       return nullptr;
     }
 
@@ -517,9 +516,9 @@ bool read(Snapshot &into, const Wanted &wanted) {
     ok = readMemory(into.memory) && ok;
   }
 
-  // The processors before the processes, because the uptime comes back with them and is what the
-  // process times are read against. Taken the other way round, a process could report more time
-  // than the machine had been running.
+  // Processors before processes, since the uptime comes with the processor statistics and process
+  // times are read against it. In the other order a process could report more time than the machine
+  // had been running.
   if (wanted.processors || wanted.processes) {
     ok = readProcessors(into.processors, into.upMicroseconds) && ok;
   }

@@ -19,82 +19,77 @@
 
 namespace loader {
 
-// The page size everything here is aligned to. Not asked of the system, because it is also the
-// maximum page size the images were linked with -- see program_load_address in the top-level
-// meson.build
-// -- and a loader that used a larger one would map two segments onto one page.
+// The page size everything here is aligned to. Not queried from the system, since it is also the
+// maximum page size the images were linked with (see program_load_address in the top-level
+// meson.build); a loader using a larger one would map two segments onto one page.
 inline constexpr size_t kPageSize = 0x1000;
 
-// How much stack a process starts with. This is deliberately larger than the kernel's bootstrap
-// stack: a real application has ordinary call chains and zsh has individual command-lookup frames
-// close to 32 KiB, so the bootstrap-sized eight pages are not a usable process stack.
+// The initial stack size, larger than the kernel's bootstrap stack: applications have ordinary call
+// chains, and zsh has individual command-lookup frames close to 32 KiB, so eight pages is not
+// enough.
 inline constexpr size_t kStackSize = 256 * kPageSize;
 
-// One file in the boot archive, using the shared reader's validated view directly. It is also what
-// a file reached through the namespace is described by, the three fields a loader needs of one --
-// where its bytes are readable, how many there are, and where they begin in the pageset holding
-// them -- being the same either way.
+// One file in the boot archive, using the shared reader's validated view. Files reached through the
+// namespace use the same type, since a loader needs the same three fields from either: where the
+// bytes are readable, how many there are, and their offset in the pageset holding them.
 using Payload = desktop::BootArchive::File;
 
-// One image and the pages it lives in.
+// One image and the pageset holding it.
 //
-// The pageset is what the read-execute segments become windows onto, so a process built from an
-// image shares its text with every other process built from the same one. For the archive that is
-// one pageset holding every file; for the namespace it is one pageset per file, which is what a
-// file is. Nothing above this line has to know which.
+// Read-execute segments are windows onto the pageset, so processes built from the same image share
+// their text. For the archive, one pageset holds every file; for the namespace, each file has its
+// own. Code using this does not need to know which.
 struct Located {
   Payload payload;
   desktop::base::PagesetRef pages;
 };
 
-// Where the loader finds an image by name.
+// Where the loader finds images by name.
 //
-// Two of them. The archive is a single mapping holding every file the system booted with, so
-// finding one in it is arithmetic. The namespace is a directory somebody walked and mapped, so
-// finding one there is a lookup in what was mapped -- and it is mapped in advance, before a graph
-// is resolved, because resolving one is not something that can wait for a message.
+// There are two sources. The archive is a single mapping of every boot file, so finding one is
+// arithmetic. A namespace directory is walked and mapped in advance, before a graph is resolved,
+// since resolution is synchronous and cannot wait for messages.
 class Source {
 public:
   virtual ~Source() = default;
 
-  // The object called `name`, or false for a name this source does not hold. A soname is the whole
-  // of what a DT_NEEDED says, so this is asked nothing else.
+  // The object called `name`, or false if this source lacks it. A DT_NEEDED entry gives only a
+  // soname, so that is the only query.
   virtual bool find(const std::string &name, Located &into) const = 0;
 
-  // What to call this source when saying a name was not in it.
+  // The source's name, for reporting missing names.
   virtual const char *describe() const = 0;
 };
 
-// Where an image ended up. The entry point and the stack pointer are what a thread is created with;
-// the bounds are for saying what was done.
+// Where an image was placed. The entry point and stack pointer are used to create a thread; the
+// bounds are for logging.
 struct Layout {
   uintptr_t entryPoint;
   uintptr_t base;
   uintptr_t limit;
 };
 
-// The handles a process is created holding, as the process itself names them -- which is what
-// processCreate reported when it put them there, and means nothing in the loader's own table.
+// The handles a process is created with, as numbered in the new process's table (as processCreate
+// reported them); the values mean nothing in the loader's table.
 //
-// A struct rather than parameters because this is the whole of what a program is given, and a
-// manifest that comes to grant something more should add a field here rather than an argument to
-// everything between here and the stack it is written on.
+// A struct rather than parameters, so granting something new adds a field here rather than an
+// argument to every function on the way to the stack.
 //
-// Zero is a handle a process was not given. Every program has a service registry; only a program
-// some manifest declared has a provider, that being the channel its callers arrive on.
+// Zero means not given. Every program has a service registry; only a program declared by a manifest
+// has a provider channel, on which its callers arrive.
 struct Bootstrap {
   uint64_t serviceRegistry = 0;
   uint64_t provider = 0;
   uint64_t system = 0;
 
-  // The streams the process reads and prints through, or zero for one that was given none and will
-  // open the console itself.
+  // The process's standard streams, or zero if none were given, in which case it opens the console
+  // itself.
   uint64_t standardIn = 0;
   uint64_t standardOut = 0;
   uint64_t standardError = 0;
 
-  // Where the table describing the objects the process is made of was placed, for a program that is
-  // made of more than one. Zero for a statically linked program, which is made of itself.
+  // The address of the module table describing a dynamically linked program's objects. Zero for a
+  // statically linked program.
   uint64_t modules = 0;
 };
 
@@ -104,16 +99,15 @@ struct Bootstrap {
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
                                Layout &layout);
 
-// Builds the initial stack of a process and returns the reservation holding it, with `stackTop`
-// receiving the stack pointer its first thread begins with.
+// Builds a process's initial stack and returns the reservation holding it; `stackTop` receives the
+// initial stack pointer.
 //
-// The System V layout, which is what the C library reads on the way to main: the argument count,
-// the argument pointers, a null, the environment pointers, a null, then tag and value pairs ending
-// in AT_NULL, with the strings they point at above all of it.
+// The System V layout the C library reads before main: argument count, argument pointers, a null,
+// environment pointers, a null, then tag/value pairs ending with AT_NULL, with the strings above
+// them.
 //
-// The addresses written into it are the new process's, and the bytes are written through a mapping
-// of the same pages in this one -- there being no way to write into another address space directly,
-// and no reason to want one.
+// The addresses are the new process's; the bytes are written through a local mapping of the same
+// pages, since there is no way to write into another address space directly.
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
                                const char *name, const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,

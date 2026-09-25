@@ -6,9 +6,9 @@
  *   Desktop Base Library
  **********************************************************/
 
-// An object with no .note.GNU-stack is taken to want an executable stack, and one such object makes
-// the whole image's stack executable. The compiler emits this for the C++ translation units; an
-// assembly one has to say so itself.
+// An object without .note.GNU-stack is assumed to need an executable stack, and one such object makes
+// the whole image's stack executable. The compiler emits the note for C++ translation units; assembly
+// must declare it explicitly.
 .section .note.GNU-stack,"",@progbits
 
 .text

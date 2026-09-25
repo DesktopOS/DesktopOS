@@ -70,15 +70,14 @@ struct Action {
 
 enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon };
 
-// Which picture an Icon draws. One role with a glyph rather than a role per picture: what the
-// pictures share is a fixed square that is hit-tested, hovers and activates on a press, and writing
-// that once is worth more than each of them having its own case in two files.
+// The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
+// share the behavior (a fixed hit-tested square that hovers and activates on press), which is
+// better written once.
 enum class Icon : uint8_t {
   None,
 
-  // A battery, filled in proportion to `value` and with a bolt across it when `checked` is set.
-  // A negative `value` draws an empty outline, which is a reading the firmware would not give
-  // rather than a battery that is flat.
+  // A battery filled in proportion to `value`, with a bolt when `checked` is set. A negative
+  // `value` draws an empty outline, meaning no reading rather than a flat battery.
   Battery,
 
   // A ring with a gap at the top and a stem through it.
@@ -95,8 +94,8 @@ struct Element {
   float height = 0;
   float width = 0; // Rows share remaining width among children whose width is zero.
 
-  // Which picture an Icon draws, and how full it is: 0 to 1, or negative for no reading. Ignored by
-  // every other role.
+  // The picture an Icon draws, and its fill level: 0 to 1, or negative for no reading. Ignored by
+  // other roles.
   Icon icon = Icon::None;
   float value = 0;
 
@@ -113,16 +112,15 @@ Export Element field(Id id, std::string name, Binding<std::string> value, bool c
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
 
-// A picture that can be pressed. `name` is what it is, and is not drawn -- an icon is a picture
-// precisely because there is no room for the words. An Icon with no action is drawn and not
-// pressed, which is what a reading rather than a control is.
+// A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
+// room for text. An Icon without an action is drawn but not pressable: a reading rather than a
+// control.
 Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0);
 
-// Nothing, taking whatever width is left over.
+// Empty space taking the remaining width.
 //
-// A row shares its remaining width among the children whose width is zero, so one of these between
-// two groups is what puts the second group against the right edge. There is no alignment property
-// and this is why there does not need to be one.
+// A row divides remaining width among zero-width children, so a spacer between two groups pushes
+// the second to the right edge. This is why there is no alignment property.
 Export Element spacer(Id id);
 
 struct Export Rect {
@@ -163,17 +161,15 @@ public:
   bool pointer(float x, float y);
   bool wheel(float x, float y, float distance);
 
-  // Which enabled control the pointer is over, and whether that changed. Callers repaint on the
-  // answer, so a report that crosses no boundary costs nothing. Hover is the pointer's and not the
-  // keyboard's: it survives the window losing focus and is dropped only when the pointer leaves or
-  // queued input was lost.
+  // Updates which enabled control is under the pointer and returns whether it changed, so callers
+  // only repaint on a change. Hover follows the pointer, not the keyboard: it survives focus loss
+  // and is only cleared when the pointer leaves or queued input was lost.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
 
-  // The cursor the control under the pointer wants, by its name in the Cursors icon set: the I-beam
-  // over a text field and the arrow elsewhere. A caller hands it to window::Window::setCursor when
-  // it changes.
+  // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
+  // over a text field, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
   std::string_view cursor() const;
 
   void focusWindow(bool focused);

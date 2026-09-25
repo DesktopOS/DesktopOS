@@ -13,19 +13,18 @@
 #include <cstring>
 #include <vector>
 
-// What the namespace assembled, and out of what.
+// Shows the mounts the namespace assembled, and their sources.
 //
-// It reports and does not mount. Mounting here is not a verb a program has: the namespace probes
-// every volume the partition layer found and assembles the tree at boot, and a volume that appears
-// afterwards is mounted because it appeared. There is nothing for a caller to ask for, which is why
-// this takes no source and no target.
+// It reports without mounting. Programs cannot mount: the namespace probes every volume the
+// partition layer finds and assembles the tree at boot, and mounts volumes that appear later
+// automatically. There is nothing for a caller to request, so this takes no source or target.
 namespace {
 
 void usage() {
   printf("usage: mount [-v]\n");
   printf("  -v  also show each volume's label and stable identity\n");
-  printf("Reports what the namespace assembled. Nothing here mounts anything: volumes are\n");
-  printf("probed and mounted as they appear.\n");
+  printf("Reports what the namespace assembled. Volumes are probed and mounted automatically\n");
+  printf("as they appear; this command does not mount anything.\n");
 }
 } // namespace
 

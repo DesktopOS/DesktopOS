@@ -12,8 +12,8 @@
 
 namespace desktop {
 
-// Why a blob could not be read as a boot archive. The reader itself has no failure policy: the
-// kernel cannot recover from a bad archive, while a user process can report one and end normally.
+// Why a blob could not be read as a boot archive. The reader applies no failure policy: the kernel
+// cannot recover from a bad archive, while a user process can report it and exit normally.
 enum class BootArchiveStatus {
   kSuccess,
   kTruncated,
@@ -26,9 +26,8 @@ enum class BootArchiveStatus {
 
 const char *bootArchiveStatusMessage(BootArchiveStatus status);
 
-// A validated view of the single blob the boot loader handed to the system. It owns no memory and
-// allocates none: files continue to name the archive in place, which is what lets an ELF segment be
-// mapped directly out of the pageset that holds it.
+// A validated view of the boot archive. Owns and allocates no memory: files refer to the archive in
+// place, so an ELF segment can be mapped directly from the pageset holding it.
 class BootArchive {
 public:
   struct File {

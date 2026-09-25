@@ -15,13 +15,13 @@
 
 namespace desktop::filesystem {
 
-// desktopfs I/O adapter for library/filesystem; desktopfs.cpp handles decoding.
-// Inodes are stable object numbers used as cache keys. Writes use copy-on-write
-// blocks and publish a new root through a checkpoint. See services/storage.md.
+// desktopfs I/O adapter for library/filesystem; desktopfs.cpp handles decoding. Inodes are stable
+// object numbers used as cache keys. Writes use copy-on-write blocks and publish a new root through
+// a checkpoint. See services/storage.md.
 //
-// Page fills run concurrently (Volume::State::serve spawns each one), so any call here can be
-// interleaved with another at every co_await. State shared between calls -- objects_, leaf_ and an
-// Object's block list -- is changed only after the last await of whatever computes it.
+// Page fills run concurrently (Volume::State::serve spawns each one), so any call here can
+// interleave with another at every co_await. State shared between calls (objects_, leaf_ and an
+// Object's block list) is changed only after the last await of whatever computes it.
 class DesktopFormat : public Format {
 public:
   const char *name() const override { return "desktopfs"; }
@@ -31,7 +31,7 @@ public:
   const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return desktopfs::kObjectRoot; }
 
-  // A sealed volume, which is one nothing may write to. See the note on Format::readOnly.
+  // A sealed volume, which nothing may write. See Format::readOnly.
   bool readOnly() const override { return superblock_.sealed(); }
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
@@ -62,157 +62,151 @@ public:
   base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
 
 private:
-  // One object as this holds it: what its header says, and where its data blocks are.
+  // One object: its header, and where its data blocks are.
   //
-  // The block list is read in only when something is about to change the object, because a reader
-  // answers out of the leaf below and a file nobody writes to should not cost sixteen bytes a block
-  // to have been looked at.
+  // The block list is loaded only when the object is about to change, since readers use the leaf
+  // cache below, and a file that is only read should not cost 16 bytes per block of memory.
   struct Object {
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
     bool dirty = false;
 
-    // For a compressed object: how long each chunk is stored as, and where the first one begins.
-    // Read once, because every fetch of the file needs it and it is the same table every time.
+    // For a compressed object: each chunk's stored length, and where the first begins. Read once,
+    // since every fetch needs it.
     std::vector<uint32_t> chunks;
     uint64_t chunksAt = 0;
     bool chunksLoaded = false;
   };
 
-  // Reads one filesystem block and checks it against the hash the pointer carried.
+  // Reads one block and checks it against the hash its pointer carried.
   //
-  // Every read on this volume goes through here, which is what makes the tree a Merkle tree in
-  // practice rather than only on paper: a block that does not match what named it is not returned,
-  // so a walk cannot descend into whatever a bad sector holds.
+  // Every read on this volume goes through here, which makes the tree a Merkle tree in practice: a
+  // block that does not match its pointer is not returned, so a walk never descends into a bad
+  // sector's contents.
   base::Async<bool> readBlock(Reader &reader, const desktopfs::Pointer &pointer, uint8_t *into);
 
-  // The pointer to the data block at `index` of an object, walking the object's tree. A pointer
-  // naming block zero is a hole.
+  // The pointer to data block `index` of an object, walking its tree. A pointer to block zero is a
+  // hole.
   base::Async<bool> pointerAt(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t index,
                               desktopfs::Pointer &into);
 
-  // Everything of an object's bytes, loading its block list on the way. Only used for things known
-  // to be small -- a directory, a symlink target -- because a file's bytes are the page cache's
-  // business and never this one's.
+  // All of an object's bytes, loading its block list. Only for objects known to be small
+  // (directories, symlink targets); file contents belong to the page cache.
   base::Async<bool> readBytes(Reader &reader, Inode number, Object &object,
                               std::vector<uint8_t> &into);
 
-  // Where the leaf node covering `index` is, and the pointers in it. Kept because a run of a file
-  // is answered out of one leaf and the next question is usually about the next run of the same
-  // file.
+  // The leaf node covering `index`, and its pointers. Cached because a run of a file is served from
+  // one leaf, and the next request is usually for the next run of the same file.
   base::Async<bool> leafFor(Reader &reader, const desktopfs::ObjectHeader &header, Inode object,
                             uint64_t index);
 
-  // The object at a number, read in if this is the first time it was asked for. Null for one the
-  // volume does not hold.
+  // The object with a given number, loaded on first request. Null if the volume does not have it.
   base::Async<Object *> objectAt(Reader &reader, Inode number);
 
-  // Makes sure an object's block list is in memory, which is what changing it needs.
+  // Loads an object's block list, which changing it requires.
   base::Async<bool> load(Reader &reader, Inode number, Object &object);
 
-  // A directory's records, decoded. Answered out of what this holds, so a directory changed and not
-  // yet committed reads as it will be.
+  // A directory's decoded records, from this session's copy, so an uncommitted change reads as it
+  // will be committed.
   base::Async<bool> records(Reader &reader, Inode directory, std::vector<desktopfs::Record> &into);
 
-  // Writes a directory's records back into the object, which is where create, remove and rename all
-  // end up.
+  // Writes a directory's records back into its object; create, remove and rename all end here.
   base::Async<bool> setRecords(Reader &reader, Inode directory,
                                const std::vector<desktopfs::Record> &from);
 
-  // One block nothing is using, marked used. Zero when the volume is full.
+  // Allocates and marks one unused block. Zero when the volume is full.
   //
-  // A block this transaction freed is not among them: the previous checkpoint still points at it,
-  // so handing it out now and then failing to commit would leave that checkpoint reading somebody
-  // else's bytes. They become allocatable when the commit has completed and not before.
+  // Blocks this transaction freed are excluded: the previous checkpoint still references them, so
+  // reusing one and then failing to commit would leave that checkpoint reading other data. They
+  // become allocatable only after the commit completes.
   uint64_t take();
 
-  // Gives one back, when the commit that replaces it has been written.
+  // Frees a block once the commit replacing it has been written.
   void give(uint64_t block);
 
-  // Allocates `count` blocks without writing them, which is what the two objects whose contents
-  // depend on the allocation itself need -- see commit().
+  // Allocates `count` blocks without writing them, for the two objects whose contents depend on the
+  // allocation itself. See commit().
   bool reserve(uint64_t count, std::vector<uint64_t> &into);
 
-  // Writes one block and answers with the pointer to it.
+  // Writes one block and returns a pointer to it.
   base::Async<bool> writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
                                desktopfs::Pointer &into);
 
-  // Builds the tree over an object's data blocks, into node blocks taken as it goes, and answers
-  // with the depth and the root.
+  // Builds the tree over an object's data blocks, allocating node blocks as it goes, and returns
+  // the depth and root.
   base::Async<bool> buildTree(Reader &reader, const std::vector<desktopfs::Pointer> &data,
                               uint32_t &levels, desktopfs::Pointer &root);
 
-  // The same, into node blocks reserved beforehand: what an object whose contents describe the
-  // allocation cannot do any other way.
+  // The same, into node blocks reserved in advance, which objects describing the allocation
+  // require.
   base::Async<bool> buildTreeInto(Reader &reader, const std::vector<desktopfs::Pointer> &data,
                                   const std::vector<uint64_t> &nodes, uint32_t &levels,
                                   desktopfs::Pointer &root);
 
-  // How many node blocks a tree over that many data blocks costs, and how deep it is.
+  // The number of node blocks and depth of a tree over that many data blocks.
   static uint64_t nodesFor(uint64_t blocks, uint32_t &levels);
 
-  // Gives an object's old blocks back and forgets them, which is the second half of every change:
-  // what a copy-on-write replaces is freed only once the thing that replaced it is written.
+  // Frees an object's old blocks and forgets them, the second half of every change: copy-on-write
+  // frees what it replaced only once the replacement is written.
   void release(const std::vector<desktopfs::Pointer> &blocks);
 
-  // Everything the walk of an object's tree touched, so that a tree being replaced can be given
-  // back along with the data it named.
+  // Every block a walk of an object's tree touched, so a replaced tree can be freed along with its
+  // data.
   base::Async<bool> collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
                                  std::vector<uint64_t> &into);
 
-  // Every snapshot the volume holds, read out of the table the checkpoint names.
+  // Every snapshot on the volume, from the table the checkpoint names.
   base::Async<bool> readSnapshots(Reader &reader, std::vector<desktopfs::Snapshot> &into);
 
-  // And writing them back, which is what taking one and forgetting one both end in.
+  // Writes the snapshot table back, as taking or dropping a snapshot requires.
   base::Async<bool> writeSnapshots(Reader &reader, const std::vector<desktopfs::Snapshot> &from);
 
-  // Reads every block the volume is using and says whether they are what it was sealed with.
+  // Reads every block in use and checks it against the seal.
   base::Async<bool> verifySeal(Reader &reader);
 
-  // Marks every block any live root can reach, and makes the free map say so.
+  // Marks every block reachable from a live root and updates the free map to match.
   //
-  // What replaces the incremental accounting once a snapshot exists: a block this transaction
-  // stopped using may still be a snapshot's, and there is no way to know which without looking.
-  // Reference counts are the other answer and are the part of btrfs that has been hardest to make
-  // correct; this is O(the volume) and runs when a snapshot is dropped.
+  // This replaces incremental accounting once a snapshot exists, since a block this transaction
+  // stopped using may belong to a snapshot and only a full walk can tell. Reference counts are the
+  // alternative, and have been the hardest part of btrfs to get right; this is O(volume size) and
+  // runs when a snapshot is dropped.
   base::Async<bool> sweep(Reader &reader);
 
-  // A run of bytes out of what an object's tree holds, which is not the same as a run of the file
-  // when the file is compressed.
+  // A byte range of what an object's tree holds, which differs from a range of the file when the
+  // file is compressed.
   base::Async<bool> readStream(Reader &reader, Inode number, Object &object, uint64_t at,
                                uint64_t length, uint8_t *into);
 
-  // The table at the front of a compressed object, read once and kept.
+  // The table at the start of a compressed object, read once and kept.
   base::Async<bool> readChunks(Reader &reader, Inode number, Object &object);
 
-  // Everything one root can reach: the object table, every object in it, and their trees.
+  // Everything one root reaches: the object table, every object in it, and their trees.
   base::Async<bool> markFrom(Reader &reader, const desktopfs::ObjectHeader &table,
                              std::vector<uint8_t> &marks);
 
-  // Reads the object table once and records every cleared slot in it, which is what lets a number
-  // freed by an earlier mount be given out again. Done here rather than by scanning on demand
-  // because the table is one run of blocks and a slot is sixty-four bytes of it.
+  // Reads the object table once and records every cleared slot, so numbers freed by earlier mounts
+  // can be reused. Done up front rather than on demand, since the table is one run of blocks and
+  // each slot is 64 bytes.
   base::Async<bool> readFreeObjects(Reader &reader);
 
-  // An object number nothing is using: the lowest that was given back, or a new one past the end
-  // of the table.
+  // An unused object number: the lowest freed one, or a new one past the end of the table.
   Inode takeObject();
 
-  // Puts a newly made object at a number. A number that was given back earlier in this session
-  // still has its cleared entry here, and objectAt answers with the first entry it finds for a
-  // number -- so the entry is replaced rather than added beside.
+  // Stores a newly created object at a number. A number freed earlier in this session still has its
+  // cleared entry here, and objectAt returns the first entry for a number, so the entry is replaced
+  // rather than added.
   void install(Inode number, std::unique_ptr<Object> made);
 
-  // Gives one back. The number may be handed out again in this same transaction: the checkpoint
-  // being replaced describes it through its own copy of the table, and the blocks it named are
-  // withheld by give() until the commit that stops that checkpoint being the one a mount takes.
+  // Frees an object number. It may be reused in the same transaction: the checkpoint being replaced
+  // has its own copy of the table, and give() withholds the blocks it referenced until the commit
+  // that stops that checkpoint being mounted.
   void giveObject(Inode number);
 
-  // What the directory entry for a name says, filled the way the library expects it.
+  // The directory entry for a name, in the form the library expects.
   base::Async<bool> describe(Reader &reader, Inode object, const std::string &name, Entry &into);
 
-  // How many device blocks make one of this format's, and where one of this format's is.
+  // How many device blocks make one filesystem block, and where a filesystem block is.
   uint32_t perBlock_ = 0;
   uint64_t deviceBlock(uint64_t block) const { return block * perBlock_; }
 
@@ -221,58 +215,54 @@ private:
   std::string label_;
   std::string identifier_;
 
-  // The objects this has looked at, kept as they are read. A volume's headers are a few bytes each
-  // and every extent() asks for one, so re-reading the table's tree per page would be the cost of
-  // the read path -- and once something is written, this is also where the change lives until it is
-  // committed.
+  // Objects loaded so far. Headers are small and every extent() needs one, so rereading the table's
+  // tree per page would dominate the read path; this is also where changes live until committed.
   //
-  // Held by pointer so that the addresses stay put: a caller holds one across a disk read, and a
-  // vector that grew would move it out from under them -- which is the reason FatFormat's chains
-  // are shared rather than pointed into.
+  // Held by pointer so addresses are stable: callers hold one across a disk read, and a growing
+  // vector would move it. FatFormat shares its chains rather than pointing into them for the same
+  // reason.
   std::vector<std::pair<Inode, std::unique_ptr<Object>>> objects_;
 
-  // The volume's free-space map, whole, and where allocation looks next. A bit per block: two
-  // kilobytes for a sixty-four megabyte volume, so holding all of it costs less than reading a page
-  // of it would.
+  // The whole free-space map and the next allocation position. One bit per block: 2 KiB for a 64
+  // MiB volume, so holding it costs less than reading a page of it.
   std::vector<uint8_t> freeMap_;
   uint64_t cursor_ = 0;
 
   // Blocks this transaction stopped using, still marked in the map until the commit that stops the
-  // previous checkpoint pointing at them.
+  // previous checkpoint referencing them.
   std::vector<uint64_t> pendingFree_;
 
-  // Whether there is anything to commit, and what the next object number is.
+  // Whether there is anything to commit, and the next object number.
   //
-  // The table is a dense array indexed by number and is rewritten whole by every commit, so a
-  // number that is never given back is a block every later commit pays for. Removal frees the
-  // number as well as the blocks, and commit trims any run of free numbers off the end.
+  // The table is a dense array indexed by number and rewritten whole by every commit, so a number
+  // never freed costs every later commit a slot. Removal frees the number as well as the blocks,
+  // and commit trims any run of free numbers from the end.
   bool dirty_ = false;
   uint64_t nextObject_ = 0;
 
-  // Numbers below nextObject_ whose slots are cleared, largest first -- so the back is the lowest
-  // and the front is what a trim at commit can take off the end.
+  // Numbers below nextObject_ with cleared slots, largest first, so the back is the lowest and the
+  // front is what a trim at commit can remove.
   std::vector<Inode> freeObjects_;
 
-  // How many snapshots the volume holds. While there is one, nothing is given back: a block this
-  // transaction stopped using may be the snapshot's, and telling the two apart is the sweep's job
-  // rather than a guess this can make one block at a time.
+  // The number of snapshots on the volume. While any exist nothing is freed: a block this
+  // transaction stopped using may belong to a snapshot, and only the sweep can tell.
   size_t snapshots_ = 0;
 
-  // Set while a sweep is running, and what was taken while it ran. A sweep reads a great deal and
-  // so yields a great deal, and a block handed out in one of those gaps is not in what the sweep
-  // marked -- so it is remembered here and put back afterwards.
+  // Set while a sweep runs, with blocks allocated meanwhile. A sweep reads a lot and so yields
+  // often, and a block allocated in one of those gaps is not in the sweep's marks, so it is
+  // recorded here and restored afterward.
   bool sweeping_ = false;
   std::vector<uint64_t> sweptAllocations_;
 
-  // The last leaf walked to, and what it was a leaf of. One entry, because sequential reading of a
-  // file asks about one leaf for a megabyte at a time and anything else is served by the walk.
+  // The last leaf walked to and its object. One entry, since sequential reading asks about one leaf
+  // per megabyte and anything else walks the tree.
   Inode leafObject_ = desktopfs::kObjectNone;
   uint64_t leafFirst_ = 0;
   uint64_t leafCount_ = 0;
   std::vector<desktopfs::Pointer> leaf_;
 
-  // Bumped by every commit, so that a leafFor that was reading across one does not keep what it
-  // read from the tree the commit replaced.
+  // Incremented by every commit, so a leafFor reading across a commit does not cache a leaf from
+  // the replaced tree.
   uint64_t leafGeneration_ = 0;
 };
 } // namespace desktop::filesystem

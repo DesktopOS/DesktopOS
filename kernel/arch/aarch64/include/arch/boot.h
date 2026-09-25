@@ -16,40 +16,36 @@ namespace desktop::kernel::boot {
 struct ApStartupData {
   ProcessorControlBlock *pcb;
 
-  // The top of the stack it is to run on, and the kernel's translation root. The root is not
-  // KernelPageDirectory: that is the one start.S came up on, and the kernel replaced it during boot
-  // with one built a page at a time from its own program headers.
+  // The stack to run on, and the kernel's translation root. Not KernelPageDirectory, which start.S
+  // came up on; boot replaced it with a root built page by page from the program headers.
   uintptr_t stack;
   physaddr_t kernelRoot;
 
   volatile bool initFinished;
 };
 
-// Where a secondary begins, with the MMU off. Its address is what PSCI is given, so it is used as a
-// physical address rather than called.
+// Secondary entry point, with the MMU off. Its physical address is passed to PSCI; it is not
+// called.
 extern "C" void secondaryEntry();
 
-// And where the assembly there ends up, once that processor is running high with a stack. It does
-// not return: the scheduler takes the processor and runs its idle thread on the idle thread's own
-// stack, leaving the one this arrived on.
+// Where secondaries end up once running high with a stack. Does not return: the scheduler runs the
+// idle thread on its own stack, abandoning this one.
 void applicationProcessorStartup() NoReturn;
 
-// Named by kernel/memory/init.cpp, which marks the pages a trampoline occupies. There is no
-// trampoline here, so there is nothing to mark.
+// Referenced by kernel/memory/init.cpp to reserve the trampoline's pages. There is no trampoline
+// here, so nothing is reserved.
 extern void *StartApCode;
 extern ApStartupData *StartApData;
 
-// Turns on every processor the machine described that is not this one, one at a time, and does not
-// return until each has an idle thread running. The affinities and the two PSCI values come from
-// the board rather than from this architecture -- how a processor is turned on is firmware, and
-// firmware is the machine's.
+// Starts every other processor the machine describes, one at a time, returning once each has an
+// idle thread running. The affinities and PSCI values come from the board, since starting
+// processors is a firmware matter.
 void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCall, uint32_t cpuOn);
 
-// One call into whatever implements PSCI, through the conduit the devicetree named. Negative is the
-// interface's own error; a function that works does not always return at all.
+// Calls PSCI through the conduit the devicetree specified. Negative values are PSCI errors; some
+// functions do not return when they succeed.
 //
-// Exposed because stopping the machine is PSCI too and belongs to the board rather than here. The
-// conduit is established by startProcessors, so nothing may call this before the processors have
-// been counted.
+// Exposed because powering off also uses PSCI and belongs to the board. startProcessors establishes
+// the conduit, so nothing may call this before processors are counted.
 int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t third);
 } // namespace desktop::kernel::boot

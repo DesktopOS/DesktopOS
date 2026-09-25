@@ -36,13 +36,12 @@
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// What virtio fixes for a block device whatever the medium is. A device whose medium has a
-// different physical block size says so through a feature this does not negotiate; everything here
-// is in these.
+// Fixed by virtio for block devices regardless of the medium. A device with a different physical
+// block size reports it through a feature this driver does not negotiate.
 constexpr uint32_t kBlockSize = 512;
 
-// The request the device reads before every transfer, and the byte it writes after one. Both are
-// laid out by the specification and neither is this compiler's to arrange.
+// The request header the device reads before each transfer, and the status byte it writes after.
+// Both layouts are fixed by the specification.
 struct Request {
   uint32_t type;
   uint32_t reserved;
@@ -56,41 +55,39 @@ constexpr uint32_t kRequestWrite = 1;
 constexpr uint32_t kRequestFlush = 4;
 constexpr uint8_t kStatusOk = 0;
 
-// The read-only feature. A device offering it will refuse writes, and a driver that did not notice
-// would discover that one failed request at a time.
+// The read-only feature. A device offering it refuses writes, which a driver ignoring it would
+// discover one failed request at a time.
 constexpr uint64_t kFeatureReadOnly = uint64_t{1} << 5;
 
-// The cache-flush feature. A device that does not offer it either has no write-back cache to empty
-// or will not say when it has, and the difference does not matter to a caller: neither one can be
-// asked to make an ordering promise, so flush() refuses rather than returning as though it had.
+// The cache-flush feature. A device without it either has no write-back cache or will not report
+// flushing it; either way it cannot promise ordering, so flush() refuses rather than pretending to
+// succeed.
 constexpr uint64_t kFeatureFlush = uint64_t{1} << 9;
 
-// Where the capacity is in the device's configuration space, in 512-byte sectors.
+// The capacity's position in configuration space, in 512-byte sectors.
 constexpr size_t kConfigurationCapacity = 0;
 
-// How many transfers this driver has outstanding at once, and how much each of them moves.
+// How many transfers may be outstanding at once, and how much each moves.
 //
-// One at a time was enough while every caller was a program asking for a sector. It is not enough
-// for a file system whose reads are page faults: a faulting thread cannot usefully be told to ask
-// again, so a request that finds every slot taken waits for one rather than being refused, and
-// there are several so that waiting is rare.
+// File system reads are page faults, and a faulting thread cannot be told to retry, so a request
+// that finds every slot taken waits for one rather than being refused, and there are several slots
+// so waiting is rare.
 constexpr size_t kMaxSlots = 8;
 constexpr size_t kSlotSize = 8 * kPageSize;
 
-// Three descriptors to a request, so the slots are what bound how many transfers are in flight and
-// this is only what keeps offer() from ever failing for want of a descriptor. The rings still have
-// to fit in the first kRequestOffset bytes, which at this size they do twice over.
+// Three descriptors per request, so slots bound the number of transfers in flight and this only
+// ensures offer() never runs out of descriptors. The rings must fit in the first kRequestOffset
+// bytes, which they do with room to spare.
 constexpr uint16_t kQueueSize = 32;
 static_assert(kMaxSlots * 3 <= kQueueSize);
 
-// How the pool the Device Manager minted is divided: the rings, the request headers and the status
-// bytes in the first page, and one payload slot per outstanding transfer after it. As many whole
-// slots as the rest of the pool holds, so the driver follows the size it was given rather than
-// restating it.
+// Division of the Device Manager's pool: the rings, request headers and status bytes in the first
+// page, then one payload slot per outstanding transfer, as many as the rest of the pool holds, so
+// the driver adapts to the size it was given.
 //
-// Nothing here may share a descriptor with anything else: the device is given three addresses and
-// writes to two of them, so a status byte cannot sit inside the request it reports on -- and two
-// transfers in flight cannot share either of them.
+// No two parts may share a descriptor: the device receives three addresses and writes to two, so a
+// status byte cannot sit inside the request it reports on, and concurrent transfers cannot share
+// either.
 constexpr size_t kRequestOffset = 0x800;
 constexpr size_t kStatusOffset = 0xa00;
 constexpr size_t kPayloadOffset = kPageSize;
@@ -98,13 +95,13 @@ constexpr size_t kPayloadOffset = kPageSize;
 static_assert(kRequestOffset + kMaxSlots * sizeof(Request) <= kStatusOffset);
 static_assert(kStatusOffset + kMaxSlots <= kPayloadOffset);
 
-// No slot, which is what asking for one answers with once the device has stopped.
+// No slot: the answer once the device has stopped.
 constexpr size_t kNoSlot = ~size_t{0};
 
 class SlotAwaiter;
 
-// One transfer's share of the pool: the header the device reads, the byte it writes afterwards,
-// and the memory the data moves through. A transfer holds one for as long as it is outstanding.
+// One transfer's share of the pool: the header the device reads, the status byte it writes, and the
+// data buffer. A transfer holds one while outstanding.
 struct Slot {
   Request *request = nullptr;
   uint64_t requestAddress = 0;
@@ -115,36 +112,35 @@ struct Slot {
 
   bool busy = false;
 
-  // Whether the chain below is one the device has been given. A slot is taken before its request is
-  // built, so `head` means nothing until this says it does -- and a completion is matched by it.
+  // Whether the chain below has been given to the device. A slot is taken before its request is
+  // built, so `head` is valid only once this is set; completions are matched by it.
   bool offered = false;
   bool completed = false;
   uint16_t head = 0;
 
-  // The transfer waiting for that completion, resumed through the executor rather than inline: the
-  // pump must not run an arbitrary amount of somebody else's work on its own stack.
+  // The transfer waiting for this completion, resumed through the executor rather than inline, so
+  // the pump does not run arbitrary work on its own stack.
   std::coroutine_handle<> waiter;
 };
 
 struct BoundDevice {
   std::string name;
 
-  // One of the two, held by the interface the driver actually uses. Which bus a device is on is
-  // settled where it is bound and nowhere else: everything below this line reads the same either
-  // way.
+  // One of the two transports, used through the common interface. The bus is decided at bind and
+  // nowhere else; everything below works the same either way.
   desktop::virtio::Transport *transport = nullptr;
   desktop::virtio::MmioTransport mmio;
   desktop::virtio::PciTransport pci;
   desktop::virtio::Queue queue;
 
-  // The windows a PCI function's capabilities named, mapped. Empty for an MMIO device, which has
-  // one window and it is the one bind carried.
+  // The mapped windows a PCI function's capabilities named. Empty for an MMIO device, whose one
+  // window is the one bind carried.
   std::vector<desktop::base::Pageset> regions;
   std::vector<desktop::base::Vmar> regionMappings;
   volatile uint8_t *bars[6] = {};
 
-  // What the device has to be programmed with to raise its interrupt. Kept rather than used where
-  // it arrives: a device reset clears the MSI-X capability, so the programming comes after one.
+  // The interrupt programming the device needs. Stored rather than applied on arrival, since a
+  // device reset clears the MSI-X capability, so programming must follow the reset.
   bool onPci = false;
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
@@ -158,21 +154,21 @@ struct BoundDevice {
   uint8_t *pool = nullptr;
   uint64_t poolAddress = 0;
 
-  // Where transfers run, sized once at bind and never resized: a transfer holds a reference to its
-  // own across a suspension, and a vector that grew would move it out from under one.
+  // Transfer slots, sized once at bind and never resized, since a transfer holds a reference to its
+  // own across suspensions and a growing vector would move it.
   std::vector<Slot> slots;
 
-  // Transfers with nowhere to run yet, in arrival order. A slot is handed straight to the front of
-  // this rather than being marked free, so that a transfer arriving in between cannot take the one
-  // somebody was woken for.
+  // Transfers waiting for a slot, in arrival order. A freed slot goes directly to the front of this
+  // queue rather than being marked free, so a transfer arriving in between cannot take the slot
+  // someone was woken for.
   std::deque<SlotAwaiter *> waiting;
 
-  // Where a completion is delivered from and what runs a woken transfer. A pointer because a bound
-  // device is built before it is attached to anything.
+  // Delivers completions and runs woken transfers. A pointer because a bound device is constructed
+  // before it is attached.
   desktop::base::Executor *executor = nullptr;
 
-  // Set when the interrupt stopped answering. Every transfer then fails rather than waiting for a
-  // completion that is not coming.
+  // Set when the interrupt stops working. Every transfer then fails rather than waiting for a
+  // completion that will not come.
   bool stopped = false;
 
   uint64_t capacity = 0;
@@ -184,7 +180,7 @@ struct BoundDevice {
   std::vector<std::unique_ptr<desktop::rpc::Block::Server>> callers;
 };
 
-// A register window, mapped so that reads and writes reach the device rather than a cache.
+// A register window, mapped uncached so accesses reach the device.
 uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
   auto extent =
       static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
@@ -198,12 +194,11 @@ uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
   return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
 }
 
-// The caller's buffer, mapped for as long as one transfer takes.
+// The caller's buffer, mapped for the duration of one transfer.
 //
-// The device cannot be pointed at it. A device reads and writes by physical address and there is no
-// IOMMU on either architecture, and an ordinary pageset is pages gathered one at a time from
-// wherever the allocator had one -- neither contiguous nor knowable from here. So a transfer goes
-// through the pool the Device Manager minted, and this is the other end of that copy.
+// The device cannot use it directly: devices address memory physically, neither architecture has an
+// IOMMU, and an ordinary pageset is scattered pages whose addresses are unknown here. So transfers
+// go through the Device Manager's pool, and this is the other end of that copy.
 class Window {
 public:
   Window(desktop::PagesetHandle handle, size_t extent, bool writable) {
@@ -224,8 +219,8 @@ private:
   uint8_t *base_ = nullptr;
 };
 
-// Takes a slot if one is free, or kNoSlot. Marking it taken here rather than where the request is
-// built is what makes the answer a claim rather than an observation.
+// Takes a free slot, or returns kNoSlot. Marking it taken here, not when the request is built,
+// makes this a claim rather than an observation.
 size_t takeSlot(BoundDevice &device) {
   for (size_t index = 0; index < device.slots.size(); ++index) {
     auto &slot = device.slots[index];
@@ -243,12 +238,11 @@ size_t takeSlot(BoundDevice &device) {
   return kNoSlot;
 }
 
-// Waits for a free slot and answers with the one it was given.
+// Waits for a free slot and returns the one it was given.
 //
-// The slot is handed over by whoever released it rather than looked for again on the way out. A
-// transfer arriving between the wake and the resumption would otherwise take the slot this was
-// woken for, and this would find none -- which is a race one thread is entirely capable of,
-// because the wake is a queued continuation and not a resumption.
+// The releaser hands the slot over directly rather than this searching again on resumption.
+// Otherwise a transfer arriving between the wake and the resumption could take the slot, a race
+// possible even on one thread, since waking queues a continuation rather than resuming immediately.
 class SlotAwaiter {
 public:
   explicit SlotAwaiter(BoundDevice &device) : device_(device) {}
@@ -274,7 +268,7 @@ public:
     device_.executor->ready(handle_);
   }
 
-  // Woken with nothing, which is what a device that stopped answers every waiter with.
+  // Woken with no slot, which is how a stopped device answers every waiter.
   void cancel() { device_.executor->ready(handle_); }
 
 private:
@@ -283,8 +277,8 @@ private:
   size_t index_ = kNoSlot;
 };
 
-// Gives a slot back, handing it straight to the longest-waiting transfer if there is one. It stays
-// marked taken across that handover, for the reason SlotAwaiter gives.
+// Releases a slot, handing it directly to the longest-waiting transfer if there is one. It stays
+// marked taken across the handover, for the reason SlotAwaiter gives.
 void releaseSlot(BoundDevice &device, size_t index) {
   auto &slot = device.slots[index];
   slot.offered = false;
@@ -315,7 +309,7 @@ private:
   size_t index_;
 };
 
-// Queues whoever is waiting on a slot, if anyone is.
+// Wakes the transfer waiting on a slot, if any.
 void wake(BoundDevice &device, Slot &slot) {
   if (!slot.waiter) {
     return;
@@ -326,7 +320,7 @@ void wake(BoundDevice &device, Slot &slot) {
   device.executor->ready(waiter);
 }
 
-// Marks the slot whose chain this was as finished and queues its transfer.
+// Marks the slot owning this chain as finished and wakes its transfer.
 void finishSlot(BoundDevice &device, uint16_t head) {
   for (auto &slot : device.slots) {
     if (!slot.offered || slot.completed || (slot.head != head)) {
@@ -338,25 +332,23 @@ void finishSlot(BoundDevice &device, uint16_t head) {
     return;
   }
 
-  desktop::base::logWarning("%s completed a chain at %u that nothing was waiting for.",
-                            device.name.c_str(), head);
+  desktop::base::logWarning("%s completed an unexpected chain at %u.", device.name.c_str(), head);
 }
 
-// Takes every completion the device reports and hands each one back to the transfer waiting for it.
+// Takes every completion the device reports and hands each to its waiting transfer.
 //
-// One of these per device rather than each transfer awaiting the interrupt itself. The line says
-// only that something finished, so a transfer that waited on it directly would wake for every other
-// transfer's completion too and would have to work out whether its own was among them -- which is
-// this loop, written once per waiter instead of once.
+// One per device rather than each transfer waiting on the interrupt: the line only says something
+// finished, so a transfer waiting directly would wake for every other completion too and have to
+// check whether its own was among them, duplicating this loop in every waiter.
 desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device) {
   for (;;) {
     auto status = co_await desktop::base::Awaitable(executor, device.interrupt.handle());
     if (status != desktop::SystemCallError::kSuccess) {
-      desktop::base::logWarning("%s's interrupt stopped answering with %ld.", device.name.c_str(),
+      desktop::base::logWarning("Waiting for %s's interrupt failed with %ld.", device.name.c_str(),
                                 static_cast<long>(status));
 
-      // Nothing else will ever wake these, so every transfer is told now rather than left holding a
-      // slot for a completion that is not coming.
+      // Nothing else will wake these, so every transfer is failed now rather than left holding a
+      // slot.
       device.stopped = true;
       for (auto &slot : device.slots) {
         wake(device, slot);
@@ -371,9 +363,9 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
       co_return;
     }
 
-    // The device first and the kernel second. The device goes on asserting the line until its
-    // interrupt status is acknowledged, so acknowledging the object first would unmask a line that
-    // is still raised and arrive straight back here.
+    // The device first, then the kernel. The device keeps asserting the line until its interrupt
+    // status is acknowledged, so acknowledging the kernel object first would unmask a
+    // still-asserted line and immediately re-enter here.
     auto raised = device.transport->interruptStatus();
     if (raised) {
       device.transport->acknowledgeInterrupt(raised);
@@ -381,8 +373,8 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 
     device.interrupt.acknowledge();
 
-    // Every completion the ring holds, not one: an interrupt says that the used ring moved and not
-    // by how much, and several transfers can finish behind one line.
+    // Every completion in the ring, not just one: an interrupt only says the used ring advanced,
+    // and several transfers can complete per interrupt.
     uint16_t head = 0;
     uint32_t written = 0;
     while (device.queue.take(head, written)) {
@@ -392,11 +384,11 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 }
 } // namespace
 
-// What a caller gets when it opens a block device.
+// The service a caller gets when it opens a block device.
 class BlockService : public desktop::rpc::Block::Service {
 public:
-  // No executor of its own. A transfer waits for a slot and then for its completion, and both of
-  // those are handed back to it by the device's pump through the executor the device holds.
+  // No executor of its own. Slot handoffs and completions are delivered by the device's pump
+  // through the device's executor.
   explicit BlockService(BoundDevice &device) : device_(device) {}
 
   desktop::base::rpc::Handled info(InfoContext context) override {
@@ -415,13 +407,12 @@ public:
     return transfer(std::move(context), true);
   }
 
-  // Empties the device's write-back cache, and does not answer until it has.
+  // Flushes the device's write-back cache, replying only once it is done.
   //
-  // Two descriptors rather than three, which is the whole difference from a transfer: the
-  // specification gives a flush no data, so the chain is the header the device reads and the status
-  // byte it writes. It takes a slot anyway -- for the header and the status byte it needs somewhere
-  // to put, and because a flush that could not be counted among the outstanding transfers would be
-  // a completion the pump had no slot to deliver to.
+  // Two descriptors rather than three, the only difference from a transfer: a flush carries no
+  // data, so the chain is the header the device reads and the status byte it writes. It still takes
+  // a slot, for the header and status byte's memory, and so the pump has a slot to deliver its
+  // completion to.
   desktop::base::rpc::Handled flush(FlushContext context) override {
     if (!device_.flushes) {
       context.fail(desktop::SystemCallError::kNoCall);
@@ -477,19 +468,17 @@ public:
   }
 
 private:
-  // One transfer, in whichever direction.
+  // One transfer in either direction.
   //
-  // The two are one request with one field different and the copy going the other way, so they are
-  // one function. Written twice they would be two places for the bounds arithmetic to be wrong in,
-  // and a test that reads would exercise only one of them.
+  // Reads and writes differ in one request field and the copy direction, so they share one function
+  // rather than two copies of the bounds arithmetic, only one of which a read test would exercise.
   template <typename Context> desktop::base::rpc::Handled transfer(Context context, bool writing) {
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
     auto buffer = context.paramHandles.buffer;
 
-    // Closed however this ends. The handle moved into this process when the message arrived and
-    // nothing else will give it back.
+    // Closed however this ends; the handle arrived with the message and nothing else will close it.
     desktop::base::Pageset owned(desktop::base::PagesetRef(buffer, 0));
 
     if (!count || !buffer.isValid()) {
@@ -507,15 +496,15 @@ private:
       co_return;
     }
 
-    // As much as fits in one slot, which is what bounds one request. A caller that wants more asks
-    // again and is told how much moved, so it knows where to ask from.
+    // At most one slot's worth, which bounds a single request. A caller wanting more asks again,
+    // using the returned byte count to know where to continue.
     auto most = static_cast<uint32_t>(kSlotSize / kBlockSize);
     if (count > most) {
       count = most;
     }
 
-    // Waits rather than refusing. Being told kNotReady is only useful to a caller that can choose
-    // when to come back, and the callers this has now are page faults.
+    // Waits rather than refusing. kNotReady only helps a caller that can choose when to retry, and
+    // the callers here are page faults.
     auto index = co_await SlotAwaiter(device_);
     if (index == kNoSlot) {
       context.fail(desktop::SystemCallError::kNotReady);
@@ -536,12 +525,11 @@ private:
       slot.request->reserved = 0;
       slot.request->sector = block;
 
-      // Something the device would never write, so that a status the device did not touch does not
-      // read as success.
+      // A value the device never writes, so an untouched status does not read as success.
       *slot.status = 0xff;
 
-      // Three descriptors, which is what makes a block request a chain: the device reads the
-      // header, reads or writes the payload, and writes the status byte.
+      // Three descriptors form a block request chain: the device reads the header, reads or writes
+      // the payload, and writes the status byte.
       desktop::virtio::Queue::Buffer buffers[] = {
           {slot.requestAddress, sizeof(Request), false},
           {slot.payloadAddress, static_cast<uint32_t>(length), !writing},
@@ -557,9 +545,9 @@ private:
       slot.offered = true;
       device_.transport->notify(0);
 
-      // The pump takes the completion off the ring and wakes this. Which is the whole reason for
-      // it: the interrupt says that something finished, and with several transfers outstanding the
-      // one that finished is usually not this one.
+      // The pump takes the completion from the ring and wakes this. That is why the pump exists:
+      // the interrupt only says something finished, and with several transfers outstanding it is
+      // usually another one.
       co_await CompletionAwaiter(device_, index);
 
       if (device_.stopped) {
@@ -582,7 +570,7 @@ private:
         memcpy(window.base() + offset, slot.payload, length);
       }
     } catch (const std::exception &thrown) {
-      desktop::base::logError("%s could not reach the caller's buffer: %s.", device_.name.c_str(),
+      desktop::base::logError("%s could not map the caller's buffer: %s.", device_.name.c_str(),
                               thrown.what());
       releaseSlot(device_, index);
       context.fail(desktop::SystemCallError::kAccess);
@@ -598,7 +586,7 @@ private:
   BoundDevice &device_;
 };
 
-// The manager's end: one connect per caller, each getting a server of its own.
+// The manager's side: one server per connecting caller.
 class DeviceServer : public desktop::rpc::DeviceProvider::Service {
 public:
   DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
@@ -646,9 +634,9 @@ public:
       co_return;
     }
 
-    // Which bus this is on, which is the one thing about a device that decides how it is reached.
-    // A transport carried a wire and its registers in the window bind named; a PCI function's
-    // window is its configuration space, and everything else about it has to be read out of there.
+    // Which bus the device is on, which decides how it is reached. An MMIO transport's registers
+    // are in the window bind named; a PCI function's window is its configuration space, and
+    // everything else must be read from there.
     auto onPci = false;
     for (auto identifier : description.getIdentifiers()) {
       std::string_view text = identifier.cStr();
@@ -665,9 +653,9 @@ public:
 
       if (!onPci) {
         if (!device->mmio.attach(registers, reason)) {
-          // An empty transport is the ordinary answer, not a fault. The virt board publishes
-          // thirty-two of them whatever is plugged in, and which device is in one can only be
-          // learned by mapping it and reading the register that says.
+          // An empty transport is normal, not a fault. The virt board publishes 32 regardless of
+          // what is attached, and which device occupies one can only be learned by mapping it and
+          // reading the device ID register.
           if (reason) {
             desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
           }
@@ -691,9 +679,9 @@ public:
       co_return;
     }
 
-    // A PCI function's registers are wherever its capabilities said, which is not where bind
-    // pointed. Each is asked for by the number the capability gave, which is why the bus driver
-    // publishes a window per base address register including the empty ones.
+    // A PCI function's registers are wherever its capabilities say, not where bind pointed. Each is
+    // requested by the number its capability gives, which is why the bus driver publishes a window
+    // per base address register, including empty ones.
     if (onPci) {
       desktop::base::rpc::Client transport(executor_, told.handle(),
                                            desktop::rpc::DeviceManager::kInterfaceId);
@@ -711,7 +699,7 @@ public:
 
         auto response = co_await request.send();
         if (!response.ok()) {
-          desktop::base::logWarning("Declining %s: register %u is not there.", name.c_str(), bar);
+          desktop::base::logWarning("Declining %s: register %u is missing.", name.c_str(), bar);
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
@@ -747,9 +735,9 @@ public:
       device->transport = &device->pci;
       device->onPci = true;
 
-      // The interrupt, which for a PCI function is a message it sends rather than a wire it holds
-      // up. The manager allocates the vector, because that is authority; this programs the device
-      // with it, because those are the device's own registers.
+      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts. The
+      // manager allocates the vector, since that requires authority; this programs the device with
+      // it, since those are the device's own registers.
       auto request = manager.messageInterruptRequest();
       auto response = co_await request.send();
       if (!response.ok()) {
@@ -789,9 +777,9 @@ public:
       co_return;
     }
 
-    // Only now, because a pump that ran before the queue existed would be waiting on a line no
-    // device is programmed to raise -- and because it is the completions of transfers, and there
-    // are no callers to make one until the provider below is answered.
+    // Only now: a pump started before the queue existed would wait on a line no device is
+    // programmed to raise, and completions need transfers, which need callers, which arrive only
+    // after the provider below is answered.
     executor_.spawn(pump(executor_, *device));
 
     auto pair = desktop::base::Channel::create();
@@ -818,8 +806,7 @@ private:
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
     if (extent <= kPayloadOffset) {
-      desktop::base::logError("%s was given too little memory to transfer through.",
-                              device.name.c_str());
+      desktop::base::logError("%s was given too little DMA memory.", device.name.c_str());
       return false;
     }
 
@@ -833,14 +820,14 @@ private:
 
     device.transport->begin();
 
-    // After the reset and not before it. A device reset clears the MSI-X capability -- the enable
-    // bit and every table entry with it -- so a function programmed before begin() is one that
-    // quietly falls back to asserting a pin, which on this machine is a wire nothing routes.
+    // After the reset, not before. A device reset clears the MSI-X capability (the enable bit and
+    // every table entry), so a function programmed before begin() would silently fall back to
+    // asserting an unrouted pin.
     if (device.onPci) {
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        desktop::base::logError("%s could not be given an interrupt: %s.", device.name.c_str(),
+        desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
                                 reason);
         return false;
       }
@@ -848,15 +835,15 @@ private:
 
     uint64_t settled = 0;
     if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush, settled)) {
-      desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
+      desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
       return false;
     }
 
     device.readOnly = (settled & kFeatureReadOnly) != 0;
     device.flushes = (settled & kFeatureFlush) != 0;
 
-    // The capacity is in the device's own configuration space rather than in any register the
-    // transport defines, and it is in 512-byte sectors whatever the device calls a block.
+    // The capacity is in the device's configuration space rather than a transport register, in
+    // 512-byte sectors regardless of the device's block size.
     uint64_t capacity = device.transport->readConfiguration(kConfigurationCapacity);
     capacity |= uint64_t{device.transport->readConfiguration(kConfigurationCapacity + 4)} << 32;
     device.capacity = capacity;
@@ -874,21 +861,19 @@ private:
 
     auto size = maximum < kQueueSize ? maximum : kQueueSize;
     if (!device.queue.create(size, device.pool, device.poolAddress, kRequestOffset)) {
-      desktop::base::logError("%s's queue does not fit in the memory it was given.",
-                              device.name.c_str());
+      desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
       return false;
     }
 
-    // One slot per transfer this will have outstanding, as many as the pool holds whole. The first
-    // page is the rings and the per-slot headers and status bytes; everything after it is payload.
+    // One slot per outstanding transfer, as many as fit in the pool. The first page holds the rings
+    // and the per-slot headers and status bytes; everything after is payload.
     auto slots = (extent - kPayloadOffset) / kSlotSize;
     if (slots > kMaxSlots) {
       slots = kMaxSlots;
     }
 
     if (!slots) {
-      desktop::base::logError("%s was given too little memory to transfer through.",
-                              device.name.c_str());
+      desktop::base::logError("%s was given too little DMA memory.", device.name.c_str());
       return false;
     }
 
@@ -919,7 +904,7 @@ private:
   std::vector<std::unique_ptr<DeviceServer>> servers_;
 };
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, VirtioBlock &driver)
@@ -944,13 +929,13 @@ private:
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -961,6 +946,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

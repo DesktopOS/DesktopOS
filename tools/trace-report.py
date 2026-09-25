@@ -16,8 +16,8 @@ from pathlib import Path
 
 LINE_PREFIX = "TRACE "
 
-# common-include/desktop/trace_record.h. Fixed part, then nameLength bytes of name, then padding to
-# the next multiple of eight.
+# common-include/desktop/trace_record.h: the fixed part, then nameLength bytes of name, then padding to the next
+# multiple of eight.
 RECORD = struct.Struct("<QQQBBBBI")
 RECORD_SIZE = 32
 
@@ -37,7 +37,7 @@ CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs
 
 UNKNOWN_PROCESSOR = 0xFF
 
-# What a switch record names when a processor went to its idle thread rather than to a process.
+# What a switch record names when a processor switched to its idle thread rather than a process:
 # desktop::kIdleProcessor, in common-include/base/system/system.h.
 IDLE_PROCESSOR = 0xFFFFFFFFFFFFFFFF
 
@@ -72,9 +72,8 @@ class Span:
 
     @property
     def self_time(self) -> int:
-        # Clamped, because an asynchronous child can outlive the span it started inside: a call
-        # issued at the end of a phase is still outstanding when the phase closes. Negative self
-        # time would be a number nobody could act on.
+        # Clamped, since an asynchronous child can outlive the span it started in: a call issued at the end of a phase
+        # is still outstanding when the phase closes. Negative self time would be meaningless.
         return max(0, self.duration - sum(child.duration for child in self.children))
 
 
@@ -103,15 +102,15 @@ def category_name(index: int) -> str:
 
 
 def decode_blocks(text: str) -> tuple[list[tuple[int, int, bytes]], int]:
-    """Pulls the trace lines out of a console, in order, and counts the ones that never arrived.
+    """Extracts the trace lines from a console, in order, and counts those that were lost.
 
-    Each line stands alone: the guest cuts a block at a record boundary, so a line that was lost or
-    mangled costs its own records and nothing else.
+    Each line is self-contained: the guest splits blocks at record boundaries, so a lost or damaged line costs only its
+    own records.
     """
     blocks: dict[tuple[int, int], dict[int, bytes]] = defaultdict(dict)
 
     for line in text.splitlines():
-        # The console interleaves everything, so a trace line can begin anywhere in one.
+        # The console interleaves everything, so a trace line can begin anywhere in a line.
         at = line.find(LINE_PREFIX)
         if at < 0:
             continue
@@ -155,10 +154,9 @@ def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], 
             timestamp, thread, argument, kind, category, processor, length, _ = RECORD.unpack_from(payload, at)
             span = (RECORD_SIZE + length + 7) & ~7
 
-            # A block is whole records and nothing else, so anything that does not walk cleanly to
-            # the end of it is a line that arrived damaged. Its records are dropped together rather
-            # than half kept: a truncated line can still decode as base64, and a plausible-looking
-            # record read out of the wreckage is worse than a missing one.
+            # A block contains only whole records, so one that does not decode cleanly to its end arrived damaged. Its
+            # records are dropped together rather than partially kept: a truncated line can still decode as base64, and
+            # a plausible record read from the damaged remainder is worse than a missing one.
             if ((at + span) > len(payload)) or (kind > KIND_PROCESS) or (category >= len(CATEGORIES)):
                 intact = False
                 break
@@ -172,9 +170,8 @@ def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], 
         else:
             rejected += 1
 
-    # Timestamps come from one clock in every process, which is what makes this ordering meaningful
-    # across them. Python's sort is stable, so records within one block keep the order they were
-    # written in when two share a microsecond.
+    # All processes use the same clock, which makes ordering across them meaningful. Python's sort is stable, so records
+    # within a block that share a microsecond keep their written order.
     records.sort(key=lambda record: record.timestamp)
     return records, rejected
 
@@ -183,7 +180,7 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
     trace = Trace(records=records, lost_blocks=lost_blocks, damaged_blocks=damaged)
     stacks: dict[tuple[int, int], list[Span]] = defaultdict(list)
 
-    # Asynchronous spans still open, by the identity their two records share.
+    # Open asynchronous spans, keyed by the identity their two records share.
     outstanding: dict[tuple[int, int], Span] = {}
 
     for record in records:
@@ -221,9 +218,8 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
                 asynchronous=True,
             )
 
-            # Parented by whatever was open on this thread when it started, so a round trip issued
-            # from inside a phase still counts towards that phase. Matched by identity rather than
-            # by position, because two of them can be outstanding at once.
+            # Parented by whatever span was open on this thread when it started, so a round trip issued inside a phase
+            # counts toward that phase. Matched by identity rather than position, since two can be outstanding at once.
             if stack:
                 stack[-1].children.append(span)
             else:
@@ -242,8 +238,8 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
                 trace.unmatched_ends += 1
                 continue
 
-            # Names on both ends make a mismatch visible. Unwinding to the matching name recovers
-            # from a span whose end was lost, rather than mis-attributing everything after it.
+            # Names on both ends make a mismatch visible. Unwinding to the matching name recovers from a span whose end
+            # was lost, rather than misattributing everything after it.
             found = None
             for index in range(len(stack) - 1, -1, -1):
                 if stack[index].name == record.name:
@@ -290,8 +286,8 @@ def summarise_spans(trace: Trace) -> list[tuple]:
         (name, category, count, total, longest, own)
         for (name, category), (count, total, longest, own) in totals.items()
     ]
-    # Stable: total descending, then the name, so that two runs order the same way and a diff of two
-    # reports is a diff of the measurements.
+    # Stable ordering: total descending, then name, so two runs sort the same way and a diff of two reports shows only
+    # measurement differences.
     rows.sort(key=lambda row: (-row[3], row[0]))
     return rows
 
@@ -306,8 +302,8 @@ def summarise_processes(trace: Trace) -> list[tuple]:
 
         previous = last.get(record.processor)
 
-        # Not a truth test: the kernel is identity zero, so a processor that was running it since
-        # timestamp zero is a (0, 0) that a truth test would throw away.
+        # Not a truth test: the kernel is identity zero, so a processor running it since timestamp zero is (0, 0), which
+        # a truth test would discard.
         if previous is not None:
             running[previous[0]] += record.timestamp - previous[1]
 
@@ -321,8 +317,8 @@ def summarise_processes(trace: Trace) -> list[tuple]:
     processes = set(running) | set(traced)
     rows = [(trace.process_name(process), process, running[process], traced[process]) for process in processes]
 
-    # Idle last whatever it accumulated. It is the absence of work, and ranking it by size buries
-    # everything the reader came for under the one row that means nothing happened.
+    # Idle last regardless of its total. It is the absence of work, and ranking it by size would bury everything else
+    # under the row meaning nothing happened.
     rows.sort(key=lambda row: (row[1] == IDLE_PROCESSOR, -row[2], -row[3], row[0]))
     return rows
 
@@ -347,9 +343,8 @@ def summarise_counters(trace: Trace) -> list[tuple]:
 def tree_rows(trace: Trace, root: str, limit: int) -> list[tuple]:
     """Aggregates every instance of one span into a single shape.
 
-    One instance is a sample and often a misleading one. What a reader wants from "where did the
-    second go" is the shape the work has every time, so instances of the same name at the same place
-    are added together and the count is reported beside the time.
+    One instance is a sample, often a misleading one. The question "where did the time go" is about the work's typical
+    shape, so instances with the same name at the same position are summed and the count is reported alongside the time.
     """
     instances = [span for span in trace.spans if (span.name == root) and (span.end is not None)]
     if not instances:
@@ -393,8 +388,8 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
     out.append(f"  spans      {len(trace.spans)}")
     out.append(f"  processes  {len(trace.names)}")
 
-    # Anything that makes the trace incomplete is said here rather than left for a reader to infer
-    # from a number that looks smaller than it should.
+    # Anything making the trace incomplete is reported here rather than left for the reader to infer from a suspiciously
+    # small number.
     problems = []
     if trace.dropped:
         problems.append(f"{trace.dropped} records dropped")
@@ -476,8 +471,8 @@ def compare(before: Trace, after: Trace, top: int) -> str:
     out = ["Change (after minus before)"]
     out.append(f"  {'before':>11}  {'after':>11}  {'delta':>12}  {'count':>13}  {'cat':<6} name")
     for name, category, was_count, now_count, was, now, delta in rows[:top]:
-        # Both signs spelled out. An unsigned magnitude here read as an improvement whichever way
-        # it went, which is the one mistake a comparison must not let a reader make.
+        # Both signs shown. An unsigned magnitude would read as an improvement either way, the one mistake a comparison
+        # must not allow.
         sign = "+" if delta > 0 else "-"
         out.append(
             f"  {microseconds(was):>11}  {microseconds(now):>11}  "
@@ -485,8 +480,8 @@ def compare(before: Trace, after: Trace, top: int) -> str:
             f"{f'{was_count} -> {now_count}':>13}  {category_name(category):<6} {name}"
         )
 
-    # Counters last, and by name rather than by size: this is where a benchmark's headline number
-    # lands, and a run is judged on whether that one moved.
+    # Counters last, sorted by name rather than size: this is where a benchmark's headline number appears, and a run is
+    # judged by whether it moved.
     was_counters = {row[0]: row[4] for row in summarise_counters(before)}
     now_counters = {row[0]: row[4] for row in summarise_counters(after)}
     names = sorted(set(was_counters) | set(now_counters))

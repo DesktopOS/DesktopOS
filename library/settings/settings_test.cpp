@@ -108,8 +108,8 @@ void registryTests() {
   const std::string root(base);
   const Roots roots{root + "/System", root + "/User"};
 
-  // Two domains, and a .toml beside a schema in the same tree: the schema declares the domain and
-  // carries the defaults, and the TOML next to it is an install differing from them.
+  // Two domains, plus a .toml beside a schema: the schema declares the domain and its defaults, and
+  // the TOML beside it overrides some of them for this install.
   check(writeTree(roots.system + "/System/Display.json",
                   R"json({"type":"object","properties":{
                     "scale":{"type":"number","minimum":0.5,"maximum":4.0,"default":2.0},
@@ -134,8 +134,8 @@ void registryTests() {
             registry.domains()[1] == "system.display",
         "domains were not discovered in tree order, or a schemaless TOML became one");
 
-  // The system layer overrides the schema default, and a key the system layer is silent about
-  // falls through to it.
+  // The system layer overrides the schema default, and a key the system layer does not set falls
+  // back to the default.
   check(registry.get("system.display.scale")->asNumber() == 1.5, "the system layer did not win");
   check(registry.get("system.display.color.temperature")->asInteger() == 6500,
         "a nested schema default did not apply");
@@ -168,7 +168,7 @@ void registryTests() {
             registry.describe("system.display.scale")->find("maximum") != nullptr,
         "a key was not described by its schema");
 
-  // A read-only domain answers with its defaults, and neither a write nor a file overrides it.
+  // A read-only domain uses its defaults, and neither a write nor a file overrides them.
   check(writeTree(roots.system + "/System/Boot.json",
                   R"json({"type":"object","readOnly":true,"properties":{
                     "initialProgram":{"type":"string","default":"/Apps/Shell"}}})json"),

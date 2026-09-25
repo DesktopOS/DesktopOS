@@ -11,7 +11,7 @@
 namespace desktop::kernel::boot::firmware {
 namespace {
 
-// Every ACPI table but the RSDP begins with this. The length is the whole table including the
+// Header of every ACPI table except the RSDP. The length covers the whole table including the
 // header, and the checksum covers exactly that many bytes.
 struct TableHeader {
   char signature[4];
@@ -27,9 +27,9 @@ struct TableHeader {
 
 static_assert(sizeof(TableHeader) == 36);
 
-// The root pointer itself, which is the one table that does not carry a TableHeader. Revision 0 is
-// ACPI 1.0 and stops after rsdtAddress; everything later carries the 64-bit pointer and a second
-// checksum over the whole of it.
+// The root pointer, the one table without a TableHeader. Revision 0 is ACPI 1.0 and ends after
+// rsdtAddress; later revisions add the 64-bit pointer and a second checksum over the whole
+// structure.
 struct RootPointer {
   char signature[8];
   uint8_t checksum;
@@ -99,17 +99,15 @@ enum SubtableType : uint8_t {
 
 constexpr uint32_t kMadtEnabled = 1 << 0;
 
-// Polarity and trigger mode occupy two bits each, and in both the value that means "whatever the
-// bus normally does" is zero. Only the explicit deviation is acted on, which is why the other three
-// values of each field collapse into one answer here.
+// Polarity and trigger mode are two bits each, and zero means "the bus default" in both. Only
+// explicit deviations are acted on, so the other values collapse into one.
 constexpr uint16_t kIntiPolarityMask = 3;
 constexpr uint16_t kIntiActiveLow = 3;
 constexpr uint16_t kIntiTriggerMask = 0xc;
 constexpr uint16_t kIntiLevel = 0xc;
 
-// The one FADT field the kernel reads, by offset: the structure grew several times and a short
-// table stops partway through it, so a table that does not reach past a field's end does not have
-// that field.
+// The one FADT field the kernel reads, by offset: the structure has grown several times and short
+// tables end partway through, so a table not reaching past a field's end does not have it.
 constexpr uint32_t kFadtSciInterrupt = 46;
 
 bool checksums(const void *table, size_t length) {
@@ -126,9 +124,9 @@ bool signatureIs(const char (&signature)[4], const char *wanted) {
   return memcmp(signature, wanted, sizeof(signature)) == 0;
 }
 
-// Maps a table whose length is in its own header: the header has to be read before the size of what
-// it belongs to is known, so this maps twice. Null for a table whose header does not checksum or
-// whose length cannot hold a header.
+// Maps a table whose length is in its own header, which means mapping twice: once to read the
+// header, then the whole table. Returns null if the header fails its checksum or the length cannot
+// hold a header.
 const TableHeader *mapTable(physaddr_t address) {
   auto probe = static_cast<const TableHeader *>(
       mapIoSpace(address, sizeof(TableHeader), MemoryPermissions::kRead));
@@ -154,7 +152,7 @@ const TableHeader *mapTable(physaddr_t address) {
 
 void unmapTable(const TableHeader *table) { unmapIoSpace(const_cast<TableHeader *>(table)); }
 
-// A field the FADT only has if it is long enough to reach past the end of it.
+// Reads a FADT field if the table is long enough to contain it.
 template <typename T> bool readFadtField(const TableHeader *fadt, uint32_t offset, T &value) {
   if (fadt->length < offset + sizeof(T)) {
     return false;
@@ -173,14 +171,14 @@ void readFadt(const TableHeader *fadt, Tables &tables) {
   }
 }
 
-// The MADT stays mapped for the life of the machine: madtEntries() hands out a range over it, and
-// re-reading firmware memory every time something asks what processors there are buys nothing.
+// The MADT stays mapped for the life of the machine: madtEntries() returns a range over it, and
+// re-reading firmware memory for each query gains nothing.
 const MadtHeader *Madt;
 Tables Read;
 bool HasRead;
 
 // Walks the root table's entries, keeping the two the kernel needs. `stride` is 4 for an RSDT and 8
-// for an XSDT; entries are read by copy because neither table aligns them.
+// for an XSDT; entries are copied out because neither table aligns them.
 void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
   for (uint32_t offset = sizeof(TableHeader); offset + stride <= root->length; offset += stride) {
     physaddr_t address = 0;
@@ -196,7 +194,7 @@ void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
 
     if (signatureIs(table->signature, "APIC") && !Madt) {
       if (table->length < sizeof(MadtHeader)) {
-        DbgPrintf("The MADT is too short to hold its own header");
+        DbgPrintf("The MADT is shorter than its header");
         unmapTable(table);
         continue;
       }
@@ -253,10 +251,9 @@ void MadtIterator::decode() {
         break;
       }
 
-      // An x2APIC entry describes the same processor as a Local APIC entry whenever the identifier
-      // fits in eight bits, and firmware that publishes both expects one to be ignored. Reporting
-      // only the ones that could not have been described the other way is what keeps a processor
-      // from being started twice.
+      // An x2APIC entry duplicates a Local APIC entry whenever the ID fits in eight bits, and
+      // firmware that publishes both expects one to be ignored. Only IDs that could not have been
+      // described the other way are reported, so no processor is started twice.
       auto x2apic = reinterpret_cast<const MadtLocalX2Apic *>(subheader);
       if (x2apic->apicId < 0xff) {
         break;
@@ -332,7 +329,7 @@ const Tables &readTables() {
 
   auto rsdp = acpiRootPointer();
   if (!rsdp) {
-    DbgPrintf("This machine publishes no ACPI root pointer");
+    DbgPrintf("No ACPI root pointer");
 
     return Read;
   }
@@ -343,7 +340,7 @@ const Tables &readTables() {
   physaddr_t rootTable = 0;
   size_t stride = 0;
   if (memcmp(root->signature, "RSD PTR ", sizeof(root->signature)) != 0) {
-    DbgPrintf("The ACPI root pointer at %llx is not one", static_cast<unsigned long long>(rsdp));
+    DbgPrintf("No valid ACPI root pointer at %llx", static_cast<unsigned long long>(rsdp));
   } else if (!checksums(root, kRootPointerLegacySize)) {
     DbgPrintf("The ACPI root pointer does not checksum");
   } else if ((root->revision >= 2) && checksums(root, root->length) && root->xsdtAddress) {
@@ -356,7 +353,7 @@ const Tables &readTables() {
 
   unmapIoSpace(const_cast<RootPointer *>(root));
   if (!rootTable) {
-    DbgPrintf("The ACPI root pointer names no root table");
+    DbgPrintf("The ACPI root pointer has no root table");
 
     return Read;
   }
@@ -371,8 +368,7 @@ const Tables &readTables() {
   unmapTable(table);
 
   if (Read.hasSciInterrupt) {
-    DbgPrintf("The firmware raises its own events on interrupt %llu",
-              static_cast<unsigned long long>(Read.sciInterrupt));
+    DbgPrintf("ACPI SCI is interrupt %llu", static_cast<unsigned long long>(Read.sciInterrupt));
   }
 
   return Read;

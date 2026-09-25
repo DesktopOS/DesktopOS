@@ -14,48 +14,43 @@ namespace desktop::base {
 
 class ChannelRef;
 
-// One end of a channel, held by whoever will close it. Closing it is what tells the far end that
-// nobody is left: a read there becomes NotFoundException rather than NotReadyException.
+// An owned channel end. Closing it tells the far end nobody is left: reads there throw
+// NotFoundException instead of NotReadyException.
 using Channel = Owned<ChannelRef>;
 
-// Declared here and defined below the class, since holding two Channels by value is what needs one
-// of them to be a complete type.
+// Declared here and defined after the class, since holding two Channels by value needs a complete
+// type.
 struct ChannelPair;
 
-// A bidirectional transport for bytes and handles, and the only way a process comes to hold
-// anything it was not created with. <base/rpc/client.h> and <base/rpc/server.h> are what most
-// programs speak over one.
+// A bidirectional transport for bytes and handles, the only way a process obtains anything it was
+// not created with. Most programs use it through <base/rpc/client.h> and <base/rpc/server.h>.
 class ChannelRef : public ObjectRef<ChannelTag, ChannelRef> {
 public:
   using ObjectRef::ObjectRef;
 
-  // Writes one message. Every handle must carry kTransfer and is moved to the receiver -- the
-  // sender does not hold it afterwards -- so a caller that means to keep one sends a duplicate.
-  // A message that cannot be delivered in full transfers nothing.
+  // Writes one message. Every handle must have kTransfer and is moved to the receiver, so send a
+  // duplicate to keep one. A message that cannot be delivered in full transfers nothing.
   //
-  // The buffer may not exceed 65536 bytes and the handles may not exceed 64. A full far end is
-  // NotReadyException, and one that has closed is NotFoundException.
+  // At most 65536 bytes and 64 handles. Throws NotReadyException if the far end is full and
+  // NotFoundException if it has closed.
   void write(const void *buffer, size_t bufferSize, const Handle *handles = nullptr,
              size_t numHandles = 0) const {
     check(channelWrite(handle_, buffer, bufferSize, handles, numHandles));
   }
 
-  // Reads one message. Both counts say how much room there is on the way in and how much was used
-  // on the way out, and both are required.
+  // Reads one message. Both counts are required: capacity on input, amount used on output.
   //
-  // Partial reads do not happen. A message too large for what was supplied is OutOfBoundsException
-  // and stays where it is, with the two counts overwritten by what it needs -- so a caller that
-  // does not know what is coming asks once, allocates, and asks again.
+  // No partial reads: a message too large throws OutOfBoundsException and stays queued, with the
+  // counts set to what it needs, so callers can query, allocate and read again.
   //
-  // Nothing to read is NotReadyException while the far end is open and NotFoundException once it
-  // has closed, which is the difference between nothing yet and nobody left.
+  // With nothing to read, throws NotReadyException while the far end is open and NotFoundException
+  // once it has closed.
   void read(void *buffer, size_t *bufferSize, HandleInfo *handles, size_t *numHandles) const {
     check(channelRead(handle_, buffer, bufferSize, handles, numHandles));
   }
 
-  // The same, answering false when there is nothing to read yet rather than raising, which is what
-  // a caller draining a channel after a packet wants. A far end that has closed still raises: there
-  // is a difference between asking again later and never asking again.
+  // Like read, but returns false when nothing is available instead of throwing, as when draining a
+  // channel after a packet. A closed far end still throws.
   bool tryRead(void *buffer, size_t *bufferSize, HandleInfo *handles, size_t *numHandles) const {
     auto error = channelRead(handle_, buffer, bufferSize, handles, numHandles);
     if (error == SystemCallError::kNotReady) {
@@ -66,12 +61,12 @@ public:
     return true;
   }
 
-  // A new channel. Both ends carry every right a channel handle can.
+  // A new channel; both ends have every right.
   static ChannelPair create();
 };
 
-// Both ends of a new channel. They are alike -- same rights, same semantics -- so which is which is
-// decided by what each is given to.
+// Both ends of a new channel. They are identical, so which is which depends only on where each
+// goes.
 struct ChannelPair {
   Channel first;
   Channel second;

@@ -18,9 +18,9 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 
-// The client half of services/power/power.capnp. Here rather than in a library of its own for the
-// reason the statistics client is: a program that wants this wants it synchronously, and a shared
-// object would mean a soname and a NEEDED in a program that is one screen of code.
+// The client half of services/power/power.capnp, part of libbase-cpp for the same reason as the
+// statistics client: callers want it synchronously, and a separate shared object would add a soname
+// and NEEDED entry to small programs.
 namespace desktop::power {
 namespace {
 
@@ -78,7 +78,7 @@ base::Task readStatusFrom(base::Executor &executor, rpc::Power::Client &power, S
   executor.stop();
 }
 
-// A reply here is a failure: the machine was supposed to be gone before one could be written.
+// A reply means failure: the machine should have stopped before one could be written.
 base::Task stopFrom(base::Executor &executor, rpc::Power::Client &power, const char *reason,
                     bool restarting, long &error) {
   if (restarting) {
@@ -94,8 +94,8 @@ base::Task stopFrom(base::Executor &executor, rpc::Power::Client &power, const c
   executor.stop();
 }
 
-// The channel, opened once and kept. Built from an explicit call rather than a static constructor,
-// for the reason the statistics client gives.
+// The channel, opened once and kept. Opened by an explicit call rather than a static constructor,
+// as in the statistics client.
 class Connection {
 public:
   rpc::Power::Client *client() {
@@ -106,7 +106,7 @@ public:
 
     auto bootstrap = base::bootstrapChannel();
     if (!bootstrap.isValid() || !executor_.valid()) {
-      base::logError("No service registry, so nothing to ask about the machine's power.");
+      base::logError("No service registry; cannot reach the power service.");
       return nullptr;
     }
 
@@ -148,8 +148,7 @@ bool stop(const char *reason, bool restarting, long &error) {
   executor.spawn(stopFrom(executor, *power, reason ? reason : "", restarting, error));
   executor.run();
 
-  // Reaching this line at all is the failure. What is returned is false in every case; the error is
-  // what says which step refused.
+  // Returning at all means the request failed. The error says which step refused.
   return false;
 }
 } // namespace

@@ -19,36 +19,32 @@
 // starts the last match at least twelve bytes before the end, as required by the format.
 namespace desktop {
 
-// The largest input compress() will look at, and the reason for it: the greatest offset the format
-// can express is 65535, so nothing further back than that is reachable however large the input is.
-// Both callers are at or under it -- a DesktopFs chunk is exactly this and a page is a sixteenth of
-// it -- so this is a bound that was already true rather than one being imposed.
+// The largest input lz4Compress examines. The format's greatest match offset is 65535, so nothing
+// further back is reachable regardless of input size. Both callers fit: a DesktopFs chunk is
+// exactly this size and a page is a sixteenth of it.
 constexpr size_t kLz4MaximumInput = 65536;
 
-// Where the last four bytes at each position were seen, so that the search is a lookup rather than
-// a scan.
+// Where each four-byte sequence was last seen, so the match search is a lookup rather than a scan.
 //
-// The caller's rather than the compressor's, because the compressor allocates nothing: the kernel
-// calls it under a spinlock, where allocating is not allowed. Sixteen bits an entry because no
-// position in an input this bounded needs more, and an entry is the position plus one so that zero
-// means nothing has been seen.
+// Supplied by the caller because the compressor allocates nothing (the kernel calls it under a
+// spinlock). Sixteen-bit entries suffice for inputs this size; each stores position plus one so
+// zero means not seen.
 struct Lz4Table {
   uint16_t at[4096];
 };
 
-// A compressed block, or zero for an input this could not fit in `capacity`.
+// Compresses into `into`, returning the compressed size, or zero if it does not fit in `capacity`.
 //
-// A capacity rather than a caller checking the answer afterwards, because the answer would have
-// been written past the end of the buffer by then. It is also how a rejection threshold is
-// expressed: a caller that will not store more than a given size says so and is told no.
+// The capacity is checked during compression, since checking afterwards would be too late to
+// prevent overrun. It also expresses a rejection threshold: a caller that will not store more than
+// a given size passes that as the capacity.
 size_t lz4Compress(const uint8_t *from, size_t length, uint8_t *into, size_t capacity,
                    Lz4Table &table);
 
-// The other direction. False for anything that does not expand to exactly `length` bytes, having
-// written no more than that many.
+// Decompresses. False unless the input expands to exactly `length` bytes; never writes more than
+// that.
 //
-// Every byte of what DesktopFs passes here comes off a disk, so none of it is trusted: a length
-// that runs past either buffer, a match reaching back before the start of the block, and an
-// extension byte run that never ends are each refused rather than followed.
+// DesktopFs passes data read from disk, so nothing is trusted: lengths running past either buffer,
+// matches reaching before the block start, and unterminated extension byte runs are all rejected.
 bool lz4Expand(const uint8_t *from, size_t fromLength, uint8_t *into, size_t length);
 } // namespace desktop

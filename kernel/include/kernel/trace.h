@@ -10,20 +10,18 @@
 #include <desktop/trace_record.h>
 #include <stdint.h>
 
-// The kernel's half of library/trace.md. It writes the same records to the same port as a program
-// does, and what it has to say that no program can is which thread each processor is running --
-// which is what turns a set of spans into a picture, because a span that waits and a span that
-// computes are otherwise identical.
+// The kernel's half of library/trace.md. It writes the same records to the same port as programs
+// do, and adds what only the kernel knows: which thread each processor is running. Without that, a
+// span that waits looks the same as one that computes.
 namespace desktop::kernel {
 
 // Whether records in this category are being kept. One relaxed load.
 bool traceEnabled(TraceCategory category);
 
-// One record on this processor's buffer.
+// Appends one record to this processor's buffer.
 //
-// The timestamp is the caller's rather than read here, because the point of the scheduling record
-// is that it rides a clock read selectThread was already making. A caller with no clock reading of
-// its own passes zero and pays for one.
+// The caller supplies the timestamp so the scheduling record can reuse the clock read selectThread
+// already makes. A caller without one passes zero and one is read.
 void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
                  uint64_t argument, uint64_t timestamp);
 
@@ -74,16 +72,15 @@ private:
 #define KERNEL_TRACE_SCOPE(category, name)                                                         \
   ::desktop::kernel::TraceScope KERNEL_TRACE_NAME_(__LINE__)(category, name)
 
-// Sets what is traced, answering with what was traced before, and allocates the per-processor
-// buffers the first time anything is turned on. Called from the system call and from nowhere else,
-// because it allocates and so has to be at passive level.
+// Sets the traced categories, returns the previous set, and allocates the per-processor buffers on
+// first use. Only called from the system call, since it allocates and so must run at passive level.
 SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous);
 
 // Writes every processor's buffer to the debug port and empties them.
 //
-// **Nothing on a trace path calls this.** A flush takes the port's lock at high level and writes
-// kilobytes through an emulated device, and doing that from inside the scheduler would hold the
-// scheduler's lock across it and distort the very thing being measured. So the kernel's buffers
-// drain only when something asks, they are large, and what did not fit is counted and reported.
+// Never called from a trace path. A flush takes the port's lock at high level and writes kilobytes
+// through an emulated device; doing that inside the scheduler would hold its lock throughout and
+// distort what is being measured. So the buffers are large, drain only on request, and count what
+// did not fit.
 void traceFlushAll();
 } // namespace desktop::kernel

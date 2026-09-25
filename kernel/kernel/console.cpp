@@ -12,8 +12,8 @@
 namespace desktop::kernel {
 namespace {
 
-// All of it in .bss and none of it allocated: this has to work before the page database exists,
-// and again during a panic, when the heap is one of the things that may have caused it.
+// All static, nothing allocated: this must work before the page database exists, and during a
+// panic, when the heap may be the cause.
 struct {
   volatile uint8_t *scanout;
   FramebufferLayout layout;
@@ -26,14 +26,14 @@ struct {
   uint32_t background;
   bool released;
 
-  // Whether a display driver asked for the screen, which keepconsole makes a different question
-  // from whether it got it. A boot that never reaches a display driver never sets this, and that is
-  // worth being able to tell apart from one that reached it and stopped afterwards.
+  // Whether a display driver asked for the screen, which differs from whether it got it when
+  // keepconsole is set. A boot that never reaches a display driver never sets this, which
+  // distinguishes it from one that reached the driver and stopped later.
   bool releaseRequested;
 } Console;
 
-// A channel's value packed where its mask wants it. The mask is contiguous and its lowest set bit
-// says how far to shift, which FramebufferLayout::valid has already checked.
+// A channel value shifted into its mask's position. The mask is contiguous and its lowest set bit
+// gives the shift, as FramebufferLayout::valid has checked.
 uint32_t channel(uint32_t mask, uint8_t value) {
   if (!mask) {
     return 0;
@@ -44,7 +44,7 @@ uint32_t channel(uint32_t mask, uint8_t value) {
     ++shift;
   }
 
-  // The mask's width says how much of the byte survives: five bits of red keep the top five.
+  // The mask's width decides how much of the byte survives: five bits of red keep the top five.
   unsigned width = 0;
   while ((mask >> (shift + width)) & 1) {
     ++width;
@@ -58,10 +58,10 @@ uint32_t pack(const FramebufferLayout &layout, uint8_t red, uint8_t green, uint8
          channel(layout.blueMask, blue);
 }
 
-// A run of pixels, which is what every caller here actually has: a glyph row scaled out, or a span
-// of one colour. Writing whole words where the format allows it is most of the difference -- a
-// scaled glyph is a few thousand pixels and the scanout is uncached or write combining, so a
-// per-byte store loop costs more than everything else the console does put together.
+// Writes a run of pixels, which is what every caller has: a scaled glyph row or a span of one
+// color. Writing whole words where the format allows is the main optimization: a scaled glyph is
+// thousands of pixels, and the scanout is uncached or write-combining, so a per-byte loop would
+// cost more than everything else the console does.
 void writeRun(unsigned x, unsigned y, const uint32_t *values, unsigned count) {
   auto *at = Console.scanout + static_cast<uint64_t>(y) * Console.layout.stride +
              static_cast<uint64_t>(x) * Console.layout.bytesPerPixel;
@@ -114,7 +114,7 @@ void drawGlyph(char c, unsigned column, unsigned row) {
   auto top = row * kConsoleGlyphHeight * Console.scale;
 
   for (unsigned y = 0; y < kConsoleGlyphHeight; ++y) {
-    // The row scaled out once, then written to each of the rows it covers.
+    // Scale the row once, then write it to each row it covers.
     uint32_t line[kConsoleGlyphWidth * kConsoleMaxScale];
     unsigned width = 0;
     for (unsigned x = 0; x < kConsoleGlyphWidth; ++x) {
@@ -130,12 +130,12 @@ void drawGlyph(char c, unsigned column, unsigned row) {
   }
 }
 
-// Where the next line goes, clearing ahead of it so that the newest text is never mistaken for the
-// oldest. Wrapping rather than scrolling; see the header.
-// The body of consolePut. Separate so that the fence below it happens once for a character however
-// many runs drawing it took, including a tab's worth of spaces.
+// Writes one character without the final fence, so drawing a character (even a tab's worth of
+// spaces) fences once.
 void put(char c);
 
+// Advances to the next line, clearing ahead of it so the newest text is not mistaken for the
+// oldest. Wraps rather than scrolls; see the header.
 void newline() {
   Console.column = 0;
   if (++Console.row >= Console.rows) {
@@ -183,8 +183,8 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
   Console.scanout = static_cast<volatile uint8_t *>(scanout);
   Console.layout = layout;
 
-  // Glyphs scaled so that text is readable rather than merely present: unscaled, 8x16 on a 1080p
-  // laptop panel is under two millimetres tall.
+  // Scale glyphs to be readable: unscaled 8x16 text on a 1080p laptop panel is under two
+  // millimeters tall.
   Console.scale = layout.height / 540;
   if (!Console.scale) {
     Console.scale = 1;
@@ -210,7 +210,7 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
   Console.foreground = pack(layout, 0xc0, 0xc0, 0xc0);
   Console.background = pack(layout, 0x00, 0x00, 0x00);
 
-  // Remapping the same display keeps the cursor and what is under it. A first mapping starts clean.
+  // Remapping the same display keeps the cursor and contents; a new mapping starts clean.
   if (!moved) {
     Console.column = 0;
     Console.row = 0;
@@ -227,9 +227,8 @@ void consolePut(char c) {
 
   put(c);
 
-  // The scanout is write combining, so what was drawn is not on screen until the buffers holding it
-  // are pushed out. Nothing else here would do it, and a reader would see a line stop part way
-  // through -- however much of it happened to have been flushed.
+  // The scanout is write-combining, so drawn pixels are not visible until the buffers are drained.
+  // Nothing else here would drain them, and a line would appear to stop partway.
   completeWrites();
 }
 
@@ -238,7 +237,7 @@ void consolePanicBegin() {
     return;
   }
 
-  // Whatever took the display has stopped mattering.
+  // Whatever took the display no longer matters.
   Console.released = false;
   Console.foreground = pack(Console.layout, 0xff, 0xff, 0xff);
   Console.background = pack(Console.layout, 0x00, 0x00, 0x80);
@@ -247,11 +246,10 @@ void consolePanicBegin() {
 }
 
 void consoleRelease() {
-  // A machine with no serial port has nothing to report with but this screen, and everything the
-  // kernel says stops here: the display driver takes over and a boot that does not finish looks
-  // exactly like one that died. The boot line can ask to keep it. The driver then draws over the
-  // kernel and the kernel over the driver, which is the trade for being able to see anything at
-  // all, and is why it is off unless asked for.
+  // On a machine without a serial port, this screen is the only way to see kernel output, and it
+  // stops when the display driver takes over, so a boot that stalls afterwards looks dead. The
+  // keepconsole boot option keeps it: the driver and kernel then draw over each other, which is the
+  // price of seeing anything, and why it is off by default.
   Console.releaseRequested = true;
 
   if (commandLineNumber("keepconsole", 0)) {

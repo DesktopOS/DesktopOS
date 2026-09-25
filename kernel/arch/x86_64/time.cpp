@@ -36,12 +36,12 @@ void processTimers(void *context) {
   while (!TimerQueueMin.empty()) {
     auto timer = TimerQueueMin.begin();
 
-    // Stop processing timers once the minimum expiration time is beyond the current time. Set
-    // a CPU timer for the earlier max expiration time.
+    // Stop once the earliest minimum expiration is in the future, and request a deadline at the
+    // earliest maximum instead.
     //
-    // The expiration is read out before the lock goes, and the lock goes before the timer is asked
-    // for: requestTimer queues a deferred procedure call, which is more than a queue lock held at
-    // timer level should cover.
+    // The expiration is read before releasing the lock, and the lock is released before requesting
+    // the timer: requestTimer queues a DPC, which is more than a queue lock held at timer level
+    // should cover.
     if (timer->getMinExpiration() > now) {
       auto expiration = TimerQueueMax.begin()->getMaxExpiration();
       TimerQueueLock.release(previous);
@@ -75,9 +75,9 @@ void processTimers(void *context) {
   TimerQueueLock.release(previous);
 }
 
-// The earliest thing this processor has to be interrupted for: its own scheduling deadline, and on
-// the boot processor the machine's timer queue as well. The queue is one processor's to service --
-// processTimers walks a single global queue -- so no other processor arms for it.
+// The earliest time this processor must be interrupted: its own scheduling deadline, plus the
+// machine's timer queue on the boot processor. processTimers services one global queue on one
+// processor, so other processors do not arm for it.
 static uint64_t localDeadline() {
   auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
 
@@ -88,14 +88,12 @@ static uint64_t localDeadline() {
   return deadline;
 }
 
-// Programs this processor's comparator for whatever localDeadline() now says, or stops it when
-// there is nothing left to be interrupted for. An initial count of zero stops the timer rather than
-// firing it, which is why nothing pending has to be spelled out rather than falling out of the
-// arithmetic.
+// Programs this processor's comparator for localDeadline(), or stops it if there is nothing to wait
+// for. An initial count of zero stops the timer rather than firing it, so "nothing pending" must be
+// handled explicitly.
 //
-// The caller is already at timer level. Everything that arms the timer also reads the deadlines it
-// is armed from, and the handler doing so in the middle of this would arm for a deadline that is
-// about to be overwritten.
+// The caller is already at timer level. Everything that arms the timer reads the deadlines it arms
+// from, and the handler doing so mid-way would arm for a deadline about to be overwritten.
 static void armLocalTimerAtTimerLevel() {
   assert(getIrql() >= Irql::kTimer);
 
@@ -108,7 +106,7 @@ static void armLocalTimerAtTimerLevel() {
 
   auto now = getMonotonicTicks();
 
-  // A deadline in the past asks for the soonest the timer can manage rather than none at all.
+  // A deadline in the past asks for the soonest possible interrupt, not none.
   setApicTimer((deadline < now) ? 0 : (deadline - now));
 }
 
@@ -141,21 +139,21 @@ void requestTimer(uint64_t microseconds) {
       continue;
     }
 
-    // Set the timer on the BSP, which is the processor that services the queue.
+    // Queue the DPC on the BSP, which services the queue.
     SetTimerDpc.queue(0);
     return;
   }
 }
 
 void requestPreemption(uint64_t microseconds) {
-  // At timer level for the whole of it, so that the handler cannot land between lowering the
-  // deadline and arming for it and leave the timer armed for the deadline this one replaced.
+  // At timer level throughout, so the handler cannot run between lowering the deadline and arming
+  // for it and leave the timer armed for the replaced deadline.
   InterruptProtection::Region protection(Irql::kTimer);
 
   auto &deadline = currentPcb()->schedulerDeadline;
 
-  // This processor's own field, so the only thing that can be racing is this processor's timer
-  // handler, which the level above has shut out. A plain compare and store is enough.
+  // This processor's own field, so only this processor's timer handler could race, and the level
+  // above excludes it. A plain compare and store suffices.
   if (microseconds < deadline.load()) {
     deadline.store(microseconds);
   }
@@ -168,8 +166,8 @@ void sleep(uint64_t minTime, uint64_t maxTime) {
   timer->set(Timer::Type::kRelative, minTime, maxTime);
   timer->wait();
 
-  // The wait can end without the timer having fired, since a thread asked to terminate is taken out
-  // of it. Left armed, it would be a deadline the thread's next wait has to work around.
+  // The wait can end without the timer firing, since a thread asked to terminate is removed from
+  // it. Left armed, it would interfere with the thread's next wait.
   timer->cancel();
 }
 
@@ -180,26 +178,26 @@ void stall(uint64_t microseconds) {
   }
 }
 
-// Every processor arms its own comparator, so this arrives on whichever one asked. Only the boot
-// processor has the machine's timer queue to answer for; the rest are here for their own scheduling
-// deadline alone.
+// Each processor arms its own comparator, so this arrives on the processor that asked. Only the
+// boot processor services the machine's timer queue; the others only have their scheduling
+// deadline.
 void timerHandler(TrapFrame *frame) {
   auto now = getMonotonicTicks();
 
-  // Given up before the scheduler is asked for anything, because what the scheduler does next is
-  // decide what runs here and ask for a fresh deadline for it. Left standing, a deadline already
-  // passed would hold the armed time in the past and bring this handler straight back.
+  // Clear an expired scheduling deadline before calling the scheduler, which picks what runs next
+  // and requests a new deadline for it. Left in place, it would keep the armed time in the past and
+  // bring this handler straight back.
   //
-  // A deadline still in the future is one the comparator ran early against -- the count is scaled
-  // and can land a fraction short -- and it stays, so that arming below asks for the rest of it.
+  // A deadline still in the future means the comparator fired slightly early (the count is scaled),
+  // so it is kept and arming below requests the remainder.
   auto &deadline = currentPcb()->schedulerDeadline;
   if (deadline.load() <= now) {
     deadline.store(kNoDeadline);
   }
 
   if (currentPcb()->number == 0) {
-    // The same for the timer queue: expired means the deferred call below owns it from here, and
-    // unexpired means this was an early wake and the arming below asks for the remainder.
+    // Likewise for the timer queue: if expired, the DPC below takes it over; if not, this was an
+    // early wake and arming requests the remainder.
     if (NextDueTime <= now) {
       NextDueTime = -1;
     }
@@ -209,8 +207,8 @@ void timerHandler(TrapFrame *frame) {
 
   armLocalTimerAtTimerLevel();
 
-  // The other reason a timer is ever set. A thread whose quantum is up is preempted from here,
-  // and nowhere else: every other path into the scheduler runs because a thread became ready.
+  // The other reason to set a timer. Expired quanta are only preempted here; every other path into
+  // the scheduler is a thread becoming ready.
   reschedule();
 }
 } // namespace desktop::kernel

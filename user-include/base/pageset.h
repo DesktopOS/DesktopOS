@@ -15,45 +15,41 @@ namespace desktop::base {
 
 class PagesetRef;
 
-// A pageset this holds the last word on. Closing it releases every page in it that no mapping still
-// names -- a mapping keeps the pages alive on its own, which is what lets a pageset outlive the
-// handle it was created with.
+// An owned pageset. Closing it frees pages no mapping still uses; mappings keep pages alive on
+// their own, so a pageset can outlive the handle it was created with.
 using Pageset = Owned<PagesetRef>;
 
-// A container of pages, which is what a mapping maps and what two processes share when they share
-// memory. It has no address of its own: <base/vmar.h> is where one is given.
+// A container of pages: what mappings map, and what processes share to share memory. It has no
+// address until mapped with <base/vmar.h>.
 class PagesetRef : public ObjectRef<PagesetTag, PagesetRef> {
 public:
   using ObjectRef::ObjectRef;
 
   PagesetRef(PagesetHandle handle, size_t size) : ObjectRef(handle), size_(size) {}
 
-  // The extent it was created with, rounded up to whole pages by the operating system. Zero for one
-  // adopted from a handle alone -- a handle that arrived in a channel message says nothing about
-  // how large what it names is, and there is no call to ask.
+  // The size it was created with, rounded up to whole pages. Zero if adopted from a bare handle,
+  // since a received handle does not say how large its pageset is and no call reports it.
   size_t size() const { return size_; }
 
-  // Says which pages exist. The offset must be page aligned, the whole range must lie within the
-  // pageset, and a page that is already there is left as it is, so allocating over what is already
-  // allocated costs nothing.
+  // Allocates pages. The offset must be page aligned and the range within the pageset; pages
+  // already allocated are left alone, so reallocating is free.
   //
-  // A page is produced when a mapping first touches it rather than here, so a range larger than the
-  // memory that ends up in it costs nothing until it is used.
+  // Pages are produced when a mapping first touches them, so an oversized range costs nothing until
+  // used.
   void alloc(size_t offset, size_t size) const { check(pagesetAlloc(handle_, offset, size)); }
 
-  // Makes it larger, which is what a file that grew needs. Never smaller: a mapping keeps the
-  // window it was given. Existing mappings do not grow with it, so reaching the new pages means
-  // mapping again.
+  // Grows the pageset, as for a file that grew. Never shrinks, since mappings keep their windows.
+  // Existing mappings do not grow, so new pages must be mapped again.
   void resize(size_t size) {
     check(pagesetResize(handle_, size));
     size_ = size;
   }
 
-  // An empty pageset of `size` bytes, carrying every right a pageset handle can.
+  // An empty pageset of `size` bytes, with every right.
   static Pageset create(size_t size);
 
-  // A pageset over memory that is already at a physical address, every page of which exists from
-  // the start. `system` must carry kCreatePhysicalPageset.
+  // A pageset over memory at an existing physical address, every page present from the start.
+  // `system` needs kCreatePhysicalPageset.
   static Pageset createPhysical(SystemHandle system, uintptr_t address, size_t size);
 
   // A physical view restricted to one cache mode. revoke() must be called before the underlying
@@ -64,9 +60,8 @@ public:
   // Permanently invalidates this pageset and every duplicate or mapping of it.
   void revoke() const { check(pagesetRevoke(handle_)); }
 
-  // A pageset over one contiguous block of memory, with `address` set to where that block is.
-  // `addressLimit` bounds where the pages may come from, or zero for no bound. `system` must carry
-  // kCreateContiguousPageset.
+  // A pageset over one contiguous block, with `address` receiving its location. `addressLimit`
+  // bounds the physical addresses used, or zero for none. `system` needs kCreateContiguousPageset.
   static Pageset createContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
                                   uintptr_t &address);
 
@@ -75,12 +70,11 @@ public:
   static Pageset createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
                                uintptr_t *addresses);
 
-  // The archive the system booted from. Every caller gets a handle to the one pageset, so it
-  // carries neither kWrite nor kAlloc.
+  // The boot archive. Every caller gets the same pageset, so the handle lacks kWrite and kAlloc.
   static Pageset bootArchive();
 
-  // What the kernel found on this machine, as <desktop/device_table.h> reads it. NotFoundException
-  // on a machine whose startup builds no table.
+  // The kernel's device table, as <desktop/device_table.h> reads it. Throws NotFoundException if
+  // the machine's startup builds none.
   static Pageset deviceTable();
 
 protected:

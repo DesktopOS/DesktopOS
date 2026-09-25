@@ -54,63 +54,55 @@ constexpr size_t kPageSize = 0x1000;
 // be closed or replaced by dup2(). See services/output.md.
 constexpr int kStandardStreams = 3;
 
-// As many descriptors as one process may hold. There is nothing below this to run out of, so the
-// only thing a limit is for is refusing dup2(fd, 1 << 30) rather than trying to size a table for
-// it.
+// Maximum descriptors per process. Nothing underneath runs out; the limit exists to refuse things
+// like dup2(fd, 1 << 30) rather than sizing a table for them.
 constexpr int kDescriptorLimit = 4096;
 
 bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
 }
 
-// One open file: the pages it lives in, where this process put them, and how far a reader has got.
-//
-// The channel it was opened on is not kept. What a descriptor is for is the bytes, and the bytes
-// are the pageset; the file system holds the file for as long as anything holds a handle to its
-// pages, so closing the channel here costs nothing and saves a channel per open file.
+// One open file: its pageset, where it is mapped, and the read position.
 struct FileDescription {
   base::Pageset pages;
   base::Vmar reservation;
   const uint8_t *at = nullptr;
 
-  // The channel the file was opened on, kept only for a descriptor that can write.
+  // The channel the file was opened on, kept only for writable descriptors.
   //
-  // A reader does not need it: what a descriptor is for is the bytes, and the bytes are the
-  // pageset. A writer does -- setting the length and writing back are things only the file system
-  // can do, and both are asked of the file rather than of its pages.
+  // Readers only need the pageset. Writers also need the file: setting the length and writing back
+  // are requests to the file system, not operations on pages.
   base::Channel channel;
   bool writable = false;
 
-  // Whether anything has been written through the mapping since it was last flushed, so that
-  // closing a descriptor nothing wrote to costs no message.
+  // Whether anything was written through the mapping since the last flush, so closing an unwritten
+  // descriptor sends no message.
   bool dirty = false;
 
-  // Where in the pageset the file begins, which is not always zero: the boot archive is one pageset
-  // holding every file it has, and each of them is a window onto it.
+  // The file's offset within the pageset, not always zero: the boot archive is one pageset holding
+  // every file, each a window onto it.
   uint64_t window = 0;
   uint64_t size = 0;
   uint64_t position = 0;
   uint64_t device = 0;
 
-  // What map() said about the file besides its bytes. Kept so that fstat() on an open descriptor
-  // answers without a second message -- which is why File.map returns them at all.
+  // Metadata map() returned with the pages, kept so fstat() on an open descriptor needs no second
+  // message (which is why File.map returns it).
   uint64_t modified = 0;
   uint64_t inode = 0;
   bool readOnly = false;
 
-  // Used only for a walk asked to stop at a symbolic link. A link is not opened as a file and has
-  // no pages; its bytes are the target Directory.readLink returned.
+  // Only for a walk told to stop at a symbolic link. A link is not opened as a file and has no
+  // pages; its bytes are the target Directory.readLink returned.
   bool symbolic = false;
   std::string target;
 };
 
-// A descriptor that is neither a file nor a stream: a fixed run of bytes somebody supplied, read
-// once and then finished with.
+// A descriptor over a fixed run of caller-supplied bytes, read once.
 //
-// What a here-document is. Upstream zsh writes one to a temporary file, opens it and unlinks it,
-// which needs a writable temporary directory and needs a removed file to stay readable --
-// Directory.remove says in so many words that it does not, because the blocks behind the name are
-// given back. There is nothing to remove here and nothing for a freed block to be read out of.
+// This is what a here-document needs. Upstream zsh writes a temporary file, opens and unlinks it,
+// which needs a writable temporary directory and a removed file that stays readable;
+// Directory.remove frees the blocks, so that does not work here.
 struct MemoryDescription {
   std::vector<uint8_t> bytes;
   uint64_t position = 0;
@@ -120,16 +112,16 @@ struct MemoryDescription {
 // releases the table lock before waiting, so a blocked pipe leaves other descriptors
 // usable. Stream servers expose pipe ends to child processes.
 struct PipeDescription {
-  // What ports/zsh/launcher.cpp gives a pipeline stage, so that a pipe made here and a pipe made
-  // by the shell hold the same amount before a writer has to wait.
+  // The same size ports/zsh/launcher.cpp gives pipeline stages, so pipes from either source buffer
+  // the same amount before a writer waits.
   static constexpr size_t kCapacity = 64 * 1024;
 
   std::mutex lock;
   std::condition_variable changed;
   std::deque<uint8_t> bytes;
 
-  // How many descriptors are still open on each end. A read sees end-of-file when the buffer is
-  // empty and no writer is left; a write fails when no reader is.
+  // Open descriptors on each end. A read sees end of file when the buffer is empty and no writer
+  // remains; a write fails when no reader remains.
   size_t readers = 0;
   size_t writers = 0;
 
@@ -145,23 +137,20 @@ struct PipeDescription {
     }
 
     if (moved) {
-      // Room appeared, so a writer that had filled it can go on.
+      // Room is available, so a blocked writer can continue.
       changed.notify_all();
     }
 
-    // Zero with no writer left is end of file, which is what a caller reads as the pipe being
-    // finished rather than as an error.
+    // Zero bytes with no writer left is end of file, not an error.
     *transferred = static_cast<long>(moved);
     return 0;
   }
 
-  // Everything, or as much as there was a reader for.
+  // Writes everything, or as much as a reader remains for.
   //
-  // **Not what fits.** A blocking write returns when it has written all of it -- POSIX says so in
-  // as many words -- and more than the buffer holds is the ordinary case rather than the odd one:
-  // half a megabyte through a 64 KiB pipe is four hundred waits for the reader to make room. A
-  // short return here instead looks to a caller like a pipe that quietly truncates, because
-  // os.write() and write(2) alike report the count and say nothing else.
+  // Not just what fits: POSIX requires a blocking write to return once it has written everything,
+  // and writing more than the buffer holds is normal (512 KiB through a 64 KiB pipe waits for the
+  // reader many times). A short return would look to callers like silent truncation.
   int write(const void *from, size_t count, long *transferred) {
     const auto *in = static_cast<const uint8_t *>(from);
     size_t done = 0;
@@ -170,10 +159,9 @@ struct PipeDescription {
     while (done < count) {
       changed.wait(held, [this] { return (bytes.size() < kCapacity) || !readers; });
 
-      // Nobody left to read it. POSIX raises SIGPIPE as well as answering EPIPE; nothing here
-      // delivers a signal that was not asked for by a terminal read, so the error is the whole of
-      // it -- which is what a caller that ignores SIGPIPE sees on any system. What was already
-      // written is reported instead when there is some, since those bytes are really in there.
+      // No reader left. POSIX also raises SIGPIPE, but nothing here delivers unrequested signals,
+      // so the error is all (as for a caller ignoring SIGPIPE anywhere). Bytes already written are
+      // reported instead if there were any.
       if (!readers) {
         if (!done) {
           return EPIPE;
@@ -193,18 +181,18 @@ struct PipeDescription {
     return 0;
   }
 
-  // Both directions, without waiting for either. A pipe with no writer left is readable because
-  // the read that reports end of file completes at once, and one with no reader left is writable
-  // because the write that reports EPIPE does too.
+  // Readiness in both directions, without waiting. A pipe with no writers is readable (the read
+  // returns end of file immediately), and one with no readers is writable (the write returns EPIPE
+  // immediately).
   void readiness(bool writer, bool *readable, bool *writable) const {
     *readable = !writer && (!bytes.empty() || !writers);
     *writable = writer && ((bytes.size() < kCapacity) || !readers);
   }
 };
 
-// One more descriptor on an end, and one fewer. Both are called with the table lock held and take
-// the pipe's lock inside it, which is the only order these two are ever taken in -- reading and
-// writing take the pipe's alone, having let go of the table's.
+// Add and remove a descriptor on one end. Called with the table lock held, taking the pipe lock
+// inside it, the only order these locks are ever taken in; reads and writes take only the pipe
+// lock, after releasing the table lock.
 inline void attachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
   if (!pipe) {
     return;
@@ -226,21 +214,19 @@ inline void detachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer
     }
   }
 
-  // The last writer closing is what turns a waiting read into end of file, and the last reader
-  // closing is what turns a waiting write into EPIPE. Both are somebody else's wait, so the wake
-  // has to happen here rather than being noticed later.
+  // The last writer closing turns a waiting read into end of file, and the last reader closing
+  // turns a waiting write into EPIPE. Both affect other threads' waits, so wake them now.
   pipe->changed.notify_all();
 }
 
 struct DirectoryEntry {
   std::string name;
 
-  // What readdir reports as d_type, kept as the schema's own value rather than as a pair of flags:
-  // the three are exclusive and the translation belongs in one place.
+  // readdir's d_type, kept as the schema's value rather than flags: the kinds are exclusive, and
+  // the translation belongs in one place.
   ::Kind kind = ::Kind::FILE;
 
-  // What readdir reports as d_ino. Zero for a backend that numbers nothing, which readEntries
-  // below stands in for rather than repeating across every entry.
+  // readdir's d_ino. Zero for backends without inode numbers; readEntries substitutes a value.
   uint64_t inode = 0;
 };
 
@@ -257,36 +243,34 @@ struct Descriptor {
   bool open = false;
   int stream = -1;
 
-  // What it was opened with, which is what fcntl(F_GETFL) reports and what O_APPEND is remembered
-  // in. A duplicate shares it, as it shares the position.
+  // The open flags, reported by fcntl(F_GETFL) and recording O_APPEND. Shared by duplicates, like
+  // the position.
   int flags = 0;
 
   std::shared_ptr<FileDescription> file;
   std::shared_ptr<DirectoryDescription> directory;
   std::shared_ptr<MemoryDescription> memory;
 
-  // One end of a pipe. Which end is not a property of the object -- both descriptors share it --
-  // so it is recorded here, and a duplicate carries it along with the pointer.
+  // One end of a pipe. Both ends share the object, so which end this is is recorded here and copied
+  // by duplicates.
   std::shared_ptr<PipeDescription> pipe;
   bool writer = false;
 
-  // The canonical path this was opened as, which is what makes openat() and fstatat() possible.
+  // The canonical path this was opened as, which enables openat() and fstatat().
   //
-  // A path rather than a handle, because the namespace resolves one component per message from a
-  // Directory capability and a descriptor does not keep the channel it was opened on -- see
-  // FileDescription. Re-walking from the root costs a message per component, which is what a walk
-  // pays today anyway; holding the directory channel open instead is the thing to do when a walk
-  // is slow because of this, and it is a change to what a descriptor keeps rather than to what
-  // openat() means.
+  // A path rather than a handle because the namespace resolves one component per message from a
+  // Directory capability, and a descriptor does not keep its channel (see FileDescription).
+  // Re-walking from the root costs a message per component, the same as any walk. If this becomes
+  // slow, keeping the directory channel open is the fix; it changes what a descriptor stores, not
+  // what openat() means.
   std::string path;
 };
 
-// Everything the process holds on behalf of its descriptors.
+// Everything the process holds for its descriptors.
 //
-// One executor of its own rather than the program's. A system dependency is a synchronous call made
-// from inside the C library, so the message it sends has to be waited for there and then; running a
-// loop of this library's own is what that means, and it is on a port of its own so that a program
-// running an executor of its own has nothing taken off it.
+// Uses its own executor rather than the program's. System dependencies are synchronous calls from
+// inside the C library, so each message must be waited for immediately; this runs its own loop, on
+// its own port, so it takes nothing from a program running its own executor.
 class Files {
 public:
   Files();
@@ -295,13 +279,13 @@ public:
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
 
-  // The pipe behind a descriptor, or null. Handed out so that the waiting can happen with the
-  // table lock let go -- see the note on PipeDescription.
+  // The pipe behind a descriptor, or null. Returned so waiting can happen after releasing the table
+  // lock; see PipeDescription.
   std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
-  // A terminal read that a window change or an interrupt ended reports the signal it owes rather
-  // than delivering it: the handler is the program's own code, and it runs with the table lock let
-  // go. See readFile below.
+  // A terminal read ended by a window change or interrupt returns the signal owed rather than
+  // delivering it: the handler is the program's code and runs after the table lock is released. See
+  // readFile.
   int read(int descriptor, void *buffer, size_t count, long *transferred, int *raised);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
@@ -338,49 +322,44 @@ public:
   SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
 
 private:
-  // The namespace, opened on the first call that needs it rather than at startup: opening it starts
-  // the whole storage stack, and a program that never opens a file should not pay for that.
+  // Connects to the namespace on first need rather than at startup: opening it starts the whole
+  // storage stack, which a program that never opens a file should not pay for.
   bool reach();
 
-  // The console, opened once on first use. Separate from reach() because the two are independent:
-  // a program that only prints never opens the namespace, and one that only reads files never
-  // opens the console.
+  // Connects to the console on first use. Independent of reach(): a program that only prints never
+  // opens the namespace, and one that only reads files never opens the console.
   bool reachConsole();
 
-  // What one of the three descriptors writes to: the stream this process was given for it, or the
-  // console when it was given none.
+  // Where one of the standard descriptors writes: the stream this process was given, or the console
+  // if none.
   rpc::Stream::Client *streamFor(int descriptor);
 
-  // The stream this process was given for one of the three, and nothing opened on its behalf. What
-  // isTerminal() asks, so that deciding how to buffer a stream never opens a console.
+  // The stream this process was given for a standard descriptor, without opening anything.
+  // isTerminal() uses it, so deciding how to buffer never opens a console.
   rpc::Stream::Client *givenStreamFor(int descriptor);
 
-  // The channel this process was built holding for one of the three, which is invalid for a
-  // descriptor nobody chose one for.
+  // The channel this process was created with for a standard descriptor; invalid if none was given.
   static ChannelHandle givenChannelFor(int descriptor);
 
-  // The transport under what streamFor() resolved: the descriptor's own when it was given a
-  // stream, and the console's when it fell back to that. What says whether a call that failed
-  // failed because the far end has gone.
+  // The transport behind what streamFor() resolved: the descriptor's own stream, or the console's.
+  // Used to tell whether a failed call means the far end has gone.
   base::rpc::Client *transportFor(int stream);
 
-  // Whether one of the three is a terminal. A stream that will not say is not one, which is the
-  // same reading as ENOTTY: a pipe answers false, and a capture in a test implements no mode at
-  // all and so answers nothing. A descriptor nobody gave this process a stream for answers yes
-  // without opening anything, because what it would write through is the console or the debug
-  // port and both are terminals.
+  // Whether a standard descriptor is a terminal. A stream that does not implement the mode query is
+  // not (like ENOTTY): a pipe answers false, and a test capture implements no mode. A descriptor
+  // with no given stream answers yes without opening anything, since it writes to the console or
+  // debug port, both terminals.
   bool isTerminal(int stream);
 
-  // Which of the three streams this process's terminal is, or -1 when none of them is one.
+  // Which standard stream is this process's terminal, or -1 if none.
   //
-  // What /dev/tty names is the terminal, not descriptor zero. `command | more` gives the pager a
-  // pipe on descriptor zero, and the keyboard it opens /dev/tty to read a keypress from is the one
-  // it is printing to. Reading the pipe instead returns end of file forever, which upstream more
-  // answers by redrawing its prompt rather than by stopping.
+  // /dev/tty is the terminal, not descriptor zero: `command | more` gives the pager a pipe on
+  // descriptor zero, while the keyboard it reads keypresses from via /dev/tty is the one it prints
+  // to. Reading the pipe would return end of file forever, which more answers by redrawing its
+  // prompt.
   //
-  // There are no sessions here, so a process's terminal is whichever of the three streams it was
-  // built with is one. Standard input first, because that is the one a program reading its terminal
-  // was given whenever anything gave it one.
+  // There are no sessions, so the terminal is whichever standard stream is one. Standard input is
+  // checked first, since a program reading its terminal is normally given it there.
   int terminalStream();
 
   Descriptor *find(int descriptor) {
@@ -394,34 +373,32 @@ private:
 
   int place(Descriptor opened, int minimum, int *descriptor);
 
-  // Walks to a path and maps what it names. The status is an errno.
+  // Walks to a path and maps what it names. Returns an errno.
   int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
   int list(const char *path, DirectoryDescription &directory);
   int normalize(const char *path, std::string &normalized) const;
 
-  // Makes a name in the directory that will hold it, which is what O_CREAT and mkdir() both do.
-  // The path is already resolved, which is what separates this from makeDirectory below.
+  // Creates a name in its parent directory, as O_CREAT and mkdir() do. Takes an already resolved
+  // path, unlike makeDirectory.
   int create(const std::string &resolved, bool directory);
 
-  // Asks the file to be a different length, and re-maps when it grew past the pages it had. A
-  // mapping keeps the window it was given, so reaching what a file grew into means mapping again.
+  // Sets a file's length, remapping if it grew past its pages. A mapping keeps its window, so
+  // reaching the new part means mapping again.
   int setLength(FileDescription &file, uint64_t length);
 
-  // Writes back what has been written through a file's pages.
+  // Writes back what was written through a file's pages.
   int flush(FileDescription &file);
 
-  // normalize(), but against a descriptor's directory instead of the working directory. An
-  // absolute path and AT_FDCWD both mean the working directory, which is what the *at() family
-  // says they mean.
+  // normalize(), relative to a directory descriptor instead of the working directory. Absolute
+  // paths and AT_FDCWD mean the working directory, as the *at() functions specify.
   int resolveAt(int directory, const char *path, std::string &normalized);
   int streamOf(int descriptor);
 
-  // The stream behind a descriptor that is one of the three, or a duplicate of one. Null for a
-  // file, which is what makes ENOTTY the answer to asking a file about its terminal.
+  // The stream behind a standard descriptor or a duplicate of one; null for a file, so terminal
+  // queries on a file return ENOTTY.
   //
-  // A program asking for terminal modes or a window size is asking about the thing it writes
-  // through, so this resolves the console the way writing does. isTerminal() is the one that must
-  // not: nothing asks it on purpose.
+  // Programs asking for terminal modes or window size are asking about what they write to, so this
+  // resolves the console the way writing does. isTerminal() must not open it.
   rpc::Stream::Client *terminalFor(int descriptor) {
     auto stream = streamOf(descriptor);
     return (stream >= 0) ? streamFor(stream) : nullptr;
@@ -435,7 +412,7 @@ private:
   std::unique_ptr<rpc::Directory::Client> root_;
   uint64_t rootDevice_ = 0;
 
-  // Held by pointer and never moved, because a mapping handed out names the pageset one holds.
+  // Stored by pointer and never moved, since mappings handed out refer to the pageset held here.
   std::vector<Descriptor> descriptors_;
   std::string cwd_ = "/";
 
@@ -443,25 +420,23 @@ private:
   std::unique_ptr<base::rpc::Client> consoleTransport_;
   std::unique_ptr<rpc::Stream::Client> console_;
 
-  // One per descriptor a program starts with, resolved on first use.
+  // The standard descriptors, resolved on first use.
   //
-  // `client` is what writing goes through and is not always owned: a descriptor given a stream of
-  // its own owns the two below it, and one that fell back to the console points at the console's,
-  // which several descriptors share. Resolving once and keeping the answer is what stops every
-  // write asking the service registry again.
+  // `client` is what writes use and is not always owned: a descriptor given its own stream owns the
+  // two members below, while one that fell back to the console points at the shared console client.
+  // Resolving once avoids querying the service registry on every write.
   struct Stream {
     bool reached = false;
     rpc::Stream::Client *client = nullptr;
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::Stream::Client> owned;
 
-    // Whether it is a terminal, asked of it once. Separate from `reached` because writing to a
-    // stream should not cost the question: a program that only prints never needs the answer, and
-    // one that calls isatty() or fstat() asks for it there.
+    // Whether it is a terminal, asked once. Separate from `reached` so writing does not need the
+    // answer: only isatty() and fstat() ask.
     //
-    // Answered once and kept, including the answer a descriptor nothing was given for is given
-    // without asking anything. stdio decides how to buffer a stream from the first answer it gets,
-    // so a later one that disagreed would change nothing except what this says.
+    // The answer is cached, including the one given without asking for descriptors with no stream.
+    // stdio chooses buffering from its first answer, so a later different answer would change
+    // nothing.
     bool asked = false;
     bool terminal = false;
   };
@@ -473,18 +448,17 @@ private:
 // until file access is needed, so constructing the descriptor table stays independent
 // of storage startup. An invalid PWD causes relative-path lookup to fail.
 Files::Files() {
-  // The three a process was built holding. Ordinary entries, so that closing one closes it and
-  // dup2() may put a file where one of them was -- which is what a shell does to redirect. What
-  // each of them writes to is resolved on first use; see streamFor().
+  // The standard descriptors are ordinary entries, so closing one closes it and dup2() can replace
+  // one with a file, as shells do to redirect. Their targets are resolved on first use; see
+  // streamFor().
   descriptors_.resize(kStandardStreams);
   for (int stream = 0; stream < kStandardStreams; ++stream) {
     auto &entry = descriptors_[static_cast<size_t>(stream)];
     entry.open = true;
     entry.stream = stream;
 
-    // Both directions, whichever of the three it is: a terminal is one object read and written
-    // through the same channel, and a duplicate of one has to report the same -- see
-    // services/terminal.md for what zsh does with the answer.
+    // Read and write for all three: a terminal is one object read and written through the same
+    // channel, and duplicates must agree. See services/terminal.md for how zsh uses this.
     entry.flags = O_RDWR;
   }
 
@@ -500,8 +474,8 @@ Files::Files() {
 }
 
 Files &files() {
-  // Built on first use rather than at startup, so that a program linking this library but never
-  // opening a file makes no port and no executor.
+  // Created on first use, so a program linking this library but never opening a file creates no
+  // port or executor.
   static Files instance;
   return instance;
 }
@@ -514,7 +488,7 @@ std::mutex &tableLock() {
   return lock;
 }
 
-// The one message this library sends that is not about a file: which channel the namespace is on.
+// Finds the namespace's channel, the only non-file message this library sends.
 base::Task reachNamespace(base::Executor &executor, ChannelHandle bootstrap, ChannelHandle &found) {
   base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
   rpc::ServiceRegistry::Client registry(transport);
@@ -594,7 +568,7 @@ SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
   return root.isValid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
-// The one message the console needs before it can be written to: which channel it is on.
+// Finds the console's channel, needed before it can be written to.
 base::Task reachConsoleService(base::Executor &executor, ChannelHandle bootstrap,
                                ChannelHandle &found) {
   base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
@@ -613,19 +587,18 @@ base::Task reachConsoleService(base::Executor &executor, ChannelHandle bootstrap
   executor.stop();
 }
 
-// Whether a failed call means the far end has gone rather than one call going wrong.
+// Whether a failed call means the far end is gone rather than one call failing.
 //
-// kNotFound is what writing to a closed channel answers, kCanceled is what a pending call is
-// failed with when the reader ends under it, and a transport that has finished has seen the close
-// itself. The first two are what the very first call after a hangup gets: the reader may not have
-// had its turn yet, so finished() alone would answer that one wrongly.
+// kNotFound is what writing to a closed channel returns, kCanceled is how pending calls fail when
+// the reader ends, and a finished transport has seen the close. The first two cover the first call
+// after a hangup, before the reader has run, when finished() alone would be wrong.
 bool streamGone(SystemCallError status, const base::rpc::Client &transport) {
   return (status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled) ||
          transport.finished();
 }
 
-// One write, which is a message and not a memcpy: a console is not a file and its bytes are not
-// pages. See services/files.md on why the two are different in the type.
+// One write, a message rather than a memcpy: a console is not a file and has no pages. See
+// services/files.md.
 base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console,
                           const void *buffer, size_t count, long &written, int &error) {
   auto request = console.writeRequest();
@@ -642,8 +615,8 @@ base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console
   executor.stop();
 }
 
-// One stream read. Unlike a file read this sends a message, because a stream has no pages to map;
-// the service keeps the request pending for as long as it takes input to become available.
+// One stream read. Unlike a file read this sends a message, since a stream has no pages; the
+// service holds the request until input is available.
 base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
                           const base::rpc::Client &transport, void *buffer, size_t count,
                           long &read, int &error, int &signal) {
@@ -652,9 +625,8 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
 
   auto received = co_await request.send();
   if (!received.ok()) {
-    // A terminal that has gone is the end of its input, and no bytes read is how that is said. A
-    // reader told EIO instead goes round its loop and asks again; one told the input ended stops,
-    // which is what closing the window meant.
+    // A terminal that has gone means the end of its input, reported as zero bytes. EIO would make a
+    // reader retry; end of input makes it stop, which is what closing the window meant.
     error = streamGone(received.status(), transport) ? 0 : EIO;
   } else {
     switch (received.results().getEvent()) {
@@ -685,9 +657,8 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
   executor.stop();
 }
 
-// What the terminal behind a stream is doing, and how big it is. Three messages rather than one
-// because they are three questions: what a caller may not change, what it may, and what neither of
-// them is.
+// The terminal's mode and size. Three messages because they are three questions: what the caller
+// cannot change, what it can, and the size.
 base::Task modeOfStream(base::Executor &executor, rpc::Stream::Client &stream,
                         base::TerminalSettings &mode, bool &terminal, int &error) {
   auto answered = co_await stream.modeRequest().send();
@@ -744,9 +715,9 @@ base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stre
                              int &error) {
   auto answered = co_await stream.readinessRequest().send();
   if (!answered.ok()) {
-    // A stream that has gone is ready both ways: the read that reports the end of it and the write
-    // that fails both answer at once rather than waiting. An error here fails poll() instead, and
-    // a caller that polls around a delay then has no delay left.
+    // A stream that has gone is ready both ways, since the read reporting its end and the failing
+    // write both complete immediately. Returning an error would fail poll(), and a caller polling
+    // around a delay would lose the delay.
     readable = writable = streamGone(answered.status(), transport);
     error = readable ? 0 : EIO;
   } else {
@@ -782,10 +753,9 @@ base::Task releaseForegroundOfStream(base::Executor &executor, rpc::Stream::Clie
   executor.stop();
 }
 
-// Walks to a path, and maps what it named if it named a file.
-// The root, which is the one directory nothing walks to: locate() short-circuits it because there
-// are no components to resolve. It still has to say what it is, or stat("/") reports an inode of
-// zero and every comparison against it succeeds.
+// Describes the root, which locate() handles without walking since it has no components. It must
+// still report its attributes, or stat("/") gives inode zero and every comparison against it
+// matches.
 base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root, uint64_t device,
                         FileDescription &into) {
   into.device = device;
@@ -799,6 +769,7 @@ base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root, 
   executor.stop();
 }
 
+// Walks to a path, and maps what it names if it is a file.
 base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
                 uint64_t device, FileDescription &into, bool &directory, bool followLast,
                 int &error) {
@@ -830,11 +801,10 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     directory = true;
     error = 0;
 
-    // One more message, to ask the directory when it was written. It cannot come from the walk
-    // that reached it: what a directory knows about itself is in the entry its parent holds, and
-    // each component here was opened by name rather than listed. A backend that records nothing
-    // answers zero, and one that does not answer at all leaves it zero -- neither is a reason to
-    // fail an open. See Directory.info in services/filesystem.capnp.
+    // One more message to get the directory's modification time. The walk cannot provide it: a
+    // directory's own attributes are in its parent's entry, and each component was opened by name
+    // rather than listed. A backend that records nothing returns zero, and one that does not answer
+    // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
     base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
     rpc::Directory::Client asked(transport);
     transport.start();
@@ -859,8 +829,8 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   auto placed = co_await file.mapRequest().send();
   transport.stop();
 
-  // Kept for a writer and closed for a reader. Setting the length and writing back are asked of the
-  // file, so a descriptor that can do either has to keep the channel it was opened on.
+  // Kept for writers, closed for readers: setting the length and writing back are requests to the
+  // file, so a descriptor that can do either keeps its channel.
   if (into.writable) {
     into.channel = base::Channel(opened.file);
   } else {
@@ -885,16 +855,15 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   }
 
   try {
-    // A pageset arriving over a channel says nothing about how large it is, so what it is adopted
-    // as is what the window says it has to be. The whole of it is mapped rather than the file's own
-    // pages, so that an offset into the pageset is an offset into this mapping too -- which is what
-    // a read has to be arithmetic on.
+    // A received pageset does not say its size, so it is adopted at the window's size. The whole
+    // pageset is mapped, not just the file's pages, so an offset in the pageset is an offset in
+    // this mapping too, which reads rely on.
     into.pages = base::Pageset(base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
     into.reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
 
-    // A writable window, for a descriptor that can write. The kernel refuses one over a handle
-    // without the right, which is what a read-only mount hands out -- so this is where opening a
-    // file on the system volume for writing fails, whatever this library thought.
+    // A writable mapping for a writable descriptor. The kernel refuses one over a handle without
+    // write rights, which read-only mounts give out, so opening a file on the system volume for
+    // writing fails here.
     auto protection = into.writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead;
 
     into.at = reinterpret_cast<const uint8_t *>(
@@ -909,8 +878,8 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   executor.stop();
 }
 
-// Making a name, taking one out, and renaming one, which are three calls on the directory that
-// holds it rather than on a path. openParent is the walk that finds that directory.
+// Creating, removing and renaming a name, which are calls on the containing directory rather than
+// on a path. openParent finds that directory.
 base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, uint64_t rootDevice,
                       std::string path, int operation, bool directory, std::string second,
                       int &error) {
@@ -924,8 +893,8 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
     co_return;
   }
 
-  // A one-component path is a name in the directory the walk started from, and openParent hands
-  // back nothing for that: there is nothing above the root to give.
+  // A one-component path names something in the directory the walk started from, and openParent
+  // returns no directory for it.
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> owned;
   auto *held = &root;
@@ -948,8 +917,7 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
     auto made = co_await request.send();
     answer = made.status();
 
-    // A file created this way is reached again by opening it, so the handle it answers with is one
-    // nothing here wants.
+    // A file created this way is reopened later, so the handle returned here is not needed.
     if (made.ok() && made.handles.file.isValid()) {
       base::handleClose(made.handles.file);
     }
@@ -1045,8 +1013,8 @@ base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root
   co_return;
 }
 
-// Setting a file's length, and writing back what was written to it. Both are asked of the file
-// rather than of its pages, which is why a writable descriptor keeps the channel it was opened on.
+// Sets a file's length or writes back what was written. Both are requests to the file, not its
+// pages, which is why writable descriptors keep their channel.
 base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flushing,
                       uint64_t length, uint64_t &size, int &error) {
   error = EBADF;
@@ -1080,16 +1048,15 @@ base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flus
   co_return;
 }
 
-// The directory above a normalized path, which is what ".." names, and the path itself for the
-// root. Textual, because normalize() resolves ".." textually too -- what this describes has to be
-// what a program reaches when it reads the name and walks to it.
+// The parent of a normalized path (what ".." names), or the root itself. Textual, since normalize()
+// resolves ".." textually and this must match what a program reaches by walking the name.
 std::string parentOf(const std::string &path) {
   auto slash = path.rfind('/');
   return slash ? path.substr(0, slash) : "/";
 }
 
-// What a directory says its inode is, for one the caller is not otherwise opening. Zero for a
-// directory that cannot be reached or a backend that numbers nothing; the caller stands in for it.
+// A directory's inode, for one the caller is not otherwise opening. Zero if it cannot be reached or
+// the backend has no inode numbers; the caller substitutes a value.
 base::Async<uint64_t> inodeOf(base::Executor &executor, rpc::Directory::Client &root,
                               const std::string &path, uint64_t device) {
   if (path == "/") {
@@ -1148,9 +1115,8 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     directory = openedClient.get();
   }
 
-  // A directory descriptor must retain the same identity and attributes stat(path) reports. The
-  // listing itself describes the children, so ask the opened directory about itself once before
-  // dropping its channel.
+  // A directory descriptor must report the same identity and attributes as stat(path). The listing
+  // describes the children, so ask the directory about itself once before closing its channel.
   auto described = co_await directory->infoRequest().send();
   if (described.ok()) {
     into.modified = described.results().getModified();
@@ -1158,9 +1124,9 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     into.inode = described.results().getInode();
   }
 
-  // The two names every directory holds and no backend records. They are made here rather than in
-  // each filesystem so that the namespace's own directories and every mount point have them too,
-  // and so that a backend asking whether a directory is empty still sees an empty one as empty.
+  // The two entries every directory has and no backend records. Added here so the namespace's own
+  // directories and mount points have them too, and so backends checking whether a directory is
+  // empty still see it as empty.
   auto above = parentOf(path);
   auto aboveInode = into.inode;
   if (above != path) {
@@ -1196,13 +1162,11 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
   executor.stop();
 }
 
-// Whether a path names a directory by the way it is written rather than by what is at the end of
-// it: one ending in a slash, in "." or in "..". POSIX resolves such a path as if a "." were
-// appended to it, so its last component is never a symbolic link -- which is what makes lstat(".")
-// answer for the directory a walk ends in and not for a link that was followed to reach it.
+// Whether a path names a directory by how it is written: ending in a slash, ".", or "..". POSIX
+// resolves such a path as if "." were appended, so its last component is never a symbolic link,
+// which makes lstat(".") describe the directory rather than a link followed to reach it.
 //
-// normalize() below strips these components, so the question has to be asked of the path as the
-// caller wrote it.
+// normalize() removes these components, so this must check the path as the caller wrote it.
 bool namesDirectory(const char *path) {
   std::string_view text(path ? path : "");
   if (text.empty()) {
@@ -1301,8 +1265,8 @@ int Files::list(const char *path, DirectoryDescription &directory) {
   return error;
 }
 
-// The lowest free descriptor at or above a minimum, which is what open() promises and what makes
-// the close-then-open half of a shell's redirection land where it means to.
+// Places a descriptor in the lowest free slot at or above `minimum`, as open() requires, which
+// makes a shell's close-then-open redirection land where intended.
 int Files::place(Descriptor opened, int minimum, int *descriptor) {
   if (minimum < 0) {
     minimum = 0;
@@ -1332,30 +1296,26 @@ int Files::place(Descriptor opened, int minimum, int *descriptor) {
   return 0;
 }
 
-// open() is openat() against the working directory, and is not written out a second time here.
+// open() is openat() relative to the working directory.
 //
-// It used to refuse a directory with EISDIR, which is not what POSIX says and not what callers
-// expect: toybox's ls descends into a single directory named on the command line with a plain
-// open(), and its dirtree walk descends with openat(), so the two spellings have to mean the same
-// thing or the same walk works one way and fails the other. Reading such a descriptor is what
-// gets EISDIR, in read() below.
+// Directories may be opened, as POSIX allows: toybox's ls opens a directory named on its command
+// line with open(), and its dirtree walk uses openat(), so both must behave the same. Reading such
+// a descriptor returns EISDIR, in read() below.
 int Files::open(const char *path, int flags, int *descriptor) {
   return openAt(AT_FDCWD, path, flags, descriptor);
 }
 
-// A file or a directory, whichever the name turns out to be. A walk descends by opening the
-// directory it is about to read, and the descriptor it gets back is the one fdopendir() then reads
-// entries from.
+// Opens a file or directory. Walks open each directory they descend into, and fdopendir() reads
+// entries from the result.
 int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   std::string resolved;
   if (auto error = resolveAt(directory, path, resolved)) {
     return error;
   }
 
-  // There is no mounted /dev. These two names are process-local views of the terminal this process
-  // was built with, which is what applications opening their controlling tty need. Keeping it as a
-  // stream descriptor also makes fstat, termios and readiness take exactly the same path as
-  // descriptor zero.
+  // There is no mounted /dev. These names are process-local views of the terminal this process was
+  // created with, for applications opening their controlling tty. As stream descriptors, fstat,
+  // termios and readiness behave exactly as for descriptor zero.
   if (isTerminalPath(resolved)) {
     if ((flags & O_DIRECTORY) || ((flags & O_CREAT) && (flags & O_EXCL))) {
       return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
@@ -1382,8 +1342,8 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   auto isDirectory = false;
   auto error = locate(resolved.c_str(), *file, isDirectory);
 
-  // Making one, which is a different call on the directory that will hold it. O_EXCL is the
-  // difference between "make sure this exists" and "make this, and say so if it already did".
+  // Creating the file, a call on the containing directory. O_EXCL distinguishes "ensure this
+  // exists" from "create this, failing if it exists".
   if (error && (flags & O_CREAT)) {
     if (error != ENOENT) {
       return error;
@@ -1425,9 +1385,8 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   opened.file = std::move(file);
   opened.path = std::move(resolved);
 
-  // Emptied before anything is written, which is the whole of what O_TRUNC means. It happens after
-  // the mapping rather than before, because setting the length is what the file was opened to be
-  // able to do.
+  // Truncate before anything is written, as O_TRUNC specifies. Done after mapping, since the file
+  // was opened for writing, which permits setting the length.
   if (writable && (flags & O_TRUNC) && opened.file->size) {
     if (auto error = setLength(*opened.file, 0)) {
       return error;
@@ -1441,8 +1400,8 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
-// A descriptor over bytes the caller supplies. Read-only, unnamed, and not a file: nothing on any
-// volume corresponds to it, so it costs no message and needs no cleaning up.
+// A descriptor over caller-supplied bytes. Read-only, unnamed, and not a file: nothing on a volume
+// corresponds to it, so it needs no messages or cleanup.
 int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
   Descriptor opened;
   opened.open = true;
@@ -1456,10 +1415,9 @@ int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
-// pipe(), which is two descriptors over one buffer.
+// pipe(): two descriptors over one buffer.
 //
-// Read end first, as pipe() reports them: descriptors[0] is read and descriptors[1] is written,
-// and a caller that has them the wrong way round is a caller whose pipe silently never delivers.
+// Read end first, as pipe() reports them: descriptors[0] reads and descriptors[1] writes.
 int Files::makePipe(int descriptors[2]) {
   auto shared = std::make_shared<PipeDescription>();
 
@@ -1482,13 +1440,13 @@ int Files::makePipe(int descriptors[2]) {
 
   int written = -1;
   if (auto error = place(std::move(writer), 0, &written)) {
-    // The first one is already in the table, and a pipe with one end is not a pipe.
+    // The read end is already placed, and a one-ended pipe is useless.
     close(read);
     return error;
   }
 
-  // Counted only once both are placed, so that the failure above leaves nothing believing it has
-  // a reader.
+  // Counted only once both ends are placed, so the failure above leaves nothing thinking there is a
+  // reader.
   shared->readers = 1;
   shared->writers = 1;
 
@@ -1533,9 +1491,9 @@ int Files::resolveAt(int directory, const char *path, std::string &normalized) {
   return normalize(combined.c_str(), normalized);
 }
 
-// Which of the streams this process was built holding is behind a descriptor, or -1 for a file.
-// A duplicate carries the answer with it, so this is a question about the entry rather than about
-// the number: after `> file` descriptor 1 is a file, and after `exec 3>&1` descriptor 3 is not.
+// Which standard stream is behind a descriptor, or -1 for a file. Duplicates carry the answer, so
+// this concerns the entry rather than the number: after `> file` descriptor 1 is a file, and after
+// `exec 3>&1` descriptor 3 is not.
 int Files::streamOf(int descriptor) {
   auto *entry = find(descriptor);
   return entry ? entry->stream : -1;
@@ -1546,10 +1504,10 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
 
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    // Any of the three, in either direction. A terminal is one object read and written through the
-    // same channel -- zsh takes its tty from a duplicate of descriptor 0 and then draws on it --
-    // and which way a stream is used is the caller's business rather than the number's. A stream
-    // that fails a read says so; one that has gone reads as the end of its input.
+    // Any of the three, in either direction: a terminal is one object read and written through the
+    // same channel (zsh takes its tty from a duplicate of descriptor 0 and draws on it), so
+    // direction is the caller's choice. A failed read reports the failure; a stream that has gone
+    // reads as end of input.
     if (!count) {
       *transferred = 0;
       return 0;
@@ -1568,12 +1526,11 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
         readFromStream(executor_, *client, *transport, buffer, count, read, error, signal));
     executor_.run();
 
-    // These two terminal events are reported rather than delivered inside the coroutine: a handler
-    // is the program's own code and may ask the C library questions of its own, each of which is a
-    // spawn and a run on this executor, and the first thing a SIGWINCH handler asks for is the new
-    // window size -- which takes the table lock this call is holding. So the caller delivers it,
-    // with the lock let go. This is synchronous read handling, not asynchronous signal delivery
-    // into a thread.
+    // These terminal events are returned rather than delivered inside the coroutine: the handler is
+    // the program's own code and may call the C library, which would spawn work on this executor,
+    // and a SIGWINCH handler immediately asks for the window size, which takes the table lock this
+    // call holds. So the caller delivers it after releasing the lock. This is synchronous read
+    // handling, not asynchronous signal delivery.
     if ((error == EINTR) && signal) {
       *raised = signal;
       return EINTR;
@@ -1590,8 +1547,7 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     return EBADF;
   }
 
-  // A directory is not read with read(); its entries come through readEntries(). This is where the
-  // EISDIR that open() used to answer with belongs, which is what POSIX says too.
+  // Directories are read through readEntries(), not read(); POSIX says reading one gives EISDIR.
   if (entry->directory) {
     return EISDIR;
   }
@@ -1614,8 +1570,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   }
   auto &file = *entry->file;
 
-  // Which is the whole of reading a file: the pages are already here, and the first touch of one
-  // that has not arrived is a fault the file system answers.
+  // Reading a file is just this: the pages are mapped, and touching one not yet present faults to
+  // the file system.
   auto left = (file.position < file.size) ? file.size - file.position : 0;
   auto moved = (count < left) ? count : static_cast<size_t>(left);
   if (moved) {
@@ -1630,9 +1586,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
 int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
   auto stream = streamOf(descriptor);
 
-  // A file, which is the pages and a memcpy into them -- the same as reading one, in the other
-  // direction. The first touch of each page faults, and the file system is asked where the bytes
-  // will go before the store is allowed to happen.
+  // A file: a memcpy into its pages, like reading in reverse. The first touch of each page faults,
+  // and the file system allocates space for the data before the store is allowed.
   if (stream < 0) {
     auto *entry = find(descriptor);
     if (!entry) {
@@ -1653,8 +1608,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       return 0;
     }
 
-    // Appending is writing at the end as it is now rather than where this descriptor last was,
-    // which is the whole of what O_APPEND promises.
+    // O_APPEND writes at the current end of the file rather than at this descriptor's position.
     if (entry->flags & O_APPEND) {
       file.position = file.size;
     }
@@ -1664,8 +1618,8 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       return EFBIG;
     }
 
-    // Longer first, because a write past the end of a file is what makes it longer and the pages
-    // it will go in do not exist until it is.
+    // Grow first: writing past the end makes the file longer, and the pages do not exist until it
+    // does.
     if (end > file.size) {
       if (auto error = setLength(file, end)) {
         return error;
@@ -1685,9 +1639,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
 
   // A stream this process resolved is where its bytes go, and one that stops answering is a
-  // terminal that has gone rather than a reason to write somewhere else. The caller is told so:
-  // diverting to the log instead leaves a program whose console window was closed printing to the
-  // debug port for as long as it runs, which is what a redraw loop does forever.
+  // terminal that has gone, not a reason to write elsewhere. Report it: falling back to the log
+  // would leave a program whose console was closed writing to the debug port indefinitely, as a
+  // redraw loop would.
   if (auto *client = streamFor(stream)) {
     long written = 0;
     int error = EIO;
@@ -1702,9 +1656,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return 0;
   }
 
-  // The debug port, for a program whose console cannot be reached at all: before the Device Manager
-  // has bound a display, or on a machine that has none. Output landing in the log is not where it
-  // belongs, and it is better than a program that cannot say anything at all.
+  // The debug port, for programs that cannot reach a console at all: before the Device Manager has
+  // bound a display, or on a machine without one. The log is the wrong place for output, but better
+  // than nothing.
   size_t written = 0;
   auto error = base::debugWrite(buffer, count, &written);
   if (error != SystemCallError::kSuccess) {
@@ -1726,12 +1680,11 @@ ChannelHandle Files::givenChannelFor(int descriptor) {
   }
 }
 
-// The Stream this process was given for one of the three descriptors, or null when it was given
-// none. That a stream given wins over the console is the whole of what redirecting is: whoever
-// built the process chose a channel, and the descriptor is that channel.
+// The stream this process was given for a standard descriptor, or null. A given stream taking
+// precedence over the console is what redirection is: the process's creator chose the channel.
 //
-// A descriptor nobody chose a channel for is left unresolved rather than answered with the
-// console, so that asking whether it is a terminal costs nothing. See streamFor().
+// A descriptor with no given stream is left unresolved rather than opening the console, so asking
+// whether it is a terminal costs nothing. See streamFor().
 rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
     return nullptr;
@@ -1760,14 +1713,13 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   return stream.client;
 }
 
-// Where bytes go: the stream this process was given, or the console when it was given none. Opened
-// once however many descriptors want it -- two descriptors on one channel are two descriptors on
-// one screen, which is what they were.
+// Where bytes go: the stream this process was given, or the console if none. The console is opened
+// once however many descriptors use it.
 //
-// Reached by moving bytes, and by a program asking for the modes or the width of what it writes
-// through. Not by isTerminal(), which is answered from what this process holds: opening the console
-// starts the Console service and puts a window on the screen, and stdio asks whether a stream is a
-// terminal before flushing it -- of every stream, as every program exits, written to or not.
+// Used when writing, and when a program asks for modes or width. Not used by isTerminal(), which
+// answers from what the process already holds: opening the console starts the Console service and
+// puts a window on screen, and stdio asks every stream whether it is a terminal before flushing it
+// at exit.
 rpc::Stream::Client *Files::streamFor(int descriptor) {
   if (auto *given = givenStreamFor(descriptor)) {
     return given;
@@ -1828,8 +1780,8 @@ bool Files::reachConsole() {
 }
 
 int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
-  // ESPIPE, which is what stdio asks this to find out: a stream it cannot seek is one it buffers by
-  // line rather than by position. EBADF instead would be a stream it stops writing to.
+  // ESPIPE, which stdio checks: a stream it cannot seek is line buffered. EBADF would make it stop
+  // writing.
   if (streamOf(descriptor) >= 0) {
     return ESPIPE;
   }
@@ -1904,8 +1856,8 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
     return EINVAL;
   }
 
-  // Past the end is allowed, as it is everywhere: a read from there answers nothing, and there is
-  // nothing to write that would make a hole.
+  // Seeking past the end is allowed, as everywhere: reads there return nothing, and nothing is
+  // written that would create a hole.
   file.position = static_cast<uint64_t>(reached);
   *position = reached;
   return 0;
@@ -1917,8 +1869,8 @@ int Files::close(int descriptor) {
     return EBADF;
   }
 
-  // Written back before the descriptor goes, when this was the last one holding the file. A
-  // duplicate shares the description, so a close that leaves one behind leaves the writing to it.
+  // Write back before closing the last descriptor on the file. Duplicates share the description, so
+  // a close that leaves one leaves the write back to it.
   if (file->file && (file->file.use_count() == 1)) {
     (void)flush(*file->file);
   }
@@ -1938,21 +1890,19 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return EBADF;
     }
 
-    // A stream rather than a file. The C library asks: stdio calls fstat on every stream it opens
-    // to decide how to buffer it, and a console told it was a regular file of no length is a
-    // console stdio would try to seek. It is the entry that is asked and not the number, so a
-    // descriptor a shell redirected to a file answers as the file -- which is what isatty() reads.
+    // A stream rather than a file. stdio calls fstat on every stream to choose buffering, and a
+    // console reported as an empty regular file would get seeked. The entry is asked, not the
+    // number, so a descriptor redirected to a file reports the file, which is what isatty() reads.
     //
-    // Which of the two kinds of stream it is comes from the stream itself. Every one of them used
-    // to answer as a terminal, so a program on the reading end of a pipe was told somebody was
-    // watching and laid its output out for a screen nobody had.
+    // The stream reports whether it is a terminal, so a program reading from a pipe is not told it
+    // has a screen.
     if (entry->stream >= 0) {
       into->kind = isTerminal(entry->stream) ? base::FileKind::kCharacter : base::FileKind::kFifo;
       return 0;
     }
 
-    // A pipe is the other thing isatty() has to say no to, and stdio has to be told it cannot be
-    // seeked. What it holds is bytes in flight rather than a length, so it reports none.
+    // Pipes must also fail isatty() and be unseekable. A pipe holds bytes in flight rather than a
+    // length, so it reports none.
     if (entry->pipe) {
       into->kind = base::FileKind::kFifo;
       return 0;
@@ -1983,8 +1933,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     return 0;
   }
 
-  // By path, which means walking to it and mapping it to find out about it. The mapping is dropped
-  // again: what was asked for is the description, and a program that wants the bytes opens it.
+  // By path: walk and map to learn about it, then drop the mapping, since only the description was
+  // asked for.
   std::string resolved;
   if (auto error = normalize(path, resolved)) {
     return error;
@@ -2001,9 +1951,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     return error;
   }
 
-  // A directory reports no size -- its length is not something the formats agree on, and
-  // DirectoryEntry says zero for one too -- but it does report when it was written, which walk()
-  // asked it for.
+  // Directories report no size (the formats do not agree on one, and DirectoryEntry reports zero),
+  // but do report their modification time, which walk() requested.
   into->kind = measured.symbolic ? base::FileKind::kSymbolic
                : directory       ? base::FileKind::kDirectory
                                  : base::FileKind::kRegular;
@@ -2027,11 +1976,11 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   auto &file = *entry->file;
 
   try {
-    // A duplicate, because a mapping made from this outlives the descriptor and closing one must
-    // not take the other's pages with it.
+    // A duplicate, because a mapping outlives the descriptor, and closing one must not release the
+    // other's pages.
     //
-    // Write where the descriptor has it, which is what makes MAP_SHARED with PROT_WRITE a write to
-    // the file: the pages are the cache, so there is nothing else for a shared mapping to be.
+    // Write access when the descriptor has it, so a MAP_SHARED, PROT_WRITE mapping writes the file:
+    // the pages are the cache.
     auto rights = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
                   PagesetRights::kExecute;
     if (file.writable) {
@@ -2070,9 +2019,8 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
     return ENOSYS;
   }
 
-  // What a name turns out to be has to agree with what was asked, because rmdir() of a file and
-  // unlink() of a directory are both errors and the service is asked to take out a name rather than
-  // a kind.
+  // The name's kind must match the request: rmdir() of a file and unlink() of a directory are both
+  // errors, and the service removes a name regardless of kind.
   FileDescription found;
   auto found_directory = false;
   if (auto error = locate(resolved.c_str(), found, found_directory)) {
@@ -2095,9 +2043,9 @@ int Files::makeDirectory(int directory, const char *path) {
     return error;
   }
 
-  // Namespace directories such as /Volumes are not names a mounted file system owns, but mkdir()
-  // still has to recognise that they already exist. changeName() cannot answer that question for
-  // the synthetic root, so perform the POSIX existence check before asking a format to create it.
+  // Namespace directories such as /Volumes are not owned by any mounted file system, but mkdir()
+  // must still report them as existing. changeName() cannot check that for the synthetic root, so
+  // check existence first, as POSIX requires.
   FileDescription found;
   auto isDirectory = false;
   auto error = locate(resolved.c_str(), found, isDirectory);
@@ -2125,9 +2073,8 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     return ENOSYS;
   }
 
-  // Within one directory only. A move across directories is EXDEV, which every caller already
-  // handles because it is what a move between file systems answers with -- and copying and removing
-  // is what they do about it.
+  // Within one directory only. Moves across directories return EXDEV, which callers already handle
+  // (it is what moves between file systems return) by copying and removing.
   auto sourceSlash = source.rfind('/');
   auto destinationSlash = destination.rfind('/');
   if ((sourceSlash == std::string::npos) || (destinationSlash == std::string::npos) ||
@@ -2149,10 +2096,10 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   executor_.spawn(changeName(executor_, *root_, rootDevice_, source, 2, false, name, error));
   executor_.run();
 
-  // The directory service replaces a destination of the same kind in the same request, as POSIX
-  // rename() does, so nothing sees the destination missing in between. This is the save pattern
-  // editors and the settings library use: write FILE.tmp completely, then rename it over FILE.
-  // kInvalid, which changeName reports as EXDEV, is a destination of the other kind.
+  // The directory service replaces a destination of the same kind atomically, as POSIX rename()
+  // does, so nothing sees it missing in between. Editors and the settings library rely on this:
+  // write FILE.tmp completely, then rename it over FILE. kInvalid (reported by changeName as EXDEV)
+  // means the destination is the other kind.
   if (error == EXDEV) {
     FileDescription sourceDescription;
     auto sourceDirectory = false;
@@ -2179,8 +2126,8 @@ int Files::setLength(FileDescription &file, uint64_t length) {
 
   file.size = size;
 
-  // A mapping keeps the window it was given, so a file that grew past what it had is one whose
-  // pages have to be placed again. The old mapping goes with the reservation it was in.
+  // A mapping keeps its window, so a file that grew past it must be remapped. The old mapping goes
+  // with its reservation.
   auto extent = (file.window + file.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
   if (!extent) {
     extent = kPageSize;
@@ -2198,7 +2145,7 @@ int Files::setLength(FileDescription &file, uint64_t length) {
                                   MemoryCache::kWriteBack, 0, reservation.start())) +
               file.window;
 
-    // The handle is the same one, adopted twice, so the old wrapper must not close it.
+    // The same handle adopted twice, so the old wrapper must not close it.
     file.pages.release();
     file.pages = std::move(pages);
     file.reservation = std::move(reservation);
@@ -2240,8 +2187,8 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
     return setLength(*entry->file, length);
   }
 
-  // By path, which is truncate() rather than ftruncate(). It is an open, a resize and a close: what
-  // makes a file shorter is the file system, and reaching it means holding it.
+  // By path (truncate() rather than ftruncate()): open, resize, close, since only the file system
+  // can shorten a file and reaching it requires opening it.
   int opened = -1;
   if (auto error = open(path, O_WRONLY, &opened)) {
     return error;
@@ -2286,8 +2233,8 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
   }
   follow = follow || namesDirectory(path);
 
-  // Access time is not recorded. It is still a metadata update, so validate the target and the
-  // mount's writability rather than allowing a nonexistent or read-only name to succeed.
+  // Access times are not recorded, but this is still a metadata update, so validate that the target
+  // exists and its mount is writable instead of succeeding for a missing or read-only name.
   if (!updateModified) {
     FileDescription found;
     auto isDirectory = false;
@@ -2425,9 +2372,9 @@ int Files::access(const char *path, int mode) {
     return error;
   }
 
-  // Everything reachable is readable, and files in it may be launched -- so execute checks are
-  // existence checks until file system permissions exist. Writing is what the format says about the
-  // file, which is also what a read-only mount reports for everything on it.
+  // Everything reachable is readable and executable, so X_OK only checks existence until file
+  // permissions exist. W_OK follows the entry's read-only flag, which also reflects a read-only
+  // mount.
   return ((mode & W_OK) && found.readOnly) ? EROFS : 0;
 }
 
@@ -2458,8 +2405,8 @@ int Files::chdir(const char *path) {
   return 0;
 }
 
-// A copy of the whole entry, which is what makes a duplicate share the position and the flags as
-// well as the file: they are one description under two numbers, as POSIX has always had it.
+// Copies the whole entry, so a duplicate shares the position and flags as well as the file: one
+// description under two numbers, as in POSIX.
 int Files::duplicate(int descriptor, int minimum, int *copy) {
   auto *source = find(descriptor);
   if (!source) {
@@ -2476,9 +2423,8 @@ int Files::duplicate(int descriptor, int minimum, int *copy) {
   return 0;
 }
 
-// The same, onto a number the caller chooses rather than the lowest free one. This is dup2(), and
-// it is the whole of what a shell does to redirect: open the file, put it where the command will
-// look, and put back afterwards what was saved.
+// Like duplicate, onto a chosen number rather than the lowest free one: dup2(). This is how shells
+// redirect: open the file, place it where the command will look, then restore what was saved.
 int Files::duplicateTo(int descriptor, int copy) {
   if ((copy < 0) || (copy >= kDescriptorLimit)) {
     return EBADF;
@@ -2498,9 +2444,8 @@ int Files::duplicateTo(int descriptor, int copy) {
     descriptors_.resize(index + 1);
   }
 
-  // What was there is closed first, and closing means the same here as it does in close(): the
-  // last descriptor holding a file it wrote to is what writes it back, and dropping the entry
-  // without that would lose the bytes silently.
+  // Close the existing entry first, exactly as close() does: the last descriptor on a written file
+  // writes it back, and dropping the entry without that would silently lose data.
   auto &replaced = descriptors_[index];
   if (replaced.open && replaced.file && (replaced.file.use_count() == 1)) {
     (void)flush(*replaced.file);
@@ -2514,9 +2459,8 @@ int Files::duplicateTo(int descriptor, int copy) {
   return 0;
 }
 
-// streamOf(), as the C library asks it: an error for a descriptor that is not open, so that a
-// caller can tell "closed" from "a file" -- which a shell must, since >&- and > file are different
-// things to hand a child.
+// streamOf() for the C library: fails for a closed descriptor, so callers can tell closed from a
+// file, which a shell needs since >&- and > file mean different things to a child.
 int Files::streamIndex(int descriptor, int *stream) {
   if (!find(descriptor)) {
     return EBADF;
@@ -2529,9 +2473,8 @@ int Files::streamIndex(int descriptor, int *stream) {
 int Files::statusFlags(int descriptor, int *flags) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    // Both directions, whichever of the three it is. A terminal is one object read and written
-    // through the same channel, and zsh takes its tty from descriptor 0 only when this says so --
-    // see services/terminal.md.
+    // Read and write for all three: a terminal is read and written through one channel, and zsh
+    // only takes its tty from descriptor 0 when this says so. See services/terminal.md.
     *flags = O_RDWR;
     return 0;
   }
@@ -2539,8 +2482,7 @@ int Files::statusFlags(int descriptor, int *flags) {
   if (!entry) {
     return EBADF;
   }
-  // What it was opened with, which for a directory is whatever openDirectory left behind plus the
-  // bit that says it is one.
+  // The open flags, plus O_DIRECTORY for a directory.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   return 0;
 }
@@ -2566,14 +2508,12 @@ bool Files::isTerminal(int stream) {
     return cached.terminal;
   }
 
-  // Nobody gave this process a stream for it, so what it would write through is the console -- or
-  // the debug port, when there is no console to be had. Both are terminals, and both say so, which
-  // is why this is answered here rather than by opening one.
+  // No stream was given, so this descriptor would write to the console, or the debug port if there
+  // is none; both are terminals, so answer without opening anything.
   //
-  // Opening one costs a program that has nothing to say a Console service and a window on the
-  // screen, and stdio asks this of every stream as a program exits: it decides how to buffer a
-  // stream before flushing it, whether or not anything was ever written. That question is nobody's
-  // reason to have a console.
+  // Opening the console would start a Console service and put a window on screen, and stdio asks
+  // this of every stream at exit to choose buffering before flushing, whether or not anything was
+  // written.
   cached.terminal = !givenChannelFor(stream).isValid();
   return cached.terminal;
 }
@@ -2687,8 +2627,8 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
     return EBADF;
   }
 
-  // The one descriptor here that can genuinely not be ready. Asked without waiting, which is the
-  // whole of what poll() and select() want, and answered under the pipe's own lock.
+  // Pipes are the only descriptors here that can be not ready. Checked without waiting, as poll()
+  // and select() need, under the pipe's own lock.
   if (entry->pipe) {
     std::lock_guard held(entry->pipe->lock);
     entry->pipe->readiness(entry->writer, readable, writable);
@@ -2699,8 +2639,8 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
     return ENOSYS;
   }
 
-  // A regular file never waits for bytes to arrive or room to become available. EOF is readable:
-  // the read that reports it completes immediately.
+  // Regular files never wait. End of file counts as readable, since the read reporting it completes
+  // immediately.
   *readable = true;
   *writable = true;
   return 0;
@@ -2751,12 +2691,12 @@ int openFileAt(int directory, const char *path, int flags, int *descriptor) {
   return files().openAt(directory, path, flags, descriptor);
 }
 
-// The pipe behind a descriptor, taken with the table lock and returned without it.
+// The pipe behind a descriptor, looked up under the table lock and returned after releasing it.
 //
-// This is the whole of what services/files.md means by keeping a wait for bytes outside the lock:
-// the two functions below find out what they are reading or writing, let go, and only then wait.
-// A reader blocked inside the lock would stop every other descriptor in the process -- including
-// the writer that would have woken it, which is a deadlock rather than a delay.
+// This is what services/files.md means by waiting outside the lock: the functions below look up
+// what they read or write, release the lock, and only then wait. Blocking inside the lock would
+// stop every other descriptor in the process, including the writer that would wake the reader: a
+// deadlock.
 std::shared_ptr<PipeDescription> pipeOf(int descriptor, bool *writer) {
   std::lock_guard held(tableLock());
   return files().pipeFor(descriptor, writer);
@@ -2765,7 +2705,7 @@ std::shared_ptr<PipeDescription> pipeOf(int descriptor, bool *writer) {
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
   bool writer = false;
   if (auto pipe = pipeOf(descriptor, &writer)) {
-    // Reading the end that is written is what a caller gets for handing on the wrong descriptor.
+    // Reading the write end, as happens when the wrong descriptor is passed.
     if (writer) {
       return EBADF;
     }
@@ -2783,8 +2723,8 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
     error = files().read(descriptor, buffer, count, transferred, &raised);
   }
 
-  // Outside the lock, because a handler is the program's own code: zsh's SIGWINCH handler asks for
-  // the window size, which is another call into this table.
+  // Outside the lock, since the handler is program code: zsh's SIGWINCH handler asks for the window
+  // size, another call into this table.
   if (raised) {
     base::deliverSignal(raised);
   }
@@ -2874,11 +2814,11 @@ int fileStatusFlags(int descriptor, int *flags) {
   std::lock_guard held(tableLock());
   return files().statusFlags(descriptor, flags);
 }
-// The mount a path is on, which is the longest mount point that covers it.
+// The mount containing a path: the longest mount point covering it.
 //
-// Whole components, so "/Volumes/DataOther" is not taken to be under "/Volumes/Data". The root is
-// not a special case and needs none: no mount point is "/", the namespace's own directories being
-// served rather than mounted, so a path under none of them finds nothing.
+// Compared by whole components, so "/Volumes/DataOther" is not under "/Volumes/Data". The root
+// needs no special case: no mount point is "/" (the namespace's own directories are served, not
+// mounted), so a path under no mount point finds nothing.
 static std::string mountOf(const std::string &path, const std::vector<stats::Mount> &mounts) {
   std::string best;
 
@@ -2907,8 +2847,8 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
 
   std::string resolved;
   if (descriptor >= 0) {
-    // A descriptor remembers the path it was opened as, which is what makes fstatvfs answerable
-    // without the file having to know which volume it came from.
+    // Descriptors remember their path, so fstatvfs can be answered without the file knowing its
+    // volume.
     const auto *entry = find(descriptor);
     if (!entry) {
       return EBADF;
@@ -2921,14 +2861,13 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
     return error;
   }
 
-  // A descriptor with no path is one of the three a process was given, which is a stream and not on
-  // any volume.
+  // A descriptor without a path is a standard stream, not on any volume.
   if (resolved.empty()) {
     return ENOSYS;
   }
 
-  // Which volume a path is on is a question only the mount table answers, so this walks it rather
-  // than asking the file.
+  // Only the mount table knows which volume a path is on, so look it up there rather than asking
+  // the file.
   std::vector<stats::Mount> mounts;
   if (!stats::readMounts(mounts)) {
     return ENOSYS;
@@ -2985,9 +2924,9 @@ int releaseTerminalForeground(int descriptor) {
   return files().releaseTerminalForeground(descriptor);
 }
 
-// Designated rather than positional. The table is a list of function pointers of similar shape, so
-// a member inserted in the middle of a positional initialiser moves every entry after it onto the
-// wrong slot -- and several of them would still compile.
+// Designated initializers, since the table is function pointers of similar types: inserting a
+// member into a positional initializer would shift every later entry, and several would still
+// compile.
 constexpr base::FileOperations kOperations = {.open = openFile,
                                               .openMemory = openMemoryFile,
                                               .openAt = openFileAt,
@@ -3024,9 +2963,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .space = fileSpace,
                                               .pipe = makePipe};
 
-// Installed before the program's own code runs, which is what linking this library means. A static
-// constructor is the only place with that timing, and all it does is write one pointer -- which is
-// what lets it be noexcept, there being nothing here that could fail on the way to main.
+// Installed before the program's code runs, which is the point of linking this library. A static
+// constructor gives that timing, and it only stores one pointer, so it can be noexcept.
 struct Install {
   Install() noexcept { base::setFileOperations(&kOperations); }
 };

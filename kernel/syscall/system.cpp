@@ -27,8 +27,7 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
     return SystemCallError::kAccess;
   }
 
-  // Built here and copied out in one piece, so that the numbers a caller reads were all true at the
-  // same instant. Read one at a time through the pointer they would not be.
+  // Built here and copied out in one piece, so every number describes the same instant.
   desktop::SystemMemoryInfo answer = {
       .totalPages = totalPageCount(),
       .freePages = freePageCount(),
@@ -66,9 +65,8 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
       continue;
     }
 
-    // Every field is a relaxed load and no lock is taken. What that costs is that the identity and
-    // the quantum start below are not read together, so an answer can pair a new process with an
-    // old start; see the note on SystemProcessorInfo.
+    // Relaxed loads with no lock, so the process ID and quantum start below are not read together;
+    // an answer can pair a new process with an old start. See SystemProcessorInfo.
     staged[written] = {
         .number = block->number,
         .idleMicroseconds = block->idleMicroseconds.load(std::memory_order_relaxed),
@@ -78,18 +76,17 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
     ++written;
   }
 
-  // The uptime last, and once. Once because every ratio a caller works out is taken against it, and
-  // reading it per processor would measure each against a different moment. Last because the
-  // counters above are what it has to be no earlier than: read first, every processor that starts a
-  // quantum or accumulates idle time during the walk reports a figure past an uptime that was taken
-  // before it happened, and a caller subtracting one from the other underflows.
+  // Read the uptime once, and last. Once, because callers compute ratios against it and reading it
+  // per processor would measure each against a different moment. Last, because it must be no
+  // earlier than the counters above: read first, a processor starting a quantum or accumulating
+  // idle time during the walk would report a value past the uptime, and a caller subtracting would
+  // underflow.
   auto now = getMonotonicTicks();
 
-  // And clamped, which is what makes it a guarantee rather than a near-certainty. The ordering
-  // above settles it on a machine whose processors read one counter, which is what aarch64 has; on
-  // x86_64 the clock is each processor's own timestamp counter, and two of them need not agree to
-  // the microsecond. A start reported later than the uptime is reported as the uptime instead, so
-  // the difference is zero rather than enormous.
+  // Clamp as well, to make it a guarantee. The ordering above suffices where processors share one
+  // counter (aarch64), but on x86_64 each processor reads its own TSC, and two need not agree to
+  // the microsecond. A start later than the uptime is reported as the uptime, so the difference is
+  // zero rather than huge.
   for (size_t index = 0; index < written; ++index) {
     staged[index].quantumStart = std::min(staged[index].quantumStart, now);
     staged[index].idleMicroseconds = std::min(staged[index].idleMicroseconds, now);
@@ -112,9 +109,9 @@ SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t coun
     return SystemCallError::kAccess;
   }
 
-  // Staged on the kernel stack, which is what bounds the count: the region table is read without a
-  // lock -- it is written once during boot and never again -- but the copy out is still not
-  // something to do a page at a time through a user pointer.
+  // Staged on the kernel stack, which bounds the count. The region table needs no lock (it is
+  // written once during boot), but copying out entry by entry through a user pointer would be
+  // wasteful.
   desktop::SystemRegionInfo staged[desktop::kMaxRegionInfoCount];
   auto written = regionInfo(staged, count);
 
@@ -145,9 +142,9 @@ SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length)
   auto line = commandLine();
   size_t size = strlen(line);
 
-  // The terminator is written separately rather than as part of the line, because what fits is
-  // measured against the buffer and not against the line: a caller who asked for less than there is
-  // gets a shorter string rather than an unterminated one, and learns from `length` that it is.
+  // The terminator is written separately because truncation is measured against the caller's
+  // buffer: a short buffer gets a shorter, still terminated string, and `length` tells the caller
+  // it was truncated.
   if (capacity) {
     size_t written = (size < (capacity - 1)) ? size : (capacity - 1);
     char terminator = '\0';
@@ -163,8 +160,7 @@ SystemCallError systemPressureObject(desktop::PressureHandle *pressure) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Proved writable before the handle is made, because the handle is the only name for what it
-  // names and one that could not be reported would be one nothing could ever close.
+  // Validated before creating the handle, since the handle would leak if it could not be reported.
   if (!isWritable(space, pressure)) {
     return SystemCallError::kAccess;
   }
@@ -181,8 +177,8 @@ SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
     return SystemCallError::kAccess;
   }
 
-  // Refused rather than clamped. A shortage larger than the machine is a caller that has worked one
-  // out wrongly, and answering it with the largest sensible number would hide that.
+  // Refused rather than clamped: a shortage larger than the machine is a caller bug, and clamping
+  // would hide it.
   if (pages > totalPageCount()) {
     return SystemCallError::kOutOfBounds;
   }
@@ -191,8 +187,8 @@ SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
   space.copyIn(previous, &was, sizeof(was));
   return SystemCallError::kSuccess;
 #else
-  // A production kernel has no business pretending anything about its memory. The call is declared
-  // in both builds so that the numbers of the calls after it do not move; only the answer differs.
+  // Production kernels never simulate memory pressure. The call exists in both builds so the
+  // numbers of later calls do not shift; only the result differs.
   (void)pages;
   (void)previous;
   return SystemCallError::kNoCall;
@@ -222,8 +218,8 @@ SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction acti
     return SystemCallError::kInvalid;
   }
 
-  // Both return only when this machine has no such path. Nothing has been stopped and the caller is
-  // still running, which is what kNoCall says.
+  // Both only return if the machine has no such path. Nothing was stopped and the caller is still
+  // running, which kNoCall reports.
   return SystemCallError::kNoCall;
 }
 } // namespace desktop::kernel::syscall

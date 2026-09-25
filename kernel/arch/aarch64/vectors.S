@@ -17,9 +17,9 @@
 // EL1h and supports no AArch32 processes. Entries record the vector number and
 // branch to the common trap-frame path.
 
-// vectorIndex is carried between expansions rather than passed in, because passing a computed
-// argument to a macro needs .altmacro and its % operator, which changes how every other macro in
-// the file is parsed.
+// vectorIndex is carried between expansions rather than passed as an argument, because a computed
+// macro argument needs .altmacro and its % operator, which changes how every other macro in the
+// file is parsed.
 .macro VECTOR
 .balign 0x80
     sub sp, sp, #SizeofTr
@@ -38,12 +38,11 @@ exceptionVectors:
     VECTOR
 .endr
 
-// The common entry. x0 holds the vector index, x0 and x1 are already saved, and sp points at a
-// trap frame that is otherwise still to be filled in.
+// The common entry. x0 holds the vector index, x0 and x1 are already saved, and sp points at a trap
+// frame that is otherwise unfilled.
 //
-// Every register is saved, not just the caller-saved ones. An exception is not a function call:
-// there is no callee that has already spilled x19-x28 on the interrupted code's behalf, and the
-// frame is also what a debugger and a panic read the interrupted state out of.
+// Every register is saved, not just the caller-saved ones: an exception is not a function call, so
+// nothing has spilled x19-x28, and debuggers and panics read the interrupted state from the frame.
 .balign 4
 .type exceptionEntry, @function
 exceptionEntry:
@@ -67,14 +66,13 @@ exceptionEntry:
     stp x28, x29, [sp, #(TrX + 8 * 28)]
     str x30, [sp, #(TrX + 8 * 30)]
 
-    // The whole floating point and SIMD file, and the two control registers with it. FPCR carries
-    // the rounding mode and the exception masks, which are processor state that nothing else puts
-    // back -- so without this a thread that sets a rounding mode imposes it on every other thread
-    // and on the kernel. This is the store the frame layout is 16-byte aligned for.
+    // The whole FP/SIMD register file plus FPCR and FPSR. FPCR holds the rounding mode and
+    // exception masks, which nothing else restores, so without this one thread's rounding mode
+    // would apply to every other thread and the kernel. The frame's 16-byte alignment exists for
+    // these stores.
     //
-    // Saved unconditionally rather than only for traps from user mode, because the kernel itself
-    // uses these registers: the flag group that would have kept it from doing so reaches
-    // llvm-libc, whose maths cannot be compiled without them.
+    // Saved on every exception, not just from user mode, because the kernel uses these registers
+    // too: the flags that would prevent that also apply to llvm-libc, whose math needs them.
     stp q0, q1, [sp, #(TrQ + 16 * 0)]
     stp q2, q3, [sp, #(TrQ + 16 * 2)]
     stp q4, q5, [sp, #(TrQ + 16 * 4)]
@@ -96,9 +94,8 @@ exceptionEntry:
     mrs x1, fpcr
     str w1, [sp, #TrFpcr]
 
-    // What the exception was, what address caused it, and the state to return to. SP_EL0 rather
-    // than the current stack pointer: this frame is sitting on SP_EL1, and what the interrupted
-    // code was using is the other one.
+    // The syndrome, fault address and return state. SP_EL0 rather than the current stack pointer:
+    // this frame is on SP_EL1, and the interrupted code was using SP_EL0.
     mrs x1, esr_el1
     str x1, [sp, #TrErrorCode]
     mrs x1, far_el1
@@ -111,65 +108,59 @@ exceptionEntry:
     mrs x1, sp_el0
     str x1, [sp, #TrSp]
 
-    // SP_EL0 becomes the thread that is running, which is what makes currentThread() a single
-    // instruction -- and a single instruction is what it has to be, because a thread preempted
-    // between a read of the per-processor block and a load through it finishes the load against the
-    // block of the processor it left.
+    // Load SP_EL0 with the running thread, so currentThread() is a single instruction. It must be
+    // one instruction: a thread preempted between reading the per-processor block and loading
+    // through it would finish the load against the old processor's block.
     //
-    // Safe to read the pair here, and only here: taking an exception masks interrupts in PSTATE, so
-    // nothing can move this thread between the two instructions below. An entry from EL1 is
-    // rewriting the register with what it already held; an entry from EL0 is replacing the user
-    // stack pointer, which the frame now carries.
+    // Reading the pair is safe here because taking an exception masks interrupts, so the thread
+    // cannot move between the two instructions. From EL1 this rewrites the same value; from EL0 it
+    // replaces the user stack pointer, which the frame now holds.
     mrs x1, tpidr_el1
     ldr x1, [x1, #PcbCurrentThread]
     msr sp_el0, x1
 
-    // The interrupt protection level, which travels with the frame because a context switch happens
-    // inside an interrupt and comes back on a different thread's stack -- so the level to return to
-    // cannot be kept anywhere but here.
+    // The interrupt protection level travels with the frame, since a context switch happens inside
+    // an interrupt and returns on a different thread's stack.
     mrs x1, s3_0_c4_c6_0
     str x1, [sp, #TrPreviousIrql]
 
     mov x1, sp
     bl _ZN7desktop6kernel17exceptionDispatchEmPNS0_9TrapFrameE
 
-    // Dispatch returns for anything the interrupted code can carry on from, and does not return at
-    // all for anything else.
+    // Dispatch returns for anything the interrupted code can continue from, and does not return
+    // otherwise.
     //
-    // A scheduler interrupt is the one thing it cannot finish for itself: choosing another thread
-    // means leaving on a different stack from the one this arrived on, and there is no way to say
-    // that in C++. It sets a flag instead, and the switch happens here, where the frame is complete
-    // and nothing of the kernel's is above it.
+    // The scheduler interrupt is the exception: switching threads means returning on a different
+    // stack, which cannot be expressed in C++. Dispatch sets a flag, and the switch happens here,
+    // where the frame is complete and nothing of the kernel remains above it.
     cbz x0, exceptionReturn
     bl switchThread
 
 .global exceptionReturn
 .type exceptionReturn, @function
 exceptionReturn:
-    // A synchronous exception enabled IRQ delivery while its handler ran. Close it again before
-    // restoring ELR_EL1 and SPSR_EL1: they are the two halves of one return state, but an interrupt
-    // taken between their writes replaces both with its own state. Returning from that interrupt
-    // would then leave this path to combine its ELR with our SPSR (or the reverse) at the final
-    // eret. In particular, a scheduler interrupt between the two writes can return to this very
-    // routine in user mode.
+    // A synchronous exception enabled IRQs while its handler ran. Mask them again before restoring
+    // ELR_EL1 and SPSR_EL1: they form one return state, and an interrupt taken between the two
+    // writes replaces both with its own. Returning from that interrupt would leave this path mixing
+    // its ELR with our SPSR (or vice versa) at the final eret; a scheduler interrupt there can even
+    // return to this routine in user mode.
     //
-    // An IRQ exception already has PSTATE.I set, so this is harmless on that path. The final eret
-    // restores the interrupted PSTATE, including its interrupt mask, atomically with its ELR.
+    // IRQ exceptions already have PSTATE.I set, so this is harmless there. The final eret restores
+    // the interrupted PSTATE, including its mask, atomically with ELR.
     msr daifset, #2
 
     ldr x1, [sp, #TrPreviousIrql]
     msr s3_0_c4_c6_0, x1
 
-    // A thread that has been asked to terminate dies here, on its own way back to ring three. Every
-    // exception and interrupt leaves through this path, which makes it the one point where the
-    // thread is running its own code at passive level with nothing of the kernel's left on its
-    // stack to unwind.
+    // A thread asked to terminate dies here, on its way back to EL0. Every exception leaves through
+    // this path, and it is the one point where the thread is at passive level with nothing of the
+    // kernel left on its stack to unwind.
     //
-    // Only frames returning to EL0 are asked. A kernel thread never leaves through one, and SP_EL0
-    // is zero until there is a thread to hold, which is the same test. The registers this reads are
-    // reloaded from the frame below, so there is nothing to preserve across the call --
-    // terminateCurrentThread does not return, and it ends in a halt waiting for the scheduler,
-    // which is why interrupts are unmasked again first.
+    // Only frames returning to EL0 are checked. Kernel threads never return through one, and SP_EL0
+    // is zero until there is a thread, which amounts to the same test. The registers read here are
+    // reloaded from the frame below, so nothing needs preserving across the call.
+    // terminateCurrentThread does not return and ends waiting for the scheduler, which is why
+    // interrupts are unmasked first.
     ldr x1, [sp, #TrSpsr]
     tst x1, #0xf
     b.ne 1f

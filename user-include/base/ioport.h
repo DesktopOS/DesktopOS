@@ -12,19 +12,18 @@
 
 namespace desktop::base {
 
-// Opens `count` ports from `base` for this process, for good. What it costs to hold is described
-// with the system call in <base/system/ioport.h>; what it is for is drivers of the legacy devices
-// a PC still describes in its ACPI namespace, which are reachable no other way.
+// Opens `count` ports from `base` for this process, permanently. See <base/system/ioport.h> for the
+// details; this is for drivers of the legacy PC devices described in the ACPI namespace, which are
+// not reachable any other way.
 inline void grantIoPorts(SystemHandle system, uint32_t base, uint32_t count) {
   check(ioPortsGrant(system, base, count));
 }
 
-// The instructions themselves. Executing one against a port this process was not granted raises a
-// general protection fault, which ends the thread the way any other fault does -- the permission is
-// the processor's own and there is nothing here to check it again.
+// The port instructions. Using a port this process was not granted raises #GP, which ends the
+// thread like any other fault; the processor enforces the permission, so nothing here checks it.
 //
-// x86-64 only. Nothing declares these on aarch64, so a driver that would use one does not build
-// there, which is the intent: such a driver is a driver for a machine that has an I/O space.
+// x86-64 only. They are not declared on aarch64, so drivers using them do not build there, which is
+// intended.
 #ifdef __x86_64__
 inline uint8_t readPort8(uint16_t port) {
   uint8_t value;

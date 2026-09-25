@@ -8,10 +8,9 @@
 #pragma once
 #include <cstdint>
 
-// What the device reads and writes, exactly as the specification lays it out. Packed because their
-// shape is fixed by the device on the other side and not by this compiler, and separate from the
-// driver for the reason services/fatfs/fat.cpp is separate from the code that awaits: the byte
-// layout is one thing to get right and the sequence of operations is another.
+// The device's structures, exactly as the specification lays them out. Packed, since the device
+// fixes their shape, and separate from the driver as services/fatfs/fat.cpp is separate from the
+// code that awaits: the byte layout and the sequence of operations are separate concerns.
 namespace desktop::virtiogpu {
 
 constexpr unsigned kFeatureVirgl = 0;
@@ -41,8 +40,8 @@ constexpr uint32_t kCmdSubmit3d = 0x0207;
 constexpr uint32_t kCmdResourceMapBlob = 0x0208;
 constexpr uint32_t kCmdResourceUnmapBlob = 0x0209;
 
-// Answers. Everything below kRespErrorUnspecified is a success, which is how a driver tells the two
-// apart without knowing every code either kind can be.
+// Responses. Everything below kRespErrorUnspecified is a success, so success can be recognized
+// without knowing every code.
 constexpr uint32_t kRespOkNoData = 0x1100;
 constexpr uint32_t kRespOkDisplayInfo = 0x1101;
 constexpr uint32_t kRespOkCapsetInfo = 0x1102;
@@ -66,17 +65,16 @@ constexpr uint32_t kMapCacheCached = 1;
 constexpr uint32_t kMapCacheUncached = 2;
 constexpr uint32_t kMapCacheWriteCombining = 3;
 
-// Little-endian 0xXXRRGGBB, which is what <drivers/display.capnp> promises and what QEMU's own
-// surface is: blue in the lowest byte, and a top byte the device ignores.
+// Little-endian 0xXXRRGGBB, as <drivers/display.capnp> specifies and QEMU's surface uses: blue in
+// the lowest byte, top byte ignored by the device.
 constexpr uint32_t kFormatB8G8R8X8 = 2;
 
-// What the device puts in eventsRead to say its configuration now reads differently. The only one
-// the specification defines: a display was added, removed or resized, and the answer to
-// get-display-info has changed.
+// The eventsRead bit signaling a configuration change, the only one the specification defines: a
+// display was added, removed or resized, so get-display-info's result has changed.
 constexpr uint32_t kEventDisplay = 1 << 0;
 
-// The most scanouts the protocol allows, which is the length of the array a display info answer
-// carries whatever the device actually has.
+// The protocol's maximum number of scanouts, which is the length of the array in a display info
+// response regardless of how many the device has.
 constexpr uint32_t kMaxScanouts = 16;
 
 struct Header {
@@ -244,7 +242,7 @@ struct SetScanoutBlob {
   uint32_t offsets[4];
 } __attribute__((packed));
 
-// The device's own configuration space, which begins after the transport's registers.
+// The device's configuration space, after the transport's registers.
 struct Configuration {
   uint32_t eventsRead;
   uint32_t eventsClear;

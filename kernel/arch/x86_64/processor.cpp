@@ -28,9 +28,9 @@ ProcessorControlBlock *currentPcb() {
   return pcb;
 }
 
-// The single instruction the declarations in internal/kernel.h describe. The processor recognises
-// an interrupt between instructions and not inside one, so whichever processor executes this reads
-// its own control block and its own field, and a thread that moves cannot land between the two.
+// Single-instruction reads, as described in internal/kernel.h. Interrupts are recognized between
+// instructions, so the executing processor reads its own control block and field, and a migrating
+// thread cannot land between the two.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
@@ -53,8 +53,7 @@ Thread *currentThread() {
 #pragma clang diagnostic pop
 
 int idleThread(void *context) {
-  // Release the AP startup lock once this thread is running and the boot stack is no longer
-  // needed by this processor.
+  // Release the AP startup lock once this thread is running and the boot stack is no longer needed.
   *reinterpret_cast<bool *>(context) = true;
 
   idleForever();
@@ -66,9 +65,8 @@ void invokeDpc(int number) { sendIpi(kDpcVector, pcb(number)->apicId); }
 
 void cpuRelax() { _mm_pause(); }
 
-// CR8 is the local APIC's task priority class, which is what makes the Irql values in
-// <kernel/processor.h> the numbers they are. The processor compares an arriving interrupt's vector
-// against it and holds anything that does not outrank it.
+// CR8 is the local APIC's task priority class, which is why the Irql values in <kernel/processor.h>
+// are what they are. Interrupts whose vector does not outrank it are held.
 Irql getIrql() {
   Irql irql;
   asm volatile("mov %%cr8, %0" : "=r"(irql));
@@ -93,7 +91,7 @@ void idleForever() {
 
 #ifdef DBG
 namespace {
-// Each stopped CPU publishes its own immutable IPI-timeout snapshot.
+// Per-CPU snapshot recorded when stopped by an IPI timeout.
 struct PanicIpiSnapshot {
   std::atomic<bool> ready{false};
   TrapFrame frame;
@@ -196,7 +194,7 @@ void writeThreadPointer(void *address) {
 }
 
 namespace {
-// Intel's guidance for an instruction that reports underflow: retry a few times, then give up.
+// Intel's guidance for underflow: retry a few times, then give up.
 constexpr unsigned kRandomAttempts = 10;
 
 enum RandomInstructions : uint8_t {
@@ -234,17 +232,17 @@ uint8_t randomSupport() {
   return support;
 }
 
-// All zeroes and all ones are refused even with the carry flag set. AMD processors have returned
-// each with a success indication: RDRAND all ones on Zen 2 before a firmware update, and RDSEED
-// zero on Zen 5 (AMD-SB-7055).
+// All zeroes and all ones are refused even with carry set: AMD processors have returned each with a
+// success indication (RDRAND all ones on Zen 2 before a firmware update, RDSEED zero on Zen 5,
+// AMD-SB-7055).
 bool plausible(uint64_t value) { return value && (value != ~uint64_t{0}); }
 } // namespace
 
 bool processorRandom(uint64_t &value) {
   auto support = randomSupport();
 
-  // RDSEED is the conditioned source itself; RDRAND is a generator reseeded from it, and is what is
-  // left when the source is briefly exhausted.
+  // RDSEED reads the conditioned source directly; RDRAND is a generator reseeded from it, used when
+  // the source is briefly exhausted.
   if (support & kRandomRdseed) {
     for (unsigned attempt = 0; attempt < kRandomAttempts; ++attempt) {
       uint8_t carry;
@@ -274,8 +272,8 @@ bool processorRandom(uint64_t &value) {
 
 void dumpTrapFrame(const TrapFrame *frame) {
   char text[256];
-  // The same qword the interrupt stubs store the protection level they interrupted in. Nothing in
-  // the frame says which of the two it is holding.
+  // The same qword the interrupt stubs use for the interrupted protection level; the frame does not
+  // say which it holds.
   snprintf(text, sizeof(text),
            "Instruction pointer: %p\nError code or previous level: %lx\n"
            "Code segment: %lx\nFlags: %lx\nStack pointer: %p\n",
@@ -306,10 +304,9 @@ void ipiCall(IpiFunction function, void *context) {
   currentPcb()->ipiFunction = function;
   currentPcb()->ipiOutstandingProcessors = 0;
 
-  // The bit is this processor's number, not the target's. Each target reads the index of a set bit
-  // as the number of the processor that is asking, and goes to that processor's control block for
-  // the function and the context; naming the target instead would send every one of them to its
-  // own.
+  // The bit is this processor's number, not the target's. Each target treats a set bit's index as
+  // the requesting processor's number and reads that processor's control block for the function and
+  // context.
   auto requester = uint_fast64_t{1} << currentPcb()->number;
 
   for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
@@ -365,21 +362,20 @@ void ipiCall(IpiFunction function, void *context) {
 }
 
 void ipiHandler(TrapFrame *frame) {
-  // Taken all at once rather than read back each time round. The set is only ever added to, so a
-  // request that arrives during the loop below is either in this batch or in the next one, and the
-  // outer loop is what makes sure there is a next one: two requesters can coalesce into a single
-  // interrupt at the local APIC, so returning on an empty batch is the only safe place to stop.
+  // The requester set is taken all at once rather than rechecked each iteration: it only grows, so
+  // a request arriving during the loop is in this batch or the next. Two requesters can coalesce
+  // into one interrupt at the local APIC, so the outer loop only stops on an empty batch.
   for (;;) {
     auto requesters = currentPcb()->ipiRequesters.exchange(0, std::memory_order_acquire);
     if (!requesters) {
       return;
     }
 
-    // The index of each set bit is the number of a requesting processor.
+    // Each set bit's index is a requesting processor's number.
     for (; requesters; requesters &= requesters - 1) {
       auto i = __builtin_ctzl(requesters);
 
-      // Call the IPI function and then notify the requesting processor that we are done.
+      // Call the function, then tell the requesting processor it is done.
       (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
       --pcb(i)->ipiOutstandingProcessors;
     }
@@ -408,10 +404,9 @@ void writeMsr(uint32_t reg, uint64_t value) {
   asm volatile("wrmsr" ::"c"(reg), "d"(hi), "a"(lo));
 }
 
-// Every field, including the ones boot fills in a moment later. An interprocessor interrupt reaches
-// a processor's control block from another processor, which can happen before that processor has
-// finished starting, so a member left holding whatever the allocation returned is one an early
-// shootdown would call through.
+// Initialize every field, including those boot fills in shortly after. Another processor's IPI can
+// reach this control block before this processor has finished starting, so an uninitialized member
+// could be called through.
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),

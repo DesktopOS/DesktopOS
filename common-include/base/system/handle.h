@@ -9,56 +9,52 @@
 #include <base/system/systemcall.h>
 #include <stdint.h>
 
-// The handle types are desktop:: rather than desktop::base:: because both sides of a call name
-// them, and the generated kernel handlers sit in desktop::kernel::syscall -- which does not nest
-// inside desktop::base and so would not find a name declared there.
+// Handle types are in desktop:: rather than desktop::base:: because both sides of a call use them,
+// and the generated kernel handlers in desktop::kernel::syscall would not find names in
+// desktop::base.
 namespace desktop {
 
-// A process-local name for a kernel object, and the argument type of a call that takes a handle of
-// any kind. Only the kernel can say what one names, the value being a slot and a generation that it
-// alone interprets, so nothing here reads it apart from the test for zero.
+// A process-local reference to a kernel object, and the argument type for calls taking a handle of
+// any kind. The value is a slot and generation only the kernel interprets, so nothing here reads it
+// except to test for zero.
 class Handle {
 public:
   constexpr Handle() = default;
   constexpr explicit Handle(uint64_t value) : value_(value) {}
 
-  // Necessary rather than sufficient. A handle that passes this may still name nothing, having been
-  // closed or never opened, and that is SystemCallError::kBadFile from the call given it.
+  // Necessary but not sufficient: a nonzero handle may still refer to nothing (closed or never
+  // opened), which the call reports as SystemCallError::kBadFile.
   constexpr bool isValid() const { return value_ != 0; }
 
   constexpr explicit operator uint64_t() const { return value_; }
 
-  // The cast tools/syscalls.py emits on the way into an argument register, and the reason it needs
-  // to know nothing about this type.
+  // The cast tools/syscalls.py emits when passing an argument register.
   constexpr explicit operator long() const { return static_cast<long>(value_); }
 
 private:
-  // Register width, though a handle occupies thirty-two bits of it. Narrowing on the way in would
-  // discard the bits that made a wide value invalid and hand the kernel a well formed handle to act
-  // on, so the truncation belongs to the handler, once it has refused what does not fit.
+  // Register width, although handles use 32 bits. Narrowing on the way in would discard the bits
+  // that make a wide value invalid and give the kernel a well-formed handle, so the handler
+  // truncates after rejecting values that do not fit.
   uint64_t value_ = 0;
 };
 
-// A handle that names one kind of object. Tag is never defined and exists only so that two of these
-// are unrelated types.
+// A handle to one kind of object. Tag is never defined; it only makes different kinds distinct
+// types.
 //
-// Each converts to Handle, so a call taking a handle of any kind takes one of these unchanged,
-// while the other direction -- and every crossing from one kind to another -- has to be written
-// out. Deriving rather than wrapping is what makes that conversion free: the slice has nothing to
-// lose.
+// Each converts to Handle, so calls taking any handle accept these directly, while converting back
+// or between kinds must be explicit. Deriving rather than wrapping makes the conversion free.
 template <typename Tag> class TypedHandle : public Handle {
 public:
   constexpr TypedHandle() = default;
   constexpr explicit TypedHandle(uint64_t value) : Handle(value) {}
 };
 
-// Deduced from both operands rather than taking two Handles, so that handles of different kinds are
-// not compared by way of the conversion each of them has to Handle. The price is that comparing a
-// typed handle with a plain one casts, which is the rarer thing to want.
+// Deduced from both operands rather than taking two Handles, so handles of different kinds are not
+// compared through their conversions to Handle. Comparing a typed handle with a plain one needs a
+// cast, which is rarely wanted.
 //
-// __is_base_of rather than std::is_base_of_v so that this header costs <stdint.h> and nothing else.
-// It declares the system call interface and is included by the kernel as well as by programs, and
-// the builtin is what that trait is written in terms of anyway.
+// __is_base_of rather than std::is_base_of_v so this header only needs <stdint.h>: the kernel
+// includes it as well as programs.
 template <typename T>
   requires __is_base_of
 (Handle, T) constexpr bool operator==(T lhs, T rhs) {
@@ -71,9 +67,8 @@ template <typename T> inline constexpr bool kIsRights = false;
 template <typename T>
 concept RightsSet = kIsRights<T>;
 
-// Spelled out here rather than taken from the bitmask operators in desktop/types.h, which cost a
-// program <type_traits> and <exception> to reach. This header is a declaration of the interface and
-// costs stdint alone, which is what lets anything include it.
+// Defined here rather than taken from desktop/types.h's bitmask operators, which would pull in
+// <type_traits> and <exception>. This header only depends on stdint, so anything can include it.
 template <RightsSet T> constexpr T operator|(T lhs, T rhs) {
   return static_cast<T>(static_cast<uint64_t>(lhs) | static_cast<uint64_t>(rhs));
 }
@@ -86,33 +81,30 @@ template <RightsSet T> constexpr T operator~(T value) {
   return static_cast<T>(~static_cast<uint64_t>(value));
 }
 
-// Whether every right in `required` is one `held` has. All of them rather than any, because a
-// caller asking this is about to do something that needs each of the things it named.
+// Whether `held` includes every right in `required`.
 template <RightsSet T> constexpr bool hasRights(T held, T required) {
   return (held & required) == required;
 }
 
-// The rights every kind of handle has, whatever it names. They sit at fixed positions and every
-// enumeration below restates them from here, so that the two cannot drift apart -- and so that
-// handleDuplicate, which is handed a handle without being told what kind it is, has something it
-// can read.
+// Rights every kind of handle has, at fixed positions. Every enumeration below restates them from
+// here, so they cannot drift, and handleDuplicate, which does not know the handle's kind, can read
+// them.
 enum class CommonRights : uint64_t {
   kNone = 0,
 
-  // Whether handleDuplicate may make another name for what this names.
+  // Whether handleDuplicate may create another handle to the object.
   kDuplicate = 1ull << 0,
 
-  // Whether the handle may be given to another process. channelWrite is what asks it, of every
-  // handle a message carries.
+  // Whether the handle may be sent to another process. channelWrite checks it for every handle a
+  // message carries.
   kTransfer = 1ull << 1,
 
-  // Whether the handle may be told, on a port, when what it names becomes ready. It is common
-  // rather than each kind's own for the reason the two above are: objectWaitAsync is handed a
-  // handle and is not told what it names, so the bit it reads has to sit where every kind agrees
-  // it sits.
+  // Whether the handle may be used to be notified on a port when the object becomes ready. Common
+  // to all kinds for the same reason as the two above: objectWaitAsync does not know the handle's
+  // kind.
   //
-  // Distinct from a right to act on what became ready. A port's kWait permits taking packets off
-  // it; this permits being told there are some.
+  // Distinct from the right to act on readiness: a port's kWait permits taking packets; this
+  // permits being told there are some.
   kObserve = 1ull << 2,
 
   kAll = kDuplicate | kTransfer | kObserve
@@ -120,21 +112,19 @@ enum class CommonRights : uint64_t {
 
 template <> inline constexpr bool kIsRights<CommonRights> = true;
 
-// A rights set with its kind erased, which is what a handle's rights are while the kernel is
-// holding them and what they are while they cross a system call. Handle is to PagesetHandle as this
-// is to PagesetRights: the typed form is what anything reasoning about a particular kind uses, and
-// this is the form that is written down where the kind is not known.
+// A rights set with its kind erased, as the kernel stores rights and as they cross a system call.
+// Handle is to PagesetHandle as this is to PagesetRights: code reasoning about a particular kind
+// uses the typed form, and this form is used where the kind is unknown.
 class HandleRights {
 public:
   constexpr HandleRights() = default;
 
-  // The cast tools/syscalls.py emits on the way out of an argument register.
+  // The cast tools/syscalls.py emits when reading an argument register.
   constexpr explicit HandleRights(uint64_t value) : value_(value) {}
 
-  // Explicit in both directions. Erasing the kind is exactly what the typed enumerations exist to
-  // prevent happening by accident: an implicit one here would make hasRights(pagesetRights,
-  // ProcessRights::kCreateThread) compile again by way of two conversions, which is the question
-  // this whole arrangement is meant to refuse.
+  // Explicit in both directions. An implicit conversion would let hasRights(pagesetRights,
+  // ProcessRights::kCreateThread) compile through two conversions, which the typed enumerations
+  // exist to prevent.
   template <RightsSet T>
   constexpr explicit HandleRights(T value) : value_(static_cast<uint64_t>(value)) {}
 
@@ -142,20 +132,19 @@ public:
 
   constexpr explicit operator uint64_t() const { return value_; }
 
-  // The cast tools/syscalls.py emits on the way into an argument register.
+  // The cast tools/syscalls.py emits when passing an argument register.
   constexpr explicit operator long() const { return static_cast<long>(value_); }
 
 private:
   uint64_t value_ = 0;
 };
 
-// The kind-blind checks, and the only two there are. Whether one set contains another is the same
-// question whatever the bits mean, and the two rights above are at positions every kind agrees on,
-// so handleDuplicate can ask both of a handle it has not been told the kind of.
+// The only two untyped checks. Subset testing means the same whatever the bits mean, and the common
+// rights are at positions every kind agrees on, so handleDuplicate can check both without knowing
+// the kind.
 //
-// Anything past that -- what a right permits rather than whether it is held -- needs the kind, and
-// goes through the typed form above. Neither of these can be reached with a typed argument, because
-// erasing a kind is explicit.
+// Anything about what a right permits needs the kind and uses the typed form. Neither of these
+// accepts a typed argument, since erasing a kind is explicit.
 constexpr bool hasRights(HandleRights held, HandleRights required) {
   return (static_cast<uint64_t>(held) & static_cast<uint64_t>(required)) ==
          static_cast<uint64_t>(required);
@@ -165,32 +154,29 @@ constexpr bool hasRights(HandleRights held, CommonRights required) {
   return hasRights(held.as<CommonRights>(), required);
 }
 
-// Which pairs of kinds mean the same things by the bits they share. Numbering rights by meaning
-// makes a crossing possible, not correct: bit two is read for an address space and create-thread
-// for a process, so a mask alone would not drop what the destination has no notion of, it would
-// rename it. A pair says here that it agrees, and every other pair does not compile.
+// Which pairs of kinds agree on the meaning of their shared bits. Numbering rights by meaning makes
+// conversion possible, not correct: bit two means different things for an address space and a
+// process, so a mask alone would rename rights rather than drop them. A pair declares agreement
+// here; every other pair does not compile.
 template <typename From, typename To> inline constexpr bool kSharesRights = false;
 
-// Carries the rights two kinds share from one enumeration into the other. Only the bits `To` names
-// survive, so a right the destination does not have is dropped.
+// Converts rights between two kinds that share them. Only the bits `To` defines survive, so rights
+// the destination lacks are dropped.
 //
-// This is the one sanctioned crossing between two kinds of rights. Anything else that wants to
-// cross belongs here, beside a statement of why the two agree, rather than in a cast at the site
-// that wants it.
+// This is the only sanctioned conversion between rights kinds. Any other belongs here, with a
+// statement of why the kinds agree, not in a cast at the call site.
 template <RightsSet To, RightsSet From>
   requires kSharesRights<From, To>
 constexpr To sharedRights(From rights) {
   return static_cast<To>(static_cast<uint64_t>(rights) & static_cast<uint64_t>(To::kAll));
 }
 
-// The rights enumeration belonging to a kind of handle, for a wrapper that is given the handle and
-// has to name the rights that go with it.
+// The rights enumeration for a handle kind, for wrappers that need to name it.
 template <typename Tag> struct RightsOf;
 
-// What a handle names, as a value rather than as a type. The kinds below are compile time alone,
-// which is what a program wants where it writes a handle down and the kernel wants where it takes
-// one; neither helps a receiver, which is handed a number by another process and has nothing to
-// compare it against. This is what crosses back with a handle that arrived in a message.
+// A handle's object type as a value. The handle kinds above are compile-time only, which suits code
+// writing a handle down, but a receiver given a number by another process has nothing to compare it
+// against. This is sent back with handles received in a message.
 enum class ObjectType : uint32_t {
   kNone = 0,
   kAddressSpace,
@@ -208,20 +194,18 @@ enum class ObjectType : uint32_t {
   kPressure
 };
 
-// The kind belonging to a kind of handle, so that what a receiver was told can be checked against
-// the kind it was expecting. The counterpart of RightsOf above, and declared beside it because the
-// two are answered in the same block.
+// The object type for a handle kind, so a receiver can check what it was told against what it
+// expected. The counterpart of RightsOf.
 template <typename Tag> struct ObjectTypeOf;
 
-// A handle as it arrives from another process, with what it names and what it permits.
+// A handle as received from another process, with its object type and rights.
 //
-// A receiver cannot ask either question of a handle it has been given -- handleDuplicate and
-// handleClose are the only calls that take one, and neither reports anything -- so a message
-// carrying sixty-four handles would otherwise be sixty-four questions with no call to ask them
-// with. They come back with the handle instead, at the one point that already knows both.
+// A receiver cannot query a handle (handleDuplicate and handleClose are the only calls taking one,
+// and neither reports anything), so the kernel reports both with the handle, at the point that
+// knows them.
 //
-// `reserved` is written as zero rather than left alone: what crosses here is kernel stack, and a
-// field nothing fills is that stack handed to a program.
+// `reserved` is written as zero: this structure is copied from the kernel stack, and an unwritten
+// field would leak it.
 struct HandleInfo {
   Handle handle;
   HandleRights rights;
@@ -229,9 +213,8 @@ struct HandleInfo {
   uint32_t reserved;
 };
 
-// The kind of object a handle names is known where the handle is written down, so a call that takes
-// the wrong kind does not compile. Each kind's handle, rights and default set are declared together
-// below: adding a kind is adding a block, and reading what one permits is reading a block.
+// Each handle kind is a distinct type, so passing the wrong kind does not compile. Each kind's
+// handle, rights and default set are declared together below.
 
 // Reserved handles name the current process, thread and address space with all rights.
 // Their zero generation cannot occur in an installed handle. They are not table
@@ -240,9 +223,9 @@ struct HandleInfo {
 struct AddressSpaceTag;
 using AddressSpaceHandle = TypedHandle<AddressSpaceTag>;
 
-// Read, write and execute are what a mapping placed anywhere in the address space may be reached
-// with, and a reservation takes them from the handle it was made through -- so an address space
-// handle without one of them is one nothing built underneath it can ever have.
+// Read, write and execute limit every mapping placed anywhere in the address space: a reservation
+// takes them from the address space handle it was made through, so a handle lacking one can never
+// produce memory with it.
 enum class AddressSpaceRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -252,7 +235,7 @@ enum class AddressSpaceRights : uint64_t {
   kWrite = 1ull << 4,
   kExecute = 1ull << 5,
 
-  // Whether addresses may be reserved in it.
+  // Whether addresses may be reserved.
   kAlloc = 1ull << 6,
 
   kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
@@ -266,20 +249,19 @@ template <> struct ObjectTypeOf<AddressSpaceTag> {
   static constexpr ObjectType kValue = ObjectType::kAddressSpace;
 };
 
-// The address space of the calling process, which is what a program reserves and maps in when it is
-// working in its own memory rather than in a process it created.
+// The calling process's address space, for a program working in its own memory rather than a
+// process it created.
 inline constexpr AddressSpaceHandle kCurrentAddressSpace{3};
 
 struct ChannelTag;
 using ChannelHandle = TypedHandle<ChannelTag>;
 
-// Reading and writing are separate for the reason a port separates sending from waiting: an end
-// carrying only one of them is what a holder hands out when the other side of a protocol is meant
-// to talk in one direction. Both ends of a new channel carry everything, and handleDuplicate is
-// how anything weaker is made.
+// Reading and writing are separate, as sending and waiting are for ports, so an end can be
+// restricted to one direction. Both ends of a new channel have every right; handleDuplicate creates
+// weaker ones.
 //
-// kTransfer is asked of every handle a message carries as well as of the end it is written to, so
-// a handle without it is one that cannot leave the process however it is sent.
+// kTransfer is checked for every handle a message carries as well as for the end written to, so a
+// handle without it can never leave the process.
 enum class ChannelRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -302,9 +284,8 @@ template <> struct ObjectTypeOf<ChannelTag> {
 struct PagesetTag;
 using PagesetHandle = TypedHandle<PagesetTag>;
 
-// Read, write and execute are the protections a mapping of the pageset may ask for. vmarMap asks
-// the pageset and the VMAR both, so a mapping is never stronger than the weaker of the two handles
-// that placed it.
+// Read, write and execute are the protections a mapping of the pageset may request. vmarMap checks
+// both the pageset and VMAR handles, so a mapping is never stronger than the weaker of the two.
 enum class PagesetRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -314,14 +295,13 @@ enum class PagesetRights : uint64_t {
   kWrite = 1ull << 4,
   kExecute = 1ull << 5,
 
-  // Whether pages may be allocated into it. Separate from kWrite because how the pages that are
-  // there may be touched and whether more of them may appear are different questions, and a caller
-  // is often meant to be allowed one and not the other.
+  // Whether pages may be allocated. Separate from kWrite because touching existing pages and adding
+  // new ones are different permissions.
   kAlloc = 1ull << 6,
 
-  // Permanently invalidates every mapping and future fault. Kept by an owner that lends bounded
-  // device memory to another process, so the physical range can be reused only after no mapping
-  // can still reach its previous contents.
+  // Permanently invalidates every mapping and future fault. Kept by an owner lending bounded device
+  // memory to another process, so the range is only reused once no mapping can reach its old
+  // contents.
   kRevoke = 1ull << 7,
 
   kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc | kRevoke
@@ -338,9 +318,8 @@ template <> struct ObjectTypeOf<PagesetTag> {
 struct PagerTag;
 using PagerHandle = TypedHandle<PagerTag>;
 
-// Creating pager-backed pagesets and answering their requests are separate rights so that a
-// service may hand one worker authority over pagesets that already exist without letting it mint
-// new backing objects of its own.
+// Creating pager-backed pagesets and answering their requests are separate rights, so a service can
+// give a worker authority over existing pagesets without letting it create new ones.
 enum class PagerRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -362,9 +341,8 @@ template <> struct ObjectTypeOf<PagerTag> {
 struct PortTag;
 using PortHandle = TypedHandle<PortTag>;
 
-// Sending and waiting are separate because separating them is what a port is for. A server keeps a
-// handle carrying both and hands each of its clients one carrying kSend alone, which can queue a
-// packet but cannot take anyone else's off the queue.
+// Sending and waiting are separate: a server keeps both and gives each client kSend alone, which
+// can queue packets but not take anyone else's.
 enum class PortRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -387,13 +365,11 @@ template <> struct ObjectTypeOf<PortTag> {
 struct SystemTag;
 using SystemHandle = TypedHandle<SystemTag>;
 
-// Authority over operations that act on the system as a whole rather than on an object the caller
-// already names. The kernel creates exactly one all-rights handle for the initial Loader; every
-// other one is a weaker duplicate the Loader chose to hand on.
+// Authority over system-wide operations that do not act on an object the caller already has. The
+// kernel creates one all-rights handle for the initial Loader; every other is a weaker duplicate
+// the Loader passed on.
 //
-// These rights deliberately describe operations rather than syscall numbers. The latter are
-// generated build details and may move, while the authority to create a pageset over physical
-// memory has the same meaning however the call table is laid out.
+// These rights describe operations, not system call numbers, which are generated and may change.
 enum class SystemRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -404,18 +380,17 @@ enum class SystemRights : uint64_t {
   kCreateInterrupt = 1ull << 5,
   kCreateScatterPageset = 1ull << 6,
 
-  // Reaching the machine's I/O ports from ring three, on an architecture that has them. It is its
-  // own right rather than part of physical-memory authority because it is a different space: a
-  // pageset over a physical address cannot name a port, and a port cannot be mapped.
+  // Accessing the machine's I/O ports from ring three, where the architecture has them. Separate
+  // from physical memory authority because ports are a different space: a pageset cannot refer to a
+  // port, and a port cannot be mapped.
   kGrantIoPorts = 1ull << 7,
 
-  // Crediting bytes to the kernel's random number generator, which is what a driver for a hardware
-  // source does. See randomAdd.
+  // Adding entropy to the kernel's random number generator, as hardware source drivers do. See
+  // randomAdd.
   kSeedRandom = 1ull << 8,
 
-  // Stopping or restarting the machine. Its own right rather than part of any other because it is
-  // the one operation that ends every other process's work, and nothing that merely drives hardware
-  // needs it. See systemPower.
+  // Shutting down or restarting the machine. Separate because it ends every other process's work,
+  // and nothing that only drives hardware needs it. See systemPower.
   kPowerOff = 1ull << 9,
 
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
@@ -433,10 +408,8 @@ template <> struct ObjectTypeOf<SystemTag> {
 struct InterruptTag;
 using InterruptHandle = TypedHandle<InterruptTag>;
 
-// kAck is the whole of what holding a device's interrupt lets you do beyond being told about it:
-// say that the device has been quieted, so that the line may be raised again. A handle without it
-// is a handle that can watch a line and never restart it, which is what a monitor would want and
-// what a driver cannot work with.
+// kAck lets the holder report that the device has been quieted so the line can be raised again.
+// Without it a handle can watch a line but never unmask it, which suits a monitor but not a driver.
 enum class InterruptRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -458,13 +431,12 @@ template <> struct ObjectTypeOf<InterruptTag> {
 struct ProcessTag;
 using ProcessHandle = TypedHandle<ProcessTag>;
 
-// A process handle without kCreateThread is a name for a process rather than a way into one. It is
-// the strongest thing a process handle permits: a thread of a process reaches everything that
-// process has, so whoever may put one there may do whatever the process may do.
+// Without kCreateThread, a process handle only names the process. It is the strongest process
+// right: a thread in a process can reach everything the process has, so creating one is equivalent
+// to acting as the process.
 //
-// kTerminate is separate from it because the two are opposite kinds of power: one puts code into a
-// process and the other stops it. Waiting for a process to end needs neither, since a handle that
-// names a process is enough to be told when it is over.
+// kTerminate is separate because it is the opposite power: stopping code rather than adding it.
+// Waiting for a process to exit needs neither.
 enum class ProcessRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -484,15 +456,14 @@ template <> struct ObjectTypeOf<ProcessTag> {
   static constexpr ObjectType kValue = ObjectType::kProcess;
 };
 
-// The calling process. What it is mostly for is threadCreate, which takes the process to put a
-// thread in and has no other way to say "this one".
+// The calling process, mainly for threadCreate, which needs a way to name "this process".
 inline constexpr ProcessHandle kCurrentProcess{1};
 
 struct ThreadTag;
 using ThreadHandle = TypedHandle<ThreadTag>;
 
-// Separating the handle that names a thread from the one that may run it is what lets a caller
-// prepare a thread and hand out a name for it that cannot start it.
+// Naming a thread and starting it are separate, so a caller can prepare a thread and hand out a
+// handle that cannot start it.
 enum class ThreadRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -511,21 +482,15 @@ template <> struct ObjectTypeOf<ThreadTag> {
   static constexpr ObjectType kValue = ObjectType::kThread;
 };
 
-// The calling thread, which is the one reserved handle that names something different in each
-// thread that uses it. Nothing in user space has to be prepared for it to work, so it answers
-// before a thread has a control block -- which is where the C library asks, to fill one in.
+// The calling thread, the one reserved handle that means something different in each thread. It
+// works before a thread has a control block, which is when the C library uses it to fill one in.
 inline constexpr ThreadHandle kCurrentThread{2};
 
 struct TimerTag;
 using TimerHandle = TypedHandle<TimerTag>;
 
-// Arming and disarming are one right rather than two, because they are the same authority over when
-// the timer fires: a holder that may say when may say never mind.
-//
-// Being told that it fired is kObserve, like anything else, so a handle carrying only that is one
-// that can wait for the timer without being able to move it.
-// What a handle to the memory pressure level permits. There is nothing to do to it -- the level is
-// the machine's and not any program's -- so watching it is the whole of what a handle is for.
+// Rights to the memory pressure object. The level belongs to the machine, so watching it is all a
+// handle can do.
 enum class PressureRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -546,6 +511,8 @@ template <> struct ObjectTypeOf<PressureTag> {
   static constexpr ObjectType kValue = ObjectType::kPressure;
 };
 
+// Arming and disarming are one right: both control when the timer fires. Being notified that it
+// fired needs only kObserve, so a handle with just that can wait for the timer but not change it.
 enum class TimerRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -567,8 +534,8 @@ template <> struct ObjectTypeOf<TimerTag> {
 struct VmarTag;
 using VmarHandle = TypedHandle<VmarTag>;
 
-// Read, write and execute are the protections memory placed in the reservation may be reached with,
-// and a reservation carries what the address space handle it was made through carried.
+// Read, write and execute are the protections memory in the reservation may use; a reservation
+// carries the rights of the address space handle it was made through.
 enum class VmarRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -578,8 +545,8 @@ enum class VmarRights : uint64_t {
   kWrite = 1ull << 4,
   kExecute = 1ull << 5,
 
-  // Whether memory and mappings may be placed in it. Releasing what is already there asks for
-  // nothing, so that a caller can always give back what it took.
+  // Whether memory and mappings may be placed in it. Releasing needs no right, so a caller can
+  // always give back what it took.
   kAlloc = 1ull << 6,
 
   kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
@@ -593,21 +560,18 @@ template <> struct ObjectTypeOf<VmarTag> {
   static constexpr ObjectType kValue = ObjectType::kVmar;
 };
 
-// A reservation is reached through the address space it was taken from, so vmarReserve carries the
-// rights of the handle it was made through into the handle naming what it made. The two agree on
-// each of them: read, write and execute are what memory in the address space may be touched with
-// either way, and alloc is the same question one level down.
+// vmarReserve carries the address space handle's rights into the new reservation's handle. The two
+// agree on each: read, write and execute limit memory access either way, and alloc is the same
+// permission one level down.
 template <> inline constexpr bool kSharesRights<AddressSpaceRights, VmarRights> = true;
 } // namespace desktop
 
 namespace desktop::base {
 
-// Releases a handle, dropping the reference it holds on the object it names; the object is
-// destroyed if that was the last one. A handle that names nothing -- already closed, or whose slot
-// has since been reused -- is kBadFile rather than a silent success.
+// Releases a handle, dropping its reference to the object, which is destroyed if that was the last.
+// A handle that refers to nothing (already closed, or its slot reused) returns kBadFile.
 //
-// A reserved handle is kInvalid, for the same reason: it holds no reference and there is nothing to
-// release, so succeeding would tell a caller it had let go of something.
+// A reserved handle returns kInvalid: it holds no reference, so there is nothing to release.
 SystemCall SystemCallError handleClose(Handle value);
 
 // Duplicates original with a subset of its rights. Requires kDuplicate; requesting a right

@@ -15,8 +15,8 @@
 
 namespace desktop::kernel {
 
-// What a set of permissions allows, asked rather than compared: the permissions are combinations
-// rather than bits, so every one of these is a list of the combinations that contain the right.
+// Permission checks. MemoryPermissions values are combinations, not bits, so each check lists the
+// combinations that include the right.
 static bool writable(MemoryPermissions permissions) {
   return (permissions == MemoryPermissions::kReadWrite) ||
          (permissions == MemoryPermissions::kReadWriteExecute);
@@ -27,8 +27,8 @@ static bool executable(MemoryPermissions permissions) {
          (permissions == MemoryPermissions::kReadWriteExecute);
 }
 
-// The same combination with the write taken out of it, which is what a page of the file cache is
-// shown as until its first write has been asked about.
+// The same permissions without write. File cache pages are mapped this way until their first write
+// is approved.
 static MemoryPermissions readOnly(MemoryPermissions permissions) {
   switch (permissions) {
   case MemoryPermissions::kReadWrite:
@@ -40,8 +40,8 @@ static MemoryPermissions readOnly(MemoryPermissions permissions) {
   }
 }
 
-// MemoryPermissions lists combinations rather than exposing its bits. This spelling is used only
-// to compare a requested protection with the immutable ceiling a mapping began with.
+// MemoryPermissions is a list of combinations, not bits. This encoding is only used to compare a
+// requested protection with a mapping's original ceiling.
 static unsigned permissionBits(MemoryPermissions permissions) {
   switch (permissions) {
   case MemoryPermissions::kNoAccess:
@@ -62,17 +62,16 @@ static unsigned permissionBits(MemoryPermissions permissions) {
 Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {}
 
 Vmar::~Vmar() {
-  // Off every pageset's reverse map first, and before the spans go. What a pageset must never do is
-  // walk an entry whose reservation has gone, and this is the only place one can go.
+  // Remove this from every pageset's reverse map before the spans go, so a pageset never walks an
+  // entry whose reservation is gone.
   for (const auto &entry : mapped_) {
     entry->pageset->detachMapping(*entry);
   }
 
   mapped_.clear();
 
-  // A reservation that was built but never placed owns nothing and, never having been published,
-  // cannot be found by anything that would want the lock unreserve takes. Reaching for that lock
-  // here would deadlock the caller that is still holding it.
+  // A reservation that was never placed owns nothing and was never published, so nothing else can
+  // reach it. unreserve takes a lock the caller may still hold, so skip it.
   if (!limit_) {
     return;
   }
@@ -86,8 +85,8 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermission
     throw InvalidParameterException();
   }
 
-  // Anonymous memory says how it may be reached in the record rather than in an entry, because an
-  // entry does not exist until the page is touched.
+  // Anonymous memory records its permissions in the mapping record, since no entry exists until a
+  // page is touched.
   Mapping mapping{Kind::kAnonymous, permissions, permissions, MemoryCache::kWriteBack, nullptr, 0};
 
   if (!requestedStart) {
@@ -98,17 +97,16 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermission
     throw InvalidParameterException();
   }
 
-  // Asked before privatise, which refuses an overlap it cannot take over, so that a caller can tell
-  // a region outside the reservation from one that is inside it and taken.
+  // Checked before privatise, which rejects overlaps it cannot take over, so the caller can
+  // distinguish a range outside the reservation from one that is inside but in use.
   if ((requestedStart < start_) || (requestedStart >= limit_) ||
       (rounded > limit_ - requestedStart)) {
     throw OutOfBoundsException();
   }
 
-  // The records over the whole range, with a read-only pageset mapping in the way becoming a
-  // copy-on-write mapping of the same pages rather than a copy of them. Nothing is allocated and no
-  // page is touched: what makes a page eligible for a copy is the record, and what takes the copy
-  // is the first write to it.
+  // Replace the records over the range. A read-only pageset mapping in the way becomes a
+  // copy-on-write mapping of the same pages. Nothing is allocated or copied here; the first write
+  // to a page takes the copy.
   privatise(requestedStart, rounded, mapping);
 
   return requestedStart;
@@ -147,53 +145,48 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   auto pte = findUserPte(space_->root(), address);
   auto present = pte && pte->present();
 
-  // An entry that already allows the access: another processor faulted on the same page and reached
-  // this first, and what it left is as good as what this would make. A read-only entry under a
-  // write is not that. It is either a copy-on-write page reaching the write it has been waiting
-  // for, or a page of the file cache whose first write has yet to be asked about; a mapping that
-  // forbids writing refused this above and anonymous memory is never mapped read-only.
+  // The entry already allows the access, because another processor handled the same fault first. A
+  // read-only entry under a write does not count: it is either a copy-on-write page or a file cache
+  // page whose first write needs approval. (Mappings that forbid writing were rejected above, and
+  // anonymous memory is never mapped read-only.)
   if (present && (!write || pte->writable())) {
     return {FaultAnswer::Kind::kResolved};
   }
 
-  // A page of this address space's own that a sweep put in the compressed store.
+  // A page of this address space that a sweep compressed.
   //
-  // Answered before the pageset is asked, and without consulting record.kind, because the entry is
-  // more specific than the record: a compressed page in a copy-on-write span is the copy, already
-  // taken, so there is nothing to copy from and the pageset must not be asked about it.
+  // Handled before asking the pageset, regardless of record.kind, because the entry is more
+  // specific: a compressed page in a copy-on-write span is already the copy, and the pageset must
+  // not be asked.
   if (pte && pte->compressed()) {
-    // Broken out of the fault span rather than left inside it, so that --tree fault says what a
-    // fault that had to expand a page cost against one that did not.
+    // A separate span so `--tree fault` shows the cost of faults that expand a page.
     KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "decompress");
 
     auto handle = pte->compressedHandle();
     auto copied = pte->copied();
 
-    // The page before anything changes. If this throws, the entry and the block are both still
-    // exactly as they were, and AddressSpace::fault's loop sweeps and retries onto the same state.
-    // Not zeroed, because expanding writes every byte of it.
+    // Allocate first; if this throws, the entry and block are unchanged and AddressSpace::fault
+    // sweeps and retries. No need to zero, since expansion writes every byte.
     auto physical = allocatePage(false);
     expandCompressedPage(handle, physicalAddressToVirtual(physical));
 
-    // The mapping's permissions outright. There is no read-only stage here: a read-only entry
-    // exists to bring a first write back to be asked about, and this page is this address space's
-    // own with nothing left to ask. The copied bit goes back because freeCopiedUserPages reads it
-    // to decide whether the frame is ours to give back.
+    // Use the mapping's full permissions. The read-only stage exists to route a first write to the
+    // pager, and this page belongs to the address space. The copied bit is restored because
+    // freeCopiedUserPages uses it to decide whether to free the frame.
     decompressUserPage(space_->root(), address, physical, record.permissions, record.cache, copied);
     space_->decompressPage(compressedBlockBytes(handle));
 
-    // Last, so that nothing before it could have failed with the block already gone.
+    // Released last, so nothing before it can fail after the block is gone.
     releaseCompressedPage(handle);
     return {FaultAnswer::Kind::kResolved};
   }
 
-  // What the pageset has at this offset, which is what a pageset mapping shows and what a
-  // copy-on-write mapping copies. Anonymous memory has no pageset to ask.
+  // The pageset's page at this offset, which a pageset mapping shows and a copy-on-write mapping
+  // copies. Anonymous memory has no pageset.
   physaddr_t shared = 0;
 
-  // Whether the pageset says this page may be written through. A copy-on-write span asks the
-  // pageset nothing about writing -- what it does with a write is take a copy -- so only a window
-  // onto a pageset passes the write down.
+  // Whether the pageset allows writing this page. A copy-on-write span handles writes by copying,
+  // so only a pageset mapping passes the write to the pageset.
   auto writeThrough = write && (record.kind == Kind::kPageset);
   auto mayWrite = true;
 
@@ -211,9 +204,8 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       mayWrite = backing.writable;
     }
 
-    // The pageset decides whether there is a page at all. One it has not allocated is a page a
-    // pageset mapping shows the place of and nothing more, so the access fails the way an access to
-    // an address nothing covers does.
+    // A page the pageset has not claimed has no content, so a pageset mapping rejects the access as
+    // if nothing were mapped there.
     if ((backing.kind == PagesetFault::Kind::kAbsent) && (record.kind == Kind::kPageset)) {
       return {FaultAnswer::Kind::kRejected};
     }
@@ -224,20 +216,17 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   auto owned = true;
 
   if (!shared) {
-    // Anonymous memory, or a copy-on-write page the pageset never claimed. The two are the same
-    // nothing: there is nothing to copy, so what the address gets is what an address nothing backed
-    // would have given it, a new page of zeroes.
+    // Anonymous memory, or a copy-on-write page the pageset never claimed. Either way there is
+    // nothing to copy, so the address gets a new zero page.
     //
-    // The page before the tables that will hold it, so that a table allocation running out of
-    // memory does not strand it. Tables that were built are left in place: they cost one page each,
-    // the next fault in the same two megabytes reuses them, and destroyUserAddressSpace releases
-    // them anyway.
+    // Allocated before any tables, so a table allocation failure does not leak it. Tables already
+    // built are left in place: they cost a page each, the next fault in the same 2 MiB reuses them,
+    // and destroyUserAddressSpace frees them.
     physical = allocatePage(true);
   } else if (record.kind == Kind::kPageset) {
-    // Read-only however the window was set up, until the pageset says this page has been written
-    // to. That entry is the whole mechanism: it is what brings the first write back here to be
-    // asked about, and the pager's answer to that question is where a format finds somewhere to put
-    // the bytes -- before the write happens rather than after. See services/files.md.
+    // Read-only until the pageset says the page may be written. The read-only entry routes the
+    // first write back here, and the pager's answer is where a file system allocates space for the
+    // data, before the write happens. See services/files.md.
     physical = shared;
     owned = false;
 
@@ -245,19 +234,17 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       permissions = readOnly(permissions);
     }
   } else if (write) {
-    // The copy the mapping has been putting off, taken now that something is writing. It is taken
-    // from the pageset as it stands rather than as it stood when vmarAlloc ran, which is what makes
-    // this copy-on-write rather than a snapshot.
+    // Take the copy now that the page is being written. It copies the pageset's current contents,
+    // not those at vmarAlloc time, so this is copy-on-write rather than a snapshot.
     //
-    // The pages are reached through the direct map, which covers real memory. A pageset made out of
-    // physical addresses that are not memory cannot be copied this way, and alloc refuses to build
-    // a copy-on-write span over one -- so both addresses here name RAM.
+    // Both pages are accessed through the direct map, which only covers RAM. Allocation refuses to
+    // build a copy-on-write span over a pageset of non-memory physical addresses, so both addresses
+    // are RAM.
     physical = allocatePage(false);
     memcpy(physicalAddressToVirtual(physical), physicalAddressToVirtual(shared), kPageSize);
   } else {
-    // Read-only however the record reads, because the entry that refuses the write is the whole
-    // mechanism: it is what brings the write back here to be copied, and afterwards its write bit
-    // is what says the page behind this address is a copy and not the pageset's.
+    // Read-only regardless of the record: the entry that refuses writes routes the first write back
+    // here to be copied, and afterwards the write bit shows that the page is a private copy.
     physical = shared;
     permissions = MemoryPermissions::kRead;
     owned = false;
@@ -265,26 +252,24 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
 
   try {
     if (present && !owned) {
-      // The same page it was already showing, with the write it has just been granted. Not
-      // remapCopiedUserPage, which would mark the page as this address space's own -- it is the
-      // pageset's, and every other mapping of it is looking at the same memory.
+      // Same page as before, now with write permission. Not remapCopiedUserPage, which would mark
+      // the page as owned by this address space; it belongs to the pageset and other mappings share
+      // it.
       protectUserPages(space_->root(), address, kPageSize, permissions, record.cache, false);
     } else if (present) {
-      // The copy replaces a page that was already there, so how many pages this address space has
-      // does not change -- one went out as the other came in. What changes is that this one is its
-      // own, where the page it replaced belonged to the pageset.
+      // The copy replaces a present page, so the page count is unchanged; only ownership changes,
+      // from the pageset to this address space.
       remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
       space_->adoptPage();
     } else {
-      // No shootdown. Neither a missing leaf nor a missing table above it is cached, so no
-      // processor holds a translation for this address that the new entry contradicts. Replacing
-      // one is the other story, and remapCopiedUserPage tells it.
+      // No invalidation: neither a missing leaf nor a missing table is cached, so no processor
+      // holds a translation for this address. (Replacing an entry does need it; see
+      // remapCopiedUserPage.)
       space_->addPages(mapUserPage(space_->root(), address, physical, permissions, record.cache),
                        owned);
     }
   } catch (...) {
-    // Only a page this produced. One that came from a pageset is the pageset's, which has already
-    // recorded it and will hand it to the next mapping that asks.
+    // Only free a page this fault produced. A pageset's page stays with the pageset.
     if (owned) {
       freePage(physical);
     }
@@ -292,10 +277,9 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     throw;
   }
 
-  // A window onto a pageset shows whatever the pageset has, so the pages after this one can be
-  // mapped now rather than at a trap each. A copy-on-write span is left alone: what it shows past
-  // its first write is a mixture of its own pages and the pageset's, and bringing that forward
-  // would mean deciding which without being asked.
+  // A pageset mapping shows whatever the pageset has, so map the following pages now to save a
+  // fault each. Copy-on-write spans are excluded: past the first write they mix private and pageset
+  // pages.
   if (record.kind == Kind::kPageset) {
     mapAhead(record, page + kPageSize, mapping->limit);
   }
@@ -311,9 +295,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
       break;
     }
 
-    // A window onto a pageset shows pages that are not this reservation's to compress. What
-    // compresses those is Pageset::compressSome, which reaches every mapping of them through the
-    // reverse map rather than one of them through its tables.
+    // Pages in a pageset mapping are not this reservation's to compress. Pageset::compressSome
+    // handles them through the reverse map.
     if (span.payload.kind == Kind::kPageset) {
       continue;
     }
@@ -329,15 +312,13 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
       bool wasCopied[kCompressRun];
       size_t count = 0;
 
-      // Every entry of the run comes down before any page of it is read, and that is the whole of
-      // what makes this safe. A write to a page that is present and writable does not fault, so a
-      // sweep that read the page first would be racing a writer on another processor and would
-      // store half of each. After the invalidation below, a write faults and the faulter blocks on
-      // the region lock this walk is holding.
+      // Unmap every entry in the run before reading any page. A write to a present, writable page
+      // does not fault, so reading first could race a writer on another processor and store a torn
+      // page. After the invalidation below, a write faults and blocks on the region lock this walk
+      // holds.
       while ((count < kCompressRun) && (at < span.limit) && looked) {
-        // Straight to the next address that has anything at all. A reservation is as large as its
-        // owner asked for and mostly empty, so a walk that stepped a page at a time would spend its
-        // whole budget on addresses nothing has ever touched and never reach the memory above them.
+        // Skip straight to the next address with an entry. Reservations are mostly empty, and
+        // stepping a page at a time would spend the whole budget on untouched addresses.
         at = nextUserPage(space_->root(), at, span.limit);
         if (at >= span.limit) {
           break;
@@ -352,9 +333,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
           continue;
         }
 
-        // A copy-on-write span holds the pages it has copied and the pages it is still showing
-        // from the pageset behind it. Only the first are this address space's, and the entry is
-        // what knows which -- the same bit freeCopiedUserPages reads.
+        // Only copied pages in a copy-on-write span belong to this address space; the rest are the
+        // pageset's. The entry's copied bit (also read by freeCopiedUserPages) says which.
         auto copied = pte->copied();
         if ((span.payload.kind == Kind::kCopyOnWrite) && !copied) {
           continue;
@@ -375,13 +355,12 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
         continue;
       }
 
-      // The span that sizes kCompressRun. What it holds is a shootdown and up to eight
-      // compressions, with the address space's region lock held throughout.
+      // This span is what kCompressRun is sized against: one invalidation and up to eight
+      // compressions, all under the address space's region lock.
       KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
 
-      // One for the run, which is what the run length is for. Over the addresses actually taken
-      // rather than everything the walk stepped past: the two are no longer the same span now that
-      // it skips whole tables, and a range that covered the skipped part could be enormous.
+      // One invalidation for the run, over the addresses actually taken. Since the walk skips whole
+      // tables, the full stepped range could be enormous.
       invalidateTlbRange(reinterpret_cast<void *>(taken[0]),
                          (taken[count - 1] - taken[0]) / kPageSize + 1);
 
@@ -389,9 +368,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
         auto address = reinterpret_cast<void *>(taken[i]);
         auto handle = compressPage(physicalAddressToVirtual(frames[i]));
 
-        // A page that would not compress small enough to be worth storing, or a store that could
-        // not grow because the machine has nothing to give it. Put back exactly as it was found:
-        // compression must never destroy a page it could not store.
+        // The page did not compress well enough, or the store could not grow. Put it back
+        // unchanged: compression must never lose a page it could not store.
         if (!handle) {
           reattachUserPage(space_->root(), address, frames[i], span.payload.permissions,
                            span.payload.cache, wasCopied[i]);
@@ -401,9 +379,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
         compressUserPage(space_->root(), address, handle, wasCopied[i]);
         space_->compressPage(compressedBlockBytes(handle));
 
-        // After the entry, and after the invalidation above: a frame given back while anything can
-        // still reach it is one the allocator can hand to another processor and zero underneath
-        // whoever is translating through a stale entry.
+        // Freed after the entry changes and after the invalidation above, so no stale translation
+        // can reach a frame that has been reallocated.
         freePage(frames[i]);
         ++freed;
       }
@@ -433,17 +410,17 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
       return;
     }
 
-    // Read-only for the same reason the fault above installs one, and worked out the same way: a
-    // page brought forward must not arrive with a right the page that was asked for would not have.
+    // Read-only on the same terms as in fault(): a page mapped ahead must not get a right the
+    // faulting page would not have.
     auto permissions = backing.writable ? record.permissions : readOnly(record.permissions);
 
     try {
-      // Never this address space's own: mapAhead only ever shows pages a pageset already has.
+      // Never owned by this address space: mapAhead only maps pages the pageset already has.
       space_->addPages(
           mapUserPage(space_->root(), address, backing.physical, permissions, record.cache), false);
     } catch (...) {
-      // Nothing was owed. This is work brought forward, and a table that could not be built is a
-      // fault the program takes when it reaches that page, which is where it would have taken it.
+      // Mapping ahead is optional. If a table cannot be built, the program takes the fault when it
+      // reaches the page.
       return;
     }
   }
@@ -476,8 +453,8 @@ bool Vmar::futexKey(uintptr_t address, FutexKey &key) const {
     return false;
   }
 
-  // `base` is the offset address zero would name, so the offset of a word is the word's address
-  // plus it -- the same expression wherever in the span the word is.
+  // `base` is the pageset offset corresponding to address zero, so a word's offset is its address
+  // plus base.
   if (record.kind == Kind::kPageset) {
     key = {reinterpret_cast<uintptr_t>(record.pageset.get()), record.base + address};
     return true;
@@ -491,22 +468,22 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
   for (const auto &span : mappings_) {
     const auto &record = span.payload;
 
-    // A copy-on-write span shows the pageset's page until its first write, so it is one of these
-    // too. What keeps this from taking down a page it has already copied is the frame: the entry
-    // then names the copy and not what is being revoked.
+    // A copy-on-write span shows the pageset's page until the first write, so it is included. Pages
+    // it has already copied are safe because the entry then refers to the copy, not the revoked
+    // frame.
     if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
       continue;
     }
 
-    // Where this span shows that offset, if it shows it at all. `base` is the offset address zero
-    // would name, so the address is the offset less it -- and the subtraction wraps the same way
-    // the addition in fault() does.
+    // The address where this span shows that offset, if any. `base` is the offset of address zero,
+    // so the address is offset minus base; the subtraction wraps the same way the addition in
+    // fault() does.
     auto address = offset - record.base;
     if ((address < span.start) || (address >= span.limit)) {
       continue;
     }
 
-    // A pageset's page and never this address space's own, which is what revoke is for.
+    // Always a pageset page, never owned by this address space.
     if (unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame)) {
       space_->removePages({1, 0});
     }
@@ -528,9 +505,8 @@ void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame)
   for (const auto &span : mappings_) {
     const auto &record = span.payload;
 
-    // A copy-on-write span shows the pageset's page until its first write, and shows it read-only
-    // already; a page it has copied names a different frame. Either way this finds nothing to do,
-    // and the frame check below is what says so.
+    // Copy-on-write spans already show the pageset's page read-only, and copied pages refer to a
+    // different frame, so the frame check below finds nothing to do for them.
     if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
       continue;
     }
@@ -551,24 +527,23 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
     throw InvalidParameterException();
   }
 
-  // A window onto a pageset has to be a window onto pages the pageset has, whether or not they are
-  // allocated yet. Arranged so that neither comparison can wrap.
+  // The mapped range must lie within the pageset, whether or not its pages are allocated yet.
+  // Arranged so neither comparison can wrap.
   auto extent = pageset->getSize();
   if ((pagesetOffset >= extent) || (rounded > extent - pagesetOffset)) {
     throw OutOfBoundsException();
   }
 
   if (!requestedStart) {
-    // The address first and the record second, because the record says where the pageset is
-    // relative to address zero and there is no such number until the address is known.
+    // Choose the address first: the record stores the pageset offset relative to address zero,
+    // which depends on the address.
     auto address = mappings_.findFree(rounded, kPageSize);
     if (!address) {
       return 0;
     }
 
-    // Remembered before the span is installed, so that a pageset never has a window onto it that
-    // its reverse map does not know about -- which is what a reclaim walking that map is relying
-    // on.
+    // Registered in the reverse map before the span is installed, so reclaim never misses a
+    // mapping.
     rememberMapping(pageset);
     mappings_.allocateAt(address, rounded,
                          Mapping{Kind::kPageset, permissions, permissions, cache,
@@ -581,8 +556,8 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
     throw InvalidParameterException();
   }
 
-  // Asked before allocateAt, which refuses both this and an overlap, so that a caller can tell a
-  // region outside the reservation from one that is inside it and taken.
+  // Checked before allocateAt, which rejects both this and an overlap, so the caller can
+  // distinguish a range outside the reservation from one that is inside but in use.
   if ((requestedStart < start_) || (requestedStart >= limit_) ||
       (rounded > limit_ - requestedStart)) {
     throw OutOfBoundsException();
@@ -591,7 +566,7 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
   rememberMapping(pageset);
 
   // Mapping the same part of the same pageset the same way over addresses that already show it is
-  // not a conflict: the payloads are equal, so allocateAt leaves what is there alone.
+  // not a conflict: the payloads are equal, so allocateAt leaves them alone.
   if (!mappings_.allocateAt(requestedStart, rounded,
                             Mapping{Kind::kPageset, permissions, permissions, cache,
                                     std::move(pageset), pagesetOffset - requestedStart})) {
@@ -616,8 +591,8 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
   auto cursor = start;
   std::vector<RangeAllocator<Mapping>::Span> replacements;
 
-  // Coverage and every ceiling before building a new table. A hole says this is not an existing
-  // mapping all the way through; a ceiling violation is refused before any earlier span changes.
+  // Check coverage and every ceiling before building the new table. A hole means the range is not
+  // fully mapped; a ceiling violation is refused before any span changes.
   for (const auto &span : mappings_) {
     if (span.limit <= cursor) {
       continue;
@@ -642,8 +617,8 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
     return false;
   }
 
-  // The replacement table is constructed transactionally. Once this returns, every operation
-  // below edits an existing leaf or invalidates translations and cannot fail.
+  // The replacement is applied transactionally. After this, every step below edits an existing
+  // entry or invalidates translations, and cannot fail.
   mappings_.replace(start, rounded, replacements);
 
   for (const auto &span : replacements) {
@@ -657,8 +632,8 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
 void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
   auto limit = start + size;
 
-  // The spans the range will carry that are not simply anonymous, in address order, worked out
-  // before any record is written. Everything this call can refuse is refused while building it.
+  // Compute the non-anonymous spans the range will contain, in address order, before writing any
+  // record, so every refusal happens before anything changes.
   std::vector<Local> locals;
 
   for (const auto &span : mappings_) {
@@ -671,32 +646,27 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
     switch (span.payload.kind) {
     case Kind::kAnonymous:
     case Kind::kCopyOnWrite:
-      // Memory that is already here and already local is skipped, including its current and
-      // maximum permissions. vmarAlloc fills holes rather than changing existing local memory;
-      // vmarProtect is the call that changes how an existing mapping may be reached. A copy still
-      // to take is kept as it is so that its pageset and offset survive.
+      // Existing local memory is kept as is, including its permissions and ceiling: vmarAlloc fills
+      // holes, and vmarProtect is what changes an existing mapping. A pending copy-on-write span
+      // keeps its pageset and offset.
       locals.push_back(Local{from, to, span.payload});
       break;
 
     case Kind::kPageset:
-      // A mapping created writable shows memory something else may be writing to, and a private
-      // copy of it would quietly stop showing those writes. A temporary read-only protection does
-      // not change that original contract, so the immutable ceiling is what decides.
+      // A mapping created writable shows memory that others may write, and a private copy would
+      // stop showing their writes. The immutable ceiling decides, not the current protection.
       if (writable(span.payload.maximumPermissions)) {
         throw InvalidOperationException();
       }
 
-      // And the copy is taken through the direct map, which reaches RAM and nothing else. A pageset
-      // over memory that is not RAM has no page this could copy from, so such a mapping cannot be
-      // made local at all -- which is what keeps the memcpy in fault() below reachable only where
-      // both of its addresses mean something.
+      // Copies are made through the direct map, which only covers RAM, so a pageset over non-RAM
+      // memory cannot be made local. This keeps the memcpy in fault() limited to RAM.
       if (!span.payload.pageset->directMapped()) {
         throw InvalidOperationException();
       }
 
-      // The pageset and the offset come across, because they are where the pages still are. The
-      // permissions and cache do not: what is being described now is local memory, which is
-      // read/write and write-back however the window onto the pageset was set up.
+      // Keep the pageset and offset, since the pages are still there. Permissions and cache come
+      // from the new anonymous mapping, not the pageset mapping.
       locals.push_back(
           Local{from, to,
                 Mapping{Kind::kCopyOnWrite, anonymous.permissions, anonymous.maximumPermissions,
@@ -705,9 +675,9 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
     }
   }
 
-  // No entry is disturbed by any of this. A page with no entry faults in when it is touched, and
-  // one with a read-only entry over a pageset page already looks exactly like a copy-on-write page
-  // that has not been written to -- which is what it now is.
+  // No entries change. A page with no entry faults in when touched, and a read-only entry for a
+  // pageset page already looks exactly like an unwritten copy-on-write page, which is what it now
+  // is.
   std::vector<RangeAllocator<Mapping>::Span> replacements;
   replacements.reserve(2 * locals.size() + 1);
 
@@ -738,9 +708,8 @@ void Vmar::release(uintptr_t start, size_t size) {
     throw OutOfBoundsException();
   }
 
-  // A span at a time, clipped to the range, because what happens to the pages depends on what the
-  // span is and a range can run across several spans. The records are still there while this runs,
-  // which is what makes the payload available to ask.
+  // One span at a time, clipped to the range, since each span type releases pages differently. The
+  // records are still present while this runs.
   auto limit = start + rounded;
   for (const auto &span : mappings_) {
     auto from = std::max(span.start, start);
@@ -754,9 +723,7 @@ void Vmar::release(uintptr_t start, size_t size) {
 }
 
 void Vmar::releaseAll() {
-  // The records rather than the whole reservation. A reservation is as large as its owner asked
-  // for and is mostly empty, so walking it page by page would cost a walk per page of address
-  // space rather than per page of memory.
+  // Walk the records rather than the whole reservation, which is mostly empty.
   for (const auto &span : mappings_) {
     unmap(span.payload, span.start, span.limit - span.start);
   }
@@ -775,16 +742,14 @@ void Vmar::unmap(const Mapping &mapping, uintptr_t start, size_t size) {
     break;
 
   case Kind::kPageset:
-    // A pageset's pages are not this address space's to give back. They are the pageset's, it may
-    // have them mapped elsewhere as well, and it frees them itself once nothing names it any more
-    // -- which the reference in the record is part of deciding.
+    // Pageset pages are not this address space's to free. The pageset may map them elsewhere and
+    // frees them itself when nothing refers to it.
     space_->removePages(unmapUserPages(space_->root(), address, size));
     break;
 
   case Kind::kCopyOnWrite:
-    // Both at once, and not decidable from here: a span like this holds the pages it has copied
-    // and the pages it is still showing from the pageset, in whatever order they were written in.
-    // The entry is what knows, so the entry is what is asked.
+    // A copy-on-write span mixes copied pages and pageset pages; each entry's copied bit says
+    // which.
     space_->removePages(freeCopiedUserPages(space_->root(), address, size));
     break;
   }

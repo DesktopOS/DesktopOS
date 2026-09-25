@@ -17,32 +17,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Where a program's measurements are buffered, and how they leave it. The kernel's half is in
-// kernel/kernel/trace.cpp and writes the same records to the same port; the host reads both back
-// with tools/trace-report.py. See library/trace.md.
+// Buffers a program's trace records and writes them out. The kernel's half,
+// kernel/kernel/trace.cpp, writes the same records to the same port, and the host reads both with
+// tools/trace-report.py. See library/trace.md.
 namespace desktop::base {
 namespace {
 
-// One buffer per thread, so that recording never contends. A profiler that takes a lock is one that
-// measures itself, and the cost would land on exactly the paths worth measuring.
+// One buffer per thread, so recording never contends. A profiler taking a lock would measure
+// itself, on exactly the paths worth measuring.
 constexpr size_t kBufferBytes = 64 * 1024;
 
-// Raw bytes per line on the port, chosen so that a line is about a kilobyte of base64.
+// Raw bytes per port line, so each line is about a kilobyte of base64.
 //
-// A flush is many lines rather than one, because debugWrite holds a spinlock at high interrupt
-// level for the whole call and a single call carrying sixty kilobytes would hold it for far too
-// long. It has to be whole lines, though: the lock is what keeps one line from interleaving with
-// another processor's, and a line split across two calls could not be put back together.
+// A flush is many lines because debugWrite holds a spinlock at high interrupt level for the whole
+// call, and one call carrying 60 KiB would hold it far too long. Lines must be whole, since the
+// lock is what keeps lines from interleaving with other processors', and a line split across calls
+// could not be reassembled.
 constexpr size_t kBlockBytes = 768;
 
-// Categories are read from the environment on first use. The top bit says that has not happened
-// yet, so the common path is one relaxed load and a test rather than a load of a separate flag.
+// Categories are read from the environment on first use. The top bit marks that this has not
+// happened, so the common path is one relaxed load and a test.
 constexpr uint64_t kUnread = uint64_t{1} << 63;
 
 std::atomic_uint64_t Categories{kUnread};
 
-// Flow identities are minted here and made unique across the system by the process in their high
-// bits, so that two processes tracing at once cannot name the same flow.
+// Flow IDs are counted here and made system-unique by the process ID in their high bits.
 std::atomic_uint64_t NextFlow{1};
 
 uint64_t ProcessId = 0;
@@ -51,21 +50,21 @@ struct Buffer {
   uint8_t *bytes = nullptr;
   size_t used = 0;
 
-  // Block sequence, per thread: what lets the host tell that a line was lost rather than quietly
-  // joining the two either side of it.
+  // Per-thread block sequence number, so the host can detect a lost line instead of joining its
+  // neighbors.
   uint64_t sequence = 0;
 
   uint64_t thread = 0;
   bool named = false;
 
-  // Records that were not kept because they arrived during a flush. Reported rather than forgotten:
-  // a trace with a hole in it must say so, or the hole reads as a quiet period.
+  // Records dropped because they arrived during a flush. Reported, since an unreported gap looks
+  // like a quiet period.
   uint64_t dropped = 0;
 };
 
-// Trivially destructible, so no thread-exit registration is needed and nothing here depends on
-// __cxa_thread_atexit being reachable. What that costs is the tail of a thread that ends without
-// flushing, which is why traceFlush is worth calling at the end of something measured.
+// Trivially destructible, so no thread-exit registration is needed and nothing depends on
+// __cxa_thread_atexit. The cost is losing the tail of a thread that exits without flushing, which
+// is why traceFlush should be called at the end of a measurement.
 thread_local Buffer *Current = nullptr;
 thread_local bool Flushing = false;
 
@@ -80,8 +79,8 @@ uint64_t nowMicroseconds() {
 }
 
 void initialize() {
-  // Set before parsing, so that anything reached from here -- an allocation, a system call wrapper
-  // -- cannot recurse into this and read the sentinel a second time.
+  // Set before parsing, so anything reached from here (an allocation, a system call wrapper) cannot
+  // recurse and read the sentinel again.
   Categories.store(0, std::memory_order_relaxed);
 
   uint64_t parentId = 0;
@@ -121,8 +120,8 @@ Buffer *buffer() {
     return nullptr;
   }
 
-  // Once per thread rather than once per record, which is the whole reason it is kept here: it is a
-  // system call, and a record that cost one would be measuring the trap as much as the work.
+  // Once per thread rather than per record, since it is a system call and a record costing a trap
+  // would measure the trap.
   threadGetId(kCurrentThread, &made->thread);
 
   Current = made;
@@ -131,8 +130,8 @@ Buffer *buffer() {
 
 constexpr char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// Encodes `length` bytes, returning how many characters were written. `into` must have room for
-// four characters per three bytes, rounded up.
+// Encodes `length` bytes and returns the number of characters written. `into` needs four characters
+// per three bytes, rounded up.
 size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
   size_t at = 0;
   size_t index = 0;
@@ -163,11 +162,11 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
   return at;
 }
 
-// How far a block starting at `at` may reach: as many whole records as fit, and never part of one.
+// The end of a block starting at `at`: as many whole records as fit, never a partial one.
 //
-// The alternative -- cutting at a fixed length and having the reader join the pieces -- makes every
-// record after a lost line unreadable, which on a transport that is a shared console is not a rare
-// case. A record is at most 288 bytes and a block is 768, so this always advances.
+// Splitting at a fixed length would make every record after a lost line unreadable, which is common
+// on a shared console. A record is at most 288 bytes and a block 768, so this always makes
+// progress.
 size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   auto end = at;
   while (end < used) {
@@ -183,8 +182,8 @@ size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   return (end > at) ? end : used;
 }
 
-// Writes one line to the port in one call. Everything above depends on this being a single
-// debugWrite: see the note on kBlockBytes.
+// Writes one line to the port in one debugWrite call, which everything above depends on (see
+// kBlockBytes).
 void writeBlock(Buffer *held, const uint8_t *from, size_t length) {
   char line[64 + (((kBlockBytes + 2) / 3) * 4) + 2];
 
@@ -205,11 +204,11 @@ void writeBlock(Buffer *held, const uint8_t *from, size_t length) {
   ++held->sequence;
 }
 
-// Reserves room for one record and its name, writing the fixed part. Returns whether the record
-// was kept.
+// Reserves room for one record and its name, writing the fixed part. Returns whether the record was
+// kept.
 //
-// The timestamp is the caller's rather than read here, because the one caller that matters is the
-// flush: it has to say when it started, and by the time it can record that it has already finished.
+// The caller supplies the timestamp because the flush must record when it started, which it can
+// only do after finishing.
 bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory category,
              const char *name, uint64_t argument) {
   size_t nameLength = name ? strlen(name) : 0;
@@ -217,15 +216,14 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
     nameLength = kMaxTraceNameLength;
   }
 
-  // Padded so that the record after this one starts aligned, which is what lets the host walk a
-  // block without anything having to say where each record begins.
+  // Padded so the next record is aligned, letting the host walk a block without explicit offsets.
   auto span = (sizeof(TraceRecord) + nameLength + 7) & ~size_t{7};
 
   if ((held->used + span) > kBufferBytes) {
     traceFlush();
 
-    // A flush that could not happen -- one already in progress on this thread -- leaves the buffer
-    // as it was, and the record has nowhere to go.
+    // A flush that could not run (one is already in progress on this thread) leaves the buffer
+    // full, and the record is dropped.
     if ((held->used + span) > kBufferBytes) {
       ++held->dropped;
       return false;
@@ -247,8 +245,7 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
     memcpy(into, name, nameLength);
   }
 
-  // The padding is written rather than left alone, so that two runs of the same work produce the
-  // same bytes and one trace can be compared with another.
+  // Padding is zeroed so identical work produces identical bytes and traces can be compared.
   memset(into + nameLength, 0, span - sizeof(TraceRecord) - nameLength);
 
   held->used += span;
@@ -261,9 +258,9 @@ void record(TraceKind kind, TraceCategory category, const char *name, uint64_t a
     return;
   }
 
-  // A record produced while this thread is flushing would be writing into the buffer being read.
-  // It is counted and reported instead. Nothing in this file traces, but the RPC and system call
-  // layers do, and a flush goes through both.
+  // A record made while this thread flushes would write into the buffer being read, so it is
+  // counted and reported instead. Nothing in this file traces, but the RPC and system call layers a
+  // flush goes through do.
   if (Flushing) {
     ++held->dropped;
     return;
@@ -271,7 +268,7 @@ void record(TraceKind kind, TraceCategory category, const char *name, uint64_t a
 
   auto now = nowMicroseconds();
 
-  // Once per thread, so that the host can label a track with a name rather than a number.
+  // Once per thread, so the host can label a track by name.
   if (!held->named) {
     held->named = true;
     const auto *tag = logTag();
@@ -296,8 +293,8 @@ bool traceEnabled(TraceCategory category) {
 uint64_t traceCategories() { return categoriesNow(); }
 
 void traceSetCategories(uint64_t categories) {
-  // Reads first, so that a caller setting categories before anything else has traced does not lose
-  // the process identity initialize() collects.
+  // Read first, so setting categories before anything has traced does not lose the process ID
+  // initialize() collects.
   categoriesNow();
   Categories.store(categories & kTraceAllCategories, std::memory_order_relaxed);
 }
@@ -323,9 +320,9 @@ uint64_t traceParseCategories(const char *text) {
       } else if ((length == 4) && !strncmp(at, "none", 4)) {
         mask = 0;
       } else {
-        // An unrecognised name is ignored rather than refused. A category added later should not
-        // stop an older program from starting, and a misspelling that quietly traces nothing is a
-        // better failure than one that will not boot.
+        // Unknown names are ignored rather than rejected: a newer category should not stop an older
+        // program starting, and a misspelling that traces nothing is better than one that fails to
+        // boot.
         for (unsigned index = 0; index < static_cast<unsigned>(TraceCategory::kCount); ++index) {
           const auto *name = kTraceCategoryNames[index];
           if ((strlen(name) == length) && !strncmp(at, name, length)) {
@@ -368,9 +365,8 @@ void traceCounter(TraceCategory category, const char *name, uint64_t value) {
 
 namespace {
 
-// The process in the high bits and a counter in the low ones. Two processes tracing at once cannot
-// mint the same identity, which is what lets a reader pair the two ends of one without knowing
-// anything about who is talking to whom.
+// The process ID in the high bits and a counter in the low bits, so processes cannot collide and a
+// reader can pair a flow's ends without knowing who talks to whom.
 uint64_t mintIdentity() {
   return (ProcessId << 40) | (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
 }
@@ -398,8 +394,8 @@ uint64_t traceAsyncBegin(TraceCategory category, const char *name) {
 }
 
 void traceAsyncEnd(TraceCategory category, const char *name, uint64_t span) {
-  // Zero is what an open answered with while the category was off. Testing here rather than at
-  // every call site is what lets a caller keep an identity it does not have to look at.
+  // Zero is what an open returned while the category was off. Checking here saves callers from
+  // checking.
   if (span && traceEnabled(category)) {
     record(TraceKind::kAsyncEnd, category, name, span);
   }
@@ -430,9 +426,8 @@ void traceFlush() {
   held->used = 0;
   Flushing = false;
 
-  // The flush is expensive and happens in the middle of whatever is being measured, so it goes into
-  // the trace as a span of its own, starting when it started. An unexplained gap would otherwise be
-  // charged to whichever enclosing span happened to contain it.
+  // A flush is expensive and happens mid-measurement, so it is recorded as its own span. Otherwise
+  // the gap would be charged to whichever span contained it.
   auto finished = nowMicroseconds();
   reserve(held, started, TraceKind::kBegin, TraceCategory::kApp, "traceFlush", 0);
   reserve(held, finished, TraceKind::kEnd, TraceCategory::kApp, "traceFlush", 0);

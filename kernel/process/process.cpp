@@ -18,22 +18,20 @@ Process::Process(unsigned id, unsigned parentId, const std::string &name,
       handles_(std::move(handles)), id_(id), parentId_(parentId), imageName_(name),
       priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {
-    // The system process is the kernel, and the processor is already running in it. Nothing creates
-    // it a second time, and the extra reference is what keeps it from ever being collected.
+    // The system process is the kernel, which this processor is already running. It is created
+    // once, and the extra reference keeps it from ever being destroyed.
     currentPcb()->currentProcess = this;
     SystemProcess = this;
     reference();
   }
 }
 
-// A process that ran has already given everything up in teardown, so what runs here is the members
-// releasing whatever teardown did not: the handle table of a process that never had a thread, and
-// the address space of one that was never torn down at all. What is left is the record of it -- the
-// object outlives the process, for as long as a handle names it.
+// A process that ran has already released its resources in teardown. This only releases what
+// teardown did not: the handle table of a process that never had a thread, and the address space of
+// one never torn down. The object itself outlives the process while a handle refers to it.
 namespace {
 
-// Every process that still has an address space. Walked by largest() and by list(), and by
-// nothing else.
+// Every process that still has an address space. Walked only by largest() and list().
 boost::intrusive::list<Process, boost::intrusive::base_hook<ProcessHook>> Live;
 Spinlock LiveLock;
 
@@ -48,9 +46,9 @@ void leaveLive(Process &process) {
 Process::~Process() {
   assert(threads_.empty());
 
-  // Here as well as in teardown, because a process that never got a thread never reaches teardown:
-  // processCreate makes an empty one and nothing says a caller has to put a thread in it before
-  // dropping the last handle. Leaving it on the list would be a walk over freed memory.
+  // Also done in teardown, but a process that never had a thread never reaches teardown
+  // (processCreate makes an empty process, and the caller may drop it without adding a thread).
+  // Leaving it listed would leave freed memory on the list.
   leaveLive(*this);
 }
 
@@ -83,7 +81,7 @@ ProcessRef Process::largest() {
 
   Spinlock::Region lock(LiveLock);
   for (auto &process : Live) {
-    // Already dying, so its memory is on its way back without anybody asking again.
+    // Already exiting, so its memory is already being returned.
     if (process.state_ != State::kRunning) {
       continue;
     }
@@ -93,14 +91,12 @@ ProcessRef Process::largest() {
       continue;
     }
 
-    // What ending it would return: the frames it owns outright, and the memory its compressed pages
-    // occupy -- which is what those pages cost the machine and not what they would cost if they
-    // were still pages.
+    // What ending it would free: the frames it owns, plus the bytes its compressed pages occupy
+    // (not what they would occupy uncompressed).
     //
-    // Both halves matter. Leaving compression out entirely would make it a way to hide from the
-    // killer rather than a way to be smaller. Counting a compressed page as a whole frame is worse
-    // in the other direction and was tried: a process whose memory had compressed ten to one looked
-    // ten times larger than it was, so the sweep saving it from being killed is what got it killed.
+    // Both matter. Ignoring compressed pages would let compression hide a process from the killer.
+    // Counting each as a whole frame goes wrong the other way: a process whose memory compressed
+    // ten to one looked ten times larger, so being compressed to save memory got it killed.
     auto held = space->privatePages() + space->compressedBytes() / kPageSize;
     if (held > most) {
       most = held;
@@ -111,9 +107,8 @@ ProcessRef Process::largest() {
   return victim;
 }
 
-// The two enumerations are written out separately -- one is the kernel's and one is the system
-// call's -- so the cast below is only correct while they agree. Saying so here is what makes
-// adding a state to either one a compile error rather than a process reported as the wrong thing.
+// The kernel's and the system call's enumerations are defined separately, so the cast below is only
+// correct while they agree. These asserts make adding a state to either one a compile error.
 static_assert(static_cast<uint32_t>(Process::State::kRunning) ==
               static_cast<uint32_t>(desktop::ProcessListState::kRunning));
 static_assert(static_cast<uint32_t>(Process::State::kExiting) ==
@@ -126,10 +121,9 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into.id = process.id_;
   into.parentId = process.parentId_;
 
-  // Read through the member rather than through addressSpace(), which throws once teardown has
-  // released it. A process is taken off the live list after its address space is dropped and not
-  // before, so a walk can find one in between and has to report it as what it is: still here, and
-  // holding nothing.
+  // Read the member rather than calling addressSpace(), which throws after teardown. A process
+  // leaves the live list after its address space is dropped, so a walk can see it in between and
+  // should report it as present but holding nothing.
   if (auto space = process.addressSpace_) {
     into.residentPages = space->residentPages();
     into.privatePages = space->privatePages();
@@ -142,8 +136,8 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into.priority = static_cast<uint8_t>(process.priority_);
   into.system = !process.id_;
 
-  // Truncated rather than refused. The name is a diagnostic and the bound here is the one
-  // processCreate accepts, so this only ever shortens a name the kernel itself made.
+  // Truncated rather than refused. The name is diagnostic and processCreate enforces the same
+  // bound, so this only shortens names the kernel created.
   auto length = std::min(process.imageName_.size(), desktop::kMaxProcessNameLength);
   into.nameLength = static_cast<uint8_t>(length);
   memcpy(into.name, process.imageName_.data(), length);
@@ -152,9 +146,8 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
 size_t Process::list(uint64_t after, desktop::ProcessListEntry *into, size_t count) {
   size_t reported = 0;
 
-  // The kernel first, and not from the live list: createSystemProcess never joins it, so a walk
-  // alone would report no kernel at all. It is identity zero and every other identity is above it,
-  // so putting it first is also what keeps the answer ascending.
+  // The kernel comes first and is not on the live list, so it is added explicitly. It has ID zero,
+  // below every other, which keeps the result ascending.
   if (!after && count) {
     describe(*system(), into[reported++]);
   }
@@ -165,15 +158,14 @@ size_t Process::list(uint64_t after, desktop::ProcessListEntry *into, size_t cou
       break;
     }
 
-    // Ascending, because creation is a push_back and identities come off one counter -- which is
-    // what makes an identity a position rather than a search key. A process that ended since the
-    // last call is simply not here any more, which is what enumerating a live system means.
+    // Ascending, since creation appends and IDs come from one counter, so an ID works as a
+    // position. A process that has exited since the last call is simply absent.
     if (process.id_ < after) {
       continue;
     }
 
-    // Everything describe() reads is either immutable or a relaxed atomic load, which is what lets
-    // it run with this lock held. Nothing here allocates and nothing here takes a second lock.
+    // describe() only reads immutable fields and relaxed atomics, so it can run under this lock. It
+    // neither allocates nor takes another lock.
     describe(process, into[reported++]);
   }
 
@@ -206,8 +198,8 @@ void Process::describe(Thread &thread, desktop::ThreadListEntry &into) {
     into.state = desktop::ThreadListState::kEnding;
     break;
 
-  // Everything else is a way of being about to stop running, and the differences between them are
-  // the scheduler's own business. See the note on ThreadListState.
+  // Every other state is some form of stopping; the distinctions are internal to the scheduler. See
+  // ThreadListState.
   default:
     into.state = desktop::ThreadListState::kWaiting;
     break;
@@ -218,7 +210,7 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
                           size_t &reported) {
   reported = 0;
 
-  // The kernel is not on the live list, so it is found the way list() finds it.
+  // The kernel is not on the live list, so it is found as in list().
   ProcessRef found;
   if (!id) {
     found = ProcessRef(system());
@@ -236,8 +228,8 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
     return false;
   }
 
-  // Asked only now, with the live list let go. threads() takes the process's own lock and
-  // allocates a vector, and neither may happen inside the live list's spinlock.
+  // Only after releasing the live list: threads() takes the process's lock and allocates, and
+  // neither may happen under the live list's spinlock.
   for (const auto &thread : found->threads()) {
     if (reported == count) {
       break;
@@ -258,7 +250,7 @@ ProcessRef Process::create(const std::string &name, unsigned parentId) {
     throw InvalidParameterException();
   }
 
-  // Built before the object exists, because the constructor must not be able to throw.
+  // Created before the object, because the constructor must not throw.
   auto space = AddressSpace::create();
   auto handles = std::make_unique<HandleTable>();
 
@@ -281,9 +273,8 @@ ProcessRef Process::createSystemProcess() {
   auto space = AddressSpace::createSystem();
   auto handles = std::make_unique<HandleTable>();
 
-  // Identifier zero, which is what isSystem tests for. It comes off the shared counter rather than
-  // being written as a literal, because processes and threads draw their identifiers from the same
-  // one and skipping it would hand zero out twice.
+  // ID zero, which isSystem checks for. Taken from the shared counter rather than written as a
+  // literal, since processes and threads share it and skipping it would give out zero twice.
   auto id = NextId++;
   assert(!id);
 
@@ -294,9 +285,8 @@ ProcessRef Process::createSystemProcess() {
 Process *Process::system() { return SystemProcess; }
 
 AddressSpace &Process::addressSpace() const {
-  // Released by teardown. Only a caller holding a handle to a process that has already exited can
-  // get here, since a process still running has threads and a process with threads has an address
-  // space for them to run in.
+  // Released by teardown. Only reachable through a handle to a process that has exited, since a
+  // running process has threads and so an address space.
   if (!addressSpace_) {
     throw InvalidOperationException();
   }
@@ -307,9 +297,9 @@ AddressSpace &Process::addressSpace() const {
 void Process::addThread(Thread *thread) {
   Spinlock::Region lock(lock_);
 
-  // A process that is already ending takes no new threads. Without this, a thread created in the
-  // window between the exit and the last of the existing threads reaching the reaper would be
-  // missed by the sweep and would keep the process alive with nothing left to terminate it.
+  // An exiting process accepts no new threads. Otherwise a thread created between the exit and the
+  // last existing thread reaching the reaper would be missed and keep the process alive with
+  // nothing to end it.
   if (state_ != State::kRunning) {
     throw InvalidOperationException();
   }
@@ -321,10 +311,9 @@ void Process::addThread(Thread *thread) {
 void Process::removeThread(Thread *thread) {
   Spinlock::Region lock(lock_);
 
-  // Asked rather than assumed, which is what std::list::remove did here before: erasing what is not
-  // on the list would walk a hook naming nothing. Every road to the reaper goes through create, and
-  // so through addThread, so there is no thread this is expected to refuse -- but the check costs a
-  // load and the alternative to being wrong about that is a panic.
+  // Checked rather than assumed: erasing an unlinked hook would corrupt the list. Every thread goes
+  // through create and so addThread, so this should never be false, but the check costs one load
+  // and being wrong would panic.
   if (thread->ThreadProcessHook::is_linked()) {
     threads_.erase(threads_.iterator_to(*thread));
   }
@@ -339,8 +328,8 @@ std::vector<ThreadRef> Process::threads() {
   snapshot.reserve(threads_.size());
 
   for (auto &thread : threads_) {
-    // Safe to reference under the lock: a thread is taken out of the list while it still holds the
-    // references it was started with, so nothing in here is at a reference count of zero.
+    // Safe to reference under the lock: a thread leaves the list while it still holds the
+    // references it was started with, so nothing here has a count of zero.
     snapshot.push_back(thread.makeShared<Thread>());
   }
 
@@ -348,9 +337,8 @@ std::vector<ThreadRef> Process::threads() {
 }
 
 void Process::exit(long code) {
-  // The kernel is not a process that can be asked to stop. Nothing but the system process has
-  // identifier zero, and the threads it owns -- the idle threads and the reaper -- never return to
-  // ring three, so there is no point at which they could be terminated.
+  // The kernel cannot be stopped. Only the system process has ID zero, and its threads (the idle
+  // threads and the reaper) never return to ring three, so they could never be terminated.
   if (isSystem()) {
     throw InvalidOperationException();
   }
@@ -365,10 +353,9 @@ void Process::exit(long code) {
     state_ = State::kExiting;
   }
 
-  // Over a snapshot rather than the list itself: requestTerminate takes the lock again for a thread
-  // that never ran, and a thread that is running takes it on its own way out. The snapshot is a
-  // vector, so this is an allocation on the path that an out-of-memory kill takes -- which is what
-  // the reserve is for.
+  // Iterate over a snapshot rather than the list: requestTerminate retakes the lock for a thread
+  // that never ran, and a running thread takes it on its way out. The snapshot allocates on the
+  // out-of-memory kill path, which is what the reserve is for.
   MemoryReserve::Region reserve;
 
   for (const auto &thread : threads()) {
@@ -381,9 +368,8 @@ long Process::getExitCode() const { return exitCode_; }
 Process::State Process::getState() const { return state_; }
 
 void Process::teardown() {
-  // Everything this does is a release, and the reason a process is being torn down may well be that
-  // the machine ran out of memory -- which is exactly when the destructors below have to be able to
-  // allocate. See MemoryReserve.
+  // Everything here releases memory, and the process may be ending because memory ran out, which is
+  // exactly when the destructors below need to allocate. See MemoryReserve.
   MemoryReserve::Region reserve;
 
   AddressSpaceRef released;
@@ -391,9 +377,9 @@ void Process::teardown() {
   {
     Spinlock::Region lock(lock_);
 
-    // Whether the thread that just died was the last one is decided here, under the lock a thread
-    // being created takes, rather than by the reaper looking first and acting after. Moving to
-    // kExited in the same critical section is what refuses a thread created from this moment on.
+    // Whether the thread that just exited was the last is decided here, under the lock that thread
+    // creation takes. Moving to kExited in the same critical section refuses any thread created
+    // from now on.
     if (!threads_.empty() || (state_ == State::kExited)) {
       return;
     }
@@ -402,25 +388,25 @@ void Process::teardown() {
     released.swap(addressSpace_);
   }
 
-  // Off the list before anything is released, so that nothing looking for something to end can pick
-  // one whose memory is already going back.
+  // Leave the live list before releasing anything, so nothing picks a process whose memory is
+  // already being freed.
   leaveLive(*this);
 
-  // Every handle first, and the address space after. A handle can name a reservation in this very
-  // address space, and releasing the reservation is what takes its pages down; the other order
-  // would free the tables out from under it.
+  // Handles first, then the address space. A handle can refer to a reservation in this address
+  // space, and releasing the reservation unmaps its pages; the other order would free the tables
+  // under it.
   //
-  // This is also what breaks a handle the process held to itself or to one of its own threads. Such
-  // a handle is a reference cycle, and reference counting alone never reaches it.
+  // This also breaks handles the process held to itself or its own threads, which are reference
+  // cycles that reference counting alone would never free.
   handles_->clear();
 
-  // Dropped outside the lock, and after the handles, for the same reason they are released with no
-  // lock held: a destructor is arbitrary kernel code. If this is the last reference, it gets every
-  // processor off the tables and then frees every page in the lower half.
+  // Dropped outside the lock and after the handles, since a destructor can run arbitrary kernel
+  // code. If this is the last reference, it moves every processor off the tables and frees every
+  // page in the lower half.
   released = nullptr;
 
-  // What a holder of a handle to this process has been waiting for. A process is a broadcast
-  // object, so every waiter wakes and a later wait is satisfied without blocking.
+  // A process is a broadcast object, so every waiter wakes and later waits are satisfied
+  // immediately.
   signal();
 }
 
@@ -439,9 +425,8 @@ HandleTable &Process::handles() { return *handles_; }
 bool Process::isSystem() { return !id_; }
 
 namespace {
-// What the inter-processor call runs on each processor, itself included: reload the I/O permission
-// bitmap from whatever process is running there. A processor running some other process reloads
-// what that one holds, which is what it already had.
+// Run on every processor, including this one: reload the I/O permission bitmap from the process
+// running there. Processors running other processes just reload what they already had.
 void reloadIoPortsWorker(void *) { setIoPortPermissions(currentPcb()->currentProcess); }
 } // namespace
 
@@ -454,14 +439,14 @@ bool Process::grantIoPorts(uint32_t base, uint32_t count) {
       return false;
     }
 
-    // The entry before the count that covers it, so that a switch on another processor either does
-    // not see the range at all or sees all of it.
+    // Write the entry before the count that covers it, so a switch on another processor sees either
+    // none of the range or all of it.
     ioPortRanges_[at] = {base, count};
     ioPortRangeCount_.store(at + 1, std::memory_order_release);
   }
 
-  // Every processor, not only this one. A thread of this process may already be running elsewhere,
-  // and it was switched in against a bitmap that predates this grant.
+  // Every processor, since a thread of this process may already be running elsewhere with a bitmap
+  // that predates this grant.
   ipiCall(reloadIoPortsWorker);
   return true;
 }

@@ -13,22 +13,22 @@ VERSION = 1
 
 BLOCK_SIZE = 4096
 
-# A pointer is the block it names and the hash of what is there, which is what makes the tree a
-# Merkle tree. A block of nothing but pointers holds exactly this many, and holds no header: a
-# header would make the fanout 255 and turn every index in a walk from a shift into a division.
+# A pointer is a block number and the hash of its contents, which makes the tree a Merkle tree. A node block holds
+# exactly this many pointers with no header: a header would make the fanout 255, turning each tree-walk index step from
+# a shift into a division.
 POINTER_SIZE = 16
 FANOUT = BLOCK_SIZE // POINTER_SIZE
 POINTER = struct.Struct("<QQ")
 
-# Block 0 is the superblock and is written once. The checkpoint slots follow it, one block each so
-# that writing one cannot damage the one it replaces.
+# Block 0 is the superblock, written once. The checkpoint slots follow, one block each, so writing one cannot damage the
+# one it replaces.
 SUPERBLOCK_BLOCK = 0
 CHECKPOINT_FIRST = 1
 CHECKPOINT_COUNT = 4
 FIRST_FREE_BLOCK = CHECKPOINT_FIRST + CHECKPOINT_COUNT
 
-# Object 0 is never allocated: DirectoryEntry.inode has to be nonzero, and zero inodes are what made
-# zsh believe it was in $HOME wherever it was.
+# Object 0 is never allocated: DirectoryEntry.inode must be nonzero, since zero inodes make programs such as zsh
+# misidentify directories (zsh concluded it was in $HOME everywhere).
 OBJECT_NONE = 0
 OBJECT_FREE_MAP = 1
 OBJECT_ROOT = 2
@@ -42,15 +42,15 @@ TYPE_SYMLINK = 3
 FLAG_EXECUTABLE = 1 << 0
 FLAG_READ_ONLY = 1 << 1
 
-# Whether the object's bytes are stored compressed. Its tree then covers the compressed stream
-# rather than the file, which is why the header carries both lengths.
+# Whether the object's bytes are stored compressed. Its tree then covers the compressed stream rather than the file,
+# which is why the header carries both lengths.
 FLAG_COMPRESSED = 1 << 2
 
 # How much of a file one compressed chunk covers.
 CHUNK_SIZE = 16 * BLOCK_SIZE
 
-# The table at the front of a compressed object's stream: how many chunks, then each one's stored
-# length. Padded to eight so the first chunk starts aligned.
+# The table at the start of a compressed object's stream: the chunk count, then each chunk's stored length. Padded to
+# eight bytes so the first chunk is aligned.
 CHUNK_COUNT = struct.Struct("<I")
 CHUNK_LENGTH = struct.Struct("<I")
 
@@ -60,8 +60,8 @@ OBJECT_HEADER_SIZE = 64
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
 
-# magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum,
-# and the digest of the volume as it was built -- all zeroes for one that was not sealed.
+# magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum, and the volume's
+# digest as built (all zeros if unsealed).
 SUPERBLOCK = struct.Struct("<8sIIQ16s64sIIQ32s")
 SUPERBLOCK_CHECKSUM_OFFSET = 112
 DIGEST_SIZE = 32
@@ -75,16 +75,16 @@ CHECKPOINT_CHECKSUM_OFFSET = 8
 CHECKPOINT_TABLE_OFFSET = CHECKPOINT.size
 CHECKPOINT_TAIL = struct.Struct("<QQ")
 
-# object, recordLength, nameLength, type, flags. A recordLength of zero ends the block, and an
-# object of zero is a record that was removed and may be reused.
+# object, recordLength, nameLength, type, flags. A recordLength of zero ends the block, and an object of zero is a
+# removed record whose space may be reused.
 DIRECTORY_RECORD = struct.Struct("<QIHBB")
 DIRECTORY_RECORD_SIZE = 16
 assert DIRECTORY_RECORD.size == DIRECTORY_RECORD_SIZE
 
 LABEL_SIZE = 64
 
-# One snapshot: a root that was kept, and a name for it. generation, time, then the object table's
-# own 64-byte header, then the name's length and the name.
+# One snapshot: a kept root and its name. generation, time, the object table's 64-byte header, then the name's length
+# and the name.
 SNAPSHOT_RECORD_SIZE = 256
 MAXIMUM_SNAPSHOT_NAME = 168
 SNAPSHOT_HEAD = struct.Struct("<QQ")
@@ -119,9 +119,9 @@ def _merge(accumulator: int, lane: int) -> int:
 def checksum(data: bytes, seed: int = 0) -> int:
     """xxHash64.
 
-    Chosen for being fast and easy to be sure of rather than for being cryptographic: it catches a
-    bad sector and a misdirected write, which is what a pointer's checksum is for. Signing an
-    install is a different hash over a different thing -- see services/storage.md.
+    Chosen for speed and for being easy to verify across implementations rather than for cryptographic strength: it
+    detects bad sectors and misdirected writes, which is a pointer checksum's job. Sealing an install uses a different
+    hash over different data; see services/storage.md.
     """
     length = len(data)
     index = 0
@@ -176,15 +176,14 @@ def checksum(data: bytes, seed: int = 0) -> int:
 
 
 def seal(image: bytes, blocks: int, used) -> bytes:
-    """SHA-256 over the blocks a volume is using, in order.
+    """SHA-256 over the blocks a volume uses, in order.
 
-    The one thing xxHash64 cannot do. A pointer's checksum catches a bad sector and a misdirected
-    write; it is not collision resistant and was never meant to be. This answers a different
-    question -- is this the volume that was built? -- and it can afford to be expensive because it
-    is asked once, of a volume that is written once.
+    What xxHash64 cannot do: a pointer checksum detects bad sectors and misdirected writes but is not collision
+    resistant. This answers a different question (is this the volume that was built?), once, of a volume written once,
+    so it can afford to be expensive.
 
-    Block zero is taken with its own checksum and digest read as zeroes, so that what is covered
-    does not depend on either of the two fields that are written after it is computed.
+    Block zero is hashed with its checksum and digest fields read as zeros, so the digest does not depend on the two
+    fields written after it is computed.
     """
     digest = hashlib.sha256()
     for block in range(blocks):
@@ -207,8 +206,8 @@ def seal(image: bytes, blocks: int, used) -> bytes:
 def levels_for(blocks: int) -> int:
     """How many pointer-node levels an object of that many data blocks needs.
 
-    Zero is the root pointer naming the one data block directly; one is a node of FANOUT pointers to
-    data blocks, and so on.
+    Zero means the root pointer names the single data block directly; one means a node of FANOUT pointers to data
+    blocks, and so on.
     """
     if blocks <= 1:
         return 0
@@ -223,5 +222,5 @@ def levels_for(blocks: int) -> int:
 
 
 def record_length(name: bytes) -> int:
-    """A directory record is eight-byte aligned so that a scan of one is cheap."""
+    """Directory records are 8-byte aligned so scanning them is cheap."""
     return (DIRECTORY_RECORD_SIZE + len(name) + 7) & ~7

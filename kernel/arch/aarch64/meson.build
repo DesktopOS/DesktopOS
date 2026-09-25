@@ -5,9 +5,7 @@
 #   descent and the vector table, the page table format, the interrupt
 #   protection level, and the context switch. Nothing that is specific to a
 #   particular board or its firmware belongs here -- that goes under
-#   kernel/machine/.
-#
-#   Under construction. See README.md for what is present and what is not.
+#   kernel/machine/. See README.md.
 #############################################################
 
 kernel_cpp_sources += files(

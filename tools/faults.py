@@ -19,21 +19,21 @@ FAULT = re.compile(
     r"\(pc (?P<pc>0x[0-9a-f]+), (?P<how>[^)]*)\)"
 )
 
-# What the test suite faults on purpose, which is most of what a passing run prints. Each is a child
-# the suite starts to watch it die: see apps/testsuite/testsuite.cpp. Anything else is worth looking at.
+# Deliberate faults from the test suite, which make up most of the faults a passing run prints. Each is a child the
+# suite starts in order to watch it die; see apps/testsuite/testsuite.cpp. Any other fault is worth investigating.
 EXPECTED = (
     ("Child", "0x10000"),
     ("Doomed", "0x10000"),
     ("Churn", "0x10000"),
 )
 
-# The one deliberate fault that is not at a fixed address: the child the out-of-memory sweep ends,
-# which faults whereever it had got to. Recognised by the line above it rather than by its own.
+# The one deliberate fault without a fixed address: the child the out-of-memory sweep ends, which faults wherever it
+# was. Recognized by the preceding line rather than its own.
 KILLED = re.compile(r"Out of memory: ending process (\d+)")
 
-# And the rest of them, recognised by what they are running rather than by where they are. The suite
-# gives every child it means to see fault a name ending in Child -- see apps/testsuite/testsuite.cpp -- so the
-# symbol is what says whether a fault was the point of the test or the reason it failed.
+# The rest, recognized by the function running rather than the address. The suite names every child it expects to fault
+# with a name ending in Child (see apps/testsuite/testsuite.cpp), so the symbol says whether a fault was the point of a
+# test or the reason it failed.
 DELIBERATE = re.compile(r"Child\(\)")
 
 
@@ -42,8 +42,7 @@ def symbolizer() -> str | None:
     if found:
         return found
 
-    # Not on the path in a default install, and the one beside the compiler is the one that reads
-    # what the compiler wrote.
+    # Not on the PATH in a default install, and the copy beside the compiler matches the compiler's output.
     for guess in ("/opt/homebrew/opt/llvm/bin/llvm-symbolizer", "/usr/local/opt/llvm/bin/llvm-symbolizer"):
         if os.path.exists(guess):
             return guess
@@ -114,7 +113,7 @@ def main() -> int:
     if not unexpected and not arguments.all:
         print("No unexpected faults.")
 
-    # Zero either way. This reports on a log; whether the run was a failure is run.py's answer.
+    # Always zero: this reports on a log; whether the run failed is run.py's decision.
     return 0
 
 

@@ -21,12 +21,12 @@ struct desktop_zsh_pipeline_stage {
   // `2>&1` and `|&` both mean.
   int pipe_error;
 
-  // Where this stage's three descriptors come from when neither the pipe nor the shell is what
-  // they should be. Descriptors of the shell's, opened before any stage is launched and closed
-  // after every stage has ended; -1 for a stage that redirects nothing.
+  // Where this stage's three descriptors come from when neither the pipe nor the shell provides
+  // them: shell descriptors opened before any stage launches and closed after every stage ends; -1
+  // for a stage without redirection.
   //
-  // A pipeline stage cannot redirect the way a single command does, because the shell has not
-  // become any of these processes and must not be left holding their descriptors.
+  // A pipeline stage cannot redirect as a single command does, since the shell has not become any
+  // of these processes and must not be left holding their descriptors.
   int input;
   int output;
   int error;

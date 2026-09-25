@@ -2,41 +2,37 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# One port of an ATA host controller, as the controller gives it to a disk driver.
+# One port of an ATA host controller, as the controller provides it to a disk driver.
 #
-# The controller knows a port has something on it and how fast the link came up; it does not know
-# what the attached device is, because that is the ATA command set and the command set is the disk
-# driver's. So this carries a command rather than a read: the fields are the ones a host-to-device
-# register FIS has, and the controller assembles the FIS, points the engine at its own DMA memory
-# and reports what came back.
+# The controller knows a port has a device and its link speed, but not what the device is: that is
+# the ATA command set, which belongs to the disk driver. So this carries commands rather than reads:
+# the fields of a host-to-device register FIS, which the controller assembles, pointing its engine
+# at its own DMA memory and reporting the result.
 #
-# The command is structured rather than a FIS of the driver's own bytes. A driver that could hand
-# over the whole frame could set the FIS type, the port multiplier port or the C bit, none of which
-# are its to choose, and the controller would be programming its engine with fields it never read.
+# The command is structured rather than raw FIS bytes. A driver supplying the whole frame could set
+# the FIS type, port multiplier port or C bit, none of which are its to choose, and the controller
+# would program its engine with fields it never checked.
 interface AtaPort {
-  # Whether the device answers the packet command set rather than the register one, how fast the
-  # link negotiated in generations (1, 2 or 3 for 1.5, 3 and 6 Gb/s), and the largest byte count one
-  # command can move -- which is the controller's own transfer memory and not a property of the
-  # device.
+  # Whether the device implements the packet command set rather than the register set; the
+  # negotiated link generation (1, 2 or 3 for 1.5, 3 and 6 Gb/s); and the largest byte count one
+  # command can move, which is the controller's transfer buffer size, not a device property.
   info @0 () -> (packet :Bool, linkSpeed :UInt32, maximumTransfer :UInt32);
 
-  # One non-queued command. `lba`, `count` and `features` are the register fields of the same
-  # names; `device` is the drive/head register, which carries the LBA bit and, for a 28-bit
-  # command, the top four address bits.
+  # One non-queued command. `lba`, `count` and `features` are the same-named register fields;
+  # `device` is the drive/head register, carrying the LBA bit and, for 28-bit commands, the top four
+  # address bits.
   #
-  # Data moves through the controller's DMA memory, so `buffer` is an ordinary pageset and never
-  # reaches the device. `length` beyond `maximumTransfer` is refused rather than truncated: a
-  # command's transfer length is in its own registers, and a controller that shortened one would be
-  # reporting a device error the device did not make.
+  # Data moves through the controller's DMA memory, so `buffer` is an ordinary pageset that never
+  # reaches the device. A `length` above `maximumTransfer` is rejected rather than truncated: the
+  # transfer length is in the command's registers, and a controller shortening it would report a
+  # device error the device did not make.
   #
-  # `transferred` is what the engine counted, which for a device that ended early is less than
-  # `length`.
+  # `transferred` is the engine's count, less than `length` if the device stopped early.
   #
-  # A command the device failed answers kUnexpected and carries nothing else: a failed reply is a
-  # status and no payload, so the task file registers cannot come back through one. The controller
-  # reports them where it read them instead, which is also the only place they mean anything
-  # without the port's state beside them. kTimedOut is a device that did not answer at all, and
-  # kCanceled a port that has gone.
+  # A command the device failed returns kUnexpected with nothing else, since a failed reply carries
+  # only a status; the controller logs the task file registers where it read them, the only place
+  # they mean anything alongside the port's state. kTimedOut means the device did not respond;
+  # kCanceled, that the port is gone.
   command @1 (command  :UInt8,
               features :UInt16,
               lba      :UInt64,

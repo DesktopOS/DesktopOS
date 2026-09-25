@@ -1,262 +1,236 @@
 # ACPI
 
 The `Acpi` service owns the ACPI tables, the namespace and the AML interpreter.
-It is [ACPICA](../../external/acpica) with an operating system layer written on
-system calls, running as an ordinary service with no kernel privilege. It exists
-on x86-64 only; the aarch64 boards here describe themselves with a devicetree the
-kernel reads.
+It runs [ACPICA](../../external/acpica) on an operating system layer built on
+system calls, as an ordinary service with no kernel privilege. It exists on
+x86-64 only; the aarch64 boards describe themselves with a devicetree the kernel
+reads.
 
 ## What the kernel keeps
 
-Two fixed-format reads, in
+The kernel reads two fixed-format tables in
 [firmware_tables.cpp](../../kernel/machine/pc/firmware_tables.cpp), with no
-interpreter and no namespace:
+interpreter or namespace:
 
 - The **MADT**, for the processors to start, the IO APICs to program and the
-  legacy lines the firmware wired somewhere other than where their numbers say.
-  The machine cannot come up without this and it has to happen before user space
+  legacy lines the firmware routed somewhere other than their numbers. The
+  machine cannot come up without it, and it must be read before user space
   exists.
-- The **FADT**, for the interrupt the firmware raises its own events on. Nothing
-  else: turning the machine off needs `\_S5_` out of the DSDT, which is the
-  interpreter's and so is here. A panicked kernel stops with a message, which is
-  what it did before any of this.
+- The **FADT**, for the interrupt the firmware raises its events on (the SCI).
+  Nothing else: powering off needs `\_S5_` from the DSDT, which requires the
+  interpreter, so it is done here. A kernel panic stops with a message.
 
-The kernel has a reset of its own, in
+The kernel has its own reset in
 [power.cpp](../../kernel/machine/pc/power.cpp), reached through `systemPower` and
 independent of the FADT's reset register: the 0xcf9 reset control port, the
 keyboard controller's reset pulse, then a triple fault, each falling through to
-the next. It exists for a machine with no working interpreter, and the Power
-service tries this service's `reset` first. It cannot turn the machine off, and
-`machinePowerOff` returning is how it says so.
+the next. It exists for machines without a working interpreter; the Power service
+tries this service's `reset` first. It cannot power off, and `machinePowerOff`
+returns to report that.
 
 The RSDP comes from the EFI configuration table through `BootInfo`; see
 [kernel/boot.md](../../kernel/boot.md).
 
 ## How the service is reached
 
-The kernel's device table holds a `firmware:acpi` node carrying the page the root
-pointer is on as its register and the SCI as its interrupt. The Device Manager
-mints both and hands them over through `bind`, exactly as for any other device.
-That is why the service declares no `interrupts` right: the line it needs arrives
-with the binding.
+The kernel's device table holds a `firmware:acpi` node whose register is the page
+holding the root pointer and whose interrupt is the SCI. The Device Manager
+creates both and passes them through `bind`, as for any device, so the service
+declares no `interrupts` right: its line arrives with the binding.
 
-The service declares `physical-memory`, for the tables and for the SystemMemory
+The service declares `physical-memory`, for the tables and the SystemMemory
 regions AML names, and `io-ports`.
 
 ## Enumeration
 
-The service is a bus. It walks the namespace after `AcpiInitializeObjects` --
-`_STA` has not run until then, and a walk before it reports devices the firmware
-would have said were not there -- and publishes each device carrying a `_HID` or
-`_CID` through `DeviceManager.publish`, with the registers, ports and interrupt
-its `_CRS` describes.
+The service is a bus. It walks the namespace after `AcpiInitializeObjects` (since
+`_STA` has not run before then, an earlier walk would report devices the firmware
+says are absent) and publishes each device with a `_HID` or `_CID` through
+`DeviceManager.publish`, with the registers, ports and interrupt its `_CRS`
+describes.
 
-It is in the boot archive rather than only on the system volume because
-everything is behind it: the PCI host bridge is one of the devices it publishes,
-and the disk the volume is on is behind that. The boot pass waits for its
-`enumerated()` the way it waits for any bus.
+It is in the boot archive rather than only on the system volume because the PCI
+host bridge is one of the devices it publishes, and the system disk is behind
+that. The boot pass waits for its `enumerated()` as for any bus.
 
-A PCI host bridge's `registers[0]` is its configuration space, from the MCFG
-rather than from `_CRS` -- `_CRS` describes what the bridge forwards, not how it
-is programmed. Its size is the part of the MCFG allocation from the bridge's
-`_BBN` through the allocation's last bus; mappings must not extend past that
-range. The bridge's `_SEG` and `_BBN` accompany it so PciBus indexes the window
-from its actual first bus. That makes one rule on both machines: a driver that
-claims a host bridge maps `registers[0]` and is looking at configuration space.
+A PCI host bridge's `registers[0]` is its configuration space, taken from the
+MCFG rather than `_CRS`, which describes what the bridge forwards, not how it is
+programmed. Its size is the part of the MCFG allocation from the bridge's `_BBN`
+through the allocation's last bus; mappings must not extend past that range. The
+bridge's `_SEG` and `_BBN` accompany it so PciBus indexes the window from its
+actual first bus. The rule is the same on both architectures: a driver claiming a
+host bridge maps `registers[0]` and finds configuration space.
 
-An `IRQ` resource descriptor names an ISA interrupt and an `ExtendedIrq` one
-names a global system interrupt. They are the same number only where the MADT
-published no override, so the service applies those overrides itself; it has the
-tables anyway.
+An `IRQ` resource descriptor names an ISA interrupt and an `ExtendedIrq`
+descriptor names a global system interrupt. They match only where the MADT
+publishes no override, so the service applies the overrides itself.
 
 ## The operating system layer
 
-[acpi_os.cpp](acpi_os.cpp) differs from a kernel one in four places that matter.
+[acpi_os.cpp](acpi_os.cpp) differs from a kernel implementation in four
+significant ways.
 
-**Mappings are cached and never given back.** There is no direct map in user
-space, so every physical access is a `pagesetCreatePhysical` and a `Vmar` map.
-ACPICA reads and writes single registers by physical address, one call each, so
-without a cache that is a pair of system calls per register access. What ACPI
-describes is a bounded set of windows, so holding them costs less than deciding
-when the last user of one has gone.
+**Mappings are cached and never released.** There is no direct map in user
+space, so every physical access needs a `pagesetCreatePhysical` and a `Vmar` map.
+ACPICA accesses single registers by physical address, one call each, so without a
+cache each register access would cost two system calls. ACPI describes a bounded
+set of windows, so keeping them is cheaper than tracking their last use.
 
-**Locks and semaphores are pthreads over futexes.** User space cannot create a
-kernel semaphore and does not need to: nothing here runs in interrupt context, so
-there is no protection level for a lock to raise.
+**Locks and semaphores are pthreads over futexes.** Nothing here runs in
+interrupt context, so there is no protection level to raise.
 
-**`AcpiOsExecute` queues rather than running.** ACPICA hands over global event and
-notify work expecting it to happen later; what it does not expect is for it to
-happen inside the call, where the caller holds the interpreter and the callback
-wants it.
+**`AcpiOsExecute` queues rather than running.** ACPICA expects global event and
+notify work to run later, not inside the call, where the caller holds the
+interpreter the callback needs.
 
-**Configuration space is ECAM, not `0xcf8`/`0xcfc`.** Those are an address
-register and a data register written one after the other, and PciBus reaches the
-same space through the same window; two processes interleaving that pair would
-each read the other's register.
+**Configuration space uses ECAM, not `0xcf8`/`0xcfc`.** The port pair is an
+address write followed by a data access, and PciBus uses the same configuration
+space through the same window; two processes interleaving port pairs would read
+each other's registers.
 
-A fatal AML error ends this service rather than the machine. That is the right
-cost, and it is worth knowing what it looks like: the service dies mid-pass,
-`enumerated()` never arrives, and the boot waits rather than failing.
+A fatal AML error ends this service, not the machine. The symptom is that the
+service dies mid-walk, `enumerated()` never arrives, and the boot waits rather
+than failing.
 
 ## Threads
 
-This is the one service with any, and [worker.cpp](worker.cpp) holds all of them.
-Everything up to and including the namespace walk runs on the executor thread;
-`startEventDelivery` is where that stops being true, and it is called once the
-service is otherwise idle.
+This service uses threads, all in [worker.cpp](worker.cpp). Everything through
+the namespace walk runs on the executor thread; `startEventDelivery` starts the
+other threads once the service is otherwise idle.
 
-- The **interrupt thread** binds the line to a port and waits. The kernel masks
-  the line when it arrives and the acknowledgement lifts that, so nothing arrives
-  twice while the handler runs and nothing raised while it runs is lost. ACPICA's
-  handler is the same one a kernel would call from interrupt context; running it
-  on a thread is what Linux does and what ACPICA is written to tolerate.
+- The **interrupt thread** binds the SCI to a port and waits. The kernel masks
+  the line when it fires and the acknowledgement unmasks it, so nothing arrives
+  twice while the handler runs and nothing raised meanwhile is lost. ACPICA's
+  handler is the one a kernel would call in interrupt context; running it on a
+  thread, as Linux does, is something ACPICA tolerates.
 - Two **worker threads** drain `AcpiOsExecute`'s queue.
-  `AcpiOsWaitEventsComplete` waits for the queue to be empty and nothing in
-  flight; before the workers exist it runs the queue inline, which is the whole
-  of the bring-up case.
+  `AcpiOsWaitEventsComplete` waits until the queue is empty and nothing is in
+  flight; before the workers exist it runs the queue inline, which covers
+  bring-up.
 
-Everything ACPICA needs to be safe across these is its own, and the locks and
-semaphores it asks for are real pthread ones.
+ACPICA's own locks and semaphores make it safe across these threads.
 
-General purpose events are enabled with `AcpiUpdateAllGpes` after the walk: a
-`_PRW` method says which event belongs to which device, and evaluating one
-against a namespace that is still being built is evaluating it against the wrong
-thing. The power and sleep buttons are asked for by name when the FADT says they
-are fixed events, because a fixed event is not a GPE and ACPICA disables one that
-arrives with no handler installed. A button the FADT marks as a control-method
-device arrives through the namespace and GPE path instead.
+General purpose events are enabled with `AcpiUpdateAllGpes` after the walk, since
+`_PRW` methods map events to devices and evaluating one against a partial
+namespace gives wrong results. The power and sleep buttons are requested by name
+when the FADT declares them fixed events, since fixed events are not GPEs and
+ACPICA disables one that arrives with no handler. A button the FADT marks as a
+control-method device arrives through the namespace and GPE path instead.
 
-Delivery is exercised by the headless test harness. Its attached `USBTEST`
-fixture tells the suite that `tools/run.py` is watching; the suite then parks in
-`watch`, logs `ACPI-EVENT power-button`, and has QEMU raise the event through
-QMP. What is asserted is the whole path: the line, the interrupt thread, the
-interpreter, the handler that counts the press, and the wake back through the
-executor's port. It gives up after ten seconds rather than waiting for the
-harness to time the boot out, because a failure naming the step it reached beats
-one saying the boot stopped. A physical test run skips this case because it has
-no external agent that can synthesize the press.
+The headless test harness exercises delivery. Its attached `USBTEST` fixture
+tells the suite that `tools/run.py` is watching; the suite then waits in `watch`,
+logs `ACPI-EVENT power-button`, and the harness has QEMU raise the event through
+QMP. This covers the whole path: the line, the interrupt thread, the interpreter,
+the handler that counts the press, and the wake through the executor's port. The
+test gives up after ten seconds rather than waiting for the boot timeout, so the
+failure names the step reached. Runs on physical hardware skip it, since nothing
+can synthesize the press.
 
 ## The interface
 
-[acpi.capnp](acpi.capnp) is what a caller asks. It is reached the way any bound
-device is -- the service registers under the class `firmware`, so a caller opens
-`firmware/0` through the `DeviceRegistry`. The service's own name,
-`firmware.acpi`, is the Device Manager's, and what it answers there is
-`DriverProvider`.
+Callers use [acpi.capnp](acpi.capnp). The service registers under the class
+`firmware`, so callers open `firmware/0` through the `DeviceRegistry`. The
+service's own name, `firmware.acpi`, belongs to the Device Manager, where it
+implements `DriverProvider`.
 
-`evaluate` answers with what a namespace object produced -- an integer, a string,
-a buffer, or a package of those, nested. It is a diagnostic and reads as one: it
-hands back what the firmware said in the shape the firmware said it, so a caller
-would have to know that the third element of `_BST` is the remaining capacity.
-A caller that knows that is one this service should have spared the trouble, so
-what a device class is worth asking for belongs in a method of its own, where the
-decoding is written once. This is for looking, and for the things nothing has a
-method for yet.
+`evaluate` returns what a namespace object produced: an integer, a string, a
+buffer, or a nested package of those. It is a diagnostic that returns the
+firmware's raw result, so a caller would need to know, for example, that `_BST`'s
+third element is the remaining capacity. Device classes worth querying get their
+own methods, with the decoding written once; `evaluate` is for inspection and
+for what has no method yet.
 
-The lengths are the firmware's to choose and a message has to fit in a channel,
-so buffers, element counts and nesting depth are each bounded; something past a
-bound is refused rather than truncated, because half a buffer read as though it
-were the whole one is worse than an error. A value that names an object rather
-than holding one -- a reference, a processor, a power resource -- comes back as
-`other` carrying its type, so one odd element does not cost the package it is in.
+The firmware chooses lengths and a message must fit in a channel, so buffer
+sizes, element counts and nesting depth are bounded. Values past a bound are
+refused rather than truncated, since a partial buffer read as complete is worse
+than an error. A value that names an object rather than holding one (a reference,
+processor or power resource) is returned as `other` with its type, so one unusual
+element does not fail its package.
 
-`powerOff` and `reset` do not answer, because the caller is gone before a reply
-could be written. `watch` answers when there has been an event the caller has not
-been told about, and carries a count so that a slow caller learns it missed some.
-The service acts on none of them itself: a button press and a battery change are
-reported and nothing here decides what they mean.
+`powerOff` and `reset` never reply, since the caller is gone before a reply could
+be written. `watch` replies when an event has occurred that the caller has not
+seen, with a count so a slow caller learns it missed some. The service acts on
+none of these events itself; it only reports them.
 
-None of these runs on the executor. Every one is handed to a command thread that
-owns the interpreter and resumed on the executor when that thread is finished:
-the coroutine handle is the key of a `portSend` back to the executor's own port,
-and the `stray` handler turns it back into the handle. A control method may sleep
-or wait on an Embedded Controller, and an RPC loop is not somewhere to do either.
+No call runs on the executor. Each is passed to a command thread that owns the
+interpreter, and the caller resumes on the executor when it finishes: the
+coroutine handle is the key of a `portSend` to the executor's own port, and the
+`stray` handler converts it back. Control methods may sleep or wait on an
+Embedded Controller, which an RPC loop must not do.
 
-`powerOff` and `reset` are the Power service's, which is the only caller either
-has and is what decides the order a machine stops in. Both are exercised on this
-machine: a headless test run ends by stopping it, and what the harness asserts is
-the QMP event QEMU raises when the register write lands. See
-[services/power.md](../power.md).
+`powerOff` and `reset` are called only by the Power service, which decides the
+shutdown order. Both are tested: a headless test run ends by stopping the
+machine, and the harness checks for the QMP event QEMU raises when the register
+write lands. See [services/power.md](../power.md).
 
 ## The Embedded Controller
 
-[ec.cpp](ec.cpp) is the one device ACPICA does not drive itself. An Embedded
-Controller is a microcontroller behind two I/O ports, and AML reaches it through
-an operation region in the `EmbeddedControl` address space; ACPICA parses such a
-region and knows nothing about how to satisfy one. That is why this is inside the
-service rather than a driver bound to `acpi:PNP0C09` -- such a driver would be on
-the wrong side of the interpreter that needs it.
+[ec.cpp](ec.cpp) handles the only device ACPICA does not drive itself. An
+Embedded Controller is a microcontroller behind two I/O ports, reached by AML
+through an operation region in the `EmbeddedControl` address space; ACPICA parses
+such regions but cannot satisfy them. The handler is in this service rather than
+in a driver bound to `acpi:PNP0C09`, since such a driver would be on the wrong
+side of the interpreter that needs it.
 
 It is installed between `AcpiEnableSubsystem` and `AcpiInitializeObjects`,
-because an `_INI` method may read the controller and one that runs before the
-regions work reads nothing. The controller is found by hardware identifier rather
-than by the enumeration walk, which happens much later.
+because an `_INI` method may access the controller. The controller is found by
+hardware ID rather than by the enumeration walk, which happens later.
 
-One transaction at a time, under a mutex: the handler is reached from whichever
-thread is running the interpreter, and two interleaved transactions would each
-read the other's byte. A transaction that has not finished in a second gives up,
-leaving the method that asked with an error rather than taking the thread that
-asked with it. A general purpose event from the controller is queued rather than
-served where it arrives, and the query byte is read under the lock while the
-`_Qxx` method it names runs after the lock is dropped -- that method will very
-likely want a transaction of its own.
+Transactions are serialized by a mutex, since the handler runs on whichever
+thread holds the interpreter and interleaved transactions would read each
+other's bytes. A transaction that has not finished within a second fails,
+returning an error to the calling method rather than hanging its thread. A
+general purpose event from the controller is queued rather than handled in
+place; the query byte is read under the lock, and the `_Qxx` method it names runs
+after the lock is released, since that method will likely need its own
+transaction.
 
-**None of this has ever run.** Neither QEMU machine this builds for has an
-Embedded Controller, so the search finds nothing and the handler is never
-installed. It is the specification's transaction, written from the specification,
-and the first laptop it meets is where it will be found out. The ECDT, which
-exists so that a controller can be used before the namespace is ready, is not
-read either.
+**This code is untested.** Neither QEMU machine has an Embedded Controller, so
+the search finds nothing and the handler is never installed. It follows the
+specification and has not run on real hardware. The ECDT, which allows using a
+controller before the namespace is ready, is not read.
 
 ## Batteries and the AC adapter
 
-[battery.cpp](battery.cpp) is the one device class this service decodes. The
-control-method batteries are found by `PNP0C0A` and the adapter by `ACPI0003`,
-by hardware identifier rather than through the enumeration walk, the way the
-Embedded Controller is found -- but after `AcpiInitializeObjects` rather than
-before it, because `_STA` decides whether a bay holds anything.
+[battery.cpp](battery.cpp) decodes the only device class this service
+interprets. Control-method batteries are found by `PNP0C0A` and the adapter by
+`ACPI0003`, by hardware ID like the Embedded Controller, but after
+`AcpiInitializeObjects`, since `_STA` decides whether a bay holds a battery.
 
-`batteries` answers `_BIX` where the firmware has one and `_BIF` where it does
-not. They are the same fields in different places: `_BIX` puts a revision in
-front and adds six more in the middle, so every index past the low-capacity
-warning differs by seven. A package shorter than the revision it claims to be is
-refused rather than read as far as it goes, because the fields after the missing
-one would be read at the wrong indices.
+`batteries` reads `_BIX` where the firmware provides it and `_BIF` otherwise.
+They hold the same fields in different positions: `_BIX` adds a revision first
+and six fields in the middle, so every index past the low-capacity warning
+differs by seven. A package shorter than its claimed revision requires is
+rejected rather than partially read, since later fields would be read from the
+wrong indices.
 
-Three things are reported rather than resolved. `_BST`'s discharging and charging
-bits can both be set by a firmware that is wrong, and are carried as they were
-read. The capacity unit is the firmware's choice and travels with the figures,
-because mWh and mAh are not interchangeable. And a battery whose last full charge
-the firmware will not say reports a percentage of 255, which **a caller must draw
-as no reading rather than as empty** -- those are different machines and only one
-of them is about to stop. The time remaining is left at zero for a rate the
-firmware calls unknown, for the same reason: a figure derived from an unknown rate
-is a number somebody would believe.
+Three things are reported rather than resolved. Firmware may set both `_BST`'s
+discharging and charging bits, and they are passed on as read. The capacity unit
+is the firmware's choice and is passed with the figures, since mWh and mAh are
+not interchangeable. A battery whose last full charge is unreported has a
+percentage of 255, which **callers must show as no reading, not as empty**. The
+time remaining is zero when the firmware reports an unknown rate, for the same
+reason: a figure derived from an unknown rate would be misleading.
 
-A change arrives as a notification -- `0x80` for the readings and `0x81` for the
-description -- and is reported through `watch` as `batteryChanged`, without
-saying which device changed, because what a caller does about one is read them
-all again. This is the first `AcpiInstallNotifyHandler` in the tree. ACPICA hands
-a notification to `AcpiOsExecute` rather than running it where the interrupt
-arrived, so the handler runs on a worker thread and not on the one holding the
-interpreter.
+Changes arrive as notifications (`0x80` for readings, `0x81` for the description)
+and are reported through `watch` as `batteryChanged` without naming the device,
+since callers reread all of them. ACPICA passes notifications to
+`AcpiOsExecute` rather than running them in the interrupt handler, so the handler
+runs on a worker thread, not the one holding the interpreter.
 
-Neither QEMU machine has a battery or an AC adapter, so there the search finds
-nothing and the notify handlers are never installed. The decoding has been
-reached on one AMD laptop. The suite's `readAcpiBatteries` accepts either
-machine: it checks the rules `Battery` in
-[power/power.capnp](../power/power.capnp) sets for a reading -- a percentage no
-higher than 100 or exactly 255, no percentage without a last full charge, no
-time without a rate, no figures for an empty bay -- and logs each reading. It
-cannot check that the figures match the battery; that is read off the log.
+Neither QEMU machine has a battery or AC adapter, so there the search finds
+nothing and no notify handlers are installed. The decoding has run on one AMD
+laptop. The suite's `readAcpiBatteries` works on either: it checks the rules
+`Battery` in [power/power.capnp](../power/power.capnp) sets for a reading (a
+percentage of at most 100 or exactly 255, no percentage without a last full
+charge, no time without a rate, no figures for an empty bay) and logs each
+reading. Whether the figures match the actual battery must be checked from the
+log.
 
 ## Not implemented
 
-There is no lid and no thermal zone. Both are device classes belonging beside the
-battery above, and neither machine this builds for has one.
-
-Sleep states past S5 need a device quiesce and restore protocol that does not
-exist.
-
-`_PRT` is not read. PciBus uses message interrupts, and a routed line frequently
-could not be represented anyway.
+- Lids and thermal zones. Both would be device classes beside the battery, and
+  neither QEMU machine has one.
+- Sleep states other than S5, which need a device quiesce and restore protocol.
+- `_PRT`. PciBus uses message-signaled interrupts, and a routed line often could
+  not be represented anyway.

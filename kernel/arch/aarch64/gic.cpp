@@ -15,14 +15,13 @@
 #include <kernel/runtime.h>
 #include <kernel/spinlock.h>
 
-// GICv3. The counterpart of kernel/arch/x86_64/apic.cpp, and the reason the QEMU command line pins
-// gic-version=3: its CPU interface is a set of system registers rather than a window of memory, so
-// it is usable before there is anything to map one with, and ICC_PMR_EL1 is a direct analogue of
-// the x86 task priority register that Irql is defined in terms of.
+// GICv3, the counterpart of kernel/arch/x86_64/apic.cpp. The QEMU command line requires
+// gic-version=3 because its CPU interface is system registers rather than memory, so it works
+// before anything can be mapped, and ICC_PMR_EL1 corresponds directly to the x86 task priority
+// register that Irql is defined in terms of.
 //
-// The distributor and the redistributors are memory mapped, and both live below RAM -- so they fall
-// inside the Device block kernel/arch/aarch64 maps at kKernelMappingBase and need no mapping of
-// their own.
+// The distributor and redistributors are memory-mapped below RAM, inside the Device block
+// kernel/arch/aarch64 maps at kKernelMappingBase, so they need no mappings of their own.
 
 namespace desktop::kernel {
 namespace {
@@ -38,19 +37,19 @@ constexpr size_t kDistributorSetPending = 0x0200;
 constexpr size_t kDistributorConfig = 0x0c00;
 constexpr size_t kDistributorRoute = 0x6000;
 
-// Affinity routing has to be enabled before a route can be written, and the enable bits do nothing
-// until it is. Group 1 is the only group this kernel uses: with security disabled -- which is what
-// a virt board without EL3 gives -- group 0 would be delivered as FIQ, and nothing wants that.
+// Affinity routing must be enabled before routes can be written, and the enable bits do nothing
+// until it is. Only group 1 is used: with security disabled (as on a virt board without EL3), group
+// 0 would be delivered as FIQ.
 constexpr uint32_t kDistributorControlAffinityRouting = 1 << 4;
 constexpr uint32_t kDistributorControlEnableGroup1 = 1 << 1;
 
-// Redistributor. Each processor's frame is two 64 KB pages: the first carries the wake protocol and
-// the identity below, the second the registers for that processor's private interrupts.
+// Redistributor. Each processor's frame is two 64 KiB pages: the first holds the wake protocol and
+// the identity register below, the second the registers for that processor's private interrupts.
 constexpr size_t kRedistributorStride = 0x20000;
 
-// GICR_TYPER. Bits 63:32 are the affinity of the processor this frame belongs to, packed as the
-// four levels in order rather than spread out as MPIDR_EL1 spreads them; bit 4 says whether this is
-// the last frame in the region, which is what makes the walk below terminate.
+// GICR_TYPER. Bits 63:32 hold the affinity of the processor this frame belongs to, packed as four
+// consecutive levels (unlike MPIDR_EL1's layout); bit 4 marks the last frame in the region, which
+// terminates the walk below.
 constexpr size_t kRedistributorType = 0x0008;
 constexpr uint64_t kRedistributorTypeLast = 1 << 4;
 
@@ -64,18 +63,17 @@ constexpr size_t kRedistributorPriority = kRedistributorPrivateBase + 0x0400;
 constexpr uint32_t kWakeProcessorSleep = 1 << 1;
 constexpr uint32_t kWakeChildrenAsleep = 1 << 2;
 
-// What ICC_IAR1_EL1 returns when there was nothing to acknowledge after all -- the interrupt was
-// withdrawn, or another processor took it first.
+// Returned by ICC_IAR1_EL1 when there is nothing to acknowledge after all: the interrupt was
+// withdrawn or another processor took it.
 constexpr unsigned kSpuriousInterrupt = 1023;
 
 volatile uint8_t *Distributor;
-// The base of the region rather than one frame: which frame belongs to this processor is a question
-// only this processor can answer, and it is answered below.
+// Base of the redistributor region. Only this processor can determine which frame is its own; see
+// below.
 volatile uint8_t *RedistributorBase;
 
-// Guards the read-modify-write of GICD_ICFGR, which several processors could otherwise do at once
-// on different interrupts sharing one register. Dispatch level, which is the lowest a spinlock may
-// be: holding one means not being preempted, and that is what dispatch level says.
+// Guards read-modify-write of GICD_ICFGR, which processors could otherwise do concurrently for
+// different interrupts sharing a register. Dispatch level, the lowest a spinlock can use.
 Spinlock ConfigurationLock;
 
 uint32_t readRegister(const volatile uint8_t *base, size_t offset) {
@@ -86,8 +84,7 @@ void writeRegister(volatile uint8_t *base, size_t offset, uint32_t value) {
   *reinterpret_cast<volatile uint32_t *>(base + offset) = value;
 }
 
-// Priority is a byte per interrupt rather than a bit, so the register file is addressed by
-// interrupt number directly.
+// Priority is a byte per interrupt, so the registers are indexed by interrupt number directly.
 void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, uint8_t priority) {
   base[offset + interrupt] = priority;
 }
@@ -97,11 +94,10 @@ boost::intrusive::slist<Isr>
     IsrList[kLogicalInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock IsrListLock[kLogicalInterruptCount];
 
-// This processor's redistributor, found by matching the affinity its GICR_TYPER reports against
-// MPIDR_EL1 rather than by indexing the region with a processor number. Which frame belongs to
-// which processor is the hardware's to say, and a board that orders them differently from the
-// devicetree is a board this would otherwise program the wrong frame of -- silently, since every
-// frame answers.
+// This processor's redistributor, found by matching each frame's GICR_TYPER affinity against
+// MPIDR_EL1 rather than indexing by processor number. The hardware decides the order, and indexing
+// would silently program the wrong frame on a board that orders them differently from the
+// devicetree.
 volatile uint8_t *thisRedistributor() {
   auto affinity = readAffinity();
   auto packed = (affinity & 0xffffff) | (((affinity >> 32) & 0xff) << 24);
@@ -118,16 +114,14 @@ volatile uint8_t *thisRedistributor() {
   }
 }
 
-// The level each interrupt is serviced at, remembered when it was given its priority. Acknowledging
-// raises the GIC's own running priority, which is what keeps other interrupts out; this is what
-// keeps the *kernel* out of anything that runs below the level -- a lock taken at dispatch level by
-// an interrupt handler has to be seen as such, or the handler can take one the interrupted code was
-// already holding.
+// The level each interrupt is serviced at, recorded when its priority is set. Acknowledging raises
+// the GIC's running priority, which blocks other interrupts; this makes the kernel's own IRQL
+// match, so a handler taking a dispatch-level lock cannot take one the interrupted code already
+// holds.
 Irql InterruptLevel[kLogicalInterruptCount];
 
-// The board's message interrupt controller, installed by whichever of the two initialized. Null on
-// a board that has neither, where asking for a message interrupt fails and everything wired
-// continues to work.
+// The board's message interrupt controller (ITS or GICv2m), set by whichever initialized. Null on a
+// board with neither, where message interrupts fail and wired interrupts still work.
 const MessageInterruptController *MessageController;
 } // namespace
 
@@ -149,13 +143,12 @@ bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address
   return MessageController && MessageController->target(requester, line, address, data);
 }
 
-// The per-processor half of the controller, which is system registers and nothing else -- no
-// addresses, nothing mapped, no devicetree read yet. It has to happen before the first lock in the
-// boot path: ICC_PMR_EL1 resets to zero, and zero is the mask that admits nothing, so it reads back
-// as the highest protection level and every attempt to raise to a real one looks like an attempt to
-// lower. The first allocation in archPrepareKernelAddressSpace is what finds that out.
+// Per-processor controller setup, which is system registers only (nothing mapped, no devicetree
+// yet). It must run before the first lock in the boot path: ICC_PMR_EL1 resets to zero, which masks
+// everything and reads back as the highest protection level, so every raise to a real level looks
+// like a lower. The first allocation in archPrepareKernelAddressSpace would hit this.
 //
-// Setting SRE is not reversible and needs an isb before the registers it enables are touched.
+// Setting SRE cannot be undone, and needs an isb before the registers it enables are used.
 void initializeInterruptProtection() {
   uint64_t sre;
   asm volatile("mrs %0, s3_0_c12_c12_5" : "=r"(sre));
@@ -163,7 +156,7 @@ void initializeInterruptProtection() {
                "isb" ::"r"(sre | 1));
 
   // No preemption grouping: every priority bit is significant, so the whole Irql range maps onto
-  // the mask rather than the top of it.
+  // the mask.
   asm volatile("msr s3_0_c12_c12_3, xzr" ::: "memory");
 
   setIrql(Irql::kNormal);
@@ -173,17 +166,17 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
   Distributor = static_cast<volatile uint8_t *>(deviceAddress(distributor));
   RedistributorBase = static_cast<volatile uint8_t *>(deviceAddress(redistributor));
 
-  // Affinity routing first and on its own: the architecture leaves the effect of the enables
-  // undefined while it is being turned on, and a route written before it is set goes nowhere.
+  // Enable affinity routing first, alone: the enables are undefined while it is being turned on,
+  // and a route written before it is set goes nowhere.
   writeRegister(Distributor, kDistributorControl, kDistributorControlAffinityRouting);
 
-  // Mask every shared interrupt and give it a priority, rather than trusting what reset left. The
-  // count comes from the distributor: ITLinesNumber is the number of 32-interrupt blocks, less one.
+  // Mask every shared interrupt and set its priority instead of trusting reset values.
+  // ITLinesNumber is the number of 32-interrupt blocks, minus one.
   auto lines = (readRegister(Distributor, kDistributorType) & 0x1f) + 1;
   for (unsigned block = 1; block < lines; ++block) {
     writeRegister(Distributor, kDistributorClearEnable + block * size_t{4}, 0xffffffff);
 
-    // Group 1, which is the only group delivered as an IRQ.
+    // Group 1, the only group delivered as IRQ.
     writeRegister(Distributor, kDistributorGroup + block * size_t{4}, 0xffffffff);
   }
 
@@ -195,37 +188,34 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
   DbgPrintf("GICv3 at %lx and %lx, %u interrupt lines", distributor, redistributor, lines * 32);
 }
 
-// What every processor does for itself. The distributor above is programmed once and is shared;
-// everything here is a register file or a system register that belongs to one processor, so a
-// secondary has to do all of it again and none of it for anyone else.
+// Per-processor setup. The distributor above is shared and programmed once; everything here belongs
+// to one processor, so each secondary repeats it for itself.
 void initializeProcessorInterrupts() {
   auto redistributor = thisRedistributor();
 
-  // Wake this processor's redistributor and wait for it to say its children are awake. Until that
-  // happens nothing it forwards arrives.
+  // Wake this processor's redistributor and wait until it reports its children awake; until then
+  // nothing it forwards arrives.
   auto wake = readRegister(redistributor, kRedistributorWake) & ~kWakeProcessorSleep;
   writeRegister(redistributor, kRedistributorWake, wake);
   while (readRegister(redistributor, kRedistributorWake) & kWakeChildrenAsleep) {
     cpuRelax();
   }
 
-  // The software generated and private interrupts, which live in the redistributor rather than in
-  // the distributor. All group 1, all masked until something asks for one.
+  // Software-generated and private interrupts live in the redistributor. All group 1, all masked
+  // until requested.
   writeRegister(redistributor, kRedistributorClearEnable, 0xffffffff);
   writeRegister(redistributor, kRedistributorGroup, 0xffffffff);
 
-  // Group 1 delivery on. The system register interface and the priority mask are already up --
-  // initializeInterruptProtection did them, long before this.
+  // Enable group 1 delivery. The system register interface and priority mask were already set up by
+  // initializeInterruptProtection.
   asm volatile("msr s3_0_c12_c12_7, %0\n"
                "isb" ::"r"(1UL));
 
-  // Interrupts on. PSTATE.I is the master switch and stays clear from here on: what decides whether
-  // an interrupt is delivered is the priority mask, which is what Irql sets, and a second switch
-  // that also has to be open would be a second thing to get wrong. The paths that genuinely need
-  // everything off -- the tail of a panic, and the wait in the idle loop -- set it themselves.
+  // Unmask IRQs. PSTATE.I stays clear from here on; delivery is controlled by the priority mask,
+  // which is what Irql sets, so there is only one switch to get right. The paths that really need
+  // everything off (the end of a panic and the idle loop's wait) set it themselves.
   //
-  // QEMU starts a processor with the whole of DAIF masked, so without this nothing is ever
-  // delivered no matter what the controller and the mask say.
+  // QEMU starts processors with all of DAIF masked, so without this nothing is ever delivered.
   asm volatile("msr daifclr, #2" ::: "memory");
 }
 
@@ -237,33 +227,32 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   auto priority = priorityForIrql(irql);
   InterruptLevel[interrupt] = irql;
 
-  // The list is walked with the handler still on it -- dispatchInterrupt calls the handler inside
-  // the region -- so the lock's level is the level the handler runs at, and not the other way
-  // round. Built here rather than at startup because that is where the level becomes known; the
-  // x86-64 port can do it up front only because its vectors and its levels are one numbering.
+  // The handler list is walked with the handler still on it (dispatchInterrupt calls the handler
+  // inside the lock region), so the lock's level is the handler's level. Built here because this is
+  // where the level becomes known; x86-64 can do it at startup because its vectors and levels share
+  // one numbering.
   //
-  // Safe to rebuild: nothing can be holding it, because the interrupt it belongs to has never been
-  // delivered.
+  // Safe to rebuild, since the interrupt has never been delivered and nothing can hold the lock.
   new (&IsrListLock[interrupt]) Spinlock(irql);
 
-  // LPIs are enabled in their property table. There is no distributor enable bit for an
-  // individual message line, and the driver's acknowledgement consequently needs no unmask.
+  // LPIs are enabled in their property table. There is no distributor enable bit for an individual
+  // message interrupt, so the driver's acknowledgement needs no unmask.
   if (interrupt >= kMessageInterruptBase) {
     return;
   }
 
   if (interrupt < kSharedInterruptBase) {
-    // Private to this processor, so it is this processor's redistributor that owns it -- and every
-    // other processor has to ask for the same interrupt itself.
+    // Private to this processor, so this processor's redistributor owns it; other processors must
+    // enable the same interrupt themselves.
     auto redistributor = thisRedistributor();
     writePriority(redistributor, kRedistributorPriority, interrupt, priority);
     writeRegister(redistributor, kRedistributorSetEnable, 1u << interrupt);
     return;
   }
 
-  // Shared, so it needs somewhere to go as well as a priority. Routed to this processor by its
-  // affinity, which is what MPIDR_EL1 holds -- the low 32 bits are affinity 0 through 2 and bits
-  // 32 to 39 are affinity 3, which is where GICD_IROUTER wants it.
+  // Shared, so it needs a route as well as a priority. Routed to this processor by affinity: the
+  // low 32 bits of MPIDR_EL1 are affinity 0-2 and bits 32-39 are affinity 3, which is the layout
+  // GICD_IROUTER expects.
   auto affinity = readAffinity();
   auto route = (affinity & 0x00ffffff) | ((affinity >> 32) & 0xff) << 32;
 
@@ -274,10 +263,10 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
                 1u << (interrupt % 32));
 }
 
-// ICC_SGI1R_EL1 names its target by the top three affinity levels and a bitmap of the sixteen
-// processors sharing the lowest one, with the interrupt number in bits 27:24. So one write reaches
-// one processor here, and would reach up to sixteen on a machine whose affinity 0 is a core number
-// within a cluster -- which is what the virt board's is.
+// ICC_SGI1R_EL1 targets by the top three affinity levels plus a bitmap of the sixteen processors
+// sharing the lowest level, with the interrupt number in bits 27:24. So one write reaches one
+// processor here, but could reach up to sixteen where affinity 0 is a core within a cluster, as on
+// the virt board.
 void sendInterrupt(uint64_t affinity, unsigned interrupt) {
   uint64_t value = (static_cast<uint64_t>(interrupt & 0xf) << 24) |
                    (((affinity >> 8) & 0xff) << 16) | (((affinity >> 16) & 0xff) << 32) |
@@ -290,14 +279,12 @@ void sendInterrupt(uint64_t affinity, unsigned interrupt) {
 
 void sendSelfInterrupt(unsigned interrupt) { sendInterrupt(readAffinity(), interrupt); }
 
-// Two bits per interrupt, of which only the upper one means anything: set for edge triggered, clear
-// for level. Polarity is not the GIC's to know -- the distributor sees whatever the board wired
-// into it -- so a description that says active low is recorded by the device table and does nothing
-// here.
+// Two bits per interrupt, of which only the upper one matters: set for edge-triggered, clear for
+// level. The GIC has no notion of polarity, so an active-low description is recorded by the device
+// table and ignored here.
 //
-// Only shared interrupts are configured here. The first sixteen are software generated and have no
-// trigger to set, and a private interrupt belongs to a processor rather than to a device -- nothing
-// a driver can be handed is one.
+// Only shared interrupts are configured. The first sixteen are software-generated with no trigger,
+// and private interrupts belong to processors, not devices a driver could be given.
 void configureInterrupt(int irq, bool level, bool, Irql irql) {
   if ((irq < 0) || (static_cast<unsigned>(irq) >= kLogicalInterruptCount)) {
     throw InvalidParameterException();
@@ -357,9 +344,8 @@ unsigned interruptLineCount() { return kLogicalInterruptCount; }
 
 unsigned wiredInterruptLineCount() { return kMessageInterruptBase; }
 
-// Raises a shared interrupt from software, which is the only way to deliver one on a board where
-// nothing is wired to that line. For the self test in kernel/object/interrupt_test.cpp and for
-// nothing else.
+// Raises a shared interrupt from software, the only way to deliver one on a line nothing is wired
+// to. Only for the self test in kernel/object/interrupt_test.cpp.
 void setInterruptPending(unsigned interrupt) {
   writeRegister(Distributor, kDistributorSetPending + (interrupt / 32) * size_t{4},
                 1u << (interrupt % 32));
@@ -382,8 +368,8 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
     }
   }
 
-  // Outside the lock, which is held at the level the handler runs at: freeing memory there would
-  // put the heap's lock underneath a device interrupt's.
+  // Outside the lock, which is held at the handler's level; freeing memory there would nest the
+  // heap lock inside a device interrupt's.
   delete removed;
 }
 
@@ -400,10 +386,9 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   IsrList[irq].push_front(*entry);
 }
 
-// Acknowledging an interrupt raises the running priority to that interrupt's own, which is what
-// keeps anything of equal or lower importance out until the end-of-interrupt below drops it again.
-// So the protection level is not something this has to raise for itself -- the hardware has already
-// done it, and this only has to tell the rest of the kernel what happened.
+// Acknowledging an interrupt raises the running priority to its own, blocking equal and lower
+// priorities until the end-of-interrupt below. The hardware has already raised the level, so this
+// only needs to tell the rest of the kernel.
 uint64_t dispatchInterrupt(TrapFrame *frame) {
   uint64_t reschedule = 0;
 
@@ -422,13 +407,12 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       interrupt = kMessageInterruptBase + hardwareInterrupt - kLpiBase;
     }
 
-    // The scheduler's own interrupt has no handler and cannot have one: what it asks for is a
-    // change of stack, which happens on the way out of the vector rather than in a function called
-    // from inside it.
+    // The scheduler interrupt has no handler: it requests a stack switch, which happens on the way
+    // out of the vector rather than inside a function.
     if (interrupt == kSchedulerInterrupt) {
-      // Raised for the switch itself, not for a handler: Thread::selectThread takes the scheduler's
-      // lock, which is a dispatch level lock, and nothing may ask for the scheduler again until it
-      // is done. exceptionReturn puts the level back from whichever thread's frame it ends up on.
+      // Raised for the switch itself: Thread::selectThread takes the scheduler's dispatch-level
+      // lock, and the scheduler must not be requested again until it is done. exceptionReturn
+      // restores the level from whichever thread's frame it returns to.
       reschedule = 1;
       setIrql(Irql::kDispatch);
       asm volatile("msr s3_0_c12_c12_1, %0" ::"r"(acknowledged) : "memory");
@@ -436,9 +420,8 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
     }
 
     if (interrupt < kLogicalInterruptCount) {
-      // The lock is what raises to the level this interrupt is serviced at, and the handler runs
-      // inside it -- so a handler cannot take a lock the code it interrupted was already holding at
-      // a lower level.
+      // The lock raises to this interrupt's level and the handler runs inside it, so a handler
+      // cannot take a lock the interrupted code already holds at a lower level.
       Spinlock::Region lock(IsrListLock[interrupt], Spinlock::Access::kShared);
 
       bool handled = false;
@@ -456,9 +439,8 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       DbgPrintf("IRQ %u out of range", interrupt);
     }
 
-    // Deactivate, which drops the running priority back and lets the next one through. Written even
-    // for an interrupt with no handler: leaving it active masks everything at or below its priority
-    // for good.
+    // Deactivate, dropping the running priority so the next interrupt can arrive. Done even with no
+    // handler, since an interrupt left active masks everything at or below its priority forever.
     asm volatile("msr s3_0_c12_c12_1, %0" ::"r"(acknowledged) : "memory");
   }
 }

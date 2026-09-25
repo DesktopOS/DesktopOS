@@ -18,9 +18,8 @@ SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle *channel1) 
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Both out parameters before anything is created, for the reason processCreate gives: the
-  // handles are the only names for what this makes, so an end that could not be reported is one
-  // nothing could ever close.
+  // Validate both out parameters before creating anything, as processCreate does: an end whose
+  // handle could not be reported would leak.
   if (!isWritable(space, channel0) || !isWritable(space, channel1)) {
     return SystemCallError::kAccess;
   }
@@ -31,8 +30,8 @@ SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle *channel1) 
 
   auto first = caller.handles().add(end0, ChannelRights::kAll);
 
-  // Both handles or neither, as processCreate does. A caller left holding one end and an error
-  // would have no way to name the other, and so no way to release it.
+  // Both handles or neither, as in processCreate: a caller given one end and an error could not
+  // release the other.
   handle second;
   try {
     second = caller.handles().add(end1, ChannelRights::kAll);
@@ -59,7 +58,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // The two counts arrive full and leave full, so both are proved writable before either is read.
+  // Both counts are read and written, so validate both before reading either.
   if (!isWritable(space, bufferSize) || !isWritable(space, numHandles)) {
     return SystemCallError::kAccess;
   }
@@ -71,9 +70,8 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     return SystemCallError::kAccess;
   }
 
-  // Only what a message could occupy is proved. A caller offering more than the largest message
-  // there can be is offering more than this will ever write, and faulting the rest of it in would
-  // be work done on the strength of a number user mode chose.
+  // Only validate as much as a message could fill. Faulting in the rest of a larger buffer would be
+  // work done because user mode chose a big number.
   auto provedSize = std::min(maxSize, Channel::kMaxMessageSize);
   auto provedHandles = std::min(maxHandles, Channel::kMaxMessageHandles);
 
@@ -107,18 +105,18 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     return SystemCallError::kNotFound;
 
   case Channel::ReceiveResult::kTooLarge:
-    // Partial reads are not allowed, so the message is still queued. What comes back is what it
-    // would take to read it, which is how a caller that does not know sizes its buffer.
+    // Partial reads are not allowed, so the message stays queued. The caller receives the sizes
+    // needed to read it, which is how a caller sizes its buffer.
     space.copyIn(bufferSize, &size, sizeof(size));
     space.copyIn(numHandles, &count, sizeof(count));
     return SystemCallError::kOutOfBounds;
   }
 
-  // What each handle names and what it permits, read before the install below rather than after:
-  // addAll moves the references out of the message, so by then there is nothing left to ask.
+  // Read each handle's object and rights before the install below, since addAll moves the
+  // references out of the message.
   //
-  // reserved is written rather than left alone. What goes out below is this stack, and a field
-  // nothing fills is that stack handed to the caller.
+  // reserved is written explicitly: this array is copied to the caller, and an unwritten field
+  // would leak kernel stack contents.
   HandleInfo values[Channel::kMaxMessageHandles];
   for (size_t i = 0; i < count; ++i) {
     values[i].type = message.handles[i].object->type();
@@ -126,9 +124,9 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     values[i].reserved = 0;
   }
 
-  // The handles the message carries, installed with the rights they left the sender with. This is
-  // the one step here that can fail, and it fails without having installed any of them -- so the
-  // message goes back whole, and what it carries is not lost to a caller whose table was full.
+  // Install the message's handles with the rights they left the sender with. The only step that can
+  // fail, and it fails without installing any, so the whole message is returned and its handles are
+  // not lost when the caller's table is full.
   handle installed[Channel::kMaxMessageHandles];
   if (count) {
     try {
@@ -143,7 +141,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     values[i].handle = Handle(installed[i]);
   }
 
-  // The payload's one crossing, straight from where it has been waiting into the caller's buffer.
+  // The payload's only copy, straight from the queue into the caller's buffer.
   if (size) {
     space.copyIn(buffer, message.data.get(), size);
   }
@@ -172,8 +170,8 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Nothing is asked of a pointer that describes no bytes, which is what lets a caller send a
-  // message with no payload or no handles by passing null for the one it does not have.
+  // Pointers describing no bytes are not validated, so a message with no payload or no handles can
+  // pass null for the one it lacks.
   if ((bufferSize && !isReadable(space, buffer, bufferSize)) ||
       (numHandles && !isReadable(space, handles, numHandles * sizeof(Handle)))) {
     return SystemCallError::kAccess;
@@ -189,9 +187,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
     return SystemCallError::kAccess;
   }
 
-  // Copied out of user memory rather than read through the pointer, for the reason portSend gives:
-  // another thread of the caller can rewrite it at any point, and a handle that changed after it
-  // was checked would be a different handle from the one that is taken.
+  // Copied out of user memory, as portSend does, so a handle cannot change after it is checked.
   Handle named[Channel::kMaxMessageHandles];
   if (numHandles && !space.copyOut(named, handles, numHandles * sizeof(Handle))) {
     return SystemCallError::kAccess;
@@ -199,10 +195,9 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
 
   handle slots[Channel::kMaxMessageHandles];
   for (size_t i = 0; i < numHandles; ++i) {
-    // A reserved handle names what the sender is inside rather than a slot it holds, so there is
-    // nothing here to move out and nothing the receiver could be given -- the value means the
-    // receiver's own process on the other side. A sender that means to hand over its own duplicates
-    // the reserved handle and sends what it gets back.
+    // A reserved handle refers to what the sender is running in, not a slot it holds, so there is
+    // nothing to move; on the receiving side the value would mean the receiver's own process. To
+    // send its own process, a sender duplicates the reserved handle and sends that.
     if (isReserved(named[i])) {
       return SystemCallError::kInvalid;
     }
@@ -215,18 +210,17 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
 
   ChannelMessage message;
 
-  // Room for the handles before the message is queued, because taking them happens with the
-  // channel's lock held and nothing may allocate there.
+  // Make room for the handles before queuing, since they are taken under the channel's lock, where
+  // nothing may allocate.
   message.handles.resize(numHandles);
 
   if (bufferSize) {
-    // Not zeroed on the way out of the allocator. Every byte of it is about to be overwritten by
-    // the copy below, and a message can be sixty-four thousand of them.
+    // Not zeroed: the copy below overwrites every byte, and a message can be 64 KiB.
     message.data = std::make_unique_for_overwrite<uint8_t[]>(bufferSize);
     message.size = bufferSize;
 
-    // The payload's one crossing. It lands in the storage it will wait in, so nothing copies it
-    // again between here and the reader's buffer.
+    // The payload's only copy. It lands in the storage it waits in, so it is not copied again
+    // before the reader's buffer.
     if (!space.copyOut(message.data.get(), buffer, bufferSize)) {
       return SystemCallError::kAccess;
     }
@@ -239,7 +233,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   case Channel::SendResult::kPeerClosed:
     return SystemCallError::kNotFound;
 
-  // The reader has stopped keeping up, which is the writer's to act on rather than a failure.
+  // The reader has fallen behind, which the writer can act on; not a failure.
   case Channel::SendResult::kFull:
     return SystemCallError::kNotReady;
 
@@ -249,7 +243,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   case Channel::SendResult::kNoTransferRight:
     return SystemCallError::kAccess;
 
-  // One handle named twice, or one of this channel's own ends.
+  // A handle listed twice, or one of this channel's own ends.
   case Channel::SendResult::kRefusedHandle:
     return SystemCallError::kInvalid;
   }

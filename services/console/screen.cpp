@@ -151,10 +151,9 @@ void Screen::put(char character) {
     return;
 
   case '\b':
-    // Moves and does not erase, which is what a terminal's does: it is the `le` capability a line
-    // editor moves the cursor left with, and erasing is the caller sending "\b \b". Wrapping back
-    // to the end of the line above is the `bw` capability, which is why a Backspace can take back a
-    // character that wrapped.
+    // Moves without erasing, as a terminal's backspace does: it is the `le` capability line editors
+    // use to move left, and erasing is the caller sending "\b \b". Wrapping back to the end of the
+    // previous line is the `bw` capability, which lets Backspace undo a character that wrapped.
     pending_ = false;
     if (x_) {
       --x_;
@@ -168,10 +167,10 @@ void Screen::put(char character) {
     break;
   }
 
-  // The line break the last glyph earned, taken now that there is something to put after it. A
-  // screen filled to its last cell has not scrolled yet, because a line ends when something follows
-  // it rather than when it reaches the edge, and a program that fills the bottom row -- which is
-  // what a status line at the foot of the screen is -- never asked for the row above to move.
+  // The deferred line break from the last glyph, taken now that something follows it. A screen
+  // filled to its last cell has not scrolled yet, because a line ends when something follows it
+  // rather than when it reaches the edge; a program filling the bottom row (such as a status line)
+  // never asked for scrolling.
   if (pending_) {
     pending_ = false;
     newline();
@@ -294,11 +293,10 @@ desktop::base::Async<bool> Screen::flush() {
   if (!valid()) {
     co_return false;
   }
-  // One at a time. The compositor answers a commit when the frame has reached the screen and more
-  // than one thing in this program draws: a caller's write and a key from the keyboard are separate
-  // coroutines, and a key arrives while a write is still waiting. The commit already running
-  // carries whatever the other one marked, so a caller that finds one has nothing left of its own
-  // to do.
+  // One flush at a time. The compositor answers a commit once the frame reaches the screen, and
+  // more than one coroutine draws here: a caller's write and a key are separate, and a key can
+  // arrive while a write is waiting. The commit in progress carries whatever the other marked, so a
+  // second caller has nothing left to do.
   if (flushing_) {
     co_return true;
   }
@@ -306,9 +304,8 @@ desktop::base::Async<bool> Screen::flush() {
   flushing_ = true;
   auto everything = true;
 
-  // Round again for whatever was drawn while a frame was in flight, until a pass over the screen
-  // finds nothing left. Nothing can be drawn between that pass and the flag going down, because
-  // neither is a point this coroutine suspends at.
+  // Repeat for anything drawn while a frame was in flight, until a pass finds nothing. Nothing can
+  // be drawn between that pass and clearing the flag, since neither is a suspension point.
   for (auto pushed = true; pushed;) {
     pushed = false;
 
@@ -331,13 +328,12 @@ desktop::base::Async<bool> Screen::flush() {
     }
     const auto generation = imageGeneration_;
 
-    // One rectangle per run of changed rows, in one commit. Two rows a screen apart are two
-    // rectangles rather than one covering everything between them, which is the trade here: a
-    // screen editor redraws the line its cursor is on and the status line at the foot of the
-    // screen and nothing in between.
+    // One rectangle per run of changed rows, in one commit. Rows far apart become separate
+    // rectangles rather than one spanning everything between, since a screen editor redraws the
+    // cursor line and the status line at the bottom and nothing in between.
     //
-    // One message rather than one per run, unlike the flush this replaced: a commit carries a list,
-    // and a frame that arrived in several messages is a frame that can be shown half arrived.
+    // One message for all runs, since a commit carries a list and a frame split across messages
+    // could be shown partially.
     std::vector<desktop::window::Rectangle> damage;
 
     for (uint32_t row = 0; row < rows_;) {
@@ -351,16 +347,15 @@ desktop::base::Async<bool> Screen::flush() {
         ++row;
       }
 
-      // Marked clean before the round trip rather than after it. A row drawn into while this frame
-      // is on its way is a row this frame does not carry, so clearing afterwards would take the
-      // drawing as already shown and leave it on the screen stale.
+      // Marked clean before the round trip rather than after: a row drawn during the round trip is
+      // not in this frame, and clearing it afterward would leave it stale on screen.
       for (auto carried = first; carried < row; ++carried) {
         dirtyRows_[carried] = false;
       }
 
-      // Down to the edge when the run reaches the last row, because the last row owns the strip
-      // below it -- the same rule blank() follows across, and the reason a full-screen erase does
-      // not leave a band of the old background along the bottom.
+      // Extends to the edge when the run includes the last row, since the last row owns the strip
+      // below it, the same rule blank() applies horizontally, so a full-screen erase leaves no band
+      // of old background at the bottom.
       auto top = first * cellHeight();
       auto bottom = (row == rows_) ? height_ : row * cellHeight();
 
@@ -419,17 +414,17 @@ bool Screen::resize() {
     return false;
   }
 
-  // The face first, because everything below measures itself in cells and how big a cell is in
-  // pixels is what the scale decides. A cell is a physical size: the same text on a denser screen
-  // is more pixels and not more characters.
+  // The face first, since everything below is measured in cells and the scale determines a cell's
+  // pixel size. A cell has a physical size: the same text on a denser screen uses more pixels, not
+  // more characters.
   //
-  // Remade rather than kept, because a face is one size. The file behind it is mapped once, so what
-  // this costs is a face and an empty cache.
+  // Recreated rather than kept, since a face has one size. The file is mapped once, so this costs a
+  // face and an empty cache.
   text_.reset();
   face_ = font_ ? font_->at(desktop::window::pixelsFor(kCellSize, window_->configuration().scale))
                 : nullptr;
   if (face_ == nullptr) {
-    desktop::base::logError("There is no face to draw cells with.");
+    desktop::base::logError("No font face to draw cells with.");
     return false;
   }
 
@@ -438,16 +433,15 @@ bool Screen::resize() {
   cell_.width = metrics.advance;
   cell_.height = metrics.lineHeight;
 
-  // Where the glyphs sit in the cell. Centred on the ink rather than on the line, so that a face
-  // whose designer asked for space between lines puts half of it above and half below instead of
-  // all of it under the letters.
+  // The glyph position within the cell, centered on the ink rather than the line, so a face with
+  // interline spacing puts half above and half below instead of all of it under the letters.
   auto ink = metrics.ascent + metrics.descent;
   cell_.baseline = (cell_.height - ink) / 2 + metrics.ascent;
 
   auto width = configuration.pixelWidth();
   auto height = configuration.pixelHeight();
   if (!cellWidth() || !cellHeight()) {
-    desktop::base::logError("The face has no cell to draw in.");
+    desktop::base::logError("The font face has an empty cell size.");
     return false;
   }
 
@@ -455,28 +449,26 @@ bool Screen::resize() {
   auto rows = height / cellHeight();
 
   if (!columns || !rows) {
-    desktop::base::logError("A %ux%u window holds no characters of %ux%u.", width, height,
+    desktop::base::logError("A %ux%u window cannot hold a %ux%u character cell.", width, height,
                             cellWidth(), cellHeight());
     return false;
   }
 
-  // What was on the screen, kept from the top down -- except that the row the cursor is on is kept
-  // whatever else goes. A screen that shrank past the prompt in order to keep the top of what had
-  // scrolled by would be a screen nobody could go on typing at.
+  // The previous contents are kept from the top down, except that the cursor's row is always kept.
+  // A screen that shrank past the prompt to keep scrolled-back output would leave nowhere to type.
   //
-  // The lines are not laid out again. A cell carries no record of whether the break above it was a
-  // wrap or a newline, so a narrower screen loses the ends of long lines rather than folding them;
-  // a flag per row would be the way to do that, and is not here. See services/terminal.md.
+  // Lines are not reflowed. A cell does not record whether the break above it was a wrap or a
+  // newline, so a narrower screen truncates long lines rather than folding them; a per-row flag
+  // would allow reflow, but there is none. See services/terminal.md.
   auto carried = (rows < rows_) ? rows : rows_;
   auto across = (columns < columns_) ? columns : columns_;
 
-  // Which row of the old screen becomes the top of the new one. The top of it, unless the cursor
-  // would not fit in what is carried -- and then exactly enough is dropped to keep it.
+  // The old row that becomes the new top: the top itself, unless the cursor would not fit in what
+  // is carried, in which case exactly enough rows are dropped to keep it.
   //
-  // Nothing carried is not that case, whatever the arithmetic says. It is the first call, from
-  // attach(), where there is no old screen and the cursor is at the top of a blank one; asking
-  // whether it fits in nothing and dropping a row to make room put the prompt on the last row of
-  // every fresh boot.
+  // Carrying nothing is excluded regardless of the arithmetic. That is the first call, from
+  // attach(), with no old screen and the cursor at the top of a blank one; dropping a row to fit it
+  // would put the prompt on the last row of every fresh boot.
   uint32_t first = 0;
   if (carried && (y_ >= carried)) {
     first = y_ - carried + 1;
@@ -509,8 +501,8 @@ bool Screen::resize() {
   x_ = (x_ >= columns_) ? columns_ - 1 : x_;
   y_ = (y_ >= rows_) ? rows_ - 1 : y_;
 
-  // The cursor was inverted into pixels that are about to be painted over, and a glyph owed a line
-  // break was owed it on a line that is no longer that wide.
+  // The cursor was inverted into pixels about to be repainted, and a pending line break referred to
+  // a line that no longer has that width.
   cursorShown_ = false;
   pending_ = false;
 
@@ -529,9 +521,9 @@ bool Screen::resize() {
 bool Screen::attach(desktop::window::Window &window) {
   window_ = &window;
 
-  // Once, here rather than per mode: what a resize remakes is the face, not the mapping. A console
-  // with no font has nothing to draw a cell with and says so, unlike a caption, which is a window
-  // that merely goes unnamed.
+  // Opened once here rather than per mode, since a resize only recreates the face. Without a font
+  // the console cannot draw cells and reports it, unlike a caption, which just goes without a
+  // title.
   font_ = desktop::font::Font::open(kCellFont);
   if (font_ == nullptr) {
     return false;

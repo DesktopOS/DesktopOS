@@ -13,9 +13,9 @@
 #include <cstring>
 #include <sys/mman.h>
 
-// The half of the icon support that does not touch a file, so that it compiles for the build
-// machine; installed.cpp finds a set under /Desktop/Icons. The layout read here is written by
-// tools/mkicons.py and described in icons/README.md.
+// The file-independent part of icon support, so it compiles for the build machine; installed.cpp
+// finds sets under /Desktop/Icons. The format is written by tools/mkicons.py and described in
+// icons/README.md.
 namespace desktop::drawing {
 namespace {
 
@@ -72,7 +72,7 @@ struct LayerRecord {
   uint8_t clipRule;
 };
 
-// Little-endian fields at any alignment. Every caller has checked the range first.
+// Little-endian fields at any alignment. Every caller checks the range first.
 template <typename T> T read(std::span<const uint8_t> bytes, size_t offset) {
   T value;
   std::memcpy(&value, bytes.data() + offset, sizeof(T));
@@ -229,8 +229,8 @@ void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
       canvas.clipPath(*layer.clip, SkClipOp::kIntersect, true);
     }
 
-    // A role takes its colour from the palette and its opacity from the icon, which is where the
-    // SVG's opacity went when it was compiled.
+    // A role takes its color from the palette and its opacity from the icon, where the compiler
+    // stored the SVG's opacity.
     auto color = layer.paint.getColor();
     if (!layer.role.empty()) {
       if (auto chosen = palette.find(layer.role)) {
@@ -279,8 +279,8 @@ bool Icons::check() {
     return false;
   }
 
-  // Each icon's anchors are sorted by name, like the icons are; a rectangle is finite and not
-  // inside out.
+  // Each icon's anchors are sorted by name, like the icons, and every rectangle is finite and not
+  // inverted.
   for (uint32_t index = 0; index < top.anchorCount; ++index) {
     auto at = top.anchors + index * kAnchorSize;
     auto length = read<uint32_t>(bytes_, at + 4);
@@ -312,7 +312,7 @@ bool Icons::check() {
     }
   }
 
-  // Sorted by their bytes, strictly, which is what lets find() search rather than scan.
+  // Strictly sorted by bytes, so find() can binary search.
   std::string_view previous;
   for (uint32_t index = 0; index < top.iconCount; ++index) {
     auto record = icon(bytes_, top, index);

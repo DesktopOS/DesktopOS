@@ -13,12 +13,11 @@
 #include <cstring>
 #include <vector>
 
-// What is on this machine and what took it.
+// Lists devices and their drivers.
 //
-// Only devices a driver claimed are here, because a device is named after the class its driver
-// declared -- "block/0" is the first thing that turned out to be a block device. Something the
-// firmware described that nothing drives has no name to be listed under, which is a real gap and
-// not this program's to close.
+// Only devices a driver claimed appear, since a device is named after its driver's declared class
+// ("block/0" is the first device bound as a block device). Firmware-described devices no driver
+// claims have no name to list under; that gap is outside this program's scope.
 namespace {
 
 void usage() {

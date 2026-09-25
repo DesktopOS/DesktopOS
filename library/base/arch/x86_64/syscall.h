@@ -46,8 +46,7 @@ inline long systemCall(long number, long first, long second, long third) {
   return result;
 }
 
-// r10, r8 and r9 have no constraint letter, so from here down the arguments are placed with
-// register variables and handed to the asm by name.
+// r10, r8 and r9 have no constraint letter, so the remaining arguments use register variables.
 inline long systemCall(long number, long first, long second, long third, long fourth) {
   long result;
   register long fourthRegister __asm__("r10") = fourth;

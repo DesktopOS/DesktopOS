@@ -11,9 +11,8 @@
 #include <desktop/types.h>
 
 namespace desktop::kernel {
-// The callee-saved registers, as AAPCS64 defines them. A context switch that goes through a normal
-// function call has to save exactly these and nothing else, because the compiler has already
-// spilled everything else at the call site.
+// AAPCS64 callee-saved registers. A context switch through a function call only needs to save
+// these, since the compiler has already spilled everything else at the call site.
 struct NvContext {
   uint64_t x19;
   uint64_t x20;
@@ -30,9 +29,9 @@ struct NvContext {
   uint64_t sp;
 };
 
-// The floating point and SIMD state. Saved on the trap frame rather than kept out of the kernel
-// with -mgeneral-regs-only, because these flags reach llvm-libc too and its math cannot be compiled
-// without floating point -- so an interrupt can always land on code that is using these registers.
+// Floating point and SIMD state. Saved in the trap frame rather than excluded from the kernel with
+// -mgeneral-regs-only, because the same flags apply to llvm-libc, whose math cannot be compiled
+// without floating point, so an interrupt can land in code using these registers.
 struct FpuState {
   uint128_t q[32];
   uint32_t fpsr;
@@ -41,55 +40,50 @@ struct FpuState {
 
 static_assert(sizeof(FpuState) == 520);
 
-// Round to nearest with every exception masked, which is what FPCR reads as out of reset. A cleared
-// image is not a valid starting state for the same reason it is not on x86-64: the trap return
-// reloads the register wholesale.
+// Round to nearest with all exceptions masked, FPCR's reset value. As on x86-64, the trap return
+// reloads the register in full, so the saved image must be valid.
 constexpr uint32_t kInitialFpcr = 0;
 constexpr uint32_t kInitialFpsr = 0;
 
-// What the vector table pushes, and what a return from exception pops. x0-x18 are the caller-saved
-// registers AAPCS64 lets a handler destroy; x19-x28 are saved here as well rather than in NvContext
-// because an exception is not a function call and has no callee to have spilled them.
+// What the vector table pushes and an exception return pops. x0-x18 are the caller-saved registers
+// a handler may clobber; x19-x28 are saved here too rather than in NvContext, since an exception is
+// not a function call and nothing has spilled them.
 struct TrapFrame {
   uint64_t x[31]; // x0-x30
 
-  // Pads fpu up to the 16 byte alignment stp q0, q1 requires of it.
+  // Pads fpu to the 16-byte alignment stp q0, q1 requires.
   uint64_t unused;
 
   FpuState fpu;
 
-  // ESR_EL1 and FAR_EL1, which say what the exception was and what address caused it.
+  // ESR_EL1 and FAR_EL1: the exception's syndrome and faulting address.
   //
-  // Separate fields rather than the union the x86-64 frame keeps them in. There an entry carries an
-  // error code or a protection level and never both, because only the scheduler's vector saves a
-  // level; here every exception saves one, and every exception has a syndrome.
+  // Separate fields rather than a union as on x86-64, where an entry carries either an error code
+  // or a protection level (only the scheduler vector saves a level). Here every exception saves
+  // both.
   uint64_t errorCode;
   uint64_t faultAddress;
 
-  // ICC_PMR_EL1 as it stood when the exception was taken, which is the interrupt protection level
-  // the interrupted code was running at. Stored raw rather than converted, because what the return
-  // path has to do with it is put it back.
+  // ICC_PMR_EL1 when the exception was taken: the interrupted code's protection level. Stored raw,
+  // since the return path just restores it.
   //
-  // This is what makes the protection level part of a thread's context: a switch happens inside an
-  // interrupt and leaves on another thread's stack, so the level to return to has to travel with
-  // the frame rather than in a register or a variable.
+  // This makes the protection level part of the thread's context: a switch happens inside an
+  // interrupt and returns on another thread's stack, so the level must travel with the frame.
   uint64_t previousIrql;
 
-  // Pads the frame to a multiple of 16, which the stack pointer has to be a multiple of on entry
-  // and which SCTLR_EL1.SA enforces.
+  // Pads the frame to a multiple of 16, which the stack pointer must be on entry (enforced by
+  // SCTLR_EL1.SA).
   uint64_t reserved;
 
-  // The state a return from exception restores: where to resume, the processor state to resume
-  // with, and the stack pointer the interrupted code was using. SP_EL0 rather than the handler's
-  // own stack, which is SP_EL1 and is where this frame is sitting.
+  // State restored by the exception return: resume address, processor state, and the interrupted
+  // code's stack pointer (SP_EL0; the handler runs on SP_EL1, where this frame is).
   uint64_t elr;
   uint64_t spsr;
   uint64_t sp;
 } Packed(8);
 
 // stp/ldp of a q register pair faults on a misaligned address. The vector entry aligns the stack
-// pointer to 16 before anything is stored through it, so this offset is the whole of what the frame
-// layout has to guarantee.
+// pointer to 16 before storing anything, so this offset is all the layout must guarantee.
 static_assert(offsetof(TrapFrame, fpu) % 16 == 0);
 static_assert(sizeof(TrapFrame) % 16 == 0);
 } // namespace desktop::kernel

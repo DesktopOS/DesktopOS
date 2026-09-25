@@ -20,9 +20,9 @@
 
 namespace desktop::kernel::boot {
 namespace {
-// The scheduler's interrupt has no handler: what it asks for is a change of stack, which the vector
-// path does on its way out. This one only has to exist so that the interrupt is not reported as
-// unhandled -- and it never runs, because dispatchInterrupt recognises the number first.
+// The scheduler interrupt has no real handler: it requests a stack switch, which the vector path
+// does on its way out. This only exists so the interrupt is not reported as unhandled, and never
+// runs because dispatchInterrupt recognizes the number first.
 bool dpcIsr(void *) {
   runDeferredProcedureCalls();
   return true;
@@ -33,8 +33,8 @@ bool ipiIsr(void *) {
   return true;
 }
 
-// A panic on another processor. Nothing is unwound and nothing is reported: what this is for is to
-// stop, so that the report being written elsewhere is not interleaved with anything.
+// A panic on another processor. Nothing is unwound or reported; this processor just stops, so its
+// output does not interleave with the panic report.
 bool haltIsr(void *) {
   haltForever();
   return true;
@@ -49,22 +49,21 @@ void enableProcessorInterrupts() {
   enableInterrupt(kHaltInterrupt, Irql::kHigh);
 }
 
-// The block this processor is about to run on, published where everything afterwards will look for
-// it. TPIDR_EL1 is unreadable from EL0, which is what makes it safe to keep a kernel pointer in,
-// and nothing that calls currentPcb() may run before this.
+// Publishes the control block this processor will use. TPIDR_EL1 is unreadable from EL0, so it can
+// safely hold a kernel pointer. Nothing that calls currentPcb() may run before this.
 void adoptControlBlock(ProcessorControlBlock *block) {
   block->apicId = readAffinity();
   asm volatile("msr tpidr_el1, %0" ::"r"(block));
 }
 
-// PSCI, as the devicetree described it. Both are filled in before the first processor is started:
-// the conduit is read by every psciCall from then on, and the function identifier by
-// startProcessors alone, because it is the one PSCI function whose number the tree names.
+// PSCI configuration from the devicetree, filled in before the first processor is started. The
+// conduit is used by every psciCall; the function ID only by startProcessors, since CPU_ON is the
+// one function whose number the tree provides.
 uint32_t PsciCpuOn = 0xc4000003;
 bool PsciHypervisorCall = true;
 
-// The stack a secondary boots on, until the scheduler gives it its idle thread's. Four pages, which
-// is what a kernel stack is, and out of the pool because it has to be there for good.
+// The stack a secondary boots on until the scheduler switches it to its idle thread's. Four pages,
+// the kernel stack size, allocated from the pool because it is never freed.
 constexpr size_t kBootStackPages = 4;
 } // namespace
 
@@ -74,9 +73,9 @@ int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t th
   register uint64_t x2 asm("x2") = second;
   register uint64_t x3 asm("x3") = third;
 
-  // Which instruction it is cannot be a parameter, so the branch is here rather than inside one
-  // asm. Both are a trap to whatever implements the interface -- the hypervisor level above this
-  // kernel, or the secure world -- and the devicetree is what says which one that is.
+  // The instruction cannot be a parameter, so the branch is here rather than inside one asm. Both
+  // trap to whatever implements PSCI (a hypervisor above this kernel, or the secure world); the
+  // devicetree says which.
   if (PsciHypervisorCall) { // NOLINT(bugprone-branch-clone): the trap instruction is the branch.
     asm volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
   } else {
@@ -102,35 +101,34 @@ void initializeKernel() {
   installInterruptHandler(kHaltInterrupt, haltIsr, nullptr);
   enableProcessorInterrupts();
 
-  // Pages may be kept in control blocks from here on. Not before: currentPcb() reads a register
-  // this function programs, and archPrepareKernelAddressSpace allocates well before it runs.
+  // Pages may be cached in control blocks from now on. Not before: currentPcb() reads a register
+  // this function sets, and archPrepareKernelAddressSpace allocates well before this.
   PageMagazinesEnabled = true;
 }
 
-// Where a processor the kernel started arrives, from start.S, on a stack of its own with the MMU on
-// and nothing else set up. It does not return: the scheduler takes this processor and runs its idle
-// thread on the idle thread's own stack, abandoning the one this is standing on.
+// Where a processor the kernel started arrives from start.S, on its own stack with the MMU on and
+// nothing else set up. Does not return: the scheduler runs the idle thread on its own stack,
+// abandoning this one.
 void applicationProcessorStartup() {
   initializeExceptionHandling();
   adoptControlBlock(StartApData->pcb);
 
-  // The address space the processor that started this one is in, which is also what retires the
-  // identity map this arrived on: TTBR0 held the boot tables that carried the instruction stream
-  // across enabling translation, and everything since has been in the high half.
+  // Switch to the starting processor's address space, which also drops the identity map this
+  // processor arrived on.
   switchPageTables(currentPcb()->pageDirectory);
   invalidateLocalTlb();
 
-  // This processor's half of the controller and of the timer. The distributor and the handler lists
-  // are already up; what is left is a redistributor, a CPU interface and a comparator, all of which
-  // belong to one processor and none of which anybody else could have programmed.
+  // This processor's part of the interrupt controller and timer. The distributor and handler lists
+  // are already set up; the redistributor, CPU interface and comparator belong to this processor
+  // alone.
   initializeProcessorInterrupts();
   enableProcessorInterrupts();
   initializeProcessorTimer();
 
   DbgPrintf("Processor %u (affinity %lx) initialized", currentPcb()->number, currentPcb()->apicId);
 
-  // Its idle thread, which is what releases the boot stack: the thread sets initFinished once it is
-  // running, which is the point at which this stack is no longer anybody's.
+  // The idle thread releases the boot stack: it sets initFinished once running, after which this
+  // stack is unused.
   currentPcb()->idleThread =
       Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
@@ -147,13 +145,13 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
 
   auto entry = reinterpret_cast<uintptr_t>(&secondaryEntry) - kKernelMappingBase;
 
-  // See the same read on the PC: how many processors to start, for telling a fault that needs more
-  // than one from a fault that does not.
+  // As on the PC: the number of processors to start, for telling faults that need more than one
+  // processor from faults that do not.
   auto processorLimit = commandLineNumber("smp", 0);
 
   for (size_t i = 0; i < count; ++i) {
-    // The one this kernel booted on, which is already running and has a control block. Compared by
-    // affinity rather than by position, because the tree's order is the tree's.
+    // The boot processor is already running and has a control block. Matched by affinity, since the
+    // tree may list processors in any order.
     if (affinities[i] == currentPcb()->apicId) {
       continue;
     }
@@ -164,12 +162,11 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
       continue;
     }
 
-    // One at a time, and the wait at the bottom is what makes that safe: there is one startup
-    // structure, and a second processor started before the first had read it would read the wrong
-    // stack out of it.
-    // Everything it cannot work out for itself. A processor comes up in the address space and the
-    // process this one is in, because the scheduler is what moves it out of them and the scheduler
-    // is the last thing it reaches.
+    // One at a time: there is a single startup structure, and a second processor started before the
+    // first had read it would read the wrong stack.
+    //
+    // The new processor starts in this processor's address space and process, since the scheduler,
+    // the last thing it reaches, is what moves it out of them.
     auto block = new ProcessorControlBlock(NumProcessors);
     block->apicId = affinities[i];
     block->currentProcess = currentPcb()->currentProcess;
@@ -182,8 +179,8 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
     StartApData->kernelRoot = kernelPageDirectory();
     StartApData->initFinished = false;
 
-    // Published before the processor that reads it exists. It comes up with its caches off and its
-    // MMU off, so what it reads is memory rather than anything this processor's cache is holding.
+    // Published before the processor that reads it starts. It comes up with caches and MMU off, so
+    // it reads memory directly, not this processor's cache.
     asm volatile("dsb sy" ::: "memory");
 
     auto result = psciCall(PsciCpuOn, affinities[i], entry, 0);

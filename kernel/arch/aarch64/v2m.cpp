@@ -20,16 +20,16 @@
 
 namespace desktop::kernel {
 namespace {
-// GICv2m defines two registers. MSI_TYPER states which shared interrupts the frame owns, and
-// SETSPI_NS is the one a device writes the number of one of them into.
+// GICv2m's two registers: MSI_TYPER reports which shared interrupts the frame owns, and SETSPI_NS
+// is where a device writes one of their numbers.
 constexpr size_t kType = 0x0008;
 constexpr size_t kSetPending = 0x0040;
 
 physaddr_t RegistersPhysical;
 volatile uint8_t *Registers;
 
-// The range the frame reports, and which of it is spoken for. Interrupt numbers, not indexes: what
-// MSI_TYPER gives is what a device writes and what the distributor raises.
+// The frame's interrupt range and which of it is allocated. These are interrupt numbers, not
+// indexes: MSI_TYPER reports what devices write and the distributor raises.
 unsigned FirstInterrupt;
 unsigned InterruptCount;
 bool LineTaken[kInterruptCount];
@@ -89,9 +89,8 @@ bool initializeV2mMessageInterrupts(physaddr_t registers) {
   auto count = type & 0x3ff;
 
   // A frame may only own shared interrupts, and only ones this kernel dispatches. Clamped rather
-  // than refused, because a frame whose range runs past the end is still a frame the lines below
-  // the end can be taken from -- and the alternative is a board with no message interrupts at all
-  // over lines nothing was going to ask for.
+  // than refused: a range running past the end still has usable lines below it, and refusing would
+  // leave the board with no message interrupts at all.
   if ((first < kSharedInterruptBase) || (first >= kInterruptCount) || !count) {
     return false;
   }

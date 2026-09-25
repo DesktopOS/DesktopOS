@@ -62,42 +62,40 @@ constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
-// What a program's libraries are kept in, relative to the directory tree it was found in. The
-// archive lays them out this way and so does a volume, which is what lets one rule serve both.
+// Where a program's libraries are, relative to the directory tree it was found in. The archive and
+// volumes use the same layout, so one rule serves both.
 constexpr std::string_view kLibrariesDirectory = "/Desktop/Libraries";
 
-// The namespace, which is how a program off a volume is reached. Opened through the loader's own
-// service registry: it is the registry, so there is no bootstrap problem here, only the ordering
-// one -- everything that has to exist before a volume can be mounted comes out of the archive.
+// The namespace, used to reach programs on a volume. Opened through the loader's own service
+// registry, so there is no bootstrap problem, only an ordering constraint: everything needed to
+// mount a volume comes from the archive.
 constexpr const char *kNamespaceService = "vfs";
 
-// The directory of devices. The loader opens it for one call and one only: having mounted the
-// system volume, it is the only program that knows the moment has come when a driver can be read
-// off it, and rescan is how it says so.
+// The device directory. The loader uses it for a single rescan call: after mounting the system
+// volume, it is the only program that knows drivers can now be read from it.
 constexpr const char *kDeviceService = "devices";
 
-// And what the libraries directory of an install is called, which is the last component of
-// kLibrariesDirectory and is what a namespace path is built from.
+// The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
+// build namespace paths.
 constexpr std::string_view kLibrariesName = "Libraries";
 
 constexpr size_t kPageSize = 0x1000;
 
-// How long endPrograms waits after terminating a program for its reaper to give the memory back.
-// Terminating does not wait, and a caller about to flush volumes wants nothing still mapped.
+// How long endPrograms waits after terminating a program for its reaper to free the memory.
+// Termination does not wait, and a caller about to flush volumes wants nothing still mapped.
 constexpr uint64_t kTerminationSettleMilliseconds = 2000;
 
-// What the loader's spans are filed under. Named here because every call site below spells it.
+// The trace category for the loader's spans.
 constexpr auto kTrace = desktop::TraceCategory::kLoader;
 
-// Names the phase a failure came out of, and passes the failure on.
+// Logs which phase a failure came from, and rethrows.
 //
-// The wrappers say what went wrong -- an errno turned back into the exception the kernel raised --
-// and nothing about where, which for a loader is half the answer: "the request was out of bounds"
-// means one thing reserving an image and another handing over a stack. This is what puts the two
-// together, and is what the printf beside each failed call used to be.
+// The object wrappers report what went wrong (an errno mapped back to the kernel's exception) but
+// not where, and for a loader both matter: "out of bounds" means different things when reserving an
+// image and when handing over a stack.
 //
-// One level only, in buildProcess below. The format failures deeper down already name the object
-// and the segment where they are raised, so a second line naming the phase is all a failure needs.
+// Used at one level only, in buildProcess below. Format failures deeper down already name the
+// object and segment, so one more line naming the phase is enough.
 template <typename Work> auto phase(const char *name, Work work) {
   try {
     return work();
@@ -107,13 +105,11 @@ template <typename Work> auto phase(const char *name, Work work) {
   }
 }
 
-// The boot archive, mapped where this process can read it, and the pages it is named by. Both are
-// kept: the mapping is for reading headers, and the pageset is what segments are mapped out of into
-// the processes being built.
+// The boot archive, mapped for reading, and the pageset backing it. The mapping is used to read
+// headers, and segments are mapped from the pageset into the processes being built.
 //
-// The reservation is kept for the same reason anything holds one -- it is the mapping, rather than
-// something the mapping outlives -- and it is never released, because there is no moment when the
-// loader is finished with the archive.
+// The reservation holds the mapping, and it is never released, since the loader always needs the
+// archive.
 struct Archive {
   desktop::base::Pageset pageset;
   desktop::base::Vmar vmar;
@@ -148,12 +144,10 @@ Archive mapArchive() {
   return archive;
 }
 
-// What the boot loader was handed, as one string.
+// The boot command line, as one string.
 //
-// The loader is the one program that cannot be told anything through its environment -- the kernel
-// starts it and hands it none -- so this is where a request meant for this boot arrives, and
-// putting it in the environment of everything the loader builds is what makes it reach the rest of
-// the system. See library/commandline.md.
+// The kernel starts the loader with no environment, so boot requests arrive here, and the loader
+// passes them on in the environment of every process it builds. See library/commandline.md.
 std::string commandLine() {
   size_t length = 0;
   if (desktop::base::systemCommandLine(nullptr, 0, &length) != SystemCallError::kSuccess) {
@@ -171,18 +165,17 @@ std::string commandLine() {
   return line;
 }
 
-// The words on it the loader gives meaning to. Both are optional and both are distinguishable from
-// empty, because an empty one means something: `trace=` is how a run says to trace nothing over an
-// install whose system.boot settings trace everything.
+// The command line words the loader interprets. Both are optional and distinguish absent from
+// empty: `trace=` means trace nothing, overriding an install whose system.boot settings trace
+// everything.
 struct BootRequest {
   std::optional<std::string> log;
   std::optional<std::string> trace;
 };
 
-// A word that is not `key=value`, and a key that is not one of these, is passed over rather than
-// refused. The line is where a person types, and a machine that would not boot over a word it did
-// not recognise is the wrong answer to a typo -- and the wrong answer, too, to a key some later
-// part of the system claims for itself.
+// Words that are not `key=value`, and unknown keys, are ignored rather than rejected. A typo on the
+// command line should not stop the machine from booting, and other parts of the system may define
+// their own keys.
 BootRequest parseCommandLine(std::string_view line) {
   BootRequest request;
 
@@ -215,17 +208,16 @@ BootRequest parseCommandLine(std::string_view line) {
 
 // What the loader starts once the system volume is mounted.
 //
-// A setting rather than a constant here, because what boots is a property of an install and not
-// of the loader: the same loader runs whatever the install in front of it names. Read out of the
+// A setting rather than a constant, since it belongs to the install, not the loader. Read from the
 // archive's copy of the system.boot schema, which readInstalledCatalog has already required to
-// match the volume's byte for byte -- so this answers the same on either side of the handover,
-// which is what lets the name be resolved against the install rather than against the archive.
+// match the volume's byte for byte, so the answer is the same on both sides of the handover and the
+// name can be resolved against the install.
 struct BootConfiguration {
   std::string initialProgram;
   std::vector<std::string> environment;
 
-  // What to trace, in the syntax base::traceParseCategories takes. Applied to the loader itself and
-  // passed to everything it builds, which is what makes one key in one file reach every process.
+  // Trace categories, in base::traceParseCategories syntax. Applied to the loader and passed to
+  // every process it builds, so one key reaches every process.
   std::string traceCategories;
 };
 
@@ -256,16 +248,16 @@ bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
 
   into.initialProgram = named->get_string().c_str();
 
-  // Optional and a string: absent, empty and "none" all mean that nothing is traced.
+  // Optional string: absent, empty and "none" all mean nothing is traced.
   if (auto *requested = settings.if_contains("traceCategories")) {
     if (auto *text = requested->if_string()) {
       into.traceCategories = text->c_str();
     }
   }
 
-  // And what it starts with, which is optional: a program that reaches everything it needs through
-  // its handles wants nothing here, and a shell wants where its commands, its home and its terminal
-  // are. Absent and empty mean the same thing, since a process is entitled to an empty environment.
+  // The initial environment, which is optional: a program that gets everything through its handles
+  // needs none, while a shell needs its command path, home and terminal. Absent and empty are
+  // equivalent.
   auto listed = settings.if_contains("initialEnvironment");
   if (!listed) {
     return true;
@@ -316,17 +308,9 @@ private:
   std::string_view directory_;
 };
 
-// A directory of the namespace as a source of images.
+// One namespace image, mapped for reading.
 //
-// Materialised rather than looked up when asked: every file in the directory is opened and mapped
-// before a graph is resolved, because resolving one is straight-line code and reaching a namespace
-// is a message per component. A libraries directory holds a handful of files, so what this costs is
-// a handful of mappings -- and a mapping of a file is demand paged, so the pages nothing reads cost
-// nothing at all.
-// One image of the namespace, mapped where this process can read it.
-//
-// Held by pointer wherever there are several, because a Located handed out of one names the pageset
-// it holds.
+// Held by pointer where there are several, because a Located handed out refers to its pageset.
 struct MappedImage {
   std::string name;
   loader::Payload payload;
@@ -334,21 +318,19 @@ struct MappedImage {
   desktop::base::Vmar reservation;
 };
 
-// Maps one, which is what File.map is for: the pageset that comes back is the one the file system
-// keeps that file's pages in, so this mapping and the read-execute segments the process ends up
-// with are windows onto the same pages. Nothing is copied anywhere, and nothing is read until the
-// relocations or the first instruction reach it.
+// Maps one image with File.map. The returned pageset holds the file system's pages for that file,
+// so this mapping and the process's read-execute segments share the same pages. Nothing is copied,
+// and nothing is read until relocation or execution touches it.
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
                                     desktop::ChannelHandle channel, MappedImage &into);
 
-// One file of the namespace, standing in for the install's library directory while an object named
-// by a path is bound.
+// A single namespace file, standing in for the install's library directory while an object opened
+// by path is bound.
 //
-// The path answers with the file somebody walked to, and every other name -- which is every
-// DT_NEEDED beneath it -- with whatever the library directory holds. A shared object's dependencies
-// are sonames however the object itself was named, so there is nothing else the second half could
-// be. describe() is the library directory's for the same reason: the path itself cannot miss, this
-// having been built around a file already mapped, so a name this fails to find is always a soname.
+// The path resolves to the given file, and every other name (each DT_NEEDED beneath it) resolves
+// from the library directory, since a shared object's dependencies are sonames however it was
+// named. describe() returns the library directory's name for the same reason: the path itself
+// cannot fail to resolve, so a missing name is always a soname.
 class PathSource : public loader::Source {
 public:
   PathSource(const std::string &path, const MappedImage &file, const loader::Source &libraries)
@@ -372,6 +354,11 @@ private:
   const loader::Source &libraries_;
 };
 
+// A namespace directory as a source of images.
+//
+// Every file in the directory is opened and mapped before a graph is resolved, since resolution is
+// synchronous and each namespace lookup is a message per component. A libraries directory holds
+// only a few files, and file mappings are demand paged, so unread pages cost nothing.
 class NamespaceSource : public loader::Source {
 public:
   bool find(const std::string &name, loader::Located &into) const override {
@@ -388,9 +375,9 @@ public:
 
   const char *describe() const override { return where_.c_str(); }
 
-  // Opens every file of `directory` and maps it. False if the directory could not be listed; a file
-  // that will not map is reported and left out, because a libraries directory with something odd in
-  // it should still supply the libraries.
+  // Opens and maps every file in `directory`. False if the directory could not be listed; a file
+  // that fails to map is reported and skipped, so one bad file does not hide the rest of the
+  // libraries.
   desktop::base::Async<bool> fill(desktop::base::Executor &executor,
                                   desktop::rpc::Directory::Client &directory, std::string where);
 
@@ -420,9 +407,9 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
   auto extent = (window + size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
 
   try {
-    // A pageset arriving over a channel says nothing about how large it is, so what it is adopted
-    // as is what the window says it has to be. The whole of it is mapped rather than the file's own
-    // pages, so that an offset into the pageset is an offset into this mapping too.
+    // A pageset received over a channel carries no size, so it is adopted at the size the window
+    // reports. The whole pageset is mapped, not just the file's pages, so a pageset offset is also
+    // an offset into this mapping.
     into.pages = desktop::base::Pageset(
         desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
     into.reservation =
@@ -500,78 +487,70 @@ struct Launched {
   desktop::base::AddressSpace space;
   desktop::base::Vmar stack;
 
-  // What holds the addresses the image is at. One for a static program, and one per object plus the
-  // module table for a dynamic one. Objects opened after start-up append to it.
+  // The address ranges holding the image: one for a static program, or one per object plus the
+  // module table for a dynamic one. Objects opened after startup are appended.
   std::vector<desktop::base::Vmar> image;
 
-  // Where the program's own bytes are, for one read off a volume. Held because the graph below
-  // points into this mapping of them and not into the process: a symbol table is read here to bind
-  // an object opened later. Null for a program out of the archive, whose mapping is permanent.
+  // The program's own mapping, for a program read from a volume. Kept because the graph below
+  // points into it: symbol tables are read from it to bind objects opened later. Null for a program
+  // from the archive, whose mapping is permanent.
   std::unique_ptr<MappedImage> program;
 
-  // And where further objects come from, shared with every process built from the same install.
-  // Declared before the graph so that it outlives what points into it.
+  // Where further objects come from, shared by every process from the same install. Declared before
+  // the graph so it outlives what points into it.
   std::shared_ptr<const loader::Source> libraries;
 
-  // And the files openObject was given a path to, which are not in that directory and so are mapped
-  // one at a time. Held for the same reason `program` is -- the graph points into these mappings --
-  // and declared before the graph for the same reason as well.
+  // Files openObject was given a path to, which are outside that directory and mapped individually.
+  // Kept and declared before the graph for the same reasons as `program`.
   std::vector<std::unique_ptr<MappedImage>> files;
 
-  // Everything the process is made of, in initialisation order, retained for as long as it runs. An
-  // object opened after start-up is placed and bound against these, so they are the difference
-  // between a loader that can answer dlopen and one that cannot.
+  // Every object in the process, in initialization order, kept while it runs. Objects opened after
+  // startup are placed and bound against these, which is what makes dlopen possible.
   std::vector<loader::Object> objects;
 
-  // What openObject has handed out, by the base address of the object each open named, against the
-  // number of opens outstanding. Nothing is unloaded while the process lives, so this decides what
-  // closeObject will accept rather than when something goes.
+  // Outstanding opens from openObject, keyed by each object's base address. Nothing is unloaded
+  // while the process lives, so this only decides which closeObject calls are valid.
   std::map<uint64_t, size_t> opened;
 };
 
-// Everything the loader holds for one program it started: the process, its memory, and the channel
-// it was created holding with a server reading it.
+// Everything the loader holds for one program it started: the process, its memory, and its
+// bootstrap channel with a server reading it.
 //
-// Held in a vector of pointers rather than of these, so that the address of one is stable. Two
-// coroutines refer to one of these for as long as it exists -- the server's loop and the reaper --
-// and a vector that grew underneath them would move what they are holding.
+// Stored in a vector of pointers so each session's address is stable. The server loop and the
+// reaper both refer to a session for its whole lifetime, and a growing vector would move it.
 struct Session {
-  // What names this session for as long as it exists, and is not reused. A connection to the
-  // Loader's own interface outlives the session it was opened from -- both end when the process
-  // does, in whichever order the two loops happen to wake -- so it holds one of these rather than a
-  // pointer that erasing the session would leave dangling.
+  // A unique, never-reused identifier for this session. A connection to the Loader interface
+  // outlives the session it was opened from (both end with the process, in whichever order their
+  // loops wake), so it holds this ID rather than a pointer that could dangle.
   uint64_t id = 0;
 
-  // The program's logical name. Its own copy rather than the caller's, because what asked for it is
-  // gone long before it ends and this is what says which one ended -- and because it is what a
-  // later open matches against to find this instance already running.
+  // The program's logical name, copied because the requester is gone long before the program ends.
+  // Used to report which program ended and to find an already-running instance on a later open.
   std::string name;
 
   Launched launched;
 
-  // The loader's end of the service registry channel, and the server reading it. This is the
-  // process asking the loader for things.
+  // The loader's end of the service registry channel, and the server reading it: requests from the
+  // process to the loader.
   //
-  // The channel is declared before the server and the client below it because a member is destroyed
-  // after everything declared later: a Server does not own the channel it reads, so the channel has
-  // to outlive it rather than the other way round.
+  // Declared before the server and client below, since members are destroyed in reverse order and a
+  // Server does not own the channel it reads, so the channel must outlive it.
   desktop::base::Channel channel;
 
-  // What that server routes to: the loader's own answers with this session attached, so that a call
-  // arriving here is known to have come from this process.
+  // The server's target: the loader's implementation bound to this session, so calls arriving here
+  // are known to come from this process.
   std::unique_ptr<desktop::rpc::ServiceRegistry::Service> registry;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
-  // The other direction, for a program some manifest declared: the loader's end of the channel its
-  // callers arrive on, and the client that says connect over it. Absent for a program that provides
-  // nothing.
+  // The reverse direction, for a program a manifest declares as a provider: the loader's end of the
+  // channel callers arrive on, and the client that sends connect requests over it. Absent for a
+  // program that provides nothing.
   desktop::base::Channel provider;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Provider::Client> provided;
 
-  // Set once the process has ended and everything it was running on has been given back. What is
-  // left of the session at that point is the two loops, neither of which can be destroyed until it
-  // has noticed its channel go.
+  // Set once the process has ended and its resources are released. Only the two loops remain, and
+  // neither can be destroyed until it notices its channel close.
   bool ended = false;
 };
 
@@ -596,9 +575,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
                           static_cast<unsigned long long>(payload.size),
                           static_cast<unsigned long long>(payload.offset), libraries.describe());
 
-  // The far ends go in as the process is made. It is the one moment a handle can be put into a
-  // table that is not this process's, and everything the program is ever given afterwards arrives
-  // over what goes in here.
+  // The far ends are placed in the new process's table at creation; this is the only time a handle
+  // can be put into another process's table, and everything the program receives later arrives over
+  // these.
   desktop::Handle handles[6] = {serviceRegistry.handle()};
   size_t count = 1;
 
@@ -636,8 +615,8 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     return desktop::base::Process::create(name, strlen(name), handles, count);
   });
 
-  // Moved into the new process's table, so this one no longer names them. All or nothing, so a call
-  // that raised moved neither and the caller still holds both.
+  // Moved into the new process's table, so this process no longer holds them. The move is atomic,
+  // so if the call throws, the caller still holds both.
   serviceRegistry.release();
   provider.release();
   system.release();
@@ -645,8 +624,8 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
 
-  // What each channel is called over there, which is a number that means nothing here. The program
-  // reads them off its own initial stack.
+  // The handle values of each channel in the new process, which mean nothing here. The program
+  // reads them from its initial stack.
   loader::Bootstrap bootstrap;
   bootstrap.serviceRegistry = static_cast<uint64_t>(handles[0]);
   if (providerIndex) {
@@ -667,11 +646,11 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   loader::Layout layout{};
   if (loader::isDynamic(payload)) {
-    // Everything it is made of, placed and bound before it runs. The table is what tells it what
-    // those objects were, since nothing in a relocated image says so.
+    // Every object, placed and bound before the program runs. The module table tells the process
+    // which objects it contains, since a relocated image does not record that.
     //
-    // Kept rather than discarded once the process is running: an object opened afterwards is bound
-    // against these, and their symbol tables are readable here and nowhere else.
+    // Kept after the process starts: objects opened later are bound against these, and their symbol
+    // tables are only readable here.
     auto &objects = launched.objects;
     if (!loader::resolveGraph(libraries, image, name, objects)) {
       throw desktop::InvalidFormatException();
@@ -704,9 +683,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       static_cast<unsigned long long>(bootstrap.provider),
       static_cast<unsigned long long>(bootstrap.system));
 
-  // The thread runs whether or not anything still names it, so the handle has done its work by the
-  // end of this scope. The reservations have not: they are the process's memory rather than a step
-  // in building it, and go when the process does.
+  // The thread runs regardless of whether anything holds its handle, so the handle can be closed at
+  // the end of this scope. The reservations cannot: they are the process's memory and last as long
+  // as it does.
   phase("Starting the first thread", [&] {
     auto thread =
         desktop::base::Thread::create(launched.process, reinterpret_cast<void *>(layout.entryPoint),
@@ -719,10 +698,9 @@ class LoaderService;
 
 // One program's view of the service registry.
 //
-// A registry channel belongs to exactly one process -- it is the end the loader kept when it made
-// that process -- so this is where a call stops being anonymous. What it does is the loader's; what
-// it adds is which session asked, which is what the object calls need and what nothing in the
-// message itself could say.
+// Each registry channel belongs to exactly one process (the loader kept the other end when creating
+// it), so this is where calls become attributable. The work is done by LoaderService; this adds
+// which session asked, which the message itself cannot say.
 class SessionRegistry final : public desktop::rpc::ServiceRegistry::Service {
 public:
   SessionRegistry(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
@@ -734,12 +712,11 @@ private:
   const uint64_t session_;
 };
 
-// And one program's view of the Loader itself.
+// One program's view of the Loader interface.
 //
-// It names its session by identifier rather than by pointer for the reason the identifier exists:
-// this connection and the session it was opened from both end when the process does, and nothing
-// orders the two. A call arriving after the session has been collected finds nothing, which is the
-// honest answer.
+// Refers to its session by identifier rather than pointer, since this connection and the session
+// both end with the process in no particular order. A call arriving after the session is collected
+// finds nothing and fails.
 class ConnectionLoader final : public desktop::rpc::Loader::Service {
 public:
   ConnectionLoader(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
@@ -754,35 +731,32 @@ private:
   const uint64_t session_;
 };
 
-// What the loader does, both for itself and for whoever asks.
+// The loader's implementation, used both for itself and for callers.
 //
-// It answers two interfaces. ServiceRegistry is what every process is created holding and is how
-// anything reaches anything: a name goes in and a channel comes back, and the program that provides
-// that name is started if it was not running. Loader is one of the services reachable that way, and
-// is how a program asks for another to be started outright, or for a shared object to be placed in
-// the memory of the process that asked.
+// It serves two interfaces. ServiceRegistry is held by every process from creation and is how
+// anything reaches anything: a name goes in, a channel comes out, and the program providing that
+// name is started if needed. Loader is one of the services reached that way, and is how a program
+// asks for another to be started directly, or for a shared object to be placed in its own address
+// space.
 //
-// One object for both because they are one question. A program started because the kernel said so,
-// a program started because another asked, and a program started because somebody opened a name it
-// declared are all built by the same path; what differs is only who was told about it afterwards.
-// The two classes above are the per-caller front to it and hold no state of their own.
+// One object serves both because they share the same path: a program started by the kernel, at
+// another's request, or because a declared name was opened is built the same way; only who is told
+// afterward differs. The two classes above are per-caller fronts with no state of their own.
 class LoaderService {
 public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
 
-  // What system.boot.traceCategories asked to be traced. Applied here rather than left to the
-  // environment, because the loader is started by the kernel and has no environment to read it
-  // out of.
+  // The categories system.boot.traceCategories requests. Applied here rather than through the
+  // environment, since the kernel starts the loader with none.
   void setTraceCategories(const std::string &requested) {
     traceRequest_ = requested;
 
     auto categories = desktop::base::traceParseCategories(traceRequest_.c_str());
     desktop::base::traceSetCategories(categories);
 
-    // The kernel's mask is separate -- it has no environment to read and its records are the ones
-    // no program can produce -- but it answers to the same key, because "trace scheduling" should
-    // not mean asking two things in two places.
+    // The kernel's mask is separate (it has no environment, and its records are ones no program can
+    // produce), but it uses the same key so tracing a category means setting it in one place.
     desktop::base::traceControl(categories, nullptr);
   }
 
@@ -822,8 +796,7 @@ public:
         continue;
       }
 
-      // Built and said in one call rather than printed in pieces: a log line is a line, and its
-      // parts have to reach the Logger together to arrive together.
+      // Built as one string rather than logged in pieces, so the line reaches the Logger intact.
       std::string provided;
       for (const auto &service : services) {
         provided += ' ';
@@ -836,50 +809,47 @@ public:
     }
   }
 
-  // The whole of what the loader does on its own initiative, in the order it has to happen.
+  // Everything the loader does on its own initiative, in the required order.
   //
-  // Mounting the system volume comes before anything else runs, because it is what decides where
-  // everything else is read from. Until it is mounted the only images that exist are the ones the
-  // boot archive carries, and the archive carries only what mounting a volume takes -- so a program
-  // started before this has run is a program that had to be duplicated into the archive to be
-  // startable at all. Afterwards there is an install, and nothing needs duplicating.
+  // The system volume is mounted first, since it determines where everything else is read from.
+  // Until then only the boot archive's images exist, and the archive holds only what mounting a
+  // volume needs, so anything started earlier would have to be duplicated into the archive. After
+  // mounting, programs come from the install.
   //
-  // Wrapped whole, because a Task that lets an exception out calls std::terminate, and this one
-  // runs a filesystem, a driver stack and an ELF loader.
+  // Wrapped in a try block, since an exception escaping a Task calls std::terminate, and this runs
+  // a file system, a driver stack and an ELF loader.
   desktop::base::Task bootstrap(std::string initialProgram,
                                 std::vector<std::string> initialEnvironment) {
     try {
-      // Starts Vfs, which starts the file systems, the partition layer, the device manager and the
-      // drivers behind them, and ends in the handover -- connectTo adopts the installed catalog
-      // before it answers for this name.
+      // Starts Vfs, which starts the file systems, the partition layer, the device manager and
+      // their drivers, and completes the handover: connectTo adopts the installed catalog before
+      // answering for this name.
       SystemCallError status = SystemCallError::kSuccess;
       auto namespaceChannel = co_await connectTo(kNamespaceService, status);
       if (!namespaceChannel.isValid()) {
         if (status == SystemCallError::kBadFormat) {
           desktop::base::logError(
-              "The system volume mounted but its /Desktop was rejected, so nothing will start. The "
-              "lines above name what differs.");
+              "The system volume mounted but its /Desktop was rejected; nothing will start. The "
+              "lines above show what differs.");
         } else {
           desktop::base::logError(
-              "The system volume could not be mounted (%ld), so nothing will start. The boot "
-              "archive holds only what mounting it takes.",
+              "The system volume could not be mounted (%ld); nothing will start. The boot "
+              "archive holds only what mounting it needs.",
               static_cast<long>(status));
         }
 
         co_return;
       }
 
-      // Wanted for the activation it carried and not for itself, so it goes at the end of this
-      // scope. The loader reaches the namespace again, through a connection of its own, whenever it
-      // starts a program off the volume.
+      // Needed only for the activation it carried, so it is closed at the end of this scope. The
+      // loader opens its own namespace connection whenever it starts a program from the volume.
       desktop::base::Channel mounted(namespaceChannel);
 
-      // Everything the archive could not drive. The device manager's own pass is over the drivers
-      // the archive carries, because those are the only ones it could have asked for; the rest are
-      // images on the volume that has just been mounted, and this is what says so.
+      // Bind drivers the archive could not. The device manager's first pass only considered the
+      // archive's drivers; the rest are on the volume just mounted, and this tells it so.
       //
-      // A warning rather than a failure: a machine that binds nothing is still a machine, and the
-      // initial program should get the chance to say what it found.
+      // A warning rather than a failure: a machine that binds nothing can still run, and the
+      // initial program should get the chance to report what it found.
       auto deviceChannel = co_await connectTo(kDeviceService, status);
       if (deviceChannel.isValid()) {
         desktop::base::Channel devices(deviceChannel);
@@ -890,20 +860,19 @@ public:
 
         auto rescanned = co_await registry.rescanRequest().send();
         if (!rescanned.ok()) {
-          desktop::base::logWarning("The device manager would not rescan: %ld.",
+          desktop::base::logWarning("Device manager rescan failed: %ld.",
                                     static_cast<long>(rescanned.status()));
         }
 
         transport.stop();
       } else {
-        desktop::base::logWarning("There is no device manager to rescan: %ld.",
+        desktop::base::logWarning("Could not reach the device manager to rescan: %ld.",
                                   static_cast<long>(status));
       }
 
       if (co_await startNamed(initialProgram, false, desktop::SystemRights::kNone, {}, {},
                               std::move(initialEnvironment))) {
-        // The one line that says the system came up, which is why it is worth an info: everything
-        // before it is the loader getting to the point of being able to start anything.
+        // Info level, since this is the line that says the system came up.
         desktop::base::logInfo("%s is running.", initialProgram.c_str());
       } else {
         desktop::base::logError("%s could not be started off the system volume.",
@@ -916,14 +885,13 @@ public:
     co_return;
   }
 
-  // Starts a program and keeps what belongs to it.
+  // Starts a program and keeps its session.
   //
-  // A service gets the channel its callers will arrive on, which is what makes it a service rather
-  // than a program that happens to be running. Null rather than a raised failure, because asking
-  // for a name the archive does not carry is an ordinary thing for a program to do -- and after the
-  // handover it is the ordinary case, the archive carrying only what mounting a volume takes.
+  // A service gets the channel its callers arrive on. Returns null rather than throwing, since
+  // asking for a name the archive does not contain is normal, and after the handover it is the
+  // usual case.
   //
-  // The archive's copy of a program, which is where the mount itself is assembled from.
+  // This variant starts the archive's copy of a program, used to assemble the mount itself.
   Session *startBoot(const char *name, bool service,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
                      Streams streams = {}, std::vector<std::string> arguments = {},
@@ -944,16 +912,15 @@ public:
                      std::move(streams), std::move(arguments), std::move(environment));
   }
 
-  // The rest of starting one, once somebody has said where its bytes are and where its libraries
-  // will be found. Everything below here is the same for a program out of the archive and one off a
-  // volume, which is the point of the split.
+  // The rest of starting a program, once its image and library source are known. Everything from
+  // here is the same for archive and volume programs.
   Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
                      const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, Streams streams = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
-    // Everything the loader builds inherits the request, which is what makes one setting
-    // reach a service the loader started as well as a program somebody ran.
+    // Every process the loader builds inherits the request, so one setting reaches services as well
+    // as programs started by users.
     if (!traceRequest_.empty()) {
       environment.push_back("DESKTOP_TRACE=" + traceRequest_);
     }
@@ -963,11 +930,11 @@ public:
     }
 
     try {
-      // Both ends before the process, because one of them has to be in hand when it is created and
-      // the other is what the loader keeps in order to answer it.
+      // Both ends are created before the process: one goes into it at creation, and the loader
+      // keeps the other to answer it.
       auto registry = desktop::base::Channel::create();
 
-      // Absent for a program that provides nothing, which is two invalid handles and no channel.
+      // Two invalid handles and no channel for a program that provides nothing.
       desktop::base::ChannelPair provided;
       if (service) {
         provided = desktop::base::Channel::create();
@@ -981,18 +948,17 @@ public:
                      .duplicate(desktop::SystemRights::kTransfer | systemRights);
       }
 
-      // Before anything is added, so that what a launch reclaims is whatever the launch before it
-      // left behind. Nothing else grows these lists, so sweeping here is what bounds them -- and it
-      // happens whether or not this launch succeeds, since a launch that fails is still a moment
-      // when the loader was asked something.
+      // Before adding anything, so each launch reclaims what earlier launches left behind. Nothing
+      // else grows these lists, so sweeping here bounds them, and it runs whether or not this
+      // launch succeeds.
       sweep();
 
       auto session = std::make_unique<Session>();
       session->id = ++lastSessionId_;
       session->name = name;
 
-      // Before the graph is resolved, because everything in it points into one or the other: the
-      // program's own mapping for the executable, and the source's for each library.
+      // Before the graph is resolved, since the graph points into these mappings: the program's own
+      // for the executable, and the source's for each library.
       session->launched.program = std::move(program);
       session->launched.libraries = libraries;
 
@@ -1001,21 +967,20 @@ public:
                    arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
-      // Only now, because until the process is built there is a path on which the session is
-      // dropped, and a channel this had already moved into it is one nothing would close.
+      // Only now: until the process is built, the session may be dropped, and a channel already
+      // moved into it would never be closed.
       session->channel = std::move(registry.first);
       session->provider = std::move(provided.first);
 
-      // The program can now ask for what it was just shown how to ask for. Started after the
-      // process is, rather than before, only because there is nothing to read until there is
-      // somebody to write: a channel holds what arrives either way.
+      // The program can now make registry requests. Starting the server after the process is fine,
+      // since the channel queues whatever arrives before it is read.
       session->registry = std::make_unique<SessionRegistry>(*this, session->id);
       session->server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
           executor_, session->channel.handle(), *session->registry);
       session->server->start();
 
-      // And the loader can now ask it for connections. The call it will make can go before the
-      // program has read a byte, for the same reason.
+      // The loader can now send connection requests, which may be queued before the program reads
+      // anything, for the same reason.
       if (service) {
         session->transport = std::make_unique<desktop::base::rpc::Client>(
             executor_, session->provider.handle(), desktop::rpc::Provider::kInterfaceId);
@@ -1025,8 +990,8 @@ public:
 
       sessions_.push_back(std::move(session));
 
-      // What gives the process's memory back when it ends. Spawned last, because it names the
-      // session and the session is not in the list until here.
+      // Releases the process's memory when it ends. Spawned last, since it refers to the session,
+      // which is only in the list from here.
       auto started = sessions_.back().get();
       executor_.spawn(reap(started));
       return started;
@@ -1040,8 +1005,7 @@ public:
                                           desktop::rpc::ServiceRegistry::OpenContext context) {
     std::string name = context.params().getName().cStr();
 
-    // The loader answers this one itself, so there is nobody to ask. A service registry does not
-    // send a message to itself to learn what it already knows.
+    // The loader provides this service itself, so it answers directly.
     if (name == kLoaderService) {
       auto pair = desktop::base::Channel::create();
 
@@ -1071,38 +1035,37 @@ public:
     co_return;
   }
 
-  // A channel to whichever service provides `name`, starting the program that declares it if it is
-  // not already running. An invalid handle is a failure, and `status` says which.
+  // A channel to whichever service provides `name`, starting the declaring program if it is not
+  // running. An invalid handle means failure, and `status` says why.
   //
-  // What ServiceRegistry::open answers with, and what the loader uses when it wants a service
-  // itself -- which it does to reach the namespace. It asks itself rather than sending a message,
-  // there being nobody else to ask: it is the registry. `requester` is the session that asked, or
-  // zero for the loader's own opens.
+  // Implements ServiceRegistry::open, and is also used by the loader to reach services itself (such
+  // as the namespace), since it is the registry. `requester` is the requesting session, or zero for
+  // the loader's own opens.
   desktop::base::Async<desktop::ChannelHandle>
   connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
     if (!declaration) {
-      desktop::base::logDebug("Nothing declares a service called %s.", name.c_str());
+      desktop::base::logDebug("No manifest declares a service called %s.", name.c_str());
       co_return desktop::ChannelHandle();
     }
 
     // A successful namespace activation replaces declarations_ while this call may be suspended on
-    // the provider. Keep values, not a pointer into the catalog that another handler can swap.
+    // the provider. Copy values rather than keep a pointer into the catalog another handler can
+    // replace.
     auto program = declaration->program;
     auto systemRights = declaration->system;
 
-    // Started because somebody asked for it, which is the whole point of declaring rather than
-    // registering: nothing had to have run before this to make the name mean something.
+    // Started on demand: that is the point of declaring services rather than registering them,
+    // since nothing has to run first for the name to resolve.
     auto instance = running(program);
 
-    // A service is not a caller of itself. What this would hand back is a channel to the server the
-    // caller is running, and a reply to anything sent over it has to come from a loop that program
-    // cannot run while it is waiting here. The Console reached this asking for the console: the C
-    // library asks whether standard output is a terminal before flushing it, so the Console asked
-    // itself as it exited and waited for an answer that could no longer come. Refused instead: a
-    // program with no console writes to the log, which is where a service's output belongs.
+    // A service cannot open itself. The returned channel would lead to the caller's own server,
+    // whose loop cannot run a reply while the caller is waiting here. This happened with the
+    // Console: the C library checks whether standard output is a terminal before flushing it, so
+    // the Console asked for itself as it exited and deadlocked. Refused instead; a program with no
+    // console writes to the log, which is where a service's output belongs.
     if (instance && requester && (instance->id == requester)) {
       desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
                               name.c_str());
@@ -1110,8 +1073,7 @@ public:
     }
 
     if (!instance) {
-      desktop::base::logInfo("%s is not running, so opening %s starts it.", program.c_str(),
-                             name.c_str());
+      desktop::base::logInfo("Starting %s to provide %s.", program.c_str(), name.c_str());
 
       instance = co_await startNamed(program, true, systemRights);
       if (!instance) {
@@ -1121,30 +1083,28 @@ public:
 
     auto pair = desktop::base::Channel::create();
 
-    // The service is told, rather than listening: it is handed this caller's end and answers when
-    // it has taken it. Awaiting the reply is what makes opening mean the service accepted, rather
-    // than meaning a message was written at something that may never read it.
+    // The service is handed the caller's end and replies once it has taken it. Awaiting the reply
+    // means a successful open is one the service accepted, not just a message written to a channel.
     //
-    // The wait is safe even against a process that has not started yet -- a channel holds what is
-    // written to it whether or not anything is reading -- and a process that dies instead of
-    // answering closes its end, which ends the reader and fails this with it.
+    // The wait is safe even if the process has not started yet, since the channel queues messages,
+    // and a process that dies without answering closes its end, which fails this call.
     auto request = instance->provided->connectRequest();
     request.handles.client = pair.second.handle();
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      desktop::base::logWarning("%s would not take a caller: %ld.", program.c_str(),
+      desktop::base::logWarning("%s refused a connection: %ld.", program.c_str(),
                                 static_cast<long>(response.status()));
 
-      // Both ends go on the way out. The far one is gone if the call was written and still here if
-      // it was not, and closing what has already gone is answered rather than fatal -- which is
-      // exactly why letting the wrappers do it covers both.
+      // Both ends are closed on the way out. The far end is gone if the call was written and still
+      // here if not; closing an already-transferred handle returns an error rather than failing, so
+      // the wrappers handle both cases.
       status = response.status();
       co_return desktop::ChannelHandle();
     }
 
-    // Written, so the far end is the service's now. Released rather than left to be closed, which
-    // would only be answered with kBadFile.
+    // Written, so the far end now belongs to the service. Released rather than closed, which would
+    // only return kBadFile.
     pair.second.release();
 
     // The first accepted namespace connection is the boundary between bootstrap and the installed
@@ -1159,17 +1119,16 @@ public:
     co_return pair.first.release();
   }
 
-  // A program reached through the namespace. The archive stays where everything that has to exist
-  // before the system volume can be mounted comes from; this is the normal path after that.
+  // Starts a program from the namespace: the normal path once the system volume is mounted. The
+  // archive supplies only what is needed before then.
   desktop::base::Async<Session *>
   startFromNamespace(const std::string &path, bool asService = false,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
                      Streams streams = {}, std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
-    // Where the program is, and where its libraries are. Strip the program's own name and the
-    // directory holding it, and what is left is the install the two share -- so
-    // /Desktop/Apps/Hello has its libraries in /Desktop/Libraries, which is the layout the archive
-    // uses as well.
+    // The program's install is its path minus the program name and its directory, so
+    // /Desktop/Apps/Hello has its libraries in /Desktop/Libraries, the same layout the archive
+    // uses.
     auto lastSlash = path.rfind('/');
     if (!lastSlash || (lastSlash == std::string::npos)) {
       desktop::base::logWarning("%s does not name a program inside a directory.", path.c_str());
@@ -1205,7 +1164,7 @@ public:
     auto rooted = co_await namespaces.rootRequest().send();
     desktop::base::traceEnd(kTrace, "reachNamespace");
     if (!rooted.ok()) {
-      desktop::base::logError("The namespace would not answer with a root: %ld.",
+      desktop::base::logError("The namespace did not return a root: %ld.",
                               static_cast<long>(rooted.status()));
       co_return nullptr;
     }
@@ -1219,7 +1178,7 @@ public:
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     desktop::base::traceEnd(kTrace, "walkToProgram");
     if (!opened.ok() || !opened.file.isValid()) {
-      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+      desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
       co_return nullptr;
     }
@@ -1266,10 +1225,9 @@ public:
       environment.emplace_back(entry.cStr());
     }
 
-    // What the caller chose for it to print to, which is usually nothing at all: a process given no
-    // stream opens the console itself. Claimed here so that every way out of this closes them --
-    // they arrived in this process's table when the message did, and a launch that fails must not
-    // leave a channel nobody holds.
+    // The streams the caller chose, usually none: a process given no stream opens the console
+    // itself. Claimed here so every exit path closes them, since they are already in this process's
+    // table and a failed launch must not leak them.
     Streams streams;
     streams.standardIn =
         desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardIn));
@@ -1278,8 +1236,8 @@ public:
     streams.standardError =
         desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardError));
 
-    // Once the installed catalog is active, a bare name is resolved inside it too. An absolute path
-    // remains useful for launching an image outside the catalog's Apps directory.
+    // Once the installed catalog is active, bare names resolve through it as well. An absolute path
+    // can still launch an image outside the catalog's Apps directory.
     auto *session =
         requested.starts_with('/')
             ? co_await startFromNamespace(requested, false, desktop::SystemRights::kNone,
@@ -1288,15 +1246,14 @@ public:
             : co_await startNamed(requested, false, desktop::SystemRights::kNone,
                                   std::move(streams), std::move(arguments), std::move(environment));
     if (!session) {
-      // Nothing distinguishes an archive with no such entry from an image that would not load, at
-      // this level: both are the name not naming something startable.
+      // At this level, a missing archive entry and an image that failed to load look the same: the
+      // name does not refer to something startable.
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
-    // A duplicate, because sending a handle moves it: replying with the one held here would answer
-    // the caller and leave the loader unable to name what it had just built. The caller gets every
-    // right, which is what it needs to wait for the process and read the code it ended with.
+    // A duplicate, since sending a handle moves it and the loader must keep its own. The caller
+    // gets all rights, which it needs to wait for the process and read its exit code.
     try {
       auto copy = session->launched.process.duplicate(desktop::ProcessRights::kAll);
       context.handles.process = copy.release();
@@ -1309,21 +1266,20 @@ public:
     co_return;
   }
 
-  // Ends every program of one kind, so that a machine can stop with nothing still writing.
+  // Ends every program of one kind so the machine can stop with nothing still writing.
   //
-  // Only the Loader holds a process handle, which is why this is here rather than in the service
-  // that decides a machine should stop. See services/power.md for the ordering this is a step of.
+  // Here because only the Loader holds process handles. See services/power.md for where this fits
+  // in the shutdown order.
   desktop::base::rpc::Handled endPrograms(uint64_t sessionId,
                                           desktop::rpc::Loader::EndProgramsContext context) {
-    // Who is asking, settled from the session the connection was opened from rather than from
-    // anything in the message. The Loader minted that session when it created the process, so it
-    // cannot be forged; a program launched under the name `Power` provides nothing and is refused
-    // by the first half of this.
+    // The caller is identified by the session its connection was opened from, not by the message.
+    // The Loader created that session with the process, so it cannot be forged; a program launched
+    // under the name `Power` provides nothing and fails the first check.
     auto *caller = sessionById(sessionId);
     const auto *power = declarationFor("power");
     if (!caller || caller->ended || !caller->provided || !power ||
         (caller->name != power->program)) {
-      desktop::base::logWarning("%s asked to end programs and is not the power service.",
+      desktop::base::logWarning("%s asked to end programs but is not the power service.",
                                 caller ? caller->name.c_str() : "A collected session");
       context.fail(SystemCallError::kAccess);
       co_return;
@@ -1337,8 +1293,8 @@ public:
       keep.emplace_back(name.cStr());
     }
 
-    // Identifiers rather than pointers, because everything below suspends and a session can be
-    // collected while this waits. Each one is looked up again on every use.
+    // Identifiers rather than pointers, since everything below suspends and a session can be
+    // collected meanwhile. Each is looked up again on every use.
     std::vector<uint64_t> targets;
     for (const auto &session : sessions_) {
       if (session->ended || (session->id == sessionId) ||
@@ -1355,10 +1311,9 @@ public:
 
     auto timer = desktop::base::Timer::create();
 
-    // Polled rather than waited on. Each of these already has a reaper parked on its process
-    // handle, and that reaper is what sets `ended` and gives the memory back; a second waiter on
-    // the same handle would race it to a session it is about to mark. The slice is short enough
-    // that a program which exits promptly is not held up by it.
+    // Polled rather than waited on. Each process already has a reaper waiting on its handle that
+    // sets `ended` and releases memory; a second waiter would race it. The interval is short enough
+    // not to delay a program that exits promptly.
     auto settle = [&](uint64_t milliseconds) -> desktop::base::Async<bool> {
       constexpr uint64_t kSlice = 25;
       for (uint64_t waited = 0; waited < milliseconds; waited += kSlice) {
@@ -1388,14 +1343,13 @@ public:
         continue;
       }
 
-      desktop::base::logInfo("%s did not stop when asked, and is being ended.",
-                             session->name.c_str());
+      desktop::base::logInfo("%s did not stop when asked; terminating it.", session->name.c_str());
       session->launched.process.terminate(0);
       ++terminated;
     }
 
-    // Terminating does not wait, and what makes the memory the machine's again is the reaper
-    // noticing. A caller about to flush volumes wants that to have happened.
+    // Termination does not wait, and memory is only released when the reaper notices. A caller
+    // about to flush volumes needs that to have happened.
     if (terminated) {
       (void)co_await settle(kTerminationSettleMilliseconds);
     }
@@ -1412,22 +1366,19 @@ public:
     context.results().setEnded(counted - terminated);
     context.results().setTerminated(terminated);
     context.results().setRemaining(remaining);
-    desktop::base::logInfo("%u %s ended, %u of them by force, and %u would not.", counted,
+    desktop::base::logInfo("%u %s ended (%u terminated), %u remaining.", counted,
                            services ? "service(s)" : "app(s)", terminated, remaining);
     context.reply();
     co_return;
   }
 
-  // Places a shared object in the memory of the process that asked, and everything that object
-  // needs along with it.
+  // Places a shared object, and everything it needs, in the requesting process's address space.
   //
-  // The same placement and binding a launch does, against a graph the loader kept rather than one
-  // it has just built. Which process it goes into is not in the message: it is the session the
-  // connection was opened from, and there is no way to name another.
+  // The same placement and binding as a launch, against the graph kept from launch. The target
+  // process is the session the connection was opened from; there is no way to name another.
   //
-  // Nothing here calls into the process. The initialisers of what was placed are named in the reply
-  // and run by the caller, because a constructor runs on the caller's stack in the caller's address
-  // space and the loader has neither.
+  // Nothing here calls into the process. The reply lists the initializers of what was placed and
+  // the caller runs them, since constructors must run on the caller's stack in its address space.
   desktop::base::rpc::Handled openObject(uint64_t sessionId,
                                          desktop::rpc::Loader::OpenObjectContext context) {
     std::string name = context.params().getName().cStr();
@@ -1441,22 +1392,22 @@ public:
 
     auto &launched = session->launched;
 
-    // A statically linked program is made of itself: there is no graph to add to and no relocation
-    // in it that could reach what was added.
+    // A statically linked program has no graph to add to and no relocations that could reach a new
+    // object.
     if (launched.objects.empty() || !launched.libraries) {
-      desktop::base::logDebug("%s is not made of objects, so %s cannot be opened in it.",
+      desktop::base::logDebug("%s is statically linked; cannot open %s in it.",
                               session->name.c_str(), name.c_str());
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
 
-    // A name with a slash in it is a path, as it is wherever dlopen is: the object is whatever file
-    // is at that path rather than whatever the install's library directory calls it. Everything
-    // beneath it is still a soname and still comes from that directory -- see PathSource.
+    // A name containing a slash is a path, as with dlopen elsewhere: the object is the file at that
+    // path, not whatever the library directory calls it. Its dependencies are still sonames from
+    // that directory; see PathSource.
     //
-    // A name is an identity here, so the same file opened once by path and once by soname is two
-    // objects and is placed twice. Nothing compares files, there being no identity to compare in
-    // what a Source hands back.
+    // Objects are identified by name, so the same file opened by path and by soname becomes two
+    // objects placed twice. Files are not compared, since a Source returns nothing to compare them
+    // by.
     std::unique_ptr<MappedImage> file;
     auto byPath = name.find('/') != std::string::npos;
     for (const auto &object : launched.objects) {
@@ -1466,15 +1417,14 @@ public:
     if (byPath) {
       file = co_await mapFileAt(name);
       if (!file) {
-        desktop::base::logWarning("%s asked for %s, which is not a file it can open.",
+        desktop::base::logWarning("%s asked for %s, which could not be opened.",
                                   session->name.c_str(), name.c_str());
         context.fail(SystemCallError::kNotFound);
         co_return;
       }
     }
 
-    // The session may have ended while that walk was outstanding, which would have left `launched`
-    // naming nothing.
+    // The session may have ended during the walk, leaving `launched` invalid.
     if (session->ended) {
       context.fail(SystemCallError::kBadFile);
       co_return;
@@ -1488,9 +1438,8 @@ public:
     const loader::Source &source =
         path ? static_cast<const loader::Source &>(*path) : *launched.libraries;
 
-    // What to go back to if this does not finish. Everything appended below describes memory that
-    // was never mapped, and leaving it in the graph would let a later open bind against an object
-    // that is not there.
+    // The rollback point. Everything appended below describes memory that was never mapped, and
+    // leaving it in the graph would let a later open bind against a missing object.
     auto before = launched.objects.size();
 
     size_t added = 0;
@@ -1507,22 +1456,22 @@ public:
       loader::loadAdded(launched.space, launched.objects, added, launched.image);
     } catch (const std::exception &thrown) {
       launched.objects.resize(before);
-      desktop::base::logWarning("%s asked for %s, which would not load: %s.", session->name.c_str(),
+      desktop::base::logWarning("%s asked for %s, which failed to load: %s.", session->name.c_str(),
                                 name.c_str(), thrown.what());
       context.fail(desktop::base::errorOf(thrown));
       co_return;
     }
 
-    // Now that the graph holds it. What was just placed reads its symbol tables out of this mapping
-    // for as long as the process runs, the same way the program's own does.
+    // Kept once the graph holds the object, whose symbol tables are read from this mapping for the
+    // life of the process, like the program's own.
     if (file) {
       launched.files.push_back(std::move(file));
     }
 
     auto base = launched.objects[root].base;
 
-    // Counted before the reply, because the reply is what the caller turns into a handle: an open
-    // that was answered and not counted is one no close could ever balance.
+    // Counted before replying, since the caller turns the reply into a handle; an answered open
+    // that was not counted could never be balanced by a close.
     ++launched.opened[base];
 
     auto results = context.results();
@@ -1548,7 +1497,7 @@ public:
     co_return;
   }
 
-  // Gives back one reference. The object stays where it is; see loader.capnp.
+  // Releases one reference. The object stays mapped; see loader.capnp.
   desktop::base::rpc::Handled closeObject(uint64_t sessionId,
                                           desktop::rpc::Loader::CloseObjectContext context) {
     auto *session = sessionById(sessionId);
@@ -1573,12 +1522,12 @@ public:
   }
 
 private:
-  // The name the loader answers itself. Not declared by a manifest, because the program providing
-  // it is this one and it is already running.
+  // The service the loader provides itself. No manifest declares it, since its provider is this
+  // program, which is already running.
   static constexpr const char *kLoaderService = "loader";
 
-  // A package manifest is a file in the manifest directory whose name ends this way. By suffix
-  // rather than by a list somewhere, so that adding a service is adding a file.
+  // A package manifest is any .json file in the manifest directory, so adding a service means
+  // adding a file.
   static bool isManifest(std::string_view name) {
     return name.size() > 5 && name.substr(name.size() - 5) == ".json";
   }
@@ -1591,7 +1540,7 @@ private:
                                      MappedImage &image) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.file.isValid()) {
-      desktop::base::logDebug("Walking to %.*s said %ld.", static_cast<int>(path.size()),
+      desktop::base::logDebug("Walking to %.*s returned %ld.", static_cast<int>(path.size()),
                               path.data(), static_cast<long>(opened.status));
       co_return false;
     }
@@ -1600,12 +1549,12 @@ private:
     co_return co_await mapImage(executor_, opened.file, image);
   }
 
-  // One file of the namespace, mapped where this process can read it. Null for a path nothing is at
-  // or a file that will not map.
+  // One namespace file, mapped for reading. Null if nothing is at the path or the file fails to
+  // map.
   //
-  // What openObject uses for a name that is a path. startFromNamespace does the same walk inline
-  // rather than calling this, because it wants the install's library directory out of the same root
-  // and reaching the namespace twice would put a round trip in every launch.
+  // Used by openObject for names that are paths. startFromNamespace does the same walk inline,
+  // since it also needs the install's library directory from the same root, and reaching the
+  // namespace twice would add a round trip to every launch.
   desktop::base::Async<std::unique_ptr<MappedImage>> mapFileAt(const std::string &path) {
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
@@ -1622,7 +1571,7 @@ private:
 
     auto rooted = co_await namespaces.rootRequest().send();
     if (!rooted.ok()) {
-      desktop::base::logError("The namespace would not answer with a root: %ld.",
+      desktop::base::logError("The namespace did not return a root: %ld.",
                               static_cast<long>(rooted.status()));
       namespaceTransport.stop();
       desktop::base::handleClose(service);
@@ -1637,7 +1586,7 @@ private:
     std::unique_ptr<MappedImage> file;
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.file.isValid()) {
-      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+      desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
     } else {
       file = std::make_unique<MappedImage>();
@@ -1656,14 +1605,13 @@ private:
 
   // The library directory at `path`, mapped once and shared by every process built from it.
   //
-  // Held rather than rebuilt per launch for two reasons. A process keeps its object graph for as
-  // long as it runs, and that graph reads symbol tables out of these mappings, so the source has to
-  // outlive the launch that used it. And walking a directory and mapping every file in it is the
-  // slowest part of starting a program off the volume, which the second launch out of an install
-  // now skips entirely.
+  // Kept rather than rebuilt per launch for two reasons. A process keeps its object graph while it
+  // runs, and the graph reads symbol tables from these mappings, so the source must outlive the
+  // launch. And walking the directory and mapping each file is the slowest part of starting a
+  // program from the volume, which later launches from the same install skip.
   //
-  // Safe to hold because /Desktop is mounted read-only and sealed -- see services/storage.md -- so
-  // there is no moment at which one of these files becomes something else.
+  // Safe because /Desktop is mounted read-only and sealed (see services/storage.md), so these files
+  // cannot change.
   desktop::base::Async<std::shared_ptr<const loader::Source>>
   librariesAt(desktop::rpc::Directory::Client &root, const std::string &path) {
     if (auto found = librarySources_.find(path); found != librarySources_.end()) {
@@ -1674,7 +1622,7 @@ private:
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     desktop::base::traceEnd(kTrace, "walkToLibraries");
     if (!opened.ok() || !opened.directory.isValid()) {
-      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+      desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
       co_return nullptr;
     }
@@ -1695,19 +1643,18 @@ private:
       co_return nullptr;
     }
 
-    // Asked again, because filling one suspends and another launch may have finished the same walk
-    // in the meantime. Whichever arrived first is the one everything uses; this one's mapping goes
-    // as the pointer does.
+    // Checked again, since filling suspends and another launch may have finished the same walk
+    // meanwhile. The first one stored is used; this one's mapping is released with the pointer.
     co_return librarySources_.emplace(path, std::move(source)).first->second;
   }
 
   // Lists the files directly in one installed directory. Subdirectories do not name programs or
-  // package manifests and are ignored, just as the archive's filesIn() ignores deeper descendants.
+  // package manifests and are ignored, as the archive's filesIn() ignores deeper descendants.
   desktop::base::Async<bool> listFiles(desktop::rpc::Directory::Client &root, std::string_view path,
                                        std::vector<std::string> &files) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.directory.isValid()) {
-      desktop::base::logDebug("Walking to %.*s said %ld.", static_cast<int>(path.size()),
+      desktop::base::logDebug("Walking to %.*s returned %ld.", static_cast<int>(path.size()),
                               path.data(), static_cast<long>(opened.status));
       co_return false;
     }
@@ -1746,12 +1693,12 @@ private:
   }
 
   // Builds a candidate catalog without changing the active one. Every check is strict because the
-  // swap at the end is a one-way trust boundary: a partially installed catalog must leave the
-  // complete bootstrap catalog in place, never become a hybrid of the two.
+  // swap at the end is a one-way trust boundary: a partial install must leave the complete
+  // bootstrap catalog in place rather than produce a hybrid of the two.
   desktop::base::Async<bool> readInstalledCatalog(desktop::rpc::Directory::Client &root,
                                                   std::vector<loader::Declaration> &installed) {
-    // The configuration on disk must be the configuration that selected this disk. Exact equality
-    // also catches a stale install whose stable identifier happened to be reused.
+    // The configuration on disk must be the one that selected this disk. Exact equality also
+    // catches a stale install whose identifier was reused.
     desktop::BootArchive::File bootConfiguration;
     if (!archive_.reader.find(kBootConfiguration, bootConfiguration)) {
       desktop::base::logWarning("The boot archive has no %.*s.",
@@ -1771,8 +1718,8 @@ private:
       co_return false;
     }
 
-    // Both are required parts of an install even though adopting the service catalog does not read
-    // their contents yet. A later launch must not be the first time their absence is discovered.
+    // Both are required parts of an install even though adopting the service catalog does not yet
+    // read them, so their absence is found here rather than at a later launch.
     std::vector<std::string> applicationFiles;
     std::vector<std::string> libraryFiles;
     if (!co_await listFiles(root, kAppsDirectory, applicationFiles) ||
@@ -1838,9 +1785,9 @@ private:
       }
     }
 
-    // Anything trusted during bootstrap must mean exactly the same thing in the installed catalog.
-    // Running instances are retained, so accepting changed authority here would make their manifest
-    // depend on whether they happened to start before or after the handoff.
+    // Everything trusted during bootstrap must mean the same thing in the installed catalog.
+    // Running instances are kept, so accepting changed authority here would make their manifest
+    // depend on whether they started before or after the handover.
     for (const auto &bootstrap : declarations_) {
       auto found = std::find_if(installed.begin(), installed.end(), [&](const auto &candidate) {
         return candidate.program == bootstrap.program;
@@ -1856,9 +1803,9 @@ private:
     co_return true;
   }
 
-  // Opens a private connection to the already-running VFS and adopts a complete installed catalog.
-  // The connection being opened for the original caller is kept separate, so none of the messages
-  // used to validate the install can be observed or influenced by that caller.
+  // Opens a private connection to the running VFS and adopts a complete installed catalog. This is
+  // kept separate from the connection being opened for the original caller, so that caller cannot
+  // observe or influence the validation.
   desktop::base::Async<bool> activateSystem(Session &instance) {
     auto pair = desktop::base::Channel::create();
     auto request = instance.provided->connectRequest();
@@ -1866,7 +1813,7 @@ private:
 
     auto connected = co_await request.send();
     if (!connected.ok()) {
-      desktop::base::logError("Vfs would not take the Loader's catalog connection: %ld.",
+      desktop::base::logError("Vfs refused the Loader's catalog connection: %ld.",
                               static_cast<long>(connected.status()));
       co_return false;
     }
@@ -1879,7 +1826,7 @@ private:
 
     auto rooted = co_await namespaces.rootRequest().send();
     if (!rooted.ok()) {
-      desktop::base::logError("The namespace would not answer the Loader with a root: %ld.",
+      desktop::base::logError("The namespace did not return a root to the Loader: %ld.",
                               static_cast<long>(rooted.status()));
       namespaceTransport.stop();
       co_return false;
@@ -1905,8 +1852,8 @@ private:
     co_return true;
   }
 
-  // Coalesces every VFS open onto one activation. Closing the held ends wakes waiters whether the
-  // result was success or failure; the state they observe says which.
+  // Coalesces every VFS open onto one activation. Closing the held ends wakes waiters on success or
+  // failure; the state they observe says which.
   desktop::base::Async<bool> activateIfNeeded(Session &instance) {
     if (catalogState_ == CatalogState::kInstalled) {
       co_return true;
@@ -1928,8 +1875,8 @@ private:
     co_return activated;
   }
 
-  // A bare program or service name comes from the private archive until activation and the system
-  // install afterwards. The state changes only after the installed view has been validated in full.
+  // A bare program or service name resolves from the private archive until activation and from the
+  // system install afterward. The state changes only after the installed view is fully validated.
   desktop::base::Async<Session *>
   startNamed(const std::string &name, bool service,
              desktop::SystemRights systemRights = desktop::SystemRights::kNone,
@@ -1958,7 +1905,7 @@ private:
     return nullptr;
   }
 
-  // The session an identifier names, or null for one that has been collected. See Session::id.
+  // The session with the given identifier, or null if it has been collected. See Session::id.
   Session *sessionById(uint64_t id) {
     for (const auto &session : sessions_) {
       if (session->id == id) {
@@ -1969,14 +1916,13 @@ private:
     return nullptr;
   }
 
-  // The running service instance of a program, or null. A scan of a handful, which is cheaper than
-  // the map that would avoid it -- and it answers from the sessions themselves rather than from a
-  // pointer kept beside the declaration, so there is no second place for a collected session to be
-  // remembered in.
+  // The running service instance of a program, or null. A linear scan over a few sessions, which is
+  // cheaper than maintaining a map and avoids a second place that could remember a collected
+  // session.
   //
   // Only a session started as a service has a provider to open connections on. `Console` is both a
-  // declared service and an application, and an instance somebody launched is not the one a
-  // manifest declared: matching it would be matching a session there is nothing to ask.
+  // declared service and an application, and a user-launched instance is not the declared one, so
+  // matching it would return a session that cannot accept connections.
   Session *running(const std::string &program) {
     for (const auto &session : sessions_) {
       if (!session->ended && session->provided && (session->name == program)) {
@@ -1987,11 +1933,11 @@ private:
     return nullptr;
   }
 
-  // Waits for one program to end and gives back everything it was running on.
+  // Waits for one program to end and releases its resources.
   //
-  // A coroutine on the same executor the service runs on, so the loader is answering calls the
-  // whole time it is waiting -- which it has to be, since the programs it is waiting for are the
-  // ones asking. A process becomes signalled once, so this wakes once and is done.
+  // Runs on the service's executor, so the loader keeps answering calls while waiting, which it
+  // must, since the programs being waited on are its callers. A process is signaled once, so this
+  // wakes once.
   desktop::base::Task reap(Session *session) {
     auto status = co_await desktop::base::Awaitable(executor_, session->launched.process.handle());
 
@@ -2000,8 +1946,8 @@ private:
       desktop::base::logError("Waiting for %s failed with %ld.", session->name.c_str(),
                               static_cast<long>(status));
     } else {
-      // Caught rather than allowed out. This is a detached task, whose promise sends an escaped
-      // exception to std::terminate, so nothing in here may raise past this point.
+      // Caught here: this is a detached task, whose promise sends an escaped exception to
+      // std::terminate.
       try {
         code = session->launched.process.exitCode();
       } catch (const std::exception &thrown) {
@@ -2012,27 +1958,24 @@ private:
 
     desktop::base::logDebug("%s exited with code %ld.", session->name.c_str(), code);
 
-    // The memory, which is the part worth reclaiming: the reservations are the process's address
-    // space, and the last handle naming one is what releases every page in it. Safe now and not one
-    // moment sooner -- the process they belonged to has ended.
+    // Release the memory. The reservations are the process's address space, and closing the last
+    // handle to one frees every page in it. Safe only now that the process has ended.
     //
-    // Replaced rather than closed one at a time, so that what gives it all back is the destructors
-    // and nothing here can raise.
+    // Replaced wholesale rather than closed piecemeal, so the destructors release everything and
+    // nothing here can throw.
     session->launched = Launched();
 
     // Neither loop is touched. Each holds a reference to the object driving it and is still
-    // suspended on a channel whose far end has just gone with the process; the read that notices
-    // has not happened yet, and destroying either before it does leaves a coroutine to wake into
-    // freed memory. sweep() collects them once they have.
+    // suspended on a channel whose far end just closed with the process; destroying either before
+    // it notices would leave a coroutine to resume into freed memory. sweep() collects them once
+    // they have noticed.
     //
-    // Marked first, because it is what stops the next open from handing a caller to a process that
-    // has ended.
+    // Marked first, so the next open does not hand a caller to an ended process.
     session->ended = true;
   }
 
-  // What has finished being used. Two conditions on a session, because a process ending and the
-  // loops that were reading it noticing are different moments, and only the second makes them safe
-  // to destroy.
+  // Collects finished sessions. A session needs both conditions, since the process ending and its
+  // loops noticing happen at different times, and only the latter makes them safe to destroy.
   void sweep() {
     std::erase_if(local_,
                   [](const Connection &connection) { return connection.server->finished(); });
@@ -2046,16 +1989,16 @@ private:
         return false;
       }
 
-      // The ends of the channels go with the session, which is what erasing it is. Nothing has read
-      // either since their far ends closed.
+      // Erasing the session closes its channel ends. Neither has been read since the far ends
+      // closed.
       desktop::base::logDebug("Collected the session of %s.", session->name.c_str());
       return true;
     });
   }
 
-  // One connection to the loader's own Loader interface. The channel is here beside the server
-  // because a Server does not own the channel it reads, and is declared first so that it is
-  // destroyed after it. The service the server routes to is between them for the same reason.
+  // One connection to the loader's own Loader interface. The channel is stored beside the server
+  // because a Server does not own the channel it reads, and is declared first so it is destroyed
+  // last. The service the server routes to sits between them for the same reason.
   struct Connection {
     desktop::base::Channel channel;
     std::unique_ptr<ConnectionLoader> service;
@@ -2067,29 +2010,28 @@ private:
   std::vector<loader::Declaration> declarations_;
   std::vector<std::unique_ptr<Session>> sessions_;
 
-  // Never reused, so that a connection holding one names either the session it was opened from or
-  // nothing at all.
+  // Never reused, so a connection's ID refers either to the session it was opened from or to
+  // nothing.
   uint64_t lastSessionId_ = 0;
 
-  // By the path they were walked from. See librariesAt.
+  // Keyed by the path they were walked from. See librariesAt.
   std::map<std::string, std::shared_ptr<const loader::Source>> librarySources_;
   CatalogState catalogState_ = CatalogState::kBootstrap;
   std::vector<desktop::base::Channel> activationWaiters_;
 
-  // Empty when nothing is being traced, which is the ordinary case and costs a launch one test.
+  // Empty when nothing is traced, the usual case, which costs a launch one comparison.
   std::string traceRequest_;
 
-  // And empty when the command line asked for no particular level, which is the ordinary case: what
-  // is kept is then the system.log settings' business.
+  // Empty when the command line requested no level, the usual case; the system.log settings apply.
   std::string logRequest_;
 
-  // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
-  // here. Collected when their loops end, which is when the process that opened them went.
+  // Connections to the loader's own Loader interface, kept here since nothing else owns them.
+  // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
 };
 
-// Out of line because each of these is the loader's answer with a session attached, and the loader
-// is what they are attached to. None of them is a coroutine: what they hand the context to is.
+// Defined out of line because each forwards to the loader with a session attached. None is a
+// coroutine; the functions they hand the context to are.
 desktop::base::rpc::Handled SessionRegistry::open(OpenContext context) {
   return loader_.openService(session_, std::move(context));
 }
@@ -2112,8 +2054,8 @@ desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext con
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  // Before the first line this program says, so that a run asking for more of them gets the ones
-  // the archive is mapped by as well as the rest.
+  // Before this program's first log line, so a run requesting more output also gets the archive
+  // mapping lines.
   auto request = parseCommandLine(commandLine());
   if (request.log) {
     desktop::base::setLogThreshold(request.log->c_str());
@@ -2121,19 +2063,18 @@ int main(int, char *argv[], char *[]) {
 
   Archive archive;
 
-  // The one place the loader has nothing to fall back on: without the archive there is nothing to
-  // start and nobody to tell.
+  // The one failure the loader cannot recover from: without the archive there is nothing to start
+  // and nobody to report to.
   try {
     archive = mapArchive();
   } catch (const std::exception &thrown) {
-    desktop::base::logWarning("There is no boot archive to load anything out of: %s.",
-                              thrown.what());
+    desktop::base::logWarning("No boot archive: %s.", thrown.what());
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("The loader has no port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -2145,12 +2086,10 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  // Before anything else is started, so that the loader's own spans cover the first launch as well
-  // as the rest.
+  // Before anything is started, so the loader's spans cover the first launch as well.
   //
-  // The command line wins over the setting, which is the whole point of there being a line: the
-  // setting is what this install boots with and the line is what somebody asked for this once. An
-  // empty value is an answer rather than an absence -- `trace=` on the line turns off an install
+  // The command line overrides the setting: the setting is the install's default and the command
+  // line is a one-off request. An empty value counts: `trace=` turns off tracing for an install
   // that traces.
   service.setTraceCategories(request.trace.value_or(configuration.traceCategories));
   service.setLogSpecification(request.log.value_or(std::string()));
@@ -2158,17 +2097,16 @@ int main(int, char *argv[], char *[]) {
   executor.spawn(service.bootstrap(std::move(configuration.initialProgram),
                                    std::move(configuration.environment)));
 
-  // And never comes back. The loader outlives everything it starts, because the whole of what it is
-  // for is to be there when something asks -- there is no moment at which the last program has run
-  // and no program can arrive afterwards.
+  // Never returns. The loader outlives everything it starts, since a program can ask it for
+  // something at any time.
   //
-  // Which is why each session reclaims itself rather than being cleaned up on the way out: nothing
-  // here is on a path that ends. A process that exits has its memory given back by the coroutine
-  // watching it, and what is left of its session goes at the next launch.
+  // For that reason each session cleans itself up rather than being cleaned up on exit: a process
+  // that exits has its memory released by the coroutine watching it, and its session is collected
+  // at the next launch.
   //
-  // Nothing calls stop(), so this returns only if the loop breaks for a reason of its own.
+  // Nothing calls stop(), so this returns only if the loop fails.
   executor.run();
 
-  desktop::base::logError("The loader's loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

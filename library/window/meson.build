@@ -23,13 +23,12 @@ window_library = static_library(
   pic: true,
 )
 
-# --no-undefined against the three below it is the whole of the layering this
-# file claims: a window is a channel, a pageset and a mapping, and the client
-# reaches libbase-cpp for the first, libbase for the other two, and libc++ for
-# the vector of events it hands back.
+# --no-undefined against the three libraries below: a window is a channel, a pageset and a mapping,
+# using libbase-cpp for the first, libbase for the other two, and libc++ for the event vector it
+# returns.
 #
-# service_registry is not named. It is in libbase-cpp.so, which every program
-# that loads this one also loads.
+# service_registry is not listed. It is in libbase-cpp.so, which every program loading this one also
+# loads.
 window_shared_library = custom_target(
   'libwindow.so',
   output: ['libwindow.so', 'libwindow.so.dbg'],

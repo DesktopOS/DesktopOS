@@ -11,9 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Namespace desktop rather than desktop::base, for the reason Handle is: both sides of a call name
-// this type, and the generated kernel handlers sit in desktop::kernel::syscall, which does not nest
-// inside desktop::base and so would not find a name declared there.
+// In desktop rather than desktop::base, like Handle: both sides of a call use it, and the generated
+// kernel handlers in desktop::kernel::syscall would not find names in desktop::base.
 namespace desktop {
 
 enum class PagerCommand : uint16_t {
@@ -23,51 +22,47 @@ enum class PagerCommand : uint16_t {
   // The final packet for a pageset explicitly detached from a live pager.
   kComplete = 2,
 
-  // A present page something is about to write to for the first time, which the pager must find
-  // somewhere to put before the write is allowed to happen.
+  // A present page about to be written for the first time; the pager must allocate space for it
+  // before the write proceeds.
   //
-  // Asked rather than assumed, and asked before rather than after: discovering at writeback time
-  // that there was nowhere to put the bytes is the failure this exists to avoid. The pager answers
-  // with pagerAllowWrites or pagerRefuseWrites. See services/files.md.
+  // Asked before the write rather than discovered at writeback, so running out of space is caught
+  // while it can still be refused. The pager answers with pagerAllowWrites or pagerRefuseWrites.
+  // See services/files.md.
   kWrite = 3,
 };
 
-// What is queued on a port and what comes back off it.
+// A packet queued on and received from a port.
 //
-// The key is the sender's, and the kernel does nothing with it but carry it: a waiter uses it to
-// tell one source of packets from another, which for a kernel sender is what says which of the
-// things it was watching this packet is about.
+// The key belongs to the sender and the kernel only carries it; waiters use it to tell packet
+// sources apart, and for kernel senders it identifies which watched object the packet concerns.
 //
-// The type says who may have sent it. Only kUser crosses portSend, so a waiter reading anything
-// else knows the kernel produced it and can trust what the key means; every type past kUser is
-// reserved for a kernel sender and belongs to whatever mechanism reports through the port.
+// The type identifies who may have sent it. Only kUser can be sent with portSend, so any other type
+// comes from the kernel and its key can be trusted; types after kUser are reserved for kernel
+// mechanisms.
 struct PortPacket {
   uintptr_t key;
   enum class Type : uint32_t {
     kUser = 0,
 
-    // A binding reporting that what it watches is ready. The key is the one the binding was made
-    // with.
+    // A binding reporting that its object is ready. The key is the binding's.
     kSignal = 1,
 
     kChannel = 2,
 
-    // A request from a pager-backed pageset. The key identifies the pageset the way the pager
-    // chose when it created it, and the payload identifies the range within that backing object.
+    // A request from a pager-backed pageset. The key identifies the pageset as the pager chose when
+    // creating it, and the payload identifies the range.
     kPager = 3,
   } type;
 
-  // A SystemCallError as a number. Success for a source that became ready, and kCanceled for the
-  // last packet of a binding that was given up -- which is what lets a waiter let go of whatever it
-  // was holding for that key rather than waiting for a packet nobody is going to send.
+  // A SystemCallError. Success when the source became ready, or kCanceled for the last packet of a
+  // released binding, so the waiter can release what it held for that key.
   int32_t status;
 
   union {
     struct {
-      // What the source's count was when this was produced, and one for a source that is not a
-      // count. It is a hint and no more: the count can have changed by the time it is read, and
-      // reading the source until it says there is nothing left is the only thing that settles how
-      // much there was.
+      // The source's count when this was produced, or one for a non-counting source. Only a hint:
+      // the count can change before it is read, and only reading until the source reports empty
+      // says how much there was.
       uint64_t count;
       uint64_t reserved[3];
     } signal;
@@ -91,18 +86,18 @@ static_assert(sizeof(((desktop::PortPacket *)nullptr)->pager) ==
 
 namespace desktop::base {
 
-// Creates a port, which is a waitable object that receives queued packets. The handle carries every
-// right a port handle can; handleDuplicate is how a weaker one is made from it.
+// Creates a port: a waitable object that receives queued packets. The handle has every port right;
+// handleDuplicate makes weaker ones.
 SystemCall SystemCallError portCreate(PortHandle *port);
 
-// Sends a packet to the specified port, which the handle must carry kSend for.
+// Sends a packet to a port. Requires kSend.
 //
-// The packet's type must be kUser: the rest are the kernel's, and a kernel sender does not reach
-// them through here. Anything else is kInvalid.
+// The type must be kUser; the others belong to the kernel, which does not send through here.
+// Anything else returns kInvalid.
 //
-// A port holds a bounded number of packets, and a send to a full one is kNotReady rather than a
-// wait. The bound is what stops a process holding a send handle from growing the kernel's memory
-// without limit, and a sender that reaches it is one whose reader has stopped keeping up.
+// A port holds a bounded number of packets, and sending to a full one returns kNotReady rather than
+// waiting. The bound stops a sender from growing kernel memory without limit; reaching it means the
+// reader has fallen behind.
 SystemCall SystemCallError portSend(PortHandle port, const PortPacket *packet);
 
 // Waits for packets and removes them in arrival order. Requires kWait.

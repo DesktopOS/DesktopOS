@@ -14,7 +14,7 @@
 namespace desktop::filesystem::fat {
 namespace {
 
-// The BIOS parameter block, by the offsets Microsoft's specification gives them.
+// The BIOS parameter block, at the offsets in Microsoft's specification.
 constexpr size_t kBytesPerSector = 11;
 constexpr size_t kSectorsPerCluster = 13;
 constexpr size_t kReservedSectors = 14;
@@ -30,8 +30,8 @@ constexpr size_t kBootLabel = 71;
 constexpr size_t kLabelSize = 11;
 constexpr size_t kSignature = 510;
 
-// The FSInfo block: where the boot block says it is, and the two signatures that say a block really
-// is one. Both hints sit between them.
+// The FSInfo block: its location from the boot block, and the two signatures that identify it. Both
+// hints sit between them.
 constexpr size_t kFsInfoSector = 48;
 constexpr size_t kFsInfoLead = 0;
 constexpr size_t kFsInfoStruct = 484;
@@ -40,12 +40,12 @@ constexpr size_t kFsInfoNextFree = 492;
 constexpr uint32_t kFsInfoLeadSignature = 0x41615252;
 constexpr uint32_t kFsInfoStructSignature = 0x61417272;
 
-// What every formatter writes into the boot block's label field when it was given no label. It is a
-// way of saying nothing, so it is read as nothing rather than as the name of the volume.
+// What formatters write into the boot block's label field when given no label. It means no label,
+// so it is read as empty.
 constexpr std::string_view kNoLabel = "NO NAME";
 
-// A volume of fewer clusters than this is FAT16 wearing the same boot block, whatever else it says
-// -- the cluster count is the definition. See the note on the size floor in tools/mkfatimage.py.
+// A volume with fewer clusters than this is FAT16 in a FAT32-style boot block, whatever else it
+// says: the cluster count defines the type. See the note on the size floor in tools/mkfatimage.py.
 constexpr uint32_t kMinimumClusters = 65525;
 
 // Within a directory record.
@@ -66,7 +66,7 @@ constexpr uint8_t kAttributeDirectory = 0x10;
 constexpr uint8_t kAttributeLongName =
     kAttributeReadOnly | kAttributeHidden | kAttributeSystem | kAttributeVolumeLabel;
 
-// The two bits of the reserved byte that say the short name was stored upper case but meant lower.
+// The reserved-byte bits marking a short name's halves as lowercase despite being stored uppercase.
 constexpr uint8_t kLowerCaseBase = 0x08;
 constexpr uint8_t kLowerCaseExtension = 0x10;
 
@@ -74,8 +74,8 @@ constexpr uint8_t kLowerCaseExtension = 0x10;
 constexpr uint8_t kEndOfDirectory = 0x00;
 constexpr uint8_t kDeleted = 0xe5;
 
-// A deleted record's marker collides with a legal first character, so a name that begins with one
-// is stored with this in its place.
+// The deleted-record marker is also a legal first character, so a name starting with it is stored
+// with this value instead.
 constexpr uint8_t kEscapedFirstCharacter = 0x05;
 
 // Within a long name record.
@@ -84,7 +84,7 @@ constexpr size_t kChecksumOffset = 13;
 constexpr uint8_t kLastLongRecord = 0x40;
 constexpr uint8_t kOrderMask = 0x1f;
 
-// The three runs of characters a long name record carries, and how many are in each.
+// The three character runs a long-name record holds, and their lengths.
 constexpr struct {
   size_t offset;
   size_t count;
@@ -106,14 +106,13 @@ void write32(uint8_t *into, uint32_t value) {
 
 // A record's write time, as seconds since the epoch.
 //
-// The two words are the DOS encoding: the date is a year from 1980, a month and a day; the time is
-// an hour, a minute, and a count of two-second units, which is where the format's two-second
-// resolution comes from. A zero date is a record that carries no time at all, and stays zero rather
-// than becoming 1980.
+// The two words use the DOS encoding: the date is a year from 1980, a month and a day; the time is
+// an hour, a minute and a count of two-second units, hence the format's two-second resolution. A
+// zero date means no time and stays zero rather than becoming 1980.
 //
-// The conversion is days-from-civil rather than a table: the calendar is shifted so that it starts
-// in March, which puts the leap day at the end of the year and makes the month lengths a straight
-// line. It is the standard algorithm and it is exact for every date the format can hold.
+// The conversion uses the standard days-from-civil algorithm rather than a table: shifting the
+// calendar to start in March puts the leap day at the end of the year and makes month lengths
+// linear. It is exact for every date the format can hold.
 uint64_t decodeTimestamp(uint16_t time, uint16_t date) {
   if (!date) {
     return 0;
@@ -123,8 +122,7 @@ uint64_t decodeTimestamp(uint16_t time, uint16_t date) {
   auto month = static_cast<int64_t>((date >> 5) & 0x0f);
   auto day = static_cast<int64_t>(date & 0x1f);
 
-  // A record whose fields are outside the calendar is one nothing can date, rather than one to
-  // extrapolate from.
+  // A record with fields outside the calendar cannot be dated, so it is not extrapolated.
   if ((month < 1) || (month > 12) || (day < 1) || (day > 31)) {
     return 0;
   }
@@ -144,12 +142,11 @@ uint64_t decodeTimestamp(uint16_t time, uint16_t date) {
   return (epoch < 0) ? 0 : static_cast<uint64_t>(epoch);
 }
 
-// The reverse, and the same calendar read the other way round. Zero seconds is a record that should
-// carry no date, which is written as a zero date rather than as 1980.
+// The reverse conversion. Zero seconds means no date, written as a zero date rather than 1980.
 //
-// The two-second resolution is the format's: the seconds field counts pairs, so an odd second is
-// rounded down. A date outside what the format can hold -- before 1980 or past 2107 -- is clamped
-// to the end it ran off, because refusing to write a file because of its timestamp would be worse.
+// The seconds field counts pairs, so odd seconds round down. Dates outside the format's range
+// (before 1980 or after 2107) are clamped, since refusing to write a file because of its timestamp
+// would be worse.
 void encodeTimestamp(uint64_t epoch, uint16_t &time, uint16_t &date) {
   time = 0;
   date = 0;
@@ -160,9 +157,7 @@ void encodeTimestamp(uint64_t epoch, uint16_t &time, uint16_t &date) {
   auto days = static_cast<int64_t>(epoch / 86400);
   auto seconds = static_cast<int64_t>(epoch % 86400);
 
-  // Days from civil, inverted: the calendar is shifted to start in March so that the leap day falls
-  // at the end of the year, which is what makes the month lengths a straight line in both
-  // directions.
+  // Days-from-civil inverted, with the same March-based calendar.
   auto shifted = days + 719468;
   auto era = ((shifted >= 0) ? shifted : shifted - 146096) / 146097;
   auto dayOfEra = shifted - era * 146097;
@@ -196,9 +191,8 @@ uint32_t read32(const uint8_t *from) {
          (static_cast<uint32_t>(from[2]) << 16) | (static_cast<uint32_t>(from[3]) << 24);
 }
 
-// The checksum a long name record carries, computed from the short name it belongs to. Its only
-// purpose is to say that the two go together, so a mismatch means the long records are somebody
-// else's and the short name is the name.
+// The checksum a long-name record carries, computed from its short name. It only ties the two
+// together, so a mismatch means the long records belong elsewhere and the short name is the name.
 uint8_t shortNameChecksum(const uint8_t *name) {
   uint8_t sum = 0;
   for (unsigned index = 0; index < 11; ++index) {
@@ -226,8 +220,8 @@ void appendUtf8(std::string &into, uint32_t point) {
   }
 }
 
-// A long name is UTF-16 and a path here is bytes, so it is converted once the whole of it has
-// arrived. A lone surrogate is a name no writer should have produced and is not worth a failure.
+// Long names are UTF-16 and paths here are bytes, so the name is converted once complete. A lone
+// surrogate is malformed but not worth failing on.
 std::string toUtf8(const std::u16string &from) {
   std::string name;
   for (size_t index = 0; index < from.size(); ++index) {
@@ -245,9 +239,9 @@ std::string toUtf8(const std::u16string &from) {
   return name;
 }
 
-// The eight-and-three name, which is what a record carries when nothing wrote a long one. Stored
-// upper case and space padded, with two bits elsewhere in the record saying which halves were meant
-// to be lower -- so a file mtools wrote as "libbase.so" comes back as it was written.
+// The 8.3 name a record carries when no long name was written. Stored uppercase and space-padded,
+// with two bits elsewhere in the record marking which halves were lowercase, so a file mtools wrote
+// as "libbase.so" reads back unchanged.
 std::string volumeLabel(const uint8_t *from) {
   size_t length = kLabelSize;
   while (length && (from[length - 1] == ' ')) {
@@ -258,8 +252,8 @@ std::string volumeLabel(const uint8_t *from) {
   return (text == kNoLabel) ? std::string() : text;
 }
 
-// Whether a byte may appear in a short name. The list is the format's, and what it excludes is the
-// characters a DOS command line gave a meaning to plus the ones a record uses structurally.
+// Whether a byte may appear in a short name. The format excludes characters DOS command lines treat
+// specially and those records use structurally.
 bool shortNameCharacter(uint8_t character) {
   if ((character >= 'A') && (character <= 'Z')) {
     return true;
@@ -275,9 +269,9 @@ bool shortNameCharacter(uint8_t character) {
   return kAllowed.find(static_cast<char>(character)) != std::string_view::npos;
 }
 
-// A name as UTF-16, which is what the long records carry. An ill-formed sequence is refused rather
-// than repaired: this is a name somebody asked to create, so saying no is better than creating
-// something with a different name than they asked for.
+// A name as UTF-16, as long records store it. Ill-formed input is rejected rather than repaired:
+// this is a name being created, and creating a different name than requested would be worse than
+// refusing.
 bool toUtf16(std::string_view from, std::u16string &into) {
   for (size_t index = 0; index < from.size();) {
     auto lead = static_cast<uint8_t>(from[index]);
@@ -332,8 +326,8 @@ bool toUtf16(std::string_view from, std::u16string &into) {
   return true;
 }
 
-// Splits a name at its last dot, the way the format does: a leading dot is part of the name rather
-// than the start of an extension, so ".profile" has no extension and is not eight-and-three.
+// Splits a name at its last dot, as the format does. A leading dot is part of the name, so
+// ".profile" has no extension and is not 8.3.
 void splitName(std::string_view name, std::string_view &base, std::string_view &extension) {
   auto dot = name.rfind('.');
   if ((dot == std::string_view::npos) || !dot) {
@@ -346,7 +340,7 @@ void splitName(std::string_view name, std::string_view &base, std::string_view &
   extension = name.substr(dot + 1);
 }
 
-// Lays a base and an extension into the eleven space-padded bytes a record carries.
+// Places a base and extension into a record's 11 space-padded bytes.
 void placeShortName(std::string_view base, std::string_view extension, uint8_t *into) {
   memset(into, ' ', 11);
   for (size_t index = 0; (index < base.size()) && (index < 8); ++index) {
@@ -357,15 +351,15 @@ void placeShortName(std::string_view base, std::string_view extension, uint8_t *
     into[8 + index] = static_cast<uint8_t>(extension[index]);
   }
 
-  // A name that begins with the deleted marker is stored with the escape in its place, which is the
-  // same substitution shortName() undoes on the way back.
+  // A name starting with the deleted marker is stored with the escape value, which shortName()
+  // reverses.
   if (into[0] == kDeleted) {
     into[0] = kEscapedFirstCharacter;
   }
 }
 
-// Whether a name is one a short record can carry as it stands, and if so which halves were meant
-// lower case. Anything else needs a made-up short name and the long records to say what it is.
+// Whether a short record can hold a name as is, and if so which halves are lowercase. Otherwise the
+// name needs a generated short name plus long records.
 bool asShortName(std::string_view name, uint8_t *into, uint8_t &reserved) {
   std::string_view base;
   std::string_view extension;
@@ -375,7 +369,7 @@ bool asShortName(std::string_view name, uint8_t *into, uint8_t &reserved) {
     return false;
   }
 
-  // A name with a second dot in it, or a trailing one, is not eight-and-three however short it is.
+  // A name with a second dot or a trailing dot is not 8.3 regardless of length.
   if ((base.find('.') != std::string_view::npos) || name.empty() || (name.back() == '.')) {
     return false;
   }
@@ -406,7 +400,7 @@ bool asShortName(std::string_view name, uint8_t *into, uint8_t &reserved) {
     return false;
   }
 
-  // Mixed case within one half is a name the two bits cannot describe, so it goes the long way.
+  // Mixed case within one half cannot be expressed by the two bits, so the name needs long records.
   if ((baseLower && baseUpper) || (extensionLower && extensionUpper)) {
     return false;
   }
@@ -473,8 +467,8 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   uint32_t reserved = read16(bootBlock + kReservedSectors);
   uint32_t fats = bootBlock[kFatCount];
 
-  // Two powers of two and two counts, all of which a corrupt block can make nonsense of. They are
-  // checked here rather than where they are used, because everything below divides by them.
+  // Two powers of two and two counts that a corrupt block could make nonsensical. Checked here
+  // rather than at use, since everything below divides by them.
   if (!bytesPerBlock || (bytesPerBlock & (bytesPerBlock - 1)) || (bytesPerBlock < 512)) {
     error = "the block size is not a power of two of at least 512";
     return false;
@@ -486,13 +480,12 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   }
 
   if (!reserved || !fats) {
-    error = "a volume has a reserved region and at least one file allocation table";
+    error = "no reserved region or no file allocation table";
     return false;
   }
 
-  // What makes this FAT32 rather than a smaller width: the two sixteen-bit fields are zero and the
-  // thirty-two-bit ones beside them carry the figures instead, and there is no fixed root
-  // directory because the root is a cluster chain like any other.
+  // What makes this FAT32: the two 16-bit fields are zero and the 32-bit fields beside them hold
+  // the values, and there is no fixed root directory, since the root is an ordinary cluster chain.
   if (read16(bootBlock + kRootEntryCount) || read16(bootBlock + kSectorsPerFat16)) {
     error = "this is a FAT12 or FAT16 volume";
     return false;
@@ -524,8 +517,8 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   geometry.fatCount = fats;
   geometry.blocksPerFat = blocksPerFat;
 
-  // Only if it is inside the reserved region, which is the only place it can be. A volume that
-  // points somewhere else has no hints rather than hints somewhere surprising.
+  // Only if it is inside the reserved region, the only valid location. A volume pointing elsewhere
+  // is treated as having no hints.
   auto fsInfo = read16(bootBlock + kFsInfoSector);
   geometry.fsInfoBlock = (fsInfo && (fsInfo < reserved)) ? fsInfo : 0;
   geometry.volumeSerial = read32(bootBlock + kVolumeSerial);
@@ -555,8 +548,8 @@ uint32_t readEntry(const uint8_t *block, uint32_t offset) {
 }
 
 void writeEntry(uint8_t *block, uint32_t offset, uint32_t value) {
-  // The top four bits are reserved and belong to whoever wrote them, so this is a masked update
-  // rather than a store. Reading them back is what readEntry deliberately does not do.
+  // The top four bits are reserved for the writer, so this is a masked update rather than a store;
+  // readEntry deliberately ignores them.
   auto kept = read32(block + offset) & ~kEntryMask;
   write32(block + offset, kept | (value & kEntryMask));
 }
@@ -588,9 +581,8 @@ bool encodeName(std::string_view name, unsigned tail, Name &into) {
     return false;
   }
 
-  // A name that is already eight-and-three is stored as itself, with the two case bits saying what
-  // it looked like. No long records at all, so a volume written here reads the same on a system
-  // that knows nothing about them.
+  // A name that fits 8.3 is stored as is, with the case bits recording its appearance. No long
+  // records, so the volume reads the same on systems without long-name support.
   uint8_t reserved = 0;
   if (!tail && asShortName(name, into.shortName, reserved)) {
     into.records = 1;
@@ -607,10 +599,9 @@ bool encodeName(std::string_view name, unsigned tail, Name &into) {
     return false;
   }
 
-  // Made up from what the name has that a record may carry, with a "~n" on the end that the caller
-  // varies until nothing else in the directory answers to it. Anything the format will not hold
-  // becomes an underscore rather than being dropped, so that two different names do not collapse
-  // into one before the tail has a chance to tell them apart.
+  // Generated from the name's allowed characters, with a "~n" suffix the caller varies until no
+  // other entry matches. Disallowed characters become underscores rather than being dropped, so two
+  // different names do not collapse to one before the suffix distinguishes them.
   std::string_view base;
   std::string_view extension;
   splitName(name, base, extension);
@@ -656,8 +647,8 @@ bool encodeName(std::string_view name, unsigned tail, Name &into) {
   placeShortName(stem, suffix, into.shortName);
   into.caseBits = 0;
 
-  // Thirteen characters to a record, and the run has to hold a terminator as well when the name
-  // does not fill the last one exactly.
+  // Thirteen characters per record, plus a terminator when the name does not fill the last record
+  // exactly.
   auto units = into.longName.size();
   auto records = (units + 13) / 13;
   if (!records || (records > kMaximumOrder)) {
@@ -696,8 +687,8 @@ bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster
     return false;
   }
 
-  // A directory's length is not recorded. What it holds is its cluster chain, and a reader that
-  // believed a length here would stop short of the records past it.
+  // A directory's length is not recorded; its extent is its cluster chain, and a reader trusting a
+  // length here would stop before later records.
   if (directory) {
     length = 0;
   } else if (length > 0xffffffff) {
@@ -712,9 +703,8 @@ bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster
   record[kCaseOffset] = name.caseBits;
   updateRecord(record, cluster, length, modified);
 
-  // The long records go in front of it in reverse: the last piece of the name is nearest the short
-  // record and the first piece is furthest from it, which is the order a scanner reads them back
-  // in.
+  // The long records precede the short one in reverse order: the last piece of the name is nearest
+  // the short record, the order a scanner reads them back.
   auto checksum = shortNameChecksum(name.shortName);
   for (unsigned index = 0; index + 1 < name.records; ++index) {
     auto *entry = into + index * kRecordSize;
@@ -730,9 +720,8 @@ bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster
       for (size_t step = 0; step < run.count; ++step, ++taken) {
         auto at = from + taken;
 
-        // Past the end of the name: one terminating zero and then every remaining slot filled with
-        // the padding the format asks for, which is what stops a reader running on into the next
-        // record.
+        // Past the end of the name: one terminating zero, then padding in every remaining slot as
+        // the format requires, so a reader does not run into the next record.
         uint16_t unit = 0xffff;
         if (at < name.longName.size()) {
           unit = static_cast<uint16_t>(name.longName[at]);
@@ -778,17 +767,16 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
       auto order = record[kOrderOffset];
       auto sequence = static_cast<unsigned>(order & kOrderMask);
 
-      // Long records come last part first, so the run opens with the one that says so and each
-      // record after it must be the next sequence down. Anything else is a directory somebody
-      // wrote badly, and the short name at the end of the run is still usable.
+      // Long records appear last part first, so a run starts with the record carrying that flag and
+      // each subsequent record must have the next lower sequence number. Anything else is a
+      // malformed directory, and the short name ending the run is still usable.
       if (order & kLastLongRecord) {
         forget();
         if (!sequence || (sequence > kMaximumOrder)) {
           continue;
         }
 
-        // The run begins here, at the record that says how many there are rather than at the short
-        // one that ends it.
+        // The run starts here, at the record giving the count, not at the short one that ends it.
         start_ = position_;
         expected_ = sequence;
         checksum_ = record[kChecksumOffset];
@@ -809,18 +797,18 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
         }
       }
 
-      // Prepended rather than appended: the record just read holds the characters that come before
-      // everything gathered so far.
+      // Prepended, since the record just read holds characters that precede everything gathered so
+      // far.
       longName_.insert(0, part);
       --expected_;
       continue;
     }
 
-    // A short record ends whatever run of long ones preceded it, whether or not it used them.
+    // A short record ends the preceding run of long ones, whether or not it used them.
     //
-    // A run this did not use is not part of what it names: the records are still there, but a
-    // deletion that took them with it would be deleting records that belong to nothing this can
-    // account for. So a short record whose long run did not check out is a run of one.
+    // An unused run is not part of this entry: the records remain, but deleting them with it would
+    // delete records this cannot account for. So a short record whose long run failed validation is
+    // a run of one.
     std::string name;
     auto first = position_;
     if (!expected_ && !longName_.empty() &&
@@ -831,8 +819,8 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
 
     forget();
 
-    // The volume's own name, which is a record of the root directory rather than a file in it. Only
-    // the root may hold one, so a scanner pointed anywhere else simply never sees it.
+    // The volume label: a root directory record, not a file. Only the root may hold one, so
+    // scanners of other directories never see it.
     if (attributes & kAttributeVolumeLabel) {
       label_ = volumeLabel(record + kNameOffset);
       continue;
@@ -842,9 +830,8 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
       name = shortName(record);
     }
 
-    // The two records every subdirectory begins with. They name the directory itself and its
-    // parent, which is navigation this system does not have: a directory handle is the capability,
-    // so there is nothing for a walk upwards to mean.
+    // The two records every subdirectory starts with, naming itself and its parent. This system has
+    // no upward navigation, since a directory handle is the capability, so they are skipped.
     if ((name == ".") || (name == "..")) {
       continue;
     }
@@ -861,8 +848,8 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
         decodeTimestamp(read16(record + kWriteTimeOffset), read16(record + kWriteDateOffset));
     entry.readOnly = (attributes & kAttributeReadOnly) != 0;
 
-    // A directory's length is not recorded and its records say instead where it ends, so the size
-    // field of one is zero and means nothing.
+    // A directory's length is not recorded, and its records mark where it ends, so its size field
+    // is zero and meaningless.
     if (entry.directory) {
       entry.size = 0;
     }

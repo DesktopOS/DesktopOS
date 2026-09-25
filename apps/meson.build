@@ -1,8 +1,8 @@
 #############################################################
 #   Desktop Applications
 #
-#   An application is a program somebody started by name. Nothing declares it
-#   and nothing routes callers to it: it runs, and when it is finished it ends.
+#   An application is a program started by name. No manifest declares it
+#   and nothing routes callers to it: it runs and then exits.
 #
 #   Declarations only. The Programs section of the top-level meson.build
 #   compiles and links what is named here.
@@ -57,9 +57,9 @@ zsh_zle_names = [
   'textobjects',
 ]
 
-# The core completion engine and its classic default-completion frontend. Together these are what
-# ZLE's expand-or-complete widget loads the first time TAB is pressed. The programmable compinit
-# function library and its additional helper modules remain outside this minimal port.
+# The core completion engine and its default completion frontend, which ZLE's expand-or-complete
+# widget loads the first time TAB is pressed. The programmable compinit function library and its
+# helper modules are not included in this port.
 zsh_complete_names = [
   'complete',
   'compcore',
@@ -73,9 +73,9 @@ foreach source : zsh_core_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / (source + '.c'))
 endforeach
 
-# The line editor. A module of its own, linked in like zsh/main and loaded by name the first time
-# the shell wants a line -- see tools/zsh-port.py for the four lists and the module header that
-# upstream's makefiles would have built with sed.
+# The line editor. A separate module, linked in like zsh/main and loaded by name the first time the
+# shell reads a line; see tools/zsh-port.py for the four lists and the module header upstream's
+# makefiles would generate with sed.
 foreach source : zsh_zle_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
 endforeach
@@ -166,10 +166,9 @@ zsh_generated = custom_target(
   ],
 )
 
-# The port: what this tree wrote, held to its warnings. Upstream's own sources go
-# below instead, and the four generated .c files go with them -- each is one of
-# upstream's with the module hooks makepro.awk would have added, so what is in
-# them is upstream's code rather than this tree's.
+# The port's own sources, compiled with its warnings enabled. Upstream sources go below, along with
+# the four generated .c files, each of which is upstream code with the module hooks makepro.awk
+# would add.
 zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
@@ -186,8 +185,8 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  # frame.cpp is the Compositor's, compiled here too: the suite asks the compositor for a window
-  # and checks it was given the screen less exactly the frame this draws.
+  # frame.cpp belongs to the Compositor and is compiled here too: the suite requests a window and
+  # checks it received the screen minus exactly the frame this draws.
   'TestSuite': files(
     'testsuite/testsuite.cpp',
     'testsuite/objects.cpp',
@@ -201,14 +200,12 @@ program_sources += {
   'zsh': zsh_sources,
 }
 
-# TestSuite draws into a window of its own, which is what makes the compositor's
-# own work checkable: two clients rather than one. font is not for that: it is
-# what compositor_frame_source above draws a caption with.
+# TestSuite draws into its own window, which makes the compositor's behavior checkable with two
+# clients rather than one. font is for drawing captions with compositor_frame_source above.
 program_libraries += {'TestSuite': ['window', 'font', 'skia', 'drawing']}
 
-# Both sides of an interface name it: the test service answers testservice, the
-# Loader answers loader and service_registry, the Device Manager answers device,
-# and TestSuite calls all of them.
+# Both sides of an interface name it: the test service serves testservice, the Loader serves loader
+# and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
   'TestSuite': [
@@ -249,10 +246,9 @@ program_extra_c_flags += {
 }
 program_extra_flags += {'zsh': zsh_include_flags}
 
-# What the run target asks QEMU for, so that the suite can check the display driver reported the
-# same thing. Passed in rather than written down here, because a second copy of the resolution is
-# what this whole arrangement exists to be rid of. The scale is not among them: it is a setting, so
-# the suite reads it from the same place the compositor does.
+# The resolution the run target requests from QEMU, so the suite can check the display driver
+# reported the same. Passed in rather than repeated here, so there is one copy. The scale is not
+# included, since it is a setting and the suite reads it where the compositor does.
 program_extra_flags += {
   'TestSuite': [
     '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
@@ -266,19 +262,18 @@ app_programs += ['TestSuite', 'Hello', 'zsh']
 #############################################################
 #   The statistics utilities
 #
-#   One program per command, sharing the rendering in text.cpp rather than
-#   sharing an argv[0] dispatch: what these have in common is how a figure is
-#   printed, not how they are started. Lowercase names, because what the shell
-#   resolves is /Desktop/Apps/ps.
+#   One program per command, sharing the formatting in text.cpp rather
+#   than an argv[0] dispatch, since what they share is how figures are
+#   printed, not how they start. Lowercase names, since the shell
+#   resolves /Desktop/Apps/ps.
 #############################################################
 
 stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
 stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'console', 'logger']
 
-# Stopping the machine. Not a statistic, so it is declared on its own and shares nothing with the
-# group below but the naming rule: lowercase, because what the shell resolves is
-# /Desktop/Apps/shutdown.
+# Shutdown. Not a statistic, so declared separately; it shares only the naming rule with the group
+# below: lowercase, since the shell resolves /Desktop/Apps/shutdown.
 program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['shutdown']
@@ -290,10 +285,8 @@ foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   app_programs += [name]
 endforeach
 
-# What these decide before they print anything: how a figure is rendered, what
-# "used" means, and which name reaches which value. None of it touches a service
-# or a system call, so it runs on the build machine the way mount point naming
-# does.
+# Formatting, the meaning of "used", and which name maps to which value. None of it touches a
+# service or makes a system call, so it runs on the build machine, like mount point naming.
 stats_text_test = executable(
   'stats-text-test',
   files('stats/text_test.cpp') + stats_text_source,
@@ -309,13 +302,13 @@ test('statistics rendering', stats_text_test)
 #############################################################
 #   toybox
 #
-#   A coreutils-equivalent suite, 0BSD licensed, built as the one multicall
-#   binary upstream intends: /Desktop/Apps/toybox holding every command and
-#   dispatching on its first argument.
+#   A coreutils-equivalent suite, 0BSD licensed, built as the single
+#   multicall binary upstream intends: /Desktop/Apps/toybox holds every
+#   command and dispatches on its first argument.
 #
-#   The command set is the ones that only read. See ports/toybox/README.md for
-#   what has to land before the rest come back, and tools/toybox-port.py for why
-#   the generated headers are made the way they are.
+#   See ports/toybox/README.md for the enabled commands and their
+#   restrictions, and tools/toybox-port.py for how the generated headers
+#   are produced.
 #############################################################
 
 toybox_source_root = src_root / 'external' / 'toybox'
@@ -328,12 +321,11 @@ if not fs.exists(toybox_source_root / 'toys.h')
   )
 endif
 
-# Which sources to compile is a question only the resolved configuration answers -- a command that
-# is switched off must not be compiled, and several of the ones this port leaves out do not build
-# against this C library at all. So the list is asked for at configure time, the way
-# external/meson.build asks tools/mlibc-sources.py rather than transcribing a list that would
-# drift. The same script produces the headers below, from the same miniconfig, so the two cannot
-# disagree about what is in the binary.
+# Which sources to compile depends on the resolved configuration: disabled commands must not be
+# compiled, and several omitted commands do not build against this C library. So the list is
+# computed at configure time, as external/meson.build uses tools/mlibc-sources.py, rather than
+# copied here. The same script generates the headers below from the same miniconfig, so they cannot
+# disagree.
 toybox_sources_result = run_command(
   toybox_port_tool,
   toybox_source_root,
@@ -343,9 +335,9 @@ toybox_sources_result = run_command(
 )
 toybox_upstream_sources = files(toybox_sources_result.stdout().strip().split('\n'))
 
-# Flat, because meson forbids a path separator in an output name and toys.h reaches these as
-# "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside
-# them, which is what the include path below finds.
+# Flat, since meson forbids path separators in output names while toys.h includes these as
+# "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside them,
+# which the include path below finds.
 toybox_generated_outputs = [
   'toybox-config.h',
   'toybox-newtoys.h',
@@ -369,19 +361,18 @@ toybox_generated = custom_target(
     toybox_port_tool,
     toybox_source_root,
     toybox_port_root,
-    # One compiler serves both halves. The cross-ness of this toolchain is in its flags rather
-    # than in the binary -- it is a Homebrew clang aimed at a bare ELF target by -target -- so the
-    # same driver builds upstream's two host helpers and runs the preprocessor pass that expands
-    # newtoys.h. That pass reaches no header but lib/toyflags.h, which is a list of bit defines.
+    # One compiler for both halves. This toolchain is a Homebrew clang targeting bare ELF through
+    # -target, so the same driver builds upstream's two host helpers and runs the preprocessor pass
+    # that expands newtoys.h. That pass includes only lib/toyflags.h, a list of bit definitions.
     '--host-cc',
     meson.get_compiler('c').cmd_array()[0],
     '@OUTPUT@',
   ],
 )
 
-# The names the install links to the binary, asked for the way the source list is and from the
-# same resolved configuration, so a link cannot name a command that is not in there. The multicall
-# binary reads its own argv[0], which is what makes /Desktop/Apps/ls run ls. See meson.build.
+# The command names installed as links to the binary, computed like the source list from the same
+# resolved configuration, so no link names a missing command. The multicall binary reads argv[0],
+# which makes /Desktop/Apps/ls run ls. See meson.build.
 toybox_commands = run_command(
   toybox_port_tool,
   toybox_source_root,
@@ -390,7 +381,7 @@ toybox_commands = run_command(
   check: true,
 ).stdout().strip().split('\n')
 
-# The port and upstream's sources, split for the reason zsh's are.
+# The port's sources and upstream's, split as zsh's are.
 toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
@@ -410,25 +401,23 @@ toybox_include_flags = [
 
 program_extra_c_flags += {
   'toybox': toybox_include_flags + [
-    # -funsigned-char is upstream's, and it is correctness rather than taste: toybox compares
-    # bytes against 128, 206 and 255 throughout its UTF-8 and file-magic code, and every one of
-    # those is always-true or always-false with a signed char. ./configure sets it and calls it
-    # "be 8-bit clean for utf8". -fno-strict-aliasing comes from the same place.
+    # -funsigned-char comes from upstream and is needed for correctness: toybox compares bytes
+    # against 128, 206 and 255 throughout its UTF-8 and file-magic code, and each comparison is
+    # constant with a signed char. ./configure sets it ("be 8-bit clean for utf8").
+    # -fno-strict-aliasing comes from the same place.
     '-funsigned-char',
     '-fno-strict-aliasing',
-    # The C library is reached through feature test macros rather than by declaring things here.
-    # _XOPEN_SOURCE brings wcwidth() and strptime(), _DEFAULT_SOURCE brings NSIG and the terminal
-    # flags, and neither turns on an mlibc option group this tree does not build -- what they
-    # unlock is already compiled. _GNU_SOURCE would not be: it declares a glibc surface that is
-    # switched off in external/meson.build, so it would turn missing functions from a compile
-    # error into a link error.
+    # The C library is configured through feature test macros. _XOPEN_SOURCE provides wcwidth() and
+    # strptime(), and _DEFAULT_SOURCE provides NSIG and the terminal flags; neither enables an mlibc
+    # option group this tree does not build. _GNU_SOURCE would: it declares a glibc surface disabled
+    # in external/meson.build, turning missing functions from compile errors into link errors.
     '-D_XOPEN_SOURCE=700',
     '-D_DEFAULT_SOURCE',
     '-D_BSD_SOURCE',
     '-include',
     toybox_port_root / 'desktop.h',
-    # Upstream's own suppressions, from ./configure and scripts/portability.sh. They come after
-    # the tree's -Wall, which is why they are here and not in the flag groups.
+    # Upstream's own suppressions, from ./configure and scripts/portability.sh. They must follow the
+    # tree's -Wall, which is why they are here rather than in the flag groups.
     '-Wno-char-subscripts',
     '-Wno-pointer-sign',
     '-Wno-string-plus-int',
@@ -454,13 +443,13 @@ if not fs.exists(python_source_root / 'Python' / 'ceval.c')
   )
 endif
 
-# Which sources to compile is ports/python/modules.list's question, and it is answered against
-# upstream's own Makefile object lists and Setup templates -- so a release that moves a file or
-# splits a module carries that forward instead of drifting from a copy here. Asked for at
-# configure time the way toybox's list is.
-# The library is named after the version, so the version is read out of upstream's patchlevel.h
-# rather than written down. A submodule bump then renames the zip instead of leaving one called
-# after the release before it, which nothing would notice until an import failed.
+# Which sources to compile comes from ports/python/modules.list, resolved against upstream's
+# Makefile object lists and Setup templates, so a release that moves a file or splits a module is
+# picked up rather than drifting from a copy here. Computed at configure time like toybox's list.
+#
+# The library is named after the version, read from upstream's patchlevel.h, so a submodule bump
+# renames the zip rather than leaving it named for the previous release, which nothing would notice
+# until an import failed.
 python_version = run_command(
   python_port_tool,
   python_source_root,
@@ -480,9 +469,8 @@ python_sources_result = run_command(
 )
 python_upstream_sources = files(python_sources_result.stdout().strip().split('\n'))
 
-# Python/frozen.c has a fixed include list, so which modules are frozen is upstream's decision
-# rather than this port's. Asked for rather than written down, so that a release which freezes one
-# more does not need the same list edited in two places.
+# Python/frozen.c has a fixed include list, so upstream decides which modules are frozen. Computed
+# rather than listed, so a release freezing one more module needs no edit here.
 python_frozen_outputs = run_command(
   python_port_tool,
   python_source_root,
@@ -491,10 +479,10 @@ python_frozen_outputs = run_command(
   check: true,
 ).stdout().strip().split('\n')
 
-# Flat, because meson forbids a path separator in an output name, while Python/frozen.c reaches
-# these as "frozen_modules/<name>.h" and Modules/getpath.c as "Python/frozen_modules/getpath.h".
-# The script writes both directories of one-line forwarders beside them, which is what the include
-# path below finds -- the arrangement tools/toybox-port.py uses, for the same reason.
+# Flat, since meson forbids path separators in output names, while Python/frozen.c includes these as
+# "frozen_modules/<name>.h" and Modules/getpath.c as "Python/frozen_modules/getpath.h". The script
+# writes both directories of one-line forwarders beside them, which the include path below finds, as
+# with tools/toybox-port.py.
 python_generated = custom_target(
   'python-port-generated',
   input: files(
@@ -510,11 +498,10 @@ python_generated = custom_target(
   command: [python_port_tool, python_source_root, python_port_root, '@OUTPUT@'],
 )
 
-# The port and upstream's sources, split for the reason zsh's and toybox's are. config.c is
-# upstream's own template with the built-in module table filled in, so it goes with theirs.
-# _posixsubprocess.cpp is C++ rather than C, unlike the module it replaces, because starting a
-# child means calling library/base-cpp's spawn -- and that is C++. ports/zsh/launcher.cpp is the
-# same shape for the same reason: the port's own file is what bridges a C program to this system.
+# The port's sources and upstream's, split as for zsh and toybox. config.c is upstream's template
+# with the built-in module table filled in, so it goes with upstream's. _posixsubprocess.cpp is C++,
+# unlike the module it replaces, since starting a child calls library/base-cpp's spawn, which is
+# C++; ports/zsh/launcher.cpp is the same for the same reason.
 python_sources = [
   files(python_port_root / 'main.c'),
   files(python_port_root / '_posixsubprocess.cpp'),
@@ -532,36 +519,35 @@ python_include_flags = [
   '-I' + python_source_root / 'Include',
   '-I' + python_source_root / 'Include' / 'internal',
   '-I' + python_source_root,
-  # hashlib's HACL* code, which upstream compiles with an include path of its own -- see
-  # LIBHACL_FLAG_I in configure.ac. Its headers reach each other unprefixed.
+  # hashlib's HACL* code, which upstream compiles with its own include path (see LIBHACL_FLAG_I in
+  # configure.ac). Its headers include each other unprefixed.
   '-I' + python_source_root / 'Modules' / '_hacl',
   '-I' + python_source_root / 'Modules' / '_hacl' / 'include',
 ]
 
-# The ABI tag the extension modules on the volume are named with, and which Python/dynload_shlib.c
-# builds the suffixes its importer looks for out of. The two are one string so that a file the
-# importer would not consider cannot be produced.
+# The ABI tag in extension module file names, from which Python/dynload_shlib.c builds the suffixes
+# its importer searches for. One string for both, so a file the importer would ignore cannot be
+# built.
 python_soabi = 'cpython-' + python_version.replace('.', '') + '-' + arch + '-desktop'
 python_module_suffix = '.' + python_soabi + '.so'
 
-# Where they go, beside the standard library rather than inside it: a zip is read by zipimport and
-# an object has to be a file the Loader can be given a path to. ports/python/main.c puts this on
-# sys.path, and meson.build puts the files there.
+# Where extension modules are installed: beside the standard library rather than inside it, since
+# the zip is read by zipimport and an extension must be a file the Loader can open by path.
+# ports/python/main.c adds this to sys.path, and meson.build installs the files there.
 python_module_directory = '/Desktop/Apps/python' + python_version.replace('.', '') + '-modules'
 
 python_defines = [
   '-DPy_BUILD_CORE=1',
   '-DSOABI="' + python_soabi + '"',
   '-DDESKTOP_PYTHON_MODULES="' + python_module_directory + '"',
-  # Both come from upstream's patchlevel.h rather than from ports/python/pyconfig.h: the standard
-  # library is named after the version as well, and a version written down twice is one a
-  # submodule bump leaves half updated. Modules/getpath.c requires VERSION to exist.
+  # Both from upstream's patchlevel.h rather than ports/python/pyconfig.h: the standard library is
+  # named after the version too, and a version recorded twice would be half-updated by a submodule
+  # bump. Modules/getpath.c requires VERSION to be defined.
   '-DVERSION="' + python_version + '"',
   '-DDESKTOP_PYTHON_STDLIB="' + python_stdlib_path + '"',
-  # The C library is reached through feature test macros rather than by declaring anything, the
-  # way toybox reaches it. _GNU_SOURCE would not be safe: it declares the glibc surface
-  # external/meson.build switches off, which turns a missing function from a compile error into a
-  # link error.
+  # The C library is configured through feature test macros, as for toybox. _GNU_SOURCE would be
+  # unsafe: it declares the glibc surface external/meson.build disables, turning missing functions
+  # from compile errors into link errors.
   '-D_XOPEN_SOURCE=700',
   '-D_DEFAULT_SOURCE',
   '-D_BSD_SOURCE',
@@ -571,9 +557,9 @@ program_extra_c_flags += {'python': python_include_flags + python_defines}
 program_extra_flags += {'python': python_include_flags + python_defines}
 program_generated_headers += {'python': [python_generated[1]]}
 
-# The modules that are objects of their own. Py_BUILD_CORE_MODULE rather than Py_BUILD_CORE is
-# upstream's answer for exactly this position: it opens the internal headers to a module that is
-# not part of the core image.
+# The extension modules built as separate objects. Py_BUILD_CORE_MODULE rather than Py_BUILD_CORE is
+# upstream's setting for this case: it exposes the internal headers to a module outside the core
+# image.
 python_module_defines = []
 foreach define : python_defines
   python_module_defines += define == '-DPy_BUILD_CORE=1' ? '-DPy_BUILD_CORE_MODULE=1' : define
@@ -581,8 +567,8 @@ endforeach
 
 python_module_flags = python_include_flags + python_module_defines
 
-# One line per module: its name, then the sources it is built from. meson.build compiles and links
-# them, the way it compiles and links the programs apps/ and services/ declare.
+# One line per module: its name, then its sources. meson.build compiles and links them, as it does
+# the programs apps/ and services/ declare.
 python_shared_result = run_command(
   python_port_tool,
   python_source_root,
@@ -605,12 +591,11 @@ foreach line : python_shared_result.stdout().strip().split('\n')
   python_shared_modules += {words[0]: files(module_sources)}
 endforeach
 
-# The standard library, as one file. CPython cannot start without it -- Python/frozen.c carries
-# the import system and a handful of modules, but deliberately not the encodings package, so an
-# interpreter with nothing to import from fails at "Failed to import encodings module" before it
-# runs a line. It is not a separate phase from having an interpreter at all.
+# The standard library, as one file. CPython cannot start without it: Python/frozen.c contains the
+# import system and a few modules but not the encodings package, so an interpreter without it fails
+# with "Failed to import encodings module" before running anything.
 #
-# meson.build puts this on the volume beside the binary, at the path main.c was told.
+# meson.build installs it on the volume beside the binary, at the path main.c expects.
 python_stdlib = custom_target(
   'python-stdlib',
   input: files(python_port_root / 'stdlib.list', src_root / 'tools' / 'python-port.py'),
@@ -625,8 +610,8 @@ python_stdlib = custom_target(
   build_by_default: true,
 )
 
-# The Py* API goes into the interpreter's dynamic symbol table, which is what an extension module
-# opened later binds against. Nothing else here exports anything; see meson.build.
+# The Py* API is exported in the interpreter's dynamic symbol table, which extension modules loaded
+# later bind against. Nothing else here exports symbols; see meson.build.
 exporting_programs += ['python']
 
 app_programs += ['python']
@@ -672,8 +657,8 @@ app_programs += ['Settings', 'Console']
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
-# The settings sources are here because the Settings form is generated from a schema, so the test
-# that checks which controls a schema produces needs a registry to build one from.
+# The settings sources are needed because the Settings form is generated from a schema, so the test
+# checking which controls a schema produces needs a registry to build one.
 ui_test = executable(
   'ui-test',
   files(

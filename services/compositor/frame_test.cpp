@@ -16,12 +16,11 @@
 #include <string>
 #include <vector>
 
-// A frame is arithmetic over memory and a hit test over a rectangle, so neither needs a display.
-// The Frame paints into an ordinary allocation here and the pixels are read back.
+// Frames are arithmetic over memory and hit tests over rectangles, so no display is needed. The
+// Frame paints into an ordinary allocation and the pixels are read back.
 //
-// The title is drawn with the real installed Noto Sans, read out of the source tree at
-// FONT_DIRECTORY, which the build sets. A caption checked against a font nobody ships would be a
-// caption checked against nothing.
+// The title uses the real installed Noto Sans, read from the source tree at FONT_DIRECTORY, which
+// the build sets, so captions are checked against the font that ships.
 namespace {
 
 using desktop::compositor::testing::windowIcons;
@@ -34,8 +33,8 @@ using desktop::compositor::Rectangle;
 
 int failures = 0;
 
-// The font file, kept for as long as the faces made from it. Empty when it could not be read, which
-// leaves the title checks skipped rather than failing on a machine without it.
+// The font file, kept as long as faces made from it. Empty if unreadable, in which case the title
+// checks are skipped rather than failing.
 std::vector<uint8_t> titleBytes;
 std::unique_ptr<desktop::font::Face> titleFace;
 
@@ -54,8 +53,7 @@ void openTitleFace() {
   }
   fclose(file);
 
-  // The size a caption is drawn at on this test's screen: Frame::kTitleSize through the same scale
-  // the Frames below are built at.
+  // The caption size on this test's screen: Frame::kTitleSize at the scale the Frames below use.
   titleFace = desktop::font::Face::open({titleBytes.data(), titleBytes.size()},
                                         desktop::window::pixelsFor(Frame::kTitleSize, 240));
 }
@@ -115,8 +113,7 @@ void checkPart(const char *what, Part got, Part wanted) {
   }
 }
 
-// Somewhere to paint. A plain vector: what a Frame needs is somewhere to write, and it does not
-// have to come from a display.
+// A buffer to paint into. A plain vector, since a Frame only needs somewhere to write.
 struct Picture {
   Picture(uint32_t width, uint32_t height, uint32_t color)
       : pixels(static_cast<size_t>(width) * height, color), width(width), height(height) {}
@@ -138,13 +135,13 @@ constexpr uint32_t kFace = 0x00d4d0c8;
 constexpr uint32_t kHighlight = 0x00ffffff;
 constexpr uint32_t kDarkShadow = 0x00000000;
 constexpr uint32_t kActiveLeft = 0x000a246a;
-// The flat rule a resting button wears and the dark half of a bevel are the same grey; a button on
-// a frame and a control inside a window rest in the same colour. Named twice for what each says.
+// A resting button's flat outline and the dark half of a bevel are the same grey, so frame buttons
+// and in-window controls look alike at rest. Named twice for clarity at each use.
 constexpr uint32_t kFlat = 0x00808080;
 constexpr uint32_t kShadow = 0x00808080;
 constexpr uint32_t kNothing = 0x00123456;
 
-// What is left over is the client's, and the frame must not have touched a pixel of it.
+// The client's area, which the frame must not touch.
 void checkContentUntouched(const char *what, const Picture &picture, const Rectangle &content) {
   for (uint32_t y = content.y; y < content.bottom(); ++y) {
     for (uint32_t x = content.x; x < content.right(); ++x) {
@@ -166,7 +163,7 @@ void insets() {
     check("a frame with room in it has content", !content.empty());
     checkRectangle("the frame around its own content", frame.around(content), whole);
 
-    // The caption sits inside the border and the content below it, with nothing between them.
+    // The caption sits inside the border with the content directly below it.
     auto caption = frame.captionOf(whole);
     checkRectangle(
         "the caption strip", caption,
@@ -194,14 +191,14 @@ void hits() {
   checkPart("well inside", frame.hit(whole, 500, 400), Part::kContent);
   checkPart("the caption", frame.hit(whole, 300, 50 + frame.border() + 4), Part::kCaption);
 
-  // Every edge, taken at its middle so no corner grip reaches it.
+  // Every edge, sampled at its midpoint so no corner grip applies.
   checkPart("the left edge", frame.hit(whole, 101, 350), Part::kLeft);
   checkPart("the right edge", frame.hit(whole, 899, 350), Part::kRight);
   checkPart("the top edge", frame.hit(whole, 500, 51), Part::kTop);
   checkPart("the bottom edge", frame.hit(whole, 500, 649), Part::kBottom);
 
-  // And every corner, taken inside the border but far enough along the edge that it is the grip
-  // rather than the edge answering.
+  // Every corner, sampled inside the border and far enough along the edge that the corner grip, not
+  // the edge, applies.
   checkPart("the top left corner", frame.hit(whole, 101, 51), Part::kTopLeft);
   checkPart("the top right corner", frame.hit(whole, 899, 51), Part::kTopRight);
   checkPart("the bottom left corner", frame.hit(whole, 101, 649), Part::kBottomLeft);
@@ -219,9 +216,9 @@ void hits() {
     check("a button is inside the caption", frame.captionOf(whole).holds(button));
   }
 
-  // The two do not overlap, close is the rightmost, and there is a gap before it -- which is what
-  // makes the one button with consequences the one hardest to press by accident. There is no
-  // maximize: a tiled window already has all the room the screen can give it.
+  // The buttons do not overlap, close is rightmost, and a gap precedes it so the destructive button
+  // is the hardest to press by accident. There is no maximize: tiled windows already have all
+  // available space.
   auto minimize = frame.buttonOf(whole, Part::kMinimize);
   auto close = frame.buttonOf(whole, Part::kClose);
   check("there is a gap before close", minimize.right() < close.x);
@@ -231,12 +228,12 @@ void hits() {
   check("a button is wider than it is tall", close.width > close.height);
   check("and they sit level with each other", minimize.y == close.y);
 
-  // Level in the caption, with as much above them as below.
+  // Vertically centered in the caption.
   auto strip = frame.captionOf(whole);
   check("the buttons are centred in the caption",
         close.y - strip.y == strip.bottom() - close.bottom());
 
-  // And the icon at the other end, centred the same way.
+  // The icon at the other end, centered the same way.
   auto icon = frame.iconOf(whole);
   check("there is an icon", !icon.empty());
   check("it is inside the caption", strip.holds(icon));
@@ -244,8 +241,8 @@ void hits() {
   check("centred in it", icon.y - strip.y == strip.bottom() - icon.bottom());
   check("and the title starts after it", icon.right() < minimize.x);
 
-  // A frame too narrow for both buttons has neither, and every point in its caption is the caption.
-  // Nothing may be dragged this small, but a frame is drawn for whatever it is given.
+  // A frame too narrow for both buttons has neither, and its whole caption is caption. Nothing can
+  // be dragged this small, but a frame is drawn at whatever size it is given.
   Rectangle narrow{0, 0, 40, 300};
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
   checkPart("and its caption is all caption",
@@ -281,7 +278,7 @@ void painting() {
   check("the sizing margin is the face", picture.at(4, 150) == kFace);
   check("and it is face all the way to the caption", picture.at(frame.border() - 1, 150) == kFace);
 
-  // A gradient across the whole of it, which is what these two pixels differing says.
+  // A gradient across the whole caption, shown by these two pixels differing.
   auto caption = frame.captionOf(whole);
   check("the caption begins in the active colour",
         picture.at(caption.x, caption.bottom() - 1) == kActiveLeft);
@@ -290,8 +287,7 @@ void painting() {
 
   checkContentUntouched("painting a frame", picture, frame.content(whole));
 
-  // A window that is not the one being typed at is drawn in the other pair, and nothing else about
-  // it changes.
+  // An unfocused window uses the other color pair, and nothing else changes.
   Picture inactive(400, 300, kNothing);
   auto other = inactive.asOutput(240);
   Chrome quiet = chrome;
@@ -302,8 +298,8 @@ void painting() {
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
   check("an inactive border is the same border", inactive.at(0, 0) == kHighlight);
 
-  // A caption button fills nothing: what the gradient puts behind it is what shows inside its ring,
-  // which is what these two pictures differing inside the same button says.
+  // Caption buttons have no fill: the gradient shows inside the ring, shown by the two pictures
+  // differing inside the same button.
   auto close = frame.buttonOf(whole, Part::kClose);
   auto inside = Rectangle{close.x + frame.border() / 2, close.y + close.height / 2, 1, 1};
   check("a resting button wears a flat rule",
@@ -312,7 +308,7 @@ void painting() {
         picture.at(inside.x, inside.y) != inactive.at(inside.x, inside.y));
   check("rather than a face of its own", picture.at(inside.x, inside.y) != kFace);
 
-  // The pointer reaching a button raises it, and lets it back down again on the way out.
+  // Hovering raises a button, and leaving lowers it again.
   Picture over(400, 300, kNothing);
   auto raised = over.asOutput(240);
   Chrome pointed = chrome;
@@ -324,8 +320,7 @@ void painting() {
   check("and still shows the caption through it",
         over.at(inside.x, inside.y) == picture.at(inside.x, inside.y));
 
-  // A pressed button is drawn differently from one that is not, which is the whole of what makes a
-  // click visible.
+  // A pressed button draws differently from an unpressed one, which is what makes a click visible.
   Picture pressed(400, 300, kNothing);
   auto held = pressed.asOutput(240);
   Chrome down = chrome;
@@ -343,8 +338,8 @@ void painting() {
   check("and differs from a merely raised one",
         pressed.at(close.x, close.y) != over.at(close.x, close.y));
 
-  // And nothing outside the close button moved with it, for either state: a button changes what it
-  // is drawn as and never what it covers.
+  // Nothing outside the close button changes in either state: a button changes appearance, never
+  // extent.
   for (uint32_t y = 0; y < 300; ++y) {
     for (uint32_t x = 0; x < 400; ++x) {
       if (!close.meet({x, y, 1, 1}).empty()) {
@@ -360,7 +355,7 @@ void painting() {
   }
 }
 
-// How much ink a close button's glyph has at a scale, which is what says how large the X is drawn.
+// The amount of ink in a close button's glyph at a scale, which measures how large the X is drawn.
 uint32_t glyphInk(uint32_t scale) {
   Frame frame(scale, nullptr, windowIcons());
   Rectangle whole{0, 0, 400, 300};
@@ -374,7 +369,7 @@ uint32_t glyphInk(uint32_t scale) {
   auto close = frame.buttonOf(whole, Part::kClose);
   uint32_t ink = 0;
 
-  // Inside the ring, so that the button's own rule is not counted as part of its picture.
+  // Inside the ring, so the button's own outline is not counted.
   for (uint32_t y = close.y + 2; y + 2 < close.bottom(); ++y) {
     for (uint32_t x = close.x + 2; x + 2 < close.right(); ++x) {
       auto colour = picture.at(x, y);
@@ -387,8 +382,8 @@ uint32_t glyphInk(uint32_t scale) {
 }
 
 void scaling() {
-  // The glyphs are paths, so a scale of one and a half draws a glyph that size. A bitmap scaled by
-  // a whole number could not: it rounded to two, and 1.5 and 2.0 came out identical.
+  // The glyphs are paths, so scale 1.5 draws them at 1.5. A bitmap could only scale by whole
+  // numbers, making 1.5 and 2.0 identical.
   auto single = glyphInk(120);
   auto half = glyphInk(180);
   auto twice = glyphInk(240);
@@ -399,8 +394,8 @@ void scaling() {
 }
 
 void clipping() {
-  // Painting a rectangle of a frame writes that rectangle and nothing else, which is what lets a
-  // composite redraw a strip of the screen rather than a whole window.
+  // Painting a rectangle of a frame writes only that rectangle, so a composite can redraw a strip
+  // of the screen rather than a whole window.
   Frame frame(240, nullptr, windowIcons());
   Rectangle whole{0, 0, 400, 300};
 
@@ -430,7 +425,7 @@ void clipping() {
   }
 }
 //////////////////////////////////////////////////////////////
-// The title, which is the one part of a frame that is text.
+// Titles, the only text in a frame.
 //////////////////////////////////////////////////////////////
 void titles() {
   if (titleFace == nullptr) {
@@ -450,17 +445,16 @@ void titles() {
   auto output = picture.asOutput(240);
   paint(frame, output, whole, chrome, whole);
 
-  // Ink in the caption that is neither of the gradient's two ends, which is what a glyph mixed into
-  // it looks like and what a frame with no face would not have.
+  // Caption pixels that are neither gradient end, which is how glyphs blended into it appear and
+  // what a frame without a face lacks.
   Picture blank(400, 300, kNothing);
   auto empty = blank.asOutput(240);
   Frame wordless(240, nullptr, windowIcons());
   paint(wordless, empty, whole, chrome, whole);
 
-  // Counted rather than merely noticed. "Console" at this size is seven glyphs of twenty-two
-  // pixels, so a face that opened but rasterized nothing -- the failure this is really watching
-  // for -- would still change a pixel or two and pass a test that only asked whether anything
-  // differed.
+  // Counted rather than just detected. "Console" at this size is seven glyphs 22 pixels tall, so a
+  // face that opened but rasterized nothing (the failure this guards against) would still change a
+  // pixel or two and pass a test that only checked for a difference.
   uint32_t inked = 0;
   for (uint32_t y = caption.y; y < caption.bottom(); ++y) {
     for (uint32_t x = caption.x; x < caption.right(); ++x) {
@@ -475,7 +469,7 @@ void titles() {
     ++failures;
   }
 
-  // And nowhere else: a frame with a face and one without differ only inside the caption strip.
+  // And nowhere else: frames with and without a face differ only inside the caption strip.
   bool elsewhere = false;
   for (uint32_t y = 0; y < 300; ++y) {
     for (uint32_t x = 0; x < 400; ++x) {
@@ -489,8 +483,8 @@ void titles() {
 
   checkContentUntouched("painting a title", picture, frame.content(whole));
 
-  // A title too long for the caption is shortened rather than run into the buttons. What is checked
-  // is the rule, not the pixels: the drawing stays inside the strip it was given.
+  // A title too long for the caption is truncated rather than overlapping the buttons. The rule is
+  // checked, not the pixels: drawing stays inside the strip it was given.
   Picture crowded(400, 300, kNothing);
   auto tight = crowded.asOutput(240);
   Chrome overlong = chrome;
@@ -502,8 +496,8 @@ void titles() {
   for (uint32_t y = caption.y; y < caption.bottom(); ++y) {
     for (uint32_t x = minimize.x; x < caption.right(); ++x) {
       if (crowded.at(x, y) != blank.at(x, y)) {
-        // The buttons themselves differ from a blank caption; what must not differ is the strip
-        // between the title's room and the first button.
+        // The buttons differ from a blank caption; the strip between the title's space and the
+        // first button must not.
         if (x < minimize.x) {
           overran = true;
         }
@@ -512,7 +506,7 @@ void titles() {
   }
   check("a long title does not reach the buttons", !overran);
 
-  // An empty title draws nothing at all, which the old code also had to be told.
+  // An empty title draws nothing.
   Picture silent(400, 300, kNothing);
   auto quiet = silent.asOutput(240);
   Chrome unnamed = chrome;

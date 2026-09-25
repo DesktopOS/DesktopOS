@@ -23,19 +23,18 @@ void initializeProcessManager() {
 
   currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
 
-  // Before anything that could die. The reaper is what finishes a thread's death and a process's,
-  // and there is nowhere to hand either of them until it exists.
+  // Before anything that could exit: the reaper completes thread and process deaths, and there is
+  // nowhere to hand them until it exists.
   createReaper();
 
-  // And the sweep that gives the file cache back when memory runs short. After the reaper, which is
-  // where memory a dead process was holding comes from, and before anything can fill a cache.
+  // Then the reclaim sweep. After the reaper, which returns dead processes' memory, and before
+  // anything can fill a cache.
   createReclaimer();
 
   Thread::create(initializationThread)->start();
 
-  // Both threads are queued and nothing is running on this processor, so this is where the
-  // scheduler begins. The same call is what starts an application processor once it has an idle
-  // thread. There is no return from it.
+  // Both threads are queued and nothing is running on this processor, so the scheduler starts here.
+  // The same call starts an application processor once it has an idle thread. Does not return.
   invokeScheduler(-1);
   panic("Scheduler error");
 }

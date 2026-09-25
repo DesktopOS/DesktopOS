@@ -4,38 +4,35 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # One device, as the Device Manager offers it to a driver.
 #
-# Everything here is already in the device table, which the Device Manager read and the driver
-# cannot: a driver holds no system authority of its own and could not make a pageset over those
-# registers if it knew where they were. So this is what the manager found, said again in terms of
-# the handles it is sending beside it.
+# Everything here comes from the device table, which the manager can read and the driver cannot: a
+# driver has no system authority and could not create a pageset over the registers even knowing
+# their address. So this restates what the manager found, in terms of the handles sent with it.
 struct Device {
-  # Where in the device table this came from, and what the firmware called it. Neither means
-  # anything to a match; they are what a diagnostic says to name the device a driver is talking
-  # about.
+  # The device table index and the firmware's name for the device. Neither affects matching; they
+  # identify the device in diagnostics.
   node @0 :UInt32;
   name @1 :Text;
 
-  # Ordered most specific first, as the firmware gave them. A driver that serves more than one kind
-  # of device reads these to know which it has.
+  # Most specific first, as the firmware listed them. A driver that serves several kinds of device
+  # reads these to learn which it has.
   identifiers @2 :List(Text);
 
-  # The registers, as a physical address and as a window within the pageset sent beside this.
+  # The registers, as a physical address and as a window within the accompanying pageset.
   #
-  # The two are not the same number. A pageset begins on a page and a device does not have to: the
-  # virt board packs eight virtio-mmio transports into one page, so seven of every eight begin part
-  # way through one. `registerOffset` is where in the mapping the device actually starts, and a
-  # driver that maps the pageset and ignores it is a driver reading somebody else's registers.
+  # The two differ. A pageset starts on a page boundary but a device need not: the virt board packs
+  # eight virtio-mmio transports into one page, so seven of every eight start partway through.
+  # `registerOffset` is where in the mapping the device starts; a driver ignoring it reads another
+  # device's registers.
   registerAddress @3 :UInt64;
   registerOffset @4 :UInt64;
   registerSize @5 :UInt64;
 
-  # The line the interrupt sent beside this stands for. A device with none sends no handle and this
-  # is zero.
+  # The line number of the accompanying interrupt handle. Zero, with no handle, for a device without
+  # an interrupt.
   interruptNumber @6 :UInt32;
 
-  # The physical address of the memory sent beside this, and how much of it there is. A device reads
-  # and writes by physical address and there is no IOMMU on either architecture to translate one, so
-  # this is what a driver writes into a descriptor.
+  # The physical address and size of the accompanying memory. Devices address memory physically and
+  # neither architecture has an IOMMU, so drivers write this address into descriptors.
   dmaAddress @7 :UInt64;
   dmaSize @8 :UInt64;
 
@@ -46,12 +43,11 @@ struct Device {
   # Active firmware scanout; width zero means absent. Its aperture is registers[0].
   framebuffer @10 :FramebufferLayout;
 
-  # The I/O ports the firmware said this device decodes, on a machine that has an I/O space.
+  # The I/O ports the firmware says this device decodes, on machines with an I/O space.
   #
-  # Numbers rather than a handle, because permission to reach a port is not an object: a driver
-  # holding `io-ports` in its manifest calls ioPortsGrant with what it reads here, and the manager
-  # has nothing to mint on its behalf. Empty on aarch64, which has no I/O space, and for a device
-  # published by a bus whose children decode no ports.
+  # Numbers rather than a handle, since port access is not an object: a driver declaring `io-ports`
+  # in its manifest calls ioPortsGrant with these ranges. Empty on aarch64, which has no I/O space,
+  # and for devices published by buses whose children decode no ports.
   ports @11 :List(PortRange);
 
   # Which part of PCI configuration space registers[0] represents. Zero for a non-PCI bus and for
@@ -84,65 +80,62 @@ struct PortRange {
   count @1 :UInt32;
 }
 
-# One device, as somebody asking what this machine has is told about it.
+# One device, as reported to programs asking what the machine has.
 #
-# Not the Device struct above, which is what a *driver* is handed: that one comes with handles
-# beside it -- a pageset over the registers, an interrupt, a run of contiguous memory -- and having
-# it is authority over the device. This is the same facts with nothing sent alongside, so asking
-# what is on the machine does not hand out the machine.
+# Unlike Device above, which comes with handles (a register pageset, an interrupt, contiguous
+# memory) that confer authority over the device, this carries only the facts, so querying the
+# machine does not grant access to it.
 struct DeviceSummary {
-  # What the manager calls it, which is what DeviceRegistry.open takes: "block/0", "keyboard/0".
+  # The manager's name for it, which DeviceRegistry.open takes: "block/0", "keyboard/0".
   name @0 :Text;
 
-  # The class its driver's manifest declared, and what the firmware called the device. The first is
-  # what groups devices; the second means nothing to a match and is what a diagnostic says.
+  # The class its driver's manifest declared, and the firmware's name for the device. The class
+  # groups devices; the name is for diagnostics.
   class @1 :Text;
   firmwareName @2 :Text;
 
-  # Ordered most specific first, as the firmware gave them.
+  # Most specific first, as the firmware listed them.
   identifiers @3 :List(Text);
 
   # The service name of the driver that took it.
   driver @4 :Text;
 
-  # Where the firmware said its first register window is, and the line it raises. Zero for a device
-  # that has neither, which a device published by a bus rather than by firmware can be.
+  # The firmware's first register window and the device's interrupt line. Zero if absent, as for
+  # some bus-published devices.
   registerAddress @5 :UInt64;
   registerSize @6 :UInt64;
   interruptNumber @7 :UInt32;
   hasInterrupt @8 :Bool;
 }
 
-# What a bus driver says back to the manager: here is something on my bus.
+# A bus driver's channel for reporting devices on its bus.
 #
-# This is the one thing a driver tells the manager rather than the other way round, and it exists
-# because a bus is a device whose children only it can see. Nothing outside a PCI bus driver can
-# read configuration space, so nothing else can know that a function is there, what it is, or where
-# its registers were assigned -- and a device nobody published is a device no driver can be given.
+# This is the only interface where a driver informs the manager rather than the reverse. It exists
+# because only a bus driver can see its children: nothing outside a PCI bus driver can read
+# configuration space, so nothing else can know a function exists, what it is, or where its
+# registers were assigned.
 #
-# The published device joins the table's own devices and is matched the same way, against the same
-# manifests, by the same rule. A driver does not know or care whether the device it was handed came
-# out of firmware or out of a bus.
+# Published devices join the table's devices and are matched the same way, against the same
+# manifests. A driver cannot tell whether its device came from firmware or a bus.
 interface DeviceManager {
-  # A register window of the device this channel was created for, beyond the first.
+  # A register window of this channel's device, beyond the first.
   #
-  # bind carries one, because handles travel positionally against named fields and a list of them is
-  # not expressible. A device with more than one window is therefore asked, one call per window --
-  # which a PCI function is, always: its first window is its configuration space and its base address
-  # registers follow.
+  # bind carries one, since handles are passed positionally against named fields and a list of them
+  # cannot be expressed. Devices with several windows use one call per window; every PCI function
+  # does, since its first window is configuration space and its base address registers follow.
   #
-  # kOutOfBounds is an index the device does not have. The channel is the device, so there is nothing
-  # to name and no way to ask about somebody else's.
+  # kOutOfBounds for an index the device lacks. The channel identifies the device, so there is no
+  # way to ask about another.
   region @1 (index :UInt32) -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
 
-  # A line for a device that raises its interrupt by writing a message, and what it has to write.
+  # Allocates a message-signaled interrupt for this device and returns what the device must write.
   #
-  # bind carries a wired interrupt when the device has one. A PCI function does not: its pin would
-  # have to be routed through tables neither firmware description publishes, so it sends a message
-  # instead -- and the vector for one is the kernel's to allocate, which needs authority a driver
-  # does not hold. So the driver asks, and programs its own MSI-X capability with the answer.
+  # bind carries a wired interrupt when the device has one. PCI functions do not: routing their pins
+  # would need tables neither firmware description provides, so they signal with messages instead,
+  # and allocating a vector requires authority a driver lacks. The driver requests one and programs
+  # its own MSI-X capability with the result.
   #
-  # kNoCall on a machine with no message interrupts.
+  # kNoCall on machines without message-signaled interrupts.
   messageInterrupt @2 () -> (interrupt :UInt32 $Rpc.handle(interrupt),
                              address   :UInt64,
                              data      :UInt32);
@@ -159,39 +152,36 @@ interface DeviceManager {
               # host bridges and for the ordinary single-segment, bus-zero case.
               pciSegment       :UInt16,
               pciStartBus      :UInt8,
-              # The I/O ports this device decodes, for a bus whose children have any. A PCI bus
-              # publishes none -- a function's I/O base address registers are not something a
-              # program can be handed -- but an ACPI namespace describes them, and the legacy
-              # devices that are reachable no other way are described nowhere else.
+              # The I/O ports this device decodes, for buses whose children have any. PCI publishes
+              # none (I/O base address registers cannot be handed to a program), but ACPI namespaces
+              # describe them, and some legacy devices are reachable no other way.
               ports           :List(PortRange),
-              # The bus-specific channel the eventual class driver talks to.
+              # The bus-specific channel the class driver will use.
               transport       :UInt32 $Rpc.handle(channel))
           -> (deviceId :UInt64);
 
-  # Said once, by a bus that has published everything it is going to.
+  # Called once by a bus that has published everything.
   #
-  # A bus answers the bind that gave it its bus before it enumerates, because the manager is inside
-  # that bind and cannot take a publish until it returns. So what a bus publishes arrives after the
-  # manager has already walked past it, and a binding pass that stopped at the end of the list it
-  # started with would stop before a disk on a PCI bus had ever been offered to anybody. This is
-  # what the pass waits for instead.
+  # A bus answers its bind before enumerating, since the manager is inside that bind and cannot
+  # accept a publish until it returns. So a bus's children arrive after the manager has walked past
+  # it, and a pass that stopped at the end of its initial list would never offer a disk on a PCI bus
+  # to a driver. The pass waits for this instead.
   enumerated @3 () -> ();
 
-  # Withdraws one child previously published through this particular bus channel. A device id from
-  # another bus is refused even if guessed.
+  # Withdraws one child previously published through this bus channel. A device ID from another bus
+  # is refused even if guessed.
   remove @4 (deviceId :UInt64) -> ();
 }
 
-# What a driver answers so that devices can be given to it.
+# The interface drivers implement to receive devices.
 #
-# A driver is a service like any other, so nothing new starts one: the Device Manager opens the name
-# its manifest declares, the Loader starts it if it was not running, and this is what the manager
-# speaks on the channel that comes back.
+# A driver is an ordinary service: the Device Manager opens the name its manifest declares, the
+# Loader starts it if needed, and the manager speaks this interface on the returned channel.
 interface DriverProvider {
-  # Attempts to bind a device. kNotFound declines it and lets the manager try another
-  # matching driver. A declining driver must close the transferred handles.
-  # The returned channel speaks DeviceProvider and is retained by the manager.
-  # Bus drivers receive a `manager` channel granting permission to publish devices.
+  # Attempts to bind a device. kNotFound declines it and lets the manager try another matching
+  # driver. A declining driver must close the transferred handles. The returned channel speaks
+  # DeviceProvider and is retained by the manager. Bus drivers receive a `manager` channel granting
+  # permission to publish devices.
   bind @0 (device     :Device,
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),
@@ -201,48 +191,46 @@ interface DriverProvider {
        -> (provider :UInt32 $Rpc.handle(channel));
 }
 
-# What the Device Manager says to a driver when somebody opened one of its devices.
+# Called by the Device Manager when someone opens one of the driver's devices.
 #
-# The same shape as the Loader's Provider, for the same reason: a channel is point to point and has
-# no third party, so a driver does not listen for callers, it is told about them and is handed the
-# end each one will speak on.
+# The same shape as the Loader's Provider, for the same reason: channels are point to point, so a
+# driver does not listen for callers but is handed the end each caller uses.
 interface DeviceProvider {
   connect @0 (client :UInt32 $Rpc.handle(channel)) -> ();
 
-  # The device disappeared. Stop new work, cancel what is outstanding and answer once no operation
-  # can still touch it.
+  # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
+  # still touch it.
   detach @1 () -> ();
 }
 
-# The directory of devices, which is what everything else in the system talks to.
+# The device directory, which the rest of the system uses.
 #
-# Reached by opening the service name `devices`, so every program can ask through the one channel it
-# was created holding.
+# Reached by opening the service name `devices`, so every program can use the channel it was created
+# with.
 interface DeviceRegistry {
   # The devices of a class, by name. An empty class names all of them.
   list @0 (class :Text) -> (devices :List(Text));
 
-  # A channel to the device under this name, speaking whatever interface its class defines.
-  # kNotFound is a name no bound device answers to.
+  # A channel to the named device, speaking its class's interface. kNotFound if no bound device has
+  # the name.
   open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
 
-  # Offer every device still unbound to every driver, rather than only to the drivers the boot
-  # archive carries. It answers with how many devices are bound in total.
+  # Offers every unbound device to every driver, not only those in the boot archive, and returns the
+  # total number of bound devices.
   #
-  # The pass this manager runs at startup is over the archive's drivers alone, because a driver the
-  # archive does not carry cannot be started until the system volume is mounted. This is what the
-  # Loader calls once it has one, and it is idempotent: a device already offered to a driver is not
-  # offered to it again, so calling this twice costs a walk of the list and nothing else.
+  # The startup pass covers only the archive's drivers, since others cannot start until the system
+  # volume is mounted. The Loader calls this once it is. It is idempotent: a device already offered
+  # to a driver is not offered to it again, so a second call costs only a walk of the list.
   rescan @2 () -> (bound :UInt32);
 
   # A lossless membership watch. Generation zero returns immediately; otherwise the call waits
   # until membership changes and returns a full snapshot, so a slow watcher cannot miss events.
   watch @3 (class :Text, generation :UInt64) -> (generation :UInt64, devices :List(Text));
 
-  # The same devices list() names, and what each of them is.
+  # The devices list() names, with details.
   #
-  # A second method rather than fields on list(), because the two are asked for different reasons:
-  # a driver or a client looking for something to open wants names and nothing else, and a person
-  # asking what this machine has wants the rest. An empty class names all of them.
+  # A separate method because the two serve different needs: a program looking for something to open
+  # wants names only, while a user asking what the machine has wants the rest. An empty class lists
+  # all devices.
   describe @4 (class :Text) -> (devices :List(DeviceSummary));
 }

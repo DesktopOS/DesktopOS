@@ -8,16 +8,16 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # beginning and an end, and a caller that has one cannot address a sector outside it. So there is no
 # volume interface here -- what a volume is, is where a Block channel comes from.
 interface VolumeRegistry {
-  # Every partition found, in the order the disks were enumerated. Names are `volume/0`, `volume/1`,
-  # the way the Device Manager names `block/0` -- a position rather than a description, because a
-  # partition table says nothing about what is in a partition.
+  # Every partition found, in disk enumeration order. Names are `volume/0`, `volume/1`, like the
+  # Device Manager's `block/0`: positions rather than descriptions, since a partition table says
+  # nothing about a partition's contents.
   list @0 () -> (volumes :List(Text));
 
-  # A channel speaking Block, addressed within the named partition. kNotFound is a name nothing
-  # answers to.
+  # A channel speaking Block, addressed within the named partition. kNotFound if no partition has
+  # the name.
   #
-  # A channel of its own for every caller, for the reason the Loader's ServiceRegistry gives: a
-  # channel end is one endpoint, and two callers holding it would read each other's replies.
+  # Each caller gets its own channel, for the reason the Loader's ServiceRegistry gives: two callers
+  # sharing an endpoint would read each other's replies.
   open @1 (name :Text) -> (volume :UInt32 $Rpc.handle(channel));
 
   # Generation zero returns immediately. A current generation waits until disk membership changes,

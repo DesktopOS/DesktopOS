@@ -13,20 +13,17 @@
 #ifdef DBG
 namespace desktop::kernel {
 
-// Which process an out-of-memory kill would end.
+// Checks which process an out-of-memory kill would choose.
 //
-// Here rather than in the test suite because reaching Process::largest() from user space means
-// emptying the machine, and emptying the machine refuses allocations in every service at once. What
-// that used to test is the one line below: whether the ranking prefers the process that would give
-// the most back, and whether it passes over the ones it must.
+// Done here rather than in the test suite because testing Process::largest() from user space means
+// exhausting memory, which makes every service's allocations fail at once. This checks that the
+// ranking prefers the process that would free the most, and skips the ones it must.
 //
-// The counters are written directly rather than by mapping memory, so that the sizes are the
-// test's and not whatever the machine happened to be doing. Nothing here has a thread, which is
-// what makes it safe to leave them at a size no real process would be.
+// The counters are written directly rather than by mapping memory, so the sizes are the test's own.
+// These processes have no threads, so leaving them at sizes no real process could have is safe.
 void processLargestSelfTest() {
-  // Page counts no real process could reach, so that what largest() answers is this test's and not
-  // whatever else the machine has running. They are written straight into the counters and never
-  // describe any memory, which is what makes a number this size safe to use.
+  // Page counts no real process could reach, so largest() picks one of these. They are written
+  // straight into the counters and describe no memory, so large values are safe.
   constexpr uint64_t kSmall = uint64_t{1} << 30;
   constexpr uint64_t kLarge = uint64_t{1} << 31;
 
@@ -42,9 +39,9 @@ void processLargestSelfTest() {
     panic("Victim selection did not choose the process holding the most");
   }
 
-  // A process on its way out is passed over: its memory is already coming back, and ending it again
-  // returns nothing while leaving whatever faulted still short. This is the case that used to end a
-  // service, reached here by naming the state rather than by racing a real teardown.
+  // An exiting process is skipped: its memory is already being returned, and ending it again frees
+  // nothing while the faulting process stays short. Set by state here rather than by racing a real
+  // teardown.
   large->state_ = Process::State::kExiting;
   if (Process::largest().get() != small.get()) {
     panic("Victim selection did not pass over a process that was already exiting");
@@ -52,16 +49,16 @@ void processLargestSelfTest() {
 
   large->state_ = Process::State::kRunning;
 
-  // And compressed memory counts as what it occupies. Enough store to carry the small one past the
-  // large one's pages has to move the answer, or compressing would be a way to hide from the killer
-  // rather than a way to be smaller.
+  // Compressed memory counts as the space it occupies. Enough compressed data to put the small
+  // process ahead of the large one must change the answer, or compression would hide a process from
+  // the killer.
   smallSpace.compressedBytes_ = (kLarge - kSmall + 1) * kPageSize;
   if (Process::largest().get() != small.get()) {
     panic("Victim selection ignored the store a process's compressed pages occupy");
   }
 
-  // Put back before the processes are dropped, so that nothing reads counters that never described
-  // any memory -- and so that a kill arriving in this window has nothing outlandish to rank.
+  // Reset before the processes are dropped, so nothing reads counters that never described memory,
+  // and a real kill in this window does not rank these.
   smallSpace.private_ = 0;
   smallSpace.compressedBytes_ = 0;
   largeSpace.private_ = 0;

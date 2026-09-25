@@ -7,30 +7,26 @@
  **********************************************************/
 #pragma once
 
-// handleClose has nothing to add over the system call, so this forwards to the interface rather
-// than restating the declaration: the generated stub is the definition, and a second copy here
-// would be a comment free to drift from the one that describes the call. The forwarded header is
-// also where desktop::Handle and the typed handles are defined, which a program needs to name one
-// at all.
+// handleClose needs no wrapper, so this includes the interface header rather than restating the
+// declaration, which would drift from the one documenting the call. That header also defines
+// desktop::Handle and the typed handles.
 //
-// It stays a header of its own so that a program includes <base/handle.h> alongside
-// <base/files.h> and <base/process.h> without knowing which of the three are wrappers. A call that
-// later earns a wrapper -- as write and exit have, both going through the C library so that
-// buffered output and atexit handlers survive -- becomes one by changing this file.
+// It remains its own header so programs include <base/handle.h> alongside <base/files.h> and
+// <base/process.h> without knowing which are wrappers. A call that later needs a wrapper (as write
+// and exit did, going through the C library so buffered output and atexit handlers work) gets one
+// here.
 #include <base/system/handle.h>
 
 namespace desktop::base {
 
-// handleDuplicate with the kinds put back on. The call underneath takes a Handle and a rights value
-// with their kinds erased, because what crosses a system call is a pair of numbers; this is what a
-// program should reach for, and the erased one is what the kernel is left holding.
+// handleDuplicate with typed handles and rights. The system call takes an untyped handle and
+// rights, since only numbers cross the boundary; programs should use this form.
 //
-// The rights are the enumeration belonging to the handle's own kind, so asking a pageset handle for
-// a process's right does not compile, and the duplicate comes back as the same kind of handle
-// rather than as something the caller has to cast.
+// The rights are the handle kind's own enumeration, so requesting a process right on a pageset
+// handle does not compile, and the duplicate has the same handle type.
 //
-// Inline rather than in the base library because the whole of it is a cast either side of a call
-// that is already there. Nothing here can fail that the call does not report.
+// Inline because it is only casts around an existing call, and cannot fail in any way the call does
+// not report.
 template <typename Tag>
 inline SystemCallError handleDuplicate(TypedHandle<Tag> original,
                                        typename RightsOf<Tag>::Type rights,
@@ -38,7 +34,7 @@ inline SystemCallError handleDuplicate(TypedHandle<Tag> original,
   Handle value;
   auto error = handleDuplicate(original, HandleRights(rights), &value);
 
-  // Only on success, so that a failed call leaves what it was given alone rather than clearing it.
+  // Only written on success, so a failed call leaves the argument unchanged.
   if (error == SystemCallError::kSuccess) {
     *duplicate = TypedHandle<Tag>(static_cast<uint64_t>(value));
   }

@@ -9,10 +9,9 @@
 
 namespace desktop {
 namespace {
-// UART0 on the virt board, reached through the Device gigabyte that kernel/arch/aarch64's KernelL1
-// maps at kernel_mapping_addr. That mapping is live from the instruction after the MMU comes on, so
-// this is usable before the memory manager exists -- which is the point: the first thing a new port
-// needs is a way to say what went wrong.
+// UART0 on the virt board, reached through the Device gigabyte KernelL1 maps at
+// kernel_mapping_addr. That mapping is live from the instruction after the MMU is enabled, so this
+// works before the memory manager exists, which is when a new port most needs to report problems.
 constexpr uintptr_t kUartBase = 0xffffffff80000000 + 0x09000000;
 
 constexpr size_t kDataRegister = 0x00 / sizeof(uint32_t);
@@ -31,7 +30,7 @@ volatile uint32_t *const kUart = reinterpret_cast<volatile uint32_t *>(kUartBase
 
 namespace kernel {
 
-// The one character the port takes. Everything above it lives in kernel/kernel/debug.cpp.
+// Writes one character. Everything else is in kernel/kernel/debug.cpp.
 void machineDebugPut(char c) {
   // Wait for the transmit FIFO to have room.
   while (kUart[kFlagRegister] & kFlagTransmitFull) {
@@ -43,10 +42,9 @@ void machineDebugPut(char c) {
 } // namespace kernel
 
 namespace kernel::boot {
-// The virt board's firmware has already configured the port, and QEMU's model has no baud rate
-// worth programming -- there is no divisor that changes anything. What this does is assert the
-// three enables and mask every interrupt, so that the state the kernel finds is the state it
-// arranged rather than whatever ran before it.
+// The firmware has already configured the port, and QEMU's model has no meaningful baud rate. This
+// enables the UART, transmitter and receiver and masks every interrupt, so the kernel starts from a
+// known state.
 void initializeDebugging() {
   kUart[kControlRegister] = 0;
   kUart[kInterruptMaskRegister] = 0;

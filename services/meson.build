@@ -1,9 +1,9 @@
 #############################################################
 #   Desktop Services
 #
-#   A service is a program a manifest declared rather than a program somebody
-#   launched: what it provides is named in JSON the Loader reads out of the boot
-#   archive, and the Loader starts it when a caller opens one of those names.
+#   A service is a program declared by a manifest rather than launched
+#   directly: the Loader reads the names it provides from JSON in the boot
+#   archive and starts it when a caller opens one.
 #
 #   Declarations only. The Programs section of the top-level meson.build
 #   compiles and links what is named here.
@@ -18,84 +18,78 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
-  # The filter is a file of its own so that what is kept and what is thrown away can be exercised on
-  # the build machine, the way manifest policy and mount point naming are. Boost.JSON's one
-  # implementation unit comes with it, for the configuration file.
+  # The filter is a separate file so what is kept and dropped can be tested on the build machine,
+  # like manifest policy and mount point naming. Boost.JSON's implementation unit is included for
+  # the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
   'Console': files('console/console.cpp', 'console/screen.cpp') + console_input_source,
-  # Compositing and placement are files of their own so that what the screen is made of and where a
-  # window goes can be exercised on the build machine, the way the console's line discipline is.
+  # Compositing and placement are separate files so the screen contents and window placement can be
+  # tested on the build machine, like the console's line discipline.
   'Compositor': files(
     'compositor/compositor.cpp',
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
   ) + compositor_frame_source,
-  # One program per format -- a directory each, as every service has -- because what a program can
-  # read is declared in its manifest and matched by asking it. The reading, the caching and the
-  # paging are library/filesystem and are shared; fat.cpp says what the bytes mean and fatformat.cpp
-  # answers the three questions the library asks.
+  # One program per format, each in its own directory like every service, since the file systems a
+  # program reads are declared in its manifest and probed. Reading, caching and paging are shared in
+  # library/filesystem; fat.cpp interprets the bytes and fatformat.cpp answers the library's three
+  # questions.
   'FatFs': files(
     'fatfs/fatfs.cpp',
     'fatfs/fat.cpp',
     'fatfs/fatformat.cpp',
   ),
-  # The copy-on-write format, which is the one this system's own volumes are: desktopfs.cpp says
-  # what the bytes mean and desktopformat.cpp answers the questions the library asks. See
-  # services/storage.md.
+  # The copy-on-write format used by this system's own volumes: desktopfs.cpp interprets the bytes
+  # and desktopformat.cpp answers the library's questions. See services/storage.md.
   'DesktopFs': files(
     'desktopfs/desktopfs_service.cpp',
     'desktopfs/desktopfs.cpp',
     'desktopfs/desktopformat.cpp',
   ) + lz4_source,
-  # And the archive, which is a file system already in memory: its bytes are in a pageset before the
-  # program starts, so a file of it is a window onto that pageset and none of the library applies.
+  # The archive, a file system already in memory: its bytes are in a pageset before the program
+  # starts, so a file is a window onto that pageset and the library is not needed.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
-  # The naming rule is a file of its own so that what a mount point is called can be exercised on
-  # the build machine, the way manifest policy is.
-  # The manifest parser is the Loader's, compiled again here for the reason the Device Manager
-  # compiles it: the namespace has to know which programs declare a file system, and that is
-  # declared in the one manifest each program already has.
+  # The naming rule is a separate file so mount point naming can be tested on the build machine,
+  # like manifest policy. The Loader's manifest parser is compiled again here, as the Device Manager
+  # does, since the namespace needs to know which programs declare a file system, which each
+  # program's manifest says.
   'Vfs': files(
     'vfs/vfs.cpp',
     'vfs/naming.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source,
-  # The manifest parser is the Loader's, compiled again here rather than copied:
-  # a driver's declaration and a service's are one schema in one file, and the
-  # two readers take the keys each cares about.
+  # The Loader's manifest parser, compiled again rather than copied: drivers and services share one
+  # manifest schema, and each reader takes the keys it needs.
   'DeviceManager': files(
     'devicemanager/devicemanager.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source + device_table_source,
-  # What the machine says about itself: one place that knows where each answer lives, so that a
-  # program printing one screen is written against one schema rather than four. See
-  # services/stats.md.
+  # Machine statistics: one place that knows where each answer lives, so a program printing one
+  # screen uses one schema rather than four. See services/stats.md.
   'Stats': files('stats/stats.cpp'),
 }
 
-# The Console draws, so it links the client half of the window system. The
-# Compositor is the other side of that interface and does not: it answers the
-# schema rather than calling it.
+# The Console draws, so it links the window client library. The Compositor implements the other side
+# of that interface and does not.
 program_libraries += {
   'Console': ['window', 'font', 'skia', 'drawing'],
   'Compositor': ['font', 'skia', 'drawing', 'settings', 'gpu'],
-  # A format program is the format and nothing else: the reading, the caching and
-  # the paging are the library's. ArchiveFs is not here because an archive is
-  # already in memory and none of that applies to it.
+  # A format program contains only the format; reading, caching and paging come from the library.
+  # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],
   'DesktopFs': ['filesystem'],
 }
 
-# Paths from the source root, because the schema's directory is also the
-# --src-prefix the capnp targets are given and those are built at the top level.
+# Paths from the source root, since the schema directory is also the --src-prefix for the capnp
+# targets, which are built at the top level.
 #
-# A schema lives with the program that serves it, except filesystem.capnp: three
-# programs serve it, so it sits at the top of services/ the way drivers/ keeps
-# block.capnp above the drivers that produce one.
+# Schemas live with the program that serves them, except filesystem.capnp: three programs serve it,
+# so it sits at the top of services/, as drivers/ keeps block.capnp above the drivers implementing
+# it.
 capnp_schemas += {
   'loader': 'services/loader/loader.capnp',
   'service_registry': 'services/loader/service_registry.capnp',
@@ -116,8 +110,8 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  # vfs and filesystem are what opening a file takes, which the Console does once
-  # at startup for the font its cells are drawn in.
+  # vfs and filesystem are needed to open a file, which the Console does once at startup for its
+  # cell font.
   'Console': [
     'loader',
     'console',
@@ -129,8 +123,8 @@ program_schemas += {
     'vfs',
     'filesystem',
   ],
-  # vfs and filesystem are what opening a file takes, which the Compositor does
-  # once at startup for the font its caption is drawn in.
+  # vfs and filesystem are needed to open a file, which the Compositor does once at startup for its
+  # caption font.
   'Compositor': [
     'window',
     'display',
@@ -152,25 +146,22 @@ program_schemas += {
   'Stats': ['stats', 'vfs', 'device', 'service_registry', 'logger'],
 }
 
-# Boost is here because the Loader reads the service manifests with boost::json
-# and nothing else does; putting it on every program's command line would cost
-# the rest a large include tree they never reach into.
-#
-# The arch directory is the Loader's own: it says what an image for this machine
-# looks like and which relocation types mean what. It is a directory on the
-# include path rather than a relative include, so that adding an architecture
-# adds a directory and changes nothing else.
-# The names in the icon sets the frames and the pointer are drawn with; see icons/meson.build.
+# The icon names for the frame pictures and the pointer; see icons/meson.build.
 program_generated_headers += {'Compositor': icon_headers}
 
 program_extra_flags += {
-  # scene.h, layout.h and frame.h are beside the compositor. The screen's density is not here: it
-  # comes from system.display.scale at startup, since there is no EDID and no other way to learn
-  # how dense a screen is. See library/settings.md.
+  # scene.h, layout.h and frame.h are beside the compositor. The screen density comes from
+  # system.display.scale at startup, since there is no EDID or other way to learn it. See
+  # library/settings.md.
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
   ] + skia_public_flags + icon_include_flags,
   'Console': skia_public_flags,
+  # Only the programs that read manifests or settings JSON get Boost's include tree.
+  #
+  # The Loader's arch directory describes this architecture's image format and relocation types. It
+  # is on the include path rather than included relatively, so adding an architecture means adding a
+  # directory.
   'DeviceManager': boost_include,
   'Logger': boost_include,
   'Vfs': boost_include,
@@ -179,8 +170,8 @@ program_extra_flags += {
   ],
 }
 
-# The Loader is what the kernel starts and what binds every other image, so it is
-# the one program that cannot be bound itself.
+# The Loader is started by the kernel and binds every other image, so it cannot itself be
+# dynamically linked.
 static_programs += ['Loader']
 
 service_programs += [
@@ -198,9 +189,8 @@ service_programs += [
   'Stats',
 ]
 
-# The manifests, which declare what each service program provides. They are read
-# by the Loader out of the boot archive rather than compiled into anything, which
-# is the point: what services exist is data.
+# The manifests declaring what each service provides. The Loader reads them from the boot archive
+# rather than having them compiled in, so the set of services is data.
 service_manifests += files(
   'testservice/testservice.json',
   'logger/logger.json',
@@ -216,9 +206,9 @@ service_manifests += files(
   'power/power.json',
 )
 
-# What stops the machine, and the one interface anything else asks for a stop through. It reaches
-# the firmware where there is one and the kernel where there is not, which is why it is built for
-# both architectures although the Acpi service is not.
+# Shuts down the machine, and is the one interface for requesting it. It uses the firmware where
+# there is one and the kernel otherwise, so it is built for both architectures although the Acpi
+# service is not.
 program_sources += {'Power': files('power/power.cpp')}
 program_schemas += {
   'Power': [
@@ -235,19 +225,19 @@ program_schemas += {
 }
 service_programs += ['Power']
 
-# Both schemas are compiled on every architecture even though the service below is not. An interface
-# has no architecture: Power describes a battery on both machines and names the shape the Acpi
-# service fills in, so the generated code has to exist wherever Power does.
+# Both schemas are compiled on every architecture even though the service below is not. Interfaces
+# have no architecture: Power describes batteries on both machines using the types the Acpi service
+# fills in, so the generated code must exist wherever Power does.
 capnp_schemas += {'power': 'services/power/power.capnp'}
 capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
 
-# The ACPI service, which is x86-64 alone: the aarch64 boards this runs on describe themselves with
-# a devicetree the kernel reads and publish no ACPI tables at all.
+# The ACPI service, x86-64 only: the aarch64 boards describe themselves with a devicetree the kernel
+# reads and have no ACPI tables.
 #
-# ACPICA is compiled here the way the kernel compiles it, from the same submodule and against the
-# same generated acenv.h -- acdesktop.h takes its other branch, because KERNEL is not defined for a
-# program. It is upstream's, so it is compiled without first_party_warning_flags, which is what
-# program_upstream_sources is for.
+# ACPICA is compiled as the kernel compiles it, from the same submodule and against the same
+# generated acenv.h; acdesktop.h takes its other branch, since KERNEL is not defined for a program.
+# It is upstream code, so it is compiled without first_party_warning_flags via
+# program_upstream_sources.
 if host_machine.cpu_family() == 'x86_64'
   program_sources += {
     'Acpi': files(
@@ -264,8 +254,8 @@ if host_machine.cpu_family() == 'x86_64'
   program_extra_c_flags += {'Acpi': acpica_include}
   program_extra_flags += {'Acpi': acpica_include}
 
-  # acpi.h is included by both halves of the service, and it reaches the generated acenv.h, so that
-  # target has to have run before either compiles.
+  # acpi.h is included by both halves of the service and includes the generated acenv.h, so that
+  # target must run before either compiles.
   program_generated_headers += {'Acpi': [acpica_acenv]}
 
   program_schemas += {'Acpi': ['acpi', 'power', 'device', 'service_registry', 'logger']}
@@ -274,16 +264,15 @@ if host_machine.cpu_family() == 'x86_64'
   service_manifests += files('acpi/acpi.json')
 endif
 
-# Manifest policy is ordinary JSON and can be exercised on the build machine without booting an
-# image. Compile Boost.JSON's one implementation unit beside it, exactly as Loader does.
+# Manifest policy is ordinary JSON and can be tested on the build machine without booting an image.
+# Boost.JSON's implementation unit is compiled beside it, as for the Loader.
 manifest_test = executable(
   'manifest-test',
   files('loader/manifest_test.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
   native: true,
-  # A manifest is declared in terms of the rights in <base/system/handle.h>, which
-  # ends by including the generated calls.h -- so this needs the generator to have
-  # run even though nothing here makes a system call. The two tests below reach no
-  # generated header and take no edge.
+  # Manifests use the rights in <base/system/handle.h>, which includes the generated calls.h, so the
+  # generator must run first even though nothing here makes a system call. The two tests below
+  # include no generated header and need no dependency.
   sources: system_call_generated_headers,
   cpp_args: [
     '-std=gnu++23',
@@ -293,9 +282,8 @@ manifest_test = executable(
 )
 test('service manifests', manifest_test)
 
-# What a log filter keeps, which is the one part of the Logger that is a decision rather than
-# plumbing. Boost.JSON's implementation unit comes with it for the system.log schema, exactly as
-# above.
+# The log filter, the one part of the Logger that makes decisions. Boost.JSON's implementation unit
+# is included for the system.log schema, as above.
 log_filter_test = executable(
   'log-filter-test',
   files('logger/filter_test.cpp', 'logger/filter.cpp', 'loader/json.cpp'),
@@ -310,7 +298,7 @@ log_filter_test = executable(
 )
 test('log filtering', log_filter_test)
 
-# And what a mount point is called, which is policy of the same kind and testable the same way.
+# Mount point naming, policy tested the same way.
 naming_test = executable(
   'naming-test',
   files('vfs/naming_test.cpp', 'vfs/naming.cpp'),
@@ -323,8 +311,8 @@ naming_test = executable(
 )
 test('mount point naming', naming_test)
 
-# What a screen is made of, which is arithmetic over memory and needs no display to check. The
-# Scene composites into an ordinary allocation and the pixels are read back.
+# Screen composition, which is arithmetic over memory and needs no display. The Scene composites
+# into an ordinary allocation and the pixels are read back.
 scene_test = executable(
   'scene-test',
   files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
@@ -340,7 +328,7 @@ scene_test = executable(
 )
 test('compositing', scene_test)
 
-# And where a window goes, which is policy of the same kind and testable the same way.
+# Window placement, policy tested the same way.
 layout_test = executable(
   'layout-test',
   files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
@@ -356,8 +344,7 @@ layout_test = executable(
 )
 test('window placement', layout_test)
 
-# And what a window is wrapped in, which is the third: a frame is insets, a hit test and a picture,
-# and none of the three needs a display to be checked.
+# Window frames: insets, hit testing and drawing, none of which needs a display to check.
 frame_test = executable(
   'frame-test',
   files('compositor/frame_test.cpp') + compositor_frame_source,
@@ -374,8 +361,7 @@ frame_test = executable(
 )
 test('window frames', frame_test)
 
-# And who an event goes to, which is the fourth: a seat has no schema and no display in it, so where
-# a click lands is checked without either.
+# Event routing: a seat has no schema or display, so where a click lands is checked without either.
 seat_test = executable(
   'seat-test',
   files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),

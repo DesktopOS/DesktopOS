@@ -9,21 +9,21 @@
 
 namespace desktop::settings {
 
-// The settings form, built from the installed schemas rather than written out by hand.
+// The settings form, generated from the installed schemas.
 //
-// One control per leaf key. **The schema chooses the control**: a boolean is a checkbox, a property
-// with an `enum` is a row of buttons, and anything else is a text field whose caption carries the
-// title, the range and the unit the schema declares. Objects become headed groups, and an array of
-// booleans becomes a group of checkboxes. A schema property is all it takes to add a setting here;
-// nothing in this file names one.
+// One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
+// `enum` is a row of buttons, and anything else is a text field whose caption gives the title,
+// range and unit the schema declares. Objects become headed groups, and arrays of booleans become
+// groups of checkboxes. Adding a schema property is enough to add a setting here; this file names
+// none.
 //
-// The only presentation annotation read so far is `x-ui-unit`, which a caption carries. Everything
-// else the control choice needs is standard JSON Schema; a key under `"readOnly": true` is a label
-// showing its value rather than a control.
+// The only presentation annotation read is `x-ui-unit`, shown in the caption. Everything else the
+// control choice needs is standard JSON Schema; a key under `"readOnly": true` is shown as a label
+// with its value rather than a control.
 class Form {
 public:
-  // What one control edits. The value lives as text or as a flag because that is what the controls
-  // bind to; `type` is what turns it back into a Value of the right kind on apply.
+  // What one control edits. The value is held as text or a flag, since that is what controls bind
+  // to; `type` converts it back to a Value of the right kind on apply.
   struct Field {
     std::string key;   // fully qualified, and the control's identity
     std::string title; // the caption, with range and unit already in it
@@ -37,13 +37,12 @@ public:
     ui::State<std::string> content{std::string()};
     ui::State<bool> flag{false};
 
-    // What the store held when this control last took a value from it, in the control's own
-    // spelling. A control that differs from it has been edited here, and only edited controls are
-    // written back.
+    // The store's value when this control last loaded from it, in the control's format. A control
+    // that differs from it has been edited, and only edited controls are written back.
     std::string loaded;
     bool loadedFlag = false;
-    // Set when the store's value changed underneath an edit. The edit is kept, and the caption
-    // names the new value while the two differ.
+    // Set when the store's value changed during an edit. The edit is kept, and the caption shows
+    // the new value while they differ.
     bool external = false;
   };
 
@@ -52,9 +51,9 @@ public:
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
 
-  // Builds the controls from every domain's schema and fills them from its current values. Domains
-  // are ordered with `system` first and then the rest, each alphabetically, because a settings
-  // window that opened on one application's preferences would be a strange thing.
+  // Builds the controls from every domain's schema and fills them with current values. Domains are
+  // ordered with `system` first, then the rest, each alphabetically, so the window does not open on
+  // one application's preferences.
   void build(const Registry &registry) {
     fields_.clear();
     groups_.clear();
@@ -77,7 +76,7 @@ public:
     load(registry);
   }
 
-  // Fills every control from the registry's current values, discarding any edits.
+  // Fills every control from the registry's current values, discarding edits.
   void load(const Registry &registry) {
     for (auto &owned : fields_) {
       auto &field = *owned;
@@ -89,10 +88,10 @@ public:
     }
   }
 
-  // Takes one domain's current values after its store changed. A control that has not been edited
-  // shows the new value. **An edited control keeps the edit**: the new value becomes what the edit
-  // is compared against, and the caption names it until the two agree or the edit is applied. A
-  // read-only key has no edit to keep. False when no control's value changed.
+  // Loads one domain's current values after its store changed. Unedited controls show the new
+  // value. Edited controls keep their edit: the new value becomes the comparison baseline, and the
+  // caption shows it until they agree or the edit is applied. Read-only keys have no edits to keep.
+  // False if no control's value changed.
   bool refresh(const Registry &registry, std::string_view domain) {
     bool changed = false, kept = false;
     for (const auto &group : groups_) {
@@ -124,7 +123,7 @@ public:
     return changed;
   }
 
-  // Puts every control back to what its schema declares, without writing anything.
+  // Resets every control to its schema default, without writing anything.
   void restoreDefaults() {
     for (auto &owned : fields_) {
       auto &field = *owned;
@@ -136,11 +135,11 @@ public:
     status = "Preview defaults restored.";
   }
 
-  // Writes the edited controls back, one domain at a time. A domain is the unit a file and a
-  // validation cover, so each is updated atomically and saved on its own; the first that will not
-  // validate stops the rest, and the ones already written stay written. A key that was not edited
-  // here is not written, so a value another writer saved stays in the file. An array is written
-  // whole when any of its elements was edited.
+  // Writes edited controls back, one domain at a time. A domain is the unit of a file and of
+  // validation, so each is updated atomically and saved separately; the first that fails validation
+  // stops the rest, and those already written stay written. Unedited keys are not written, so
+  // values saved by another writer are preserved. An array is written whole when any element was
+  // edited.
   bool apply(Registry &registry, Diagnostic &error) {
     for (const auto &group : groups_) {
       std::vector<SettingUpdate> updates;
@@ -155,9 +154,8 @@ public:
         error = {group.name, "is not an installed settings domain"};
         return false;
       }
-      // A store speaks its own domain's paths, so the domain name comes off on the way in and goes
-      // back on whatever it says about a key, which is what makes a failure name the key a person
-      // typed rather than the tail of it.
+      // A store uses paths within its domain, so the domain name is stripped on the way in and
+      // added back to any key it reports, so failures name the full key the user typed.
       for (auto &update : updates) {
         update.path.erase(0, group.name.size() + 1);
       }
@@ -165,7 +163,7 @@ public:
         error.path = error.path.empty() ? group.name : group.name + "." + error.path;
         return false;
       }
-      // Back from the store, so that an edit spelled "1.50" shows as the "1.5" that was saved.
+      // Reloaded from the store, so an edit typed as "1.50" shows as the saved "1.5".
       for (size_t index = group.first; index < group.first + group.count; ++index) {
         auto &field = *fields_[index];
         if (const auto *value = element(field, registry.get(field.key))) {
@@ -180,7 +178,7 @@ public:
 
   bool empty() const { return fields_.empty(); }
 
-  // The control editing a key, for a test that has to type into one.
+  // The control editing a key, for tests that need to type into one.
   Field *field(std::string_view key) {
     for (auto &candidate : fields_) {
       if (candidate->key == key && !candidate->array) {
@@ -199,8 +197,8 @@ public:
     for (const auto &group : groups_) {
       body.push_back(label("group-" + std::to_string(&group - groups_.data()), group.heading));
       for (size_t index = group.first; index < group.first + group.count;) {
-        // An array's elements go in a scroll of their own, so that a long one does not push the
-        // rest of the form off the window.
+        // An array's elements go in their own scroll region so a long array does not push the rest
+        // of the form out of the window.
         if (fields_[index]->array) {
           const auto key = fields_[index]->key;
           std::vector<Element> items;
@@ -239,8 +237,7 @@ private:
     size_t count = 0;
   };
 
-  // Fields are built in place: ui::State is neither copyable nor movable, so one cannot be made
-  // somewhere else and put here.
+  // Fields are constructed in place, since ui::State can be neither copied nor moved.
   Field &add(std::string key, std::string title, std::string type, const Value &node) {
     fields_.push_back(std::make_unique<Field>());
     auto &field = *fields_.back();
@@ -251,8 +248,8 @@ private:
     return field;
   }
 
-  // A domain's heading is its path with the last component replaced by whatever its schema calls
-  // itself: "System / Display", "Apps / Settings".
+  // A domain's heading: its path with the last component replaced by the schema's title, as in
+  // "System / Display" or "Apps / Settings".
   static std::string heading(const std::string &name, const Value &document) {
     auto path = domain::pathFor(name);
     const auto last = path.rfind('/');
@@ -276,8 +273,8 @@ private:
     return type && type->isString() ? type->asString() : std::string();
   }
 
-  // The caption a control carries: the schema's title, then whatever of the range and the unit it
-  // declares. A person editing a number needs to know what it may be before being told it may not.
+  // A control's caption: the schema's title, then any range and unit it declares, so the user knows
+  // the limits before entering a value.
   static std::string caption(const Value &node, const std::string &fallback) {
     const auto *title = node.find("title");
     std::string result = title && title->isString() ? title->asString() : fallback;
@@ -331,9 +328,9 @@ private:
     }
   }
 
-  // An array becomes one control per element, which is as far as a schema-driven form goes without
-  // a way to add and remove rows. Its length is whatever the schema fixes it at, so a variable
-  // array is left to the file and the command line.
+  // An array becomes one control per element; a schema-driven form cannot go further without a way
+  // to add and remove rows. Its length is whatever the schema fixes, so variable-length arrays are
+  // edited in the file or from the command line.
   void addArray(const Value &node, const std::string &key, const std::string &name, bool readOnly) {
     const auto *items = node.find("items");
     const auto *minimum = node.find("minItems");
@@ -353,7 +350,7 @@ private:
     }
   }
 
-  // The part of a key's value one control shows: the value itself, or one element of an array.
+  // The part of a key's value one control shows: the value, or one array element.
   static const Value *element(const Field &field, const Value *value) {
     if (value == nullptr || !field.array) {
       return value;
@@ -363,7 +360,7 @@ private:
                : nullptr;
   }
 
-  // Records a value as the one the store holds. False when it already was.
+  // Records a value as the store's current value. False if it already was.
   static bool take(Field &field, const Value &value) {
     const bool flag = field.type == "boolean" && value.isBoolean() && value.asBoolean();
     auto text = field.type == "boolean" ? std::string() : text::format(value);
@@ -380,7 +377,7 @@ private:
                                    : field.content.get() != field.loaded;
   }
 
-  // The caption, naming the stored value when it changed underneath an edit that still differs.
+  // The caption, showing the stored value when it changed during an edit that still differs.
   static std::string title(const Field &field) {
     if (!field.external || !edited(field)) {
       return field.title;
@@ -481,8 +478,8 @@ private:
       std::vector<Element> buttons;
       for (const auto &choice : field.choices) {
         auto spelling = text::format(choice);
-        // By index rather than by reference: the element tree outlives this call, and a rebuild
-        // would leave a captured pointer naming a field that has moved.
+        // By index rather than by reference, since the element tree outlives this call, and a
+        // rebuild would move the field a captured pointer refers to.
         buttons.push_back(button(field.key + "-" + spelling, spelling,
                                  {lifetime.token(),
                                   [this, index, spelling] {
@@ -505,8 +502,8 @@ private:
     return ui::field(item.key + suffix(item), title(item), item.content.bind());
   }
 
-  // By pointer because ui::State is neither copyable nor movable, and because a field's address
-  // has to survive the vector growing while the form is being built.
+  // Held by pointer since ui::State can be neither copied nor moved, and a field's address must
+  // survive the vector growing while the form is built.
   std::vector<std::unique_ptr<Field>> fields_;
   std::vector<Group> groups_;
 };

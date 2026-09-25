@@ -37,10 +37,10 @@
 namespace desktop::volumes {
 namespace {
 
-// Both partitioning schemes are read here, because both are in use: a UEFI machine wants a GUID
-// partition table and the Raspberry Pi's firmware reads nothing but a master boot record. A GPT
-// announces itself with a record whose one entry covers the disk and is of the protective type; a
-// record without one is read as itself. See kernel/boot.md.
+// Both partitioning schemes are read, since both are used: UEFI machines use a GUID partition
+// table, and the Raspberry Pi firmware reads only a master boot record. A GPT is identified by a
+// protective MBR whose single entry covers the disk; any other MBR is read as an MBR. See
+// kernel/boot.md.
 constexpr size_t kRecordSize = 512;
 constexpr size_t kTableOffset = 446;
 constexpr size_t kEntrySize = 16;
@@ -52,17 +52,17 @@ constexpr size_t kTypeOffset = 4;
 constexpr size_t kFirstBlockOffset = 8;
 constexpr size_t kBlockCountOffset = 12;
 
-// A slot of no type is unused, which is how a table with one partition in it says that the other
-// three are not partitions of zero blocks.
+// A slot with no type is unused, so a table with one partition does not describe three zero-block
+// partitions.
 constexpr uint8_t kTypeEmpty = 0x00;
 
-// And what a record says when the real table is a GPT: one entry of this type, covering the disk,
-// so that a reader which knows only this format sees no free space to write into.
+// The protective MBR entry type for a GPT disk: one entry covering the disk, so a tool that only
+// understands MBR sees no free space.
 constexpr uint8_t kTypeProtective = 0xee;
 
-// The GUID partition table, which begins in the block behind the record. Its header states where
-// the entry array is and how big an entry is, but only a table laid out the ordinary way is read:
-// the array in the blocks directly behind the header, within what one read brings back.
+// The GUID partition table, starting in the block after the MBR. Its header gives the entry array's
+// location and entry size, but only the standard layout is supported: the array directly after the
+// header, within what one read returns.
 constexpr size_t kGptHeaderBlock = 1;
 constexpr size_t kGptHeaderSize = 92;
 constexpr size_t kGptSignatureSize = 8;
@@ -76,26 +76,25 @@ constexpr size_t kGptEntryCountOffset = 80;
 constexpr size_t kGptEntrySizeOffset = 84;
 constexpr size_t kGptEntryChecksumOffset = 88;
 
-// Within one entry. A type of all zeroes is an unused slot, the way a type byte of zero is in a
-// record -- and the array is mostly unused slots, since it is sized once and never trimmed.
+// Within one entry. An all-zero type is an unused slot, as a zero type byte is in an MBR; most of
+// the array is unused, since it is sized once.
 constexpr size_t kGptTypeSize = 16;
 constexpr size_t kGptFirstBlockOffset = 32;
 constexpr size_t kGptLastBlockOffset = 40;
 
-// What this reader will accept, which is what any partitioning tool writes: 128 entries of 128
-// bytes behind the header. The bound is what keeps the read below fixed in size.
+// The layout accepted, which every partitioning tool writes: 128 entries of 128 bytes after the
+// header. The bound keeps the read below fixed in size.
 constexpr uint32_t kGptMaxEntryCount = 128;
 constexpr uint32_t kGptMaxEntrySize = 128;
 constexpr uint64_t kGptMaxBlocks =
     kGptHeaderBlock + 1 + (kGptMaxEntryCount * kGptMaxEntrySize + kRecordSize - 1) / kRecordSize;
 
-// A record is addressed in 512-byte units whatever the device's own block size is, so a device that
-// does not agree has no table this can read. Both machines' virtio disks are 512.
+// An MBR uses 512-byte units regardless of the device's block size, so a device with a different
+// block size has no readable table. Both QEMU machines' virtio disks use 512.
 constexpr uint32_t kRecordBlockSize = 512;
 
-// Somewhere to read the front of a disk into: enough for a record, a GPT header and the whole
-// entry array behind it, rounded up to pages because a pageset is pages. One read rather than three
-// because the array is checksummed as a whole and a partial view of it cannot be checked.
+// A buffer for the start of a disk: an MBR, a GPT header and the whole entry array, rounded up to
+// pages. One read rather than three, since the array is checksummed as a whole.
 constexpr size_t kBufferSize = 0x5000;
 constexpr uint32_t kScanBlocks = static_cast<uint32_t>(kGptMaxBlocks);
 static_assert(kBufferSize >= kScanBlocks * kRecordSize,
@@ -111,9 +110,8 @@ uint64_t readLittle64(const uint8_t *from) {
          (static_cast<uint64_t>(readLittle(from + 4)) << 32);
 }
 
-// The checksum a GPT states over its header and over its entry array: the ordinary CRC-32, computed
-// a bit at a time because it runs over seventeen kilobytes once per disk at boot and a table would
-// cost more to keep than it saves.
+// The standard CRC-32 a GPT uses for its header and entry array, computed bitwise: it covers 17 KiB
+// once per disk at boot, so a lookup table would cost more than it saves.
 uint32_t checksum(const uint8_t *from, size_t size) {
   uint32_t value = 0xffffffff;
   for (size_t at = 0; at < size; ++at) {
@@ -126,10 +124,8 @@ uint32_t checksum(const uint8_t *from, size_t size) {
   return ~value;
 }
 
-// One block device, held open for as long as this process runs: the volumes cut out of it answer by
-// forwarding to it, so its channel and its client outlive discovery. Nothing closes them, for the
-// reason a service holds everything it is given -- this process ends when the machine has no
-// further use for it, and what it holds goes with it.
+// One block device, held open for the life of the process: the volumes carved from it forward to
+// it, so its channel and client outlive discovery.
 struct Disk {
   std::string name;
   base::Channel channel;
@@ -141,12 +137,11 @@ struct Disk {
   bool active = true;
 };
 
-// One partition, as a Block.
+// One partition, served as a Block.
 //
-// Every method forwards to the disk it was cut from with the partition's first block added, which
-// is the whole of what a partition is. The bounds check is not politeness: a caller holding this
-// holds the disk's channel at one remove, and the offset is the only thing between it and the rest
-// of the disk.
+// Every method forwards to the underlying disk with the partition's first block added. The bounds
+// check matters: a holder of this effectively holds the disk's channel, and the offset is all that
+// confines it to the partition.
 class Volume : public rpc::Block::Service {
 public:
   Volume(Disk &disk, uint64_t first, uint64_t count) : disk_(disk), first_(first), count_(count) {}
@@ -165,8 +160,8 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    // Taken out of the context before anything can go wrong, because a handler that fails without
-    // taking it leaves a handle nothing closes.
+    // Taken from the context before anything can fail, since a handler that fails without taking it
+    // leaks the handle.
     auto buffer = context.paramHandles.buffer;
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
@@ -242,12 +237,11 @@ public:
     co_return;
   }
 
-  // Forwarded whole, there being no such thing as flushing part of a device.
+  // Forwarded as is, since a device cannot flush part of its cache.
   //
-  // Which means a volume asking for one empties the cache of every other volume on the same disk as
-  // well. That is not a leak -- it tells a caller nothing and lets it change nothing -- and the
-  // alternative, refusing to flush a partitioned disk, would leave no volume able to promise
-  // anything about ordering.
+  // So flushing one volume flushes every other volume on the same disk. That leaks no information
+  // and grants no control, and the alternative, refusing to flush partitioned disks, would leave no
+  // volume able to guarantee ordering.
   base::rpc::Handled flush(FlushContext context) override {
     if (!disk_.active) {
       context.fail(SystemCallError::kCanceled);
@@ -269,8 +263,8 @@ public:
   }
 
 private:
-  // Subtraction rather than `block + count <= count_`, because that sum is where an unsigned
-  // overflow turns a request past the end into one that looks like it lands inside.
+  // Subtraction rather than `block + count <= count_`, since that sum could overflow and make a
+  // request past the end appear to fit.
   bool within(uint64_t block, uint32_t count) const {
     return (block <= count_) && (count <= count_ - block);
   }
@@ -289,12 +283,10 @@ public:
     registryTransport_.start();
   }
 
-  // Opens "devices", asks for the block class, and reads a partition table off each disk.
+  // Opens "devices", lists the block class, and reads each disk's partition table.
   //
-  // One coroutine start to finish rather than a task per disk. It used to have to be: the block
-  // drivers underneath took one request at a time and answered a second concurrent one kNotReady.
-  // They queue now, so this could fan out -- and does not, because what it would save is the
-  // latency of one sector read per disk and what it would cost is a join.
+  // One coroutine rather than a task per disk. The block drivers queue concurrent requests, so this
+  // could fan out, but it would save only one sector read's latency per disk at the cost of a join.
   base::Task discover() {
     auto request = registry_.openRequest();
     request.setName("devices");
@@ -365,16 +357,15 @@ public:
       }
     }
 
-    // Quiet, because asking for a name this layer does not have is an ordinary thing now: a file
-    // system is asked whether it reads every source there is, including the ones that were never
-    // volumes, and the answer it gives comes from trying to open one.
+    // Not logged: a file system is asked about every source, including ones that are not volumes,
+    // and answers by trying to open it, so unknown names are normal.
     if (!named) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    // One channel per caller, and this end of it is answered here rather than handed on. Unlike the
-    // Device Manager, which tells a driver about a caller, the partition layer is what replies.
+    // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
+    // tells a driver about a caller, the partition layer replies itself.
     auto pair = base::Channel::create();
     auto server =
         std::make_unique<rpc::Block::Server>(executor_, pair.second.handle(), *named->volume);
@@ -442,7 +433,7 @@ private:
 
     auto described = co_await disk->block->infoRequest().send();
     if (!described.ok()) {
-      desktop::base::logError("Asking %s about itself failed with %ld.", name.c_str(),
+      desktop::base::logError("Querying %s failed with %ld.", name.c_str(),
                               static_cast<long>(described.status()));
       co_return false;
     }
@@ -459,9 +450,9 @@ private:
           vmar.map(buffer, kBufferSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
                    vmar.start()));
 
-      // The front of the disk rather than its first block: a GUID partition table is a header and
-      // an array behind the record, and the array is checksummed whole. A disk shorter than that
-      // is read as far as it goes.
+      // The start of the disk rather than its first block, since a GPT is a header and an array
+      // after the MBR, and the array is checksummed as a whole. A shorter disk is read as far as it
+      // goes.
       auto blocks = static_cast<uint32_t>(std::min<uint64_t>(kScanBlocks, disk->blockCount));
       auto copy = buffer.duplicate(PagesetRights::kAll);
       auto readRequest = disk->block->readRequest();
@@ -550,12 +541,12 @@ private:
     volumeWaiters_.clear();
   }
 
-  // One volume, once its bounds have been checked against the disk. `where` says which table and
-  // slot it came from, for the log line that is the only record of how a disk was read.
+  // Adds one volume after checking its bounds against the disk. `where` says which table and slot
+  // it came from, for the log line recording how the disk was read.
   void take(Disk &disk, uint64_t first, uint64_t count, const char *where, unsigned index) {
-    // A table is data the disk supplied, so it is checked rather than believed. An entry running
-    // past the end of the device would otherwise become a volume whose bounds check passes on
-    // blocks the device does not have.
+    // A partition table is disk-supplied data, so it is checked rather than trusted. An entry
+    // extending past the device would otherwise become a volume whose bounds check accepts blocks
+    // the device lacks.
     if (!count || (first >= disk.blockCount) || (count > disk.blockCount - first)) {
       desktop::base::logWarning("%s %s %u lies outside the disk and is ignored.", disk.name.c_str(),
                                 where, index);
@@ -572,9 +563,9 @@ private:
     membershipChanged();
   }
 
-  // A record whose only entry covers the disk and is of the protective type. Anything else is read
-  // as a record in its own right, including a record with a protective entry beside real ones --
-  // that is not a layout any tool writes, and guessing at it would be guessing.
+  // A protective MBR: a single entry of the protective type covering the disk. Anything else,
+  // including a protective entry alongside real ones, is read as an MBR, since no tool writes that
+  // layout and there is no correct interpretation.
   static bool isProtective(const uint8_t *record) {
     if (record[kTableOffset + kTypeOffset] != kTypeProtective) {
       return false;
@@ -589,38 +580,36 @@ private:
     return true;
   }
 
-  // Cuts a GUID partition table into volumes. `front` is the first kScanBlocks blocks of the disk,
-  // and `blocks` how many of them were actually read -- a disk shorter than the table it claims to
-  // carry has no table this can read.
+  // Carves a GPT into volumes. `front` is the first kScanBlocks blocks of the disk, and `blocks`
+  // how many were read; a disk shorter than its claimed table has no readable table.
   void cutGuidTable(Disk &disk, const uint8_t *front, uint32_t blocks) {
     if (blocks <= kGptHeaderBlock) {
-      desktop::base::logWarning("%s is too short to hold the table it announces.",
+      desktop::base::logWarning("%s is too short for the partition table it announces.",
                                 disk.name.c_str());
       return;
     }
 
     const auto *header = front + kGptHeaderBlock * kRecordSize;
     if (memcmp(header, kGptSignature, kGptSignatureSize)) {
-      desktop::base::logWarning("%s announces a GUID partition table and carries none.",
+      desktop::base::logWarning("%s has a protective MBR but no GUID partition table.",
                                 disk.name.c_str());
       return;
     }
 
     auto headerSize = readLittle(header + kGptHeaderSizeOffset);
     if ((headerSize < kGptHeaderSize) || (headerSize > kRecordSize)) {
-      desktop::base::logWarning("%s states a %u-byte table header, which is not one.",
+      desktop::base::logWarning("%s has an invalid %u-byte partition table header.",
                                 disk.name.c_str(), headerSize);
       return;
     }
 
-    // The header's own checksum covers the header with that field zeroed, so it is computed over a
-    // copy. A header this reader cannot check is a header it does not use: the whole point of
-    // reading a table from a device is that the device may be lying about it.
+    // The header checksum covers the header with that field zeroed, so it is computed over a copy.
+    // A header that fails its checksum is not used, since the device may be wrong about it.
     uint8_t checked[kRecordSize];
     memcpy(checked, header, headerSize);
     memset(checked + kGptHeaderChecksumOffset, 0, sizeof(uint32_t));
     if (checksum(checked, headerSize) != readLittle(header + kGptHeaderChecksumOffset)) {
-      desktop::base::logWarning("%s carries a partition table header that does not check.",
+      desktop::base::logWarning("%s has a partition table header with a bad checksum.",
                                 disk.name.c_str());
       return;
     }
@@ -631,22 +620,19 @@ private:
     if ((entryBlock != kGptHeaderBlock + 1) || (entryCount > kGptMaxEntryCount) ||
         (entrySize < kGptFirstBlockOffset + 2 * sizeof(uint64_t)) ||
         (entrySize > kGptMaxEntrySize)) {
-      desktop::base::logWarning("%s lays its partition table out in a way this cannot read.",
-                                disk.name.c_str());
+      desktop::base::logWarning("%s has an unsupported partition table layout.", disk.name.c_str());
       return;
     }
 
     size_t arraySize = static_cast<size_t>(entryCount) * entrySize;
     if (entryBlock * kRecordSize + arraySize > static_cast<size_t>(blocks) * kRecordSize) {
-      desktop::base::logWarning("%s is too short to hold the partition table it states.",
-                                disk.name.c_str());
+      desktop::base::logWarning("%s is too short for its partition table.", disk.name.c_str());
       return;
     }
 
     const auto *entries = front + entryBlock * kRecordSize;
     if (checksum(entries, arraySize) != readLittle(header + kGptEntryChecksumOffset)) {
-      desktop::base::logWarning("%s carries a partition table that does not check.",
-                                disk.name.c_str());
+      desktop::base::logWarning("%s has a partition table with a bad checksum.", disk.name.c_str());
       return;
     }
 
@@ -668,12 +654,11 @@ private:
     }
   }
 
-  // Cuts the front of one disk into volumes. A record with no signature is not a partitioned disk,
-  // which is an ordinary thing for a disk to be -- a blank or unformatted medium is one -- and so
-  // is logged rather than treated as an error.
+  // Carves the start of one disk into volumes. An MBR without a signature is an unpartitioned disk,
+  // which is normal (blank or unformatted media), so it is logged at debug rather than as an error.
   void cut(Disk &disk, const uint8_t *front, uint32_t blocks) {
     if ((front[kSignatureOffset] != 0x55) || (front[kSignatureOffset + 1] != 0xaa)) {
-      desktop::base::logDebug("%s carries no partition table.", disk.name.c_str());
+      desktop::base::logDebug("%s has no partition table.", disk.name.c_str());
       return;
     }
 
@@ -710,7 +695,7 @@ private:
   uint64_t nextVolumeIndex_ = 0;
 };
 
-// What the Loader says to this process when somebody opened its name.
+// Called by the Loader when someone opens this service's name.
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Registry &registry)
@@ -739,23 +724,22 @@ int main(int, char *argv[], char *[]) {
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
   desktop::volumes::Registry registry(executor, bootstrap);
 
   try {
-    // Reading the tables first and answering afterwards, on the one executor, exactly as the Device
-    // Manager enumerates before it answers. The Loader is inside the open() that started this
-    // process and is waiting for the connect below, so nothing can ask anything until it is
-    // answered -- which is what makes the first list() see every volume rather than none.
+    // Read the tables first, then serve, on the one executor, as the Device Manager enumerates
+    // before serving. The Loader is inside the open() that started this process, waiting for the
+    // connect below, so the first list() sees every volume.
     desktop::volumes::ProviderImplementation answering(executor, registry);
     desktop::rpc::Provider::Server server(executor, provider, answering);
 
@@ -770,6 +754,6 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::base::logError("The partition layer's loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

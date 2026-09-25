@@ -12,18 +12,17 @@
 namespace desktop::compositor {
 namespace {
 
-// The order drivers/pointer.capnp declares them in.
+// In drivers/pointer.capnp's declaration order.
 constexpr uint8_t kMotionNone = 0;
 constexpr uint8_t kMotionAbsolute = 1;
 constexpr uint8_t kMotionRelative = 2;
 
-// And drivers/pointer.capnp's ButtonAction, in the order it declares them.
+// drivers/pointer.capnp's ButtonAction, in declaration order.
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
 
-// The one button a frame answers to. A divider is dragged and a caption button pressed with the
-// left button and with nothing else; what the others do over chrome is a menu, and there is no
-// menu.
+// The only button frames respond to. Dividers are dragged and caption buttons pressed with the left
+// button; other buttons over chrome would open a menu, and there is none.
 constexpr uint16_t kLeftButton = 1;
 
 bool isButton(Part part) { return part == Part::kMinimize || part == Part::kClose; }
@@ -117,8 +116,8 @@ Part Seat::part() const { return grabbed_ ? grab_ : partAt(pointing_.window, x_,
 void Seat::repoint() {
   pointing_.window = windowAt(x_, y_);
 
-  // Only buttons. Pointing at a border or at a caption changes no picture, so there is nothing for
-  // a frame to be told about one.
+  // Only buttons. Pointing at a border or caption changes nothing drawn, so the frame need not be
+  // told.
   auto part = partAt(pointing_.window, x_, y_);
   pointing_.hovered = isButton(part) ? part : Part::kNone;
 }
@@ -199,24 +198,24 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
 void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into) {
   windows_ = std::move(windows);
 
-  // The keyboard stays where it was put. Laying the windows out again is not somebody choosing a
-  // different one, so a rearrangement -- a window arriving, one leaving, a divider moving -- leaves
-  // the focus alone unless the window holding it has gone. Then it falls to the newest of what is
-  // left, because a screen with windows on it and nothing being typed at swallows every key.
+  // Keyboard focus stays put. Re-laying out windows (one arriving or leaving, a divider moving) is
+  // not a user choosing another window, so focus changes only if its window has gone. Then it moves
+  // to the newest remaining window, since windows on screen with none focused would swallow every
+  // key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
     refocus(windows_.empty() ? 0 : windows_.back().window, into);
   }
 
-  // A grab on a window that has gone is not a grab. The drag it was part of ends where the window
-  // did, which is what stops a release afterwards being a click on nothing.
+  // A grab on a departed window ends with the window, so a later release is not treated as a click
+  // on nothing.
   if (grabbed_ && placementOf(grabbed_) == nullptr) {
     grabbed_ = 0;
     grab_ = Part::kNone;
   }
 
-  // And the pointer follows the pointer. A window that moved out from under it is a leave even
-  // though nothing moved. A grab holds it where it is: a window being dragged is being dragged out
-  // from under the pointer every frame, and leaving it each time is not what happened.
+  // Pointer focus follows the pointer. A window that moved out from under a stationary pointer
+  // counts as a leave. A grab holds focus in place: a dragged window moves out from under the
+  // pointer every frame, and that is not leaving it.
   if (placed_ && !grabbed_) {
     repoint();
     enter(insideOf(x_, y_), into);
@@ -245,28 +244,27 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   }
 
   if (!placed_) {
-    // A button or a wheel before the pointer has ever said where it is. There is nowhere to send
-    // it: which window it belongs to is the question the position answers.
+    // A button or wheel event before the pointer has reported a position. There is nowhere to send
+    // it, since the position determines the window.
     return gesture;
   }
 
-  // A held button on a frame is a drag, and the pointer belongs to that frame until it comes up --
-  // wherever it has got to, because most of an edge drag happens outside the window.
+  // A button held on a frame is a drag, and the pointer belongs to that frame until release,
+  // wherever it goes, since most of an edge drag happens outside the window.
   //
-  // A drag on the caption reports nothing. There is nowhere for a tiled window to be moved to, and
-  // the grab is kept only so that the drag does not leak into the client underneath.
+  // A drag on the caption reports nothing: tiled windows cannot be moved. The grab is kept only so
+  // the drag does not leak into the client underneath.
   if (grabbed_ && grab_ != Part::kContent) {
     gesture.window = grabbed_;
 
-    // A held caption button follows the pointer: it comes back up when the pointer is dragged off
-    // it and goes down again when the pointer returns, so that a press can be seen to be taken
-    // back before the release that would have fired it.
+    // A held caption button follows the pointer: it releases visually when the pointer leaves and
+    // presses again when it returns, so the user can see a press being cancelled before releasing.
     pointing_.pressed =
         isButton(grab_) && chrome_.hit(grabFrame_, x_, y_) == grab_ ? grab_ : Part::kNone;
 
     if (resizes(grab_)) {
-      // Where the edges this grip moves have reached, carrying the offset the pointer took hold of
-      // them at so that an edge does not jump to the pointer on the first report of a drag.
+      // Where the grabbed edges have reached, keeping the offset at which the pointer grabbed them
+      // so the edge does not jump to the pointer on the first report.
       gesture.dragged = true;
       gesture.grip = grab_;
       gesture.x = static_cast<int32_t>(movesLeftEdge(grab_) ? grabFrame_.x : grabFrame_.right()) +
@@ -276,15 +274,15 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     }
 
     if (button == kLeftButton && action == kRelease) {
-      // A button fires only when the release is over the one the press went down on, which is what
-      // a Windows 2000 button does and what lets a press be taken back.
+      // A button fires only if released over the button it was pressed on, as in Windows 2000,
+      // which lets a press be cancelled.
       gesture.closed = grab_ == Part::kClose && chrome_.hit(grabFrame_, x_, y_) == grab_;
       pointing_.pressed = Part::kNone;
       grabbed_ = 0;
       grab_ = Part::kNone;
 
-      // The drag is over, so the pointer is merely over whatever it is over again -- which is the
-      // button it was just released on, if it was released on one.
+      // The drag is over, so the pointer is simply over whatever is under it again, which is the
+      // button it was released on, if any.
       repoint();
     }
 
@@ -295,11 +293,11 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     repoint();
     enter(insideOf(x_, y_), into);
 
-    // A press on anything but the content is the frame's. It takes the pointer and nothing of it
-    // reaches the client, which is the whole of what makes the chrome the compositor's.
+    // A press anywhere but the content belongs to the frame: it grabs the pointer and nothing
+    // reaches the client.
     if (button == kLeftButton && action == kPress && pointing_.window) {
-      // Wherever on the window it landed, and before anything else it does. Pressing a window is
-      // how one is chosen, and that holds for its border and its caption as much as its content.
+      // Wherever it landed, and first: pressing a window selects it, including its border and
+      // caption.
       refocus(pointing_.window, into);
 
       auto part = partAt(pointing_.window, x_, y_);
@@ -313,7 +311,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
 
         gesture.window = grabbed_;
 
-        // Held down rather than merely pointed at, which is a different picture.
+        // Pressed rather than hovered, which draws differently.
         pointing_.hovered = Part::kNone;
         pointing_.pressed = isButton(part) ? part : Part::kNone;
         return gesture;
@@ -326,8 +324,8 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     }
   }
 
-  // From here it is the client's. A grab on the content keeps it there even once the pointer has
-  // left, so a drag that began inside a window is that window's drag until the button comes up.
+  // From here the event belongs to the client. A grab on the content keeps it there after the
+  // pointer leaves, so a drag that began inside a window stays that window's until release.
   if (grabbed_ && grab_ == Part::kContent && button == kLeftButton && action == kRelease) {
     grabbed_ = 0;
     grab_ = Part::kNone;
@@ -342,8 +340,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   auto localY = y_;
   localTo(*placement, localX, localY);
 
-  // Motion first, so that a button arrives at a window that has already been told where the
-  // pointer is. A press and the place it happened are the same event to whoever receives them.
+  // Motion first, so a button event reaches a window that already knows where the pointer is.
   if (motion != kMotionNone && (x_ != was || y_ != wasY)) {
     Event event;
     event.kind = Input::kMotion;

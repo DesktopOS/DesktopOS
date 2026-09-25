@@ -11,12 +11,11 @@
 
 namespace desktop::kernel {
 
-// The archive itself, kept as a pageset so that user space can read what the kernel booted from.
-// Machine-specific startup fills this in once it knows where the boot loader put the blob, instead
-// of returning those pages to the free list, and nothing releases it: the memory is the archive,
-// and there is no second copy to hand out later.
+// The boot archive, kept as a pageset so user space can read what the kernel booted from. Machine
+// startup sets this once it knows where the boot loader placed the archive, instead of freeing
+// those pages, and it is never released: the memory is the archive, and there is no second copy.
 //
-// Null on a machine whose startup has not been taught to do that yet.
+// Null on machines whose startup does not do this.
 extern PagesetRef BootArchivePageset;
 
 } // namespace desktop::kernel

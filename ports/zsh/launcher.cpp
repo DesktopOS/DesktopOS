@@ -35,16 +35,9 @@ size_t vectorLength(char *const values[]) {
   return count;
 }
 
-// The child's environment, with PWD replaced by where this shell actually is.
-//
-// A working directory is not something a process can be given: there is no kernel record of one,
-// only the string the file library keeps, so what a child starts in is what its environment says --
-// see the constructor of Files in library/base-cpp/files.cpp. This is the one place that knows
-// the answer, so this is where it is written.
-//
-// Replaced rather than appended, because getenv() answers with the first match and zsh has its own
-// PWD in here already. What zsh calls the directory and what getcwd() reports are the same string
-// while there are no symbolic links, and if they ever differ it is getcwd() that is right.
+// Replaced rather than appended, since getenv() returns the first match and zsh already has its own
+// PWD here. zsh's directory name and getcwd()'s agree when there are no symbolic links; if they
+// differ, getcwd() is correct.
 std::vector<std::string> childEnvironment(char *const environment[], const std::string &directory) {
   std::vector<std::string> values;
   auto replaced = false;
@@ -73,12 +66,12 @@ bool passStream(ChannelHandle source, ChannelHandle &destination) {
          SystemCallError::kSuccess;
 }
 
-// A Stream this process serves, and the channels it has handed out for it.
+// A Stream this process serves, and the channels handed out for it.
 //
-// A child is given channels rather than descriptors -- see services/loader/loader.capnp -- so
-// anything the shell wants a child to read or write that is not already a channel has to be served
-// from here. Each handout is a channel pair and a server of its own, because a channel is one per
-// caller; what they have in common is the object below them.
+// Children receive channels rather than descriptors (see services/loader/loader.capnp), so anything
+// the shell wants a child to read or write that is not already a channel is served from here. Each
+// handout is a channel pair with its own server, since a channel serves one caller; they share the
+// object below.
 class ServedStream : public rpc::Stream::Service {
 public:
   explicit ServedStream(base::Executor &executor) : executor_(executor) {}
@@ -118,10 +111,10 @@ private:
   std::vector<std::unique_ptr<Endpoint>> endpoints_;
 };
 
-// The middle of a pipeline is a Stream service, not a kernel object. A write is kept pending when
-// the 64 KiB buffer is full, and a read is kept pending when it is empty. Those pending RPC calls
-// are the backpressure: neither child can outrun the other, and the shell never has to clone
-// itself merely to wait on both sides of a byte queue.
+// The middle of a pipeline is a Stream service, not a kernel object. A write stays pending while
+// the 64 KiB buffer is full, and a read while it is empty. Those pending calls provide
+// backpressure, so neither child outruns the other and the shell never needs to clone itself to
+// wait on both sides.
 class PipeStream : public ServedStream {
 public:
   using ServedStream::ServedStream;
@@ -257,9 +250,9 @@ private:
   bool readerOpen_ = true;
 };
 
-// Serves a shell descriptor to a child as a Stream. Existing inherited streams pass
-// their channels directly to avoid executor reentrancy. A descriptor of -1 discards
-// writes for >&-; unlike POSIX close redirection, those writes do not fail.
+// Serves a shell descriptor to a child as a Stream. Existing inherited streams pass their channels
+// directly to avoid executor reentrancy. A descriptor of -1 discards writes for >&-; unlike POSIX
+// close redirection, those writes do not fail.
 class FileStream : public ServedStream {
 public:
   FileStream(base::Executor &executor, int descriptor)
@@ -316,8 +309,8 @@ public:
     co_return;
   }
 
-  // A file is always ready, in both directions: reading it is a memcpy out of its pages and
-  // writing it is a memcpy in. There is nothing here for poll() to wait on.
+  // A file is always ready in both directions: reading and writing are copies to and from its
+  // pages, so there is nothing for poll() to wait on.
   base::rpc::Handled readiness(ReadinessContext context) override {
     context.results().setReadable(true);
     context.results().setWritable(true);
@@ -398,8 +391,8 @@ public:
         environmentList.set(entry, environment_[entry].c_str());
       }
 
-      // Where each of the three comes from: what the stage redirected, else the pipe if this
-      // stage is joined on that side, else what the shell's own descriptor is.
+      // Each of the three comes from the stage's redirection, else the pipe if the stage is
+      // connected on that side, else the shell's own descriptor.
       auto output = [&](ChannelHandle &into) {
         if (stages_[index].output >= 0) {
           into = fileStream(stages_[index].output);
@@ -426,9 +419,9 @@ public:
       if (stages_[index].error >= 0) {
         request.handles.standardError = fileStream(stages_[index].error);
       } else if (stages_[index].pipe_error) {
-        // Wherever the output went, asked for again rather than remembered: every one of the three
-        // sources hands out a channel per caller, so a second one is a second reader or writer of
-        // the same thing.
+        // The output source is requested again rather than reused: each of the three sources hands
+        // out a channel per caller, so a second request gives a second reader or writer of the same
+        // stream.
         streamsReady = streamsReady && output(request.handles.standardError);
       } else {
         streamsReady = streamsReady && shellStream(2, request.handles.standardError);
@@ -451,8 +444,9 @@ public:
       ++running_;
       executor_.spawn(wait(index));
 
-      // The controller may have received Ctrl-C while the Loader was answering. It had no handle
-      // for this child then; now it does, and the child must join the cancellation already chosen.
+      // The controller may have received Ctrl-C while the Loader was answering, before it had a
+      // handle for this child. It has one now, and the child must join the cancellation already
+      // decided.
       if (interrupted_) {
         (void)base::processTerminate(children_[index].handle(), 130);
         abortLaunch(index + 1, 130);
@@ -501,19 +495,18 @@ private:
     controllerChannel_.close();
   }
 
-  // What a child's descriptor should be, given what the shell's own descriptor is now.
-  //
-  // zsh has already applied any redirection the ordinary way, to its own table, so asking the
-  // descriptor is asking what the redirection said. One that is still a stream this process was
-  // given is that channel, duplicated -- the ordinary case, and the one where an invalid handle
-  // means the child opens the console for itself. One that is a file is served from here. One
-  // that was closed is served as a stream that discards.
-  // A descriptor this shell holds on a stage's behalf, served to the child that asked for it.
+  // Serves a descriptor this shell holds on a stage's behalf to the child that requested it.
   ChannelHandle fileStream(int descriptor) {
     files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
     return files_.back()->handout();
   }
 
+  // What a child's descriptor should be, given the shell's current descriptor.
+  //
+  // zsh has already applied any redirection to its own table, so the descriptor reflects it. A
+  // descriptor that is still a stream this process was given is passed as a duplicate of that
+  // channel, the common case, where an invalid handle means the child opens the console itself. A
+  // file is served from here. A closed descriptor is served as a stream that discards writes.
   bool shellStream(int descriptor, ChannelHandle &into) {
     int stream = -1;
     const auto *files = base::fileOperations();
@@ -629,8 +622,8 @@ private:
   base::Channel controllerChannel_;
   std::unique_ptr<rpc::TerminalForeground::Server> controllerServer_;
 
-  // One per redirected descriptor a child was given, kept until every child has ended: the child
-  // holds a channel to it and this is what is on the other end.
+  // One per redirected descriptor given to a child, kept until every child has ended: the child
+  // holds a channel to it.
   std::vector<std::unique_ptr<FileStream>> files_;
   std::vector<base::Process> children_;
   std::vector<bool> ended_;
@@ -667,8 +660,8 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   std::vector<desktop_zsh_pipeline_stage> normalized;
   normalized.reserve(count);
   for (size_t index = 0; index < count; ++index) {
-    // The stage as it was given, with only the path replaced. Copied rather than rebuilt field by
-    // field, so that a field added to the stage is carried without this having to be edited.
+    // The stage as given, with only the path replaced. Copied rather than rebuilt field by field,
+    // so fields added to the stage are carried over without editing this.
     normalized.push_back(stages[index]);
     normalized.back().path = paths[index].c_str();
   }

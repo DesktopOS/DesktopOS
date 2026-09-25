@@ -10,8 +10,8 @@
 # of capnp compile rather than something the generator discovers.
 
 enum HandleType {
-  # Any kind. For a field that carries whatever it was given, which a receiver then has nothing to
-  # check the arriving kind against.
+  # Any kind, for a field that passes through whatever it was given; the receiver has no expected
+  # kind to check against.
   any @0;
 
   addressSpace @1;

@@ -27,8 +27,7 @@ public:
     Payload payload;
   };
 
-  // The bounds this hands out from. Discards whatever was here, so it is a beginning rather than a
-  // resize.
+  // Sets the bounds to allocate from, discarding all existing spans.
   void reset(uintptr_t start, uintptr_t limit) {
     spans_.clear();
     start_ = start;
@@ -42,14 +41,14 @@ public:
   uintptr_t start() const { return start_; }
   uintptr_t limit() const { return limit_; }
 
-  // Room for a number of spans, taken while running out of memory still costs nothing. A caller
-  // rewriting several spans at once has no way back to the ones it replaced, so it asks for the
-  // room the rewrite could need before it begins and the insertions that follow cannot allocate.
+  // Reserves room for `spans` spans while running out of memory is still harmless. A caller
+  // rewriting several spans cannot restore the ones it replaced, so it reserves first and the
+  // insertions that follow cannot allocate.
   void reserve(size_t spans) { spans_.reserve(spans); }
 
   // Replaces every span in a range with `replacements`, which must tile the range exactly and in
-  // order. The complete new table is built beside the live one and swapped in only once it is
-  // finished, so an allocation or payload copy that throws leaves the allocator untouched.
+  // order. The new table is built alongside the live one and swapped in when complete, so a
+  // throwing allocation or payload copy leaves the allocator unchanged.
   void replace(uintptr_t start, size_t size, const std::vector<Span> &replacements) {
     assert(size && (size <= limit_) && (start >= start_) && (start <= limit_ - size));
 
@@ -96,11 +95,11 @@ public:
     spans_.swap(updated);
   }
 
-  // The lowest free range that fits, or zero when nothing does.
+  // Allocates the lowest free range that fits, or returns zero if none does.
   //
-  // Each candidate begins `gap` bytes after whatever precedes it, so that running off the end of
-  // one span faults instead of reaching the next. The guard is part of choosing an address and not
-  // part of the span, so allocateAt -- where the caller chose the address -- has none.
+  // Each candidate starts `gap` bytes after the preceding span, so running off the end of one
+  // faults instead of reaching the next. The gap is part of choosing an address, not part of the
+  // span, so allocateAt (where the caller chose the address) adds none.
   uintptr_t allocate(size_t size, size_t gap, const Payload &payload) {
     auto address = findFree(size, gap);
     if (address) {
@@ -110,12 +109,11 @@ public:
     return address;
   }
 
-  // The address allocate would choose, without taking it.
+  // The address allocate would choose, without allocating it.
   //
-  // Two searches where one would do, for a caller whose payload is not known until the address is:
-  // a mapping records where in a pageset its first page comes from, which is a different number
-  // depending on where the mapping lands. Nothing may be inserted before that number is right,
-  // because it is part of what decides whether this span joins the one beside it.
+  // For callers whose payload depends on the address: a mapping records the pageset offset of
+  // address zero, which depends on where it lands. The payload must be right before inserting,
+  // since it decides whether the span merges with its neighbour.
   uintptr_t findFree(size_t size, size_t gap) const {
     if (!size) {
       return 0;
@@ -138,15 +136,14 @@ public:
     return cursor;
   }
 
-  // The same at an address the caller chose. Parts of the range already carrying an equal payload
-  // are left exactly as they are -- which is what makes allocating over memory that is already
-  // allocated free of charge -- and anything else in the way is refused.
+  // Allocates at the caller's address. Parts of the range already carrying an equal payload are
+  // left unchanged (so re-allocating over an identical allocation is free), and anything else in
+  // the way is refused.
   //
-  // Nothing is written until the whole range has been found acceptable, because a call that fails
-  // has to leave the region as it was.
+  // Nothing is written until the whole range is known to be acceptable, so a failed call changes
+  // nothing.
   bool allocateAt(uintptr_t start, size_t size, const Payload &payload) {
-    // Arranged so that neither comparison can wrap, which a request larger than the whole range
-    // would otherwise do.
+    // Arranged so neither comparison can wrap for a request larger than the range.
     if (!size || (size > limit_) || (start < start_) || (start > limit_ - size)) {
       return false;
     }
@@ -157,7 +154,7 @@ public:
     for (auto cursor = start; cursor < limit;) {
       auto span = find(cursor);
       if (!span) {
-        // A hole runs to whatever occupies the next address, or to the end of the request.
+        // A hole extends to the next occupied address or the end of the request.
         auto next = following(cursor);
         auto end = std::min(limit, next ? next->start : limit);
         holes.push_back(Span{cursor, end, payload});
@@ -172,7 +169,7 @@ public:
       cursor = span->limit;
     }
 
-    // The holes were found before anything moved, and filling one cannot close another.
+    // The holes were found before anything changed, and filling one cannot close another.
     for (const auto &hole : holes) {
       insert(hole.start, hole.limit, payload);
     }
@@ -180,8 +177,8 @@ public:
     return true;
   }
 
-  // The span covering the address, or null. Allocation free and const: this is what the page fault
-  // handler calls.
+  // The span covering the address, or null. Const and allocation-free, since the page fault handler
+  // calls it.
   const Span *find(uintptr_t address) const {
     auto span = following(address);
     if (!span || (span->start > address)) {
@@ -191,8 +188,7 @@ public:
     return span;
   }
 
-  // Gives the range back, trimming and splitting whatever it runs through. A part of it that is
-  // already free is not an error.
+  // Frees the range, trimming and splitting spans it crosses. Parts already free are not an error.
   void release(uintptr_t start, size_t size) {
     if (!size) {
       return;
@@ -214,7 +210,7 @@ public:
       }
 
       if ((span.start < start) && (span.limit > limit)) {
-        // The range is strictly inside, so what is left is two spans rather than one.
+        // The range is strictly inside the span, leaving two spans.
         auto tail = Span{limit, span.limit, span.payload};
         span.limit = start;
         spans_.insert(spans_.begin() + i + 1, tail);
@@ -232,8 +228,8 @@ public:
   }
 
 private:
-  // The first span that ends past the address, which is the only one that can contain it and
-  // otherwise the one that follows it.
+  // The first span ending after the address: the only one that can contain it, otherwise the next
+  // one.
   const Span *following(uintptr_t address) const {
     auto position =
         std::lower_bound(spans_.begin(), spans_.end(), address,
@@ -242,8 +238,7 @@ private:
     return (position == spans_.end()) ? nullptr : &*position;
   }
 
-  // Records a range that is known to be free, joining it to a neighbour carrying the same payload
-  // rather than leaving two spans that describe one thing.
+  // Records a free range as allocated, merging with a neighbour that has the same payload.
   void insert(uintptr_t start, uintptr_t limit, const Payload &payload) {
     auto position =
         std::lower_bound(spans_.begin(), spans_.end(), start,

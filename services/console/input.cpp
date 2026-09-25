@@ -11,8 +11,8 @@ namespace desktop::console {
 namespace {
 bool isLetter(::Key key) { return (key >= ::Key::A) && (key <= ::Key::Z); }
 
-// What holding Control makes of a character, which is what the character was always called: the
-// letter or the punctuation between @ and _, less the two bits that make it printable.
+// The character Control produces: the letter or punctuation between @ and _, with the two bits that
+// make it printable cleared.
 char controlled(char character) {
   if (character == '?') {
     return 0x7f;
@@ -88,9 +88,9 @@ char Input::characterFor(::Key key) const {
   }
 }
 
-// The sequences in services/terminal.md, which are the ones the screen understands going the other
-// way. They exist only in raw mode: the console's own line editing is Backspace and Enter, and a
-// key that needs a cursor belongs to whoever asked for the cursor.
+// The sequences in services/terminal.md, the same ones the screen interprets for output. Only sent
+// in raw mode: the console's line editing uses only Backspace and Enter, and keys that need a
+// cursor belong to the program that controls it.
 const char *Input::sequenceFor(::Key key) {
   switch (key) {
   case ::Key::ESCAPE:
@@ -137,8 +137,8 @@ std::string Input::edit(::Key key, char character) {
     }
     editing_.pop_back();
 
-    // Move back, blank the cell, and move back again. The screen's backspace moves the cursor and
-    // leaves what is there, because that is what a terminal's does and what a line editor needs.
+    // Move back, blank the cell, and move back again. The screen's backspace moves without erasing,
+    // like a terminal's, which is what line editors expect.
     return mode_.echo ? "\b \b" : "";
   }
 
@@ -221,8 +221,8 @@ std::string Input::accept(::Key key, ::KeyAction action) {
       return {};
     }
 
-    // A key held with Control is one the line discipline has nothing to do with: it would be an
-    // invisible byte in the middle of a line nobody could edit back out.
+    // Control combinations are ignored by the line discipline, since they would be invisible bytes
+    // that could not be edited out of the line.
     return control() ? std::string{} : edit(key, characterFor(key));
   }
 
@@ -312,9 +312,8 @@ void Input::fill(const std::string &pending) {
     return;
   }
 
-  // Either terminator commits a line, because a line typed in raw mode ended with the carriage
-  // return the keyboard sends and one typed in canonical mode ended with the newline this made
-  // of it.
+  // Either terminator commits a line: a line typed in raw mode ends with the keyboard's carriage
+  // return, and one typed in canonical mode with the newline it was translated to.
   for (auto character : pending) {
     if ((character == '\r') || (character == '\n')) {
       editing_ += '\n';

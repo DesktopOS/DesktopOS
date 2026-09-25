@@ -18,25 +18,24 @@ namespace desktop::kernel {
 // Free blocks use bitmaps because unmapped addresses cannot store free-list links.
 // Requests round up to a power of two; physical pages are committed separately.
 
-// How many pages the kernel has behind its own address space, maintained by the two calls at the
-// bottom of this file. Relaxed, because nothing orders anything against a total.
+// Pages committed into the kernel's address space, maintained by the two functions at the end of
+// this file. Relaxed, since nothing is ordered against a total.
 static std::atomic<uint64_t> KernelPages;
 
 static constexpr size_t kNumPages = 0x40000;
 static void *const kPoolBase = reinterpret_cast<void *>(0xfffffe8000000000);
 
-// The largest block is the whole pool, so the region starts life as one block and the buddy of an
-// index is a plain exclusive-or on it -- there is no base to subtract out first, as there is over
-// physical memory, where a region begins wherever the firmware said.
+// The largest block is the whole pool, so the pool starts as one block and a buddy index is a plain
+// XOR, with no base to subtract (unlike physical memory, whose regions start wherever the firmware
+// says).
 static_assert((size_t{1} << kPoolMaxOrder) == kNumPages);
 
-// The index of no block. Not kNoBlock, which is the physical allocator's sentinel and a page count
-// into a region rather than a page count into the pool.
+// Index of no block. Distinct from kNoBlock, the physical allocator's sentinel, which is a page
+// index within a region.
 static constexpr size_t kNoPoolBlock = ~size_t{0};
 
-// Order `order` divides the pool into this many blocks, and needs this many words to say which of
-// them are there. Both are constant expressions, so the arrays below are sized at compile time and
-// an order's place in them costs nothing to find at run time.
+// Blocks at `order`, and bitmap words needed to track them. Both are constant expressions, so the
+// arrays below are sized at compile time and each order's offset is free to compute.
 static constexpr size_t slotsInOrder(unsigned order) { return kNumPages >> order; }
 static constexpr size_t wordsInOrder(unsigned order) { return (slotsInOrder(order) + 63) / 64; }
 static constexpr size_t summaryWordsInOrder(unsigned order) {
@@ -61,20 +60,17 @@ static constexpr size_t summaryOffset(unsigned order) noexcept {
   return offset;
 }
 
-// Whether a block of exactly this order begins here, and whether it is free. Two questions rather
-// than one because an allocated block still has to say how big it is: that is what lets a caller
-// give a reservation back by naming its address alone.
+// Whether a block of exactly this order starts at each index, and whether it is free. Allocated
+// blocks keep their start bit so their size is known when freed by address alone.
 static uint64_t BlockStart[orderOffset(kPoolOrderCount)];
 static uint64_t BlockFree[orderOffset(kPoolOrderCount)];
 
-// One bit per word of BlockFree, so that finding a free block is not the scan this allocator
-// replaced. A summary word covers sixty-four bitmap words, which answers order zero's whole
-// gigabyte in sixty-four reads and every order above five in one.
+// One bit per word of BlockFree, so finding a free block does not require a linear scan. A summary
+// word covers 64 bitmap words: 64 reads for all of order zero, and one for every order above five.
 static uint64_t FreeSummary[summaryOffset(kPoolOrderCount)];
 
-// Kept rather than walked, for the same reason the physical allocator keeps them: they are what the
-// statistics print and what the self test compares, and walking a bitmap under the pool lock to
-// answer either would be absurd.
+// Maintained rather than computed, as in the physical allocator: they are used by the statistics
+// and the self test, and walking a bitmap under the pool lock to compute them would be wasteful.
 static uint32_t FreeBlocks[kPoolOrderCount];
 static size_t FreePages;
 
@@ -109,8 +105,8 @@ static void clearStart(unsigned order, size_t index) {
   clearBit(BlockStart + orderOffset(order), index >> order);
 }
 
-// The summary bit stands for a whole word of the bitmap, so it goes up with the first block in that
-// word and only comes down with the last.
+// A summary bit covers a whole bitmap word, so it is set with the word's first free block and
+// cleared with its last.
 static void addFree(unsigned order, size_t index) {
   auto slot = index >> order;
   setBit(BlockFree + orderOffset(order), slot);
@@ -147,12 +143,11 @@ static size_t findFree(unsigned order) {
   return kNoPoolBlock;
 }
 
-// The order of the block beginning at `index`, or kPoolOrderCount if no block begins there.
+// The order of the block starting at `index`, or kPoolOrderCount if none starts there.
 //
-// Only one order can claim an index, because a block is entered in BlockStart at the order it is
-// and nowhere else. An index that is not aligned to an order cannot be a block of that order at
-// all, which is what the alignment test is for: without it, the bits of a block that does begin at
-// a lower index would answer for one that does not begin here.
+// Only one order can claim an index, since a block's start bit is set only at its own order. The
+// alignment check rules out orders the index is not aligned to; otherwise a block starting at a
+// lower index could be mistaken for one starting here.
 static unsigned orderAt(size_t index) {
   for (unsigned order = 0; order < kPoolOrderCount; ++order) {
     if (!(index & ((size_t{1} << order) - 1)) && isStart(order, index)) {
@@ -163,10 +158,9 @@ static unsigned orderAt(size_t index) {
   return kPoolOrderCount;
 }
 
-// The block an address falls inside, which is not necessarily one that begins there. Exactly one
-// block covers any pool page, and every candidate this tries covers the index by construction, so
-// the first order that answers is the right one -- a smaller block reaching the same index would
-// have to begin at a page the covering block has no start bit on.
+// The block containing an address, which need not start there. Exactly one block covers any pool
+// page, and every candidate tried covers the index by construction, so the first order that matches
+// is correct.
 static unsigned orderCovering(size_t index, size_t &base) {
   for (unsigned order = 0; order < kPoolOrderCount; ++order) {
     base = index & ~((size_t{1} << order) - 1);
@@ -178,10 +172,8 @@ static unsigned orderCovering(size_t index, size_t &base) {
   return kPoolOrderCount;
 }
 
-// The pool page an address is on, with everything that is not a pool address turned into a panic.
-//
-// The assert this replaces had a lower bound and no upper one, so an address above the pool -- a
-// direct map pointer, say -- indexed the bitmap far past its end and wrote whatever was there.
+// The pool page index of an address, panicking for anything outside the pool (for example a direct
+// map pointer, which would otherwise index far past the bitmap).
 static size_t pageIndex(const void *address) {
   if ((address < kPoolBase) || (address >= addPtr(kPoolBase, kNumPages * kPageSize))) {
     panic("An address outside the pool was given back to it");
@@ -191,8 +183,8 @@ static size_t pageIndex(const void *address) {
          kPageSize;
 }
 
-// The whole of the locked work behind a reservation. Returns kNoPoolBlock rather than throwing, so
-// that the caller reports the shortage in its own terms.
+// The locked part of reserving. Returns kNoPoolBlock rather than throwing, so the caller can report
+// the shortage itself.
 static size_t takeBlock(unsigned order) {
   Spinlock::Region lock(poolLock);
 
@@ -205,8 +197,8 @@ static size_t takeBlock(unsigned order) {
     removeFree(available, index);
     clearStart(available, index);
 
-    // Split down, keeping the lower half each time and putting the upper half back. Keeping the
-    // lower half is what makes the address that comes out the address the block started at.
+    // Split down, keeping the lower half each time and freeing the upper half, so the returned
+    // address is the block's start.
     while (available > order) {
       --available;
       auto buddy = index + (size_t{1} << available);
@@ -222,11 +214,11 @@ static size_t takeBlock(unsigned order) {
   return kNoPoolBlock;
 }
 
-// The order of the block at `index`, with every way of naming it wrongly turned into a panic first.
+// The order of the block at `index`, panicking on anything that is not an allocated block start.
 //
-// The block stays allocated, so the caller can take its pages down outside the lock and nothing
-// else can reach them while it does. The state is checked here and not by the caller, because a
-// check outside the lock is two processors freeing the same reservation and both finding it in use.
+// The block stays allocated so the caller can unmap its pages outside the lock without anything
+// else reaching them. The state is checked here rather than by the caller, since a check outside
+// the lock could let two processors free the same reservation.
 static unsigned claimBlock(size_t index) {
   Spinlock::Region lock(poolLock);
 
@@ -248,9 +240,8 @@ static void releaseBlock(size_t index, unsigned order) {
   FreePages += size_t{1} << order;
   clearStart(order, index);
 
-  // Merge upwards for as long as the other half of the block this one was split out of is itself
-  // free and unsplit. A buddy that has been split is still a start bit at a lower order, which is
-  // why both questions are asked and not just whether it is free.
+  // Merge upward while the buddy is free and unsplit. A split buddy still has a start bit at a
+  // lower order, which is why both conditions are checked.
   while (order < kPoolMaxOrder) {
     auto buddy = index ^ (size_t{1} << order);
     if (!isStart(order, buddy) || !isFree(order, buddy)) {
@@ -268,9 +259,8 @@ static void releaseBlock(size_t index, unsigned order) {
   addFree(order, index);
 }
 
-// Every way a commit or a decommit can name something the pool did not hand out, turned into a
-// panic before a page table entry is touched. Under the lock because the block it reads is one
-// another processor may be splitting or merging.
+// Panics on any commit or decommit of something the pool did not hand out, before touching a page
+// table entry. Under the lock because another processor may be splitting or merging the block.
 static void checkCommittable(size_t index, size_t pages) {
   Spinlock::Region lock(poolLock);
 
@@ -290,15 +280,15 @@ static void checkCommittable(size_t index, size_t pages) {
   }
 }
 
-// How many pages come down between shootdowns.
+// Pages unmapped between invalidations.
 //
-// The addresses of the pages being given back have to outlive the invalidation -- a page returned
-// while an entry still names it can be handed to another processor and zeroed underneath whoever is
-// still translating through the stale entry it left behind -- and this is where they wait. A fixed
-// array rather than a vector because the kernel heap gives slabs back through here, and a vector
-// growing would ask the heap for room from inside it.
+// Freed pages must be held until after the invalidation, since a page freed while a stale TLB entry
+// still names it could be reallocated and zeroed under a processor still using it. A fixed array
+// rather than a vector because the kernel heap returns slabs through here, and growing a vector
+// would allocate from inside the heap.
 //
-// A run that gives nothing back never fills it, and so costs one invalidation however long it is.
+// A run that frees nothing never fills the batch, so it costs one invalidation regardless of
+// length.
 static constexpr size_t kUnmapBatch = 64;
 
 size_t unmapPageRange(void *address, size_t pages, bool freePages) {
@@ -334,15 +324,15 @@ size_t unmapPageRange(void *address, size_t pages, bool freePages) {
   return detached;
 }
 
-// What becomes of the pages behind a reservation when it goes back.
+// What happens to a reservation's pages when it is freed.
 enum class Decommit {
-  // Nothing. The caller has already taken them down, which is what decommitPages is for.
+  // Nothing: the caller already unmapped them, via decommitPages.
   kNone,
 
-  // They go back to the physical allocator, because the pool is where they came from.
+  // Returned to the physical allocator, since the pool allocated them.
   kFree,
 
-  // They are only unmapped, because they belong to whoever asked for them to be mapped.
+  // Only unmapped, since they belong to whoever asked for them to be mapped.
   kUnmap,
 };
 
@@ -354,15 +344,15 @@ static void releaseReservation(void *address, Decommit decommit) {
   if (decommit != Decommit::kNone) {
     auto taken = unmapPageRange(address, pages, decommit == Decommit::kFree);
 
-    // Only the pages commitPages counted. A reservation being unmapped rather than freed is io
-    // space, whose pages are a device's registers and were never the kernel's to hold.
+    // Only pages commitPages counted. Unmapped reservations are I/O space, whose pages are device
+    // registers the kernel never owned.
     if (decommit == Decommit::kFree) {
       KernelPages.fetch_sub(taken, std::memory_order_relaxed);
     }
   }
 
-  // Every page of the block, including the ones past the request that were never committed. Those
-  // are reserved rather than mapped, which is exactly what freePte expects.
+  // Every page of the block, including those past the request that were never committed. Those are
+  // reserved but not mapped, which is what freePte expects.
   for (size_t i = 0; i < pages; ++i) {
     freePte(addPtr(address, i * kPageSize));
   }
@@ -382,12 +372,11 @@ void initializePool() {
 }
 
 void *reserveMapping(size_t size) {
-  // The bitmap this replaced needed no initialization, being zeroed .bss, so nothing had to run
-  // before the first reservation. A free list does, and this is what says so rather than handing
-  // out an address the allocator does not believe it owns.
+  // initializePool must have run: the free lists need initialization, and allocating before it
+  // would hand out an address the allocator does not know it owns.
   assert(PoolInitialized);
 
-  // At least one page, so that a request for nothing still produces a block that can be given back.
+  // At least one page, so a zero-byte request still produces a block that can be freed.
   auto pages = std::max<size_t>(alignUp(size, kPageSize) / kPageSize, 1);
   auto order = ceilLog2(pages);
 
@@ -399,9 +388,9 @@ void *reserveMapping(size_t size) {
 
   auto address = addPtr(kPoolBase, index * kPageSize);
 
-  // Every page of the block and not only the pages asked for. The block is the unit that comes
-  // back, so its entries have to be there across the whole of it: freeReservation is told an
-  // address and nothing else, and works the rest out from the order that was recorded here.
+  // Reserve entries for every page of the block, not just those requested. The block is what gets
+  // freed, and freeReservation is only given an address; it works out the rest from the recorded
+  // order.
   size_t highest = 0;
   try {
     for (; highest < (size_t{1} << order); ++highest) {
@@ -452,19 +441,16 @@ void commitPages(void *start, size_t size, MemoryPermissions permissions) {
     throw;
   }
 
-  // Counted here because this is the one place the kernel takes a page of memory for itself.
-  // Everything the kernel grows reaches it: the slab allocator, a thread's kernel stack, a
-  // pageset's slot table, the vector behind a range allocator. Counting the callers instead would
-  // be a list to keep up to date, and one that fell behind silently.
+  // Counted here because this is the only place the kernel takes pages for itself: slab growth,
+  // kernel stacks, pageset slot tables and range allocator storage all come through here.
   //
-  // The matching subtractions are wherever those pages go back, which is not only decommitPages:
-  // freePool takes a whole block down through releaseReservation without passing through it.
+  // The matching subtractions are wherever those pages are released, which includes freePool's path
+  // through releaseReservation as well as decommitPages.
   KernelPages.fetch_add(pages, std::memory_order_relaxed);
 }
 
-// Rounded the same way commitPages rounds. The two disagreed -- one counted the pages a span
-// touches and the other the pages a size covers -- so an unaligned start committed a page that the
-// matching decommit then left behind.
+// Rounds the same way commitPages does, so an unaligned start does not leave a committed page
+// behind.
 void decommitPages(void *address, size_t size) {
   auto pages = pagesInSpan(address, size);
   checkCommittable(pageIndex(address), pages);
@@ -492,8 +478,8 @@ void *mapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions
 }
 
 void unmapIoSpace(void *address) {
-  // The pointer mapIoSpace returned carries whatever offset the physical address had within its
-  // page, and the reservation began at the start of that page.
+  // The pointer mapIoSpace returned includes the physical address's offset within its page; the
+  // reservation starts at the page boundary.
   releaseReservation(pageAlign(address), Decommit::kUnmap);
 }
 
@@ -512,7 +498,7 @@ void poolInfo(desktop::SystemPoolInfo &into) {
 }
 
 void dumpPoolMemory() {
-  // Out of the same reader the system call answers from, for the reason dumpPhysicalMemory is.
+  // Uses the same data as the system call, as dumpPhysicalMemory does.
   desktop::SystemPoolInfo described;
   poolInfo(described);
 
@@ -520,8 +506,8 @@ void dumpPoolMemory() {
             described.pages * kPageSize / 0x100000, kPoolBase);
 
 #ifdef DBG
-  // One line rather than one an order, because DbgPrintf puts a file and a line number in front of
-  // every call and nineteen of those would bury the numbers.
+  // Built into one line, since DbgPrintf prefixes every call with a file and line and nineteen of
+  // those would bury the numbers.
   char blocks[256];
   size_t offset = 0;
   for (unsigned order = 0; (order < kPoolOrderCount) && (offset < sizeof(blocks)); ++order) {

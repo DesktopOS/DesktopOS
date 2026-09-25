@@ -30,16 +30,14 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     throw InvalidParameterException();
   }
 
-  // Whatever it was set to before is given up here, which is what setting an armed timer has to
-  // mean: a caller arming one is saying when it wants to be told next, not asking whether anybody
-  // else already had an answer pending.
+  // Setting an armed timer replaces the previous setting: the caller is saying when it next wants
+  // to be notified.
   cancel();
 
-  // Reset timer to unsignalled state. After this point, any thread attempting to wait on this
-  // timer will block.
+  // Reset to unsignalled; waits from here on block.
   unsignal();
 
-  // All timer operations are protected by the timer queue lock.
+  // Timer state is protected by the timer queue lock.
   {
     Spinlock::Region lock(TimerQueueLock);
 
@@ -53,7 +51,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
       break;
 
     case Type::kRelative:
-      // Expiration times are always tracked as absolute times.
+      // Expiration times are stored as absolute times.
       minExpiration_ = creationTime_ + minExpiration;
       maxExpiration_ = creationTime_ + maxExpiration;
       break;
@@ -63,7 +61,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     }
   }
 
-  // If the timer expiration is before the current time, signal the timer.
+  // If the expiration has already passed, signal now.
   if (minExpiration_ <= creationTime_) {
     minExpiration_ = 0;
     maxExpiration_ = 0;
@@ -71,8 +69,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     return;
   }
 
-  // Insert into timer queues and take a reference, which will be closed when the timer is
-  // expired.
+  // Insert into the timer queues with a reference, released when the timer expires.
   reference();
 
   {
@@ -81,13 +78,13 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     TimerQueueMin.insert(*this);
   }
 
-  // Make sure the CPU will fire its timer no later than the maximum expiration time.
+  // Ensure the CPU timer fires no later than the maximum expiration.
   requestTimer(maxExpiration_);
 }
 
 bool Timer::cancel() {
-  // A reference of its own, because what follows drops the one the queues held and this must still
-  // be here to say whether it found anything.
+  // Hold a reference, since what follows drops the queues' reference and this must survive to
+  // report the result.
   TimerRef self(this);
 
   {
@@ -102,7 +99,7 @@ bool Timer::cancel() {
     maxExpiration_ = 0;
   }
 
-  // Outside the lock, because it can be the last reference and a destructor is arbitrary kernel
+  // Outside the lock, since this may be the last reference and a destructor is arbitrary kernel
   // code.
   close();
   return true;

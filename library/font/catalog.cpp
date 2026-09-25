@@ -14,17 +14,17 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// The half of this library that touches a file, kept apart from face.cpp so that the rasterizing
-// half compiles for the build machine. That is the split services/compositor makes between
-// compositor.cpp and the four files beside it, and for the same reason.
+// The file-access half of this library, kept separate from face.cpp so the rasterizing half
+// compiles for the build machine, as services/compositor separates compositor.cpp from the files
+// beside it.
 namespace desktop::font {
 namespace {
 
-// Where the system's fonts are installed, which is beside its libraries and its programs on the
-// system volume. Read-only and sealed, so a mapping of one is shared by everything that opens it.
+// The installed fonts, on the read-only system volume beside the libraries and programs, so a
+// mapping of one is shared by every process that opens it.
 //
-// One directory and no search path. A path is a thing to configure, and there is nothing yet that
-// installs a font: the four files here are laid down by the build.
+// One directory and no search path, since nothing installs fonts yet: the build lays down the files
+// here.
 constexpr const char *kDirectory = "/Desktop/Fonts/";
 constexpr const char *kExtension = ".ttf";
 
@@ -56,9 +56,8 @@ std::unique_ptr<Font> Font::open(std::string_view name) {
 
   auto length = static_cast<size_t>(about.st_size);
 
-  // MAP_PRIVATE and not MAP_SHARED, because nothing writes to a font and a private mapping of a
-  // file that is never written is the file's own pages until somebody does. The descriptor is not
-  // needed once the mapping exists: what holds the file open is the mapping.
+  // MAP_PRIVATE, since nothing writes to a font and a private mapping that is never written shares
+  // the file's pages. The descriptor can be closed once the mapping exists.
   auto *window = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, file, 0);
   close(file);
 

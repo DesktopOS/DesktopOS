@@ -30,32 +30,29 @@ typedef boost::intrusive_ptr<Process> ProcessRef;
 typedef int (*ThreadFunction)(void *context);
 typedef boost::intrusive_ptr<Thread> ThreadRef;
 
-// One run of I/O ports a process may reach from ring three. Meaningful only on x86-64; nothing
-// grants one on aarch64, which has no I/O space.
+// A range of I/O ports a process may access from ring three. x86-64 only; aarch64 has no I/O space.
 struct IoPortRange {
   uint32_t base;
   uint32_t count;
 };
 
-// How many separate runs one process may hold. Four is more than the drivers here ask for -- the
-// PS/2 controller's two registers are one run -- and a fixed bound is what keeps loading them into
-// a task state segment a cost the thread switch can pay.
+// Maximum ranges per process. Four is more than any driver needs (the PS/2 controller's two
+// registers are one range), and a fixed bound keeps loading them into the TSS cheap enough for a
+// thread switch.
 inline constexpr unsigned kMaxIoPortRanges = 4;
 
-// Declared ahead of Thread, which befriends it, because an attribute has to appear on a function's
-// first declaration and a friend declaration is not one. What it does is described where the rest
-// of the kernel's own interface is, in internal/kernel.h.
+// Declared before Thread, which befriends it, because an attribute must appear on a function's
+// first declaration and a friend declaration does not count. Documented in internal/kernel.h.
 [[noreturn]] void terminateCurrentThread();
 
-// The list of live processes, which is how something looking for one to end finds them. Intrusive,
-// so that joining and leaving it cannot fail for want of memory at exactly the moment there is
-// none. Its own lock, taken by nothing else, and never held while a process is acted on: a walk
-// takes a reference and lets go of the lock before doing anything with it.
+// The list of live processes, used to find one to end. Intrusive, so joining and leaving cannot
+// fail for lack of memory. It has its own lock, which is never held while acting on a process: a
+// walk takes a reference and releases the lock first.
 struct ProcessLiveTag;
 using ProcessHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ProcessLiveTag>>;
 
-// A thread's place in the list of the threads its process has. Declared here rather than beside the
-// other two thread hooks below, because Process holds the list and is declared first.
+// A thread's link in its process's thread list. Declared here rather than with the other thread
+// hooks because Process holds the list and is declared first.
 struct ThreadProcessTag;
 using ThreadProcessHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadProcessTag>>;
 using ProcessThreads =
@@ -63,19 +60,17 @@ using ProcessThreads =
 
 class Process : public Object, public ProcessHook {
 public:
-  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
-  // resolved a process can only check a process's rights.
+  // Rights a handle to a process can carry. HandleTable::lookup reads the type from here.
   using Rights = ProcessRights;
 
   ObjectType type() const override { return ObjectType::kProcess; }
 
   enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
 
-  // How far through dying a process is. kExiting is the window between something asking for the
-  // process to end and the last of its threads reaching the reaper: no new thread may be created in
-  // it, but the ones it has are still unwinding and still need everything they are holding. kExited
-  // is what a process is once teardown has run -- an exit code and nothing else, kept only for as
-  // long as a handle names it.
+  // Lifecycle. kExiting lasts from the exit request until the last thread reaches the reaper: no
+  // new threads may be created, but existing ones are still unwinding and need their resources.
+  // kExited is after teardown, leaving only the exit code, kept while a handle refers to the
+  // process.
   enum class State { kRunning, kExiting, kExited };
 
   ~Process();
@@ -84,15 +79,14 @@ public:
   // the first process may be created this way.
   static ProcessRef createSystemProcess();
 
-  // Creates an empty process: an address space with nothing in it, a handle table of its own, and
-  // no threads. An image, a stack and a thread go in afterwards, through the address space and
-  // through Thread::create, so that what the kernel does to start the first program and what a
-  // loader will do to start every other one are the same steps.
+  // Creates an empty process: an empty address space, its own handle table, and no threads. The
+  // image, stack and thread are added afterwards through the address space and Thread::create, so
+  // the kernel starts the first program with the same steps a user-mode loader uses for every
+  // other.
   static ProcessRef create(const std::string &name, unsigned parentId = 0);
 
-  // The system process, which is the kernel. It is created once at boot and never collected, so
-  // this is a bare pointer: it is what a processor falls back to when the process it was running is
-  // taken apart underneath it.
+  // The system process (the kernel). Created once at boot and never destroyed, so a raw pointer is
+  // safe. Processors fall back to it when the process they were running is destroyed.
   static Process *system();
 
   // Returns the running address space with the lowest process ID above `after`,
@@ -100,99 +94,90 @@ public:
   // to prevent teardown between selection and acquisition.
   static AddressSpaceRef nextRunningSpace(uint64_t after, uint64_t &id);
 
-  // The live process holding the most memory of its own, or null when there is nothing worth
-  // killing. Skips the system process, which has no address space of its own and cannot be exited,
-  // and anything already on its way out.
+  // The live process owning the most memory, or null if there is nothing worth killing. Skips the
+  // system process, which has no address space of its own and cannot exit, and processes already
+  // exiting.
   //
-  // Ranked by what ending it would actually return rather than by what it is using: a shared page
-  // counts in every address space that maps it and ending one of them returns none of it, and a
-  // page held compressed is one the process is not using at all and would still give back.
+  // Ranked by what ending it would free, not by what it uses: shared pages count in every address
+  // space that maps them and ending one frees none of them, while compressed pages are not in use
+  // but would be freed.
   static ProcessRef largest();
 
-  // Every process, oldest first, beginning at identity `after` and stopping when `count` entries
-  // have been written. Answers how many that was.
+  // Writes entries for every process with an ID of at least `after`, oldest first, up to `count`,
+  // and returns how many were written.
   //
-  // The kernel is first and comes from system() rather than from the live list, which it never
-  // joins. Everything else is the list in the order it was built, which is ascending identity
-  // because creation is a push_back and identities come off one counter -- so `after` is a position
-  // rather than a search key, and a caller resumes with one past the last it was told about.
+  // The kernel comes first, from system(), since it is never on the live list. The rest follow the
+  // list, which is in ascending ID order (creation appends and IDs come from one counter), so
+  // `after` works as a resume position: pass one past the last ID received.
   //
-  // It fills the shape the system call reports rather than one of its own. The fields would be the
-  // same either way, and a second struct would be a second place to add the next one.
+  // Fills the system call's struct directly rather than an internal one, to avoid a second struct
+  // to keep in sync.
   static size_t list(uint64_t after, desktop::ProcessListEntry *into, size_t count);
 
-  // The threads of the process `id` names, in the order they were created. False for an identity no
-  // live process has.
+  // Lists the threads of process `id` in creation order. Returns false if no live process has that
+  // ID.
   //
-  // Two steps rather than one, and the split is the point: the process is found under the live
-  // list's lock and a reference taken, and it is asked for its threads only once that lock is
-  // dropped. A thread list is guarded by the process's own lock, and taking that one inside the
-  // live list's would be a new ordering rule the rest of the kernel does not have.
+  // The process is found and referenced under the live list's lock, and its threads are read after
+  // that lock is released. The thread list is guarded by the process's own lock, and nesting it
+  // inside the live list's would add a lock ordering rule.
   static bool listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry *into, size_t count,
                           size_t &reported);
 
-  // The memory this process runs in. Every process has one from the moment it is created, including
-  // the system process, whose address space is the one boot built. Throws once teardown has
-  // released it, which is reachable only through a handle to a process that has already exited.
+  // The process's address space. Every process has one from creation, including the system process
+  // (the one boot built). Throws after teardown has released it, which is only reachable through a
+  // handle to an exited process.
   AddressSpace &addressSpace() const;
 
-  // Ends the process with the given exit code: every thread is asked to terminate, and the last one
-  // to reach the reaper runs teardown. The first caller decides the code; a second call is a no-op,
-  // so a thread faulting while an exit is already under way does not rewrite the reason.
+  // Ends the process with the given exit code: every thread is asked to terminate, and the last to
+  // reach the reaper runs teardown. The first call sets the code; later calls do nothing, so a
+  // thread faulting during an exit does not change the reason.
   //
-  // It returns without waiting. The caller may be one of the threads being terminated, which cannot
-  // wait for itself.
+  // Does not wait, since the caller may be one of the threads being terminated.
   void exit(long code);
 
-  // The code the process ended with, meaningful once the state is kExited.
+  // The exit code, valid once the state is kExited.
   long getExitCode() const;
   State getState() const;
 
   unsigned getId();
   unsigned getParentId();
 
-  // The name of the image this process was built from, for diagnostics. It does not identify the
-  // process -- the id does that -- and nothing requires it to be unique.
+  // Name of the image the process was built from, for diagnostics. Not unique; the ID identifies
+  // the process.
   const std::string &getImageName() const;
 
-  // The physical address of this process's level 4 page table, which is what the scheduler loads
-  // into cr3 when it switches to one of its threads.
+  // Physical address of the top-level page table, loaded when switching to one of this process's
+  // threads.
   physaddr_t getPageDirectory() const;
 
-  // This process's handles. A handle holds a reference to the object it names, so this is what
-  // keeps a kernel object alive on a process's behalf, and every entry is released when the
-  // process is. It is reached through a reference because the table is internal to the kernel.
+  // This process's handles. Each handle holds a reference to its object, and all are released with
+  // the process. Returned by reference because HandleTable is internal to the kernel.
   HandleTable &handles();
 
   Priority getPriority();
   bool isSystem();
   void setPriority(Priority priority);
 
-  // Lets this process reach `count` I/O ports from `base`. False when the range would be the fifth,
-  // which is the only way it fails; overlapping and repeated grants are accepted and cost a slot
-  // each. The grant lasts for the life of the process and there is no way to give one back.
+  // Allows this process to access `count` I/O ports starting at `base`. Fails only when the process
+  // already holds kMaxIoPortRanges ranges; overlapping and repeated grants are accepted and each
+  // uses a slot. Grants last for the life of the process and cannot be revoked.
   //
-  // The ports are opened on every processor before this returns, this one included, so a thread of
-  // the same process running elsewhere can use them the moment the caller does.
+  // The ports are opened on every processor before this returns, so other threads of the process
+  // can use them immediately.
   bool grantIoPorts(uint32_t base, uint32_t count);
 
-  // What has been granted, read by the thread switch on whatever processor is about to run one of
-  // this process's threads. Appended to and never otherwise changed, which is what lets the switch
-  // read it at dispatch level without taking this object's lock: an entry is published by the store
-  // to the count, and an entry the count covers never moves.
+  // Granted ranges, read by the thread switch on whichever processor is about to run one of this
+  // process's threads. Append-only, so the switch can read them at dispatch level without this
+  // object's lock: an entry is published by the store to the count and never moves afterwards.
   unsigned ioPortRangeCount() const { return ioPortRangeCount_.load(std::memory_order_acquire); }
   IoPortRange ioPortRange(unsigned index) const { return ioPortRanges_[index]; }
 
-  // How many threads this process has. Kept as a count of its own rather than read off threads_,
-  // because that list is guarded by this object's lock and the walk that wants the number is
-  // holding the live list's -- and nesting the two to get one integer would be a new ordering rule
-  // the rest of the kernel does not have. Maintained under the lock addThread and removeThread
-  // already take.
+  // Thread count. Kept separately from threads_ because that list is guarded by this object's lock,
+  // and the code that needs the count holds the live list's lock; nesting them would add a lock
+  // ordering rule. Updated under the lock addThread and removeThread already take.
   uint32_t getThreadCount() const { return threadCount_.load(std::memory_order_relaxed); }
 
-  // Microseconds this process's threads have had a processor, threads that have since ended
-  // included. It is a total of its own rather than a sum over the live ones, because a program that
-  // spawned a thousand short-lived threads still has to be able to say what it spent.
+  // Microseconds this process's threads have run, including threads that have exited.
   uint64_t getProcessorMicroseconds() const {
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
@@ -200,38 +185,36 @@ public:
 private:
   friend class Thread;
 
-  // The reaper, which is where a process is taken apart. Declared in private/process.h.
+  // The reaper, which destroys processes. Declared in private/process.h.
   friend int reaperThread(void *context);
 
-  // Writes state_ and the address-space counters directly, so that what largest() ranks is the
-  // test's and not whatever the machine was doing. Declared in process/largest_test.cpp.
+  // Writes state_ and the address space counters directly, so largest() ranks the test's values
+  // rather than the machine's. Declared in process/largest_test.cpp.
   friend void processLargestSelfTest();
 
-  // The address space and the handle table are built by the caller and moved in, so that a process
-  // that cannot be given either is one that was never created rather than one that has to be taken
-  // apart again.
+  // The address space and handle table are created by the caller and moved in, so a failure to
+  // create either means the process was never created, rather than half-built.
   Process(unsigned id, unsigned parentId, const std::string &name, AddressSpaceRef addressSpace,
           std::unique_ptr<HandleTable> handles);
 
-  // The threads of this process, registered by the thread constructor and removed as each one is
-  // terminated -- never by ~Thread. A thread is taken out of the list while it still holds
-  // references, so a pointer found here always names a live object and threads() can safely take a
-  // reference to one. They are raw for the reason the address space's regions are: a thread holds a
-  // reference to its process, and holding one back would be a cycle nothing collects.
+  // Adds a thread to this process's list. Threads are added by the constructor and removed as they
+  // terminate, never by ~Thread; since a thread leaves the list while still referenced, every
+  // pointer in it is live and threads() can safely take references. Raw pointers because a thread
+  // holds a reference to its process, and a reference back would be an uncollectable cycle.
   void addThread(Thread *thread);
 
-  // Takes the thread out of the list. Called by the reaper once the thread is no longer running
-  // anywhere; whether it was the last one is teardown's question, asked under the same lock.
+  // Removes a thread from the list. Called by the reaper once the thread is no longer running
+  // anywhere; teardown checks under the same lock whether it was the last.
   void removeThread(Thread *thread);
   std::vector<ThreadRef> threads();
 
-  // Gives up everything the process was holding: every handle, and the address space with every
-  // page and every reservation in it. Run by the reaper once the process has no threads left, so
-  // that no processor is executing in the address space being released.
+  // Releases everything the process holds: every handle, and the address space with all its pages
+  // and reservations. Run by the reaper once no threads remain, so no processor is executing in the
+  // address space.
   void teardown();
 
-  // Fills one entry from a process. Static because the kernel's own entry is built from system(),
-  // which is not on the live list at all.
+  // Fills one list entry. Static because the kernel's entry comes from system(), which is not on
+  // the live list.
   static void describe(Process &process, desktop::ProcessListEntry &into);
   static void describe(Thread &thread, desktop::ThreadListEntry &into);
 
@@ -244,10 +227,8 @@ private:
   Priority priority_;
   State state_;
 
-  // Intrusive for the reason the live list is: joining it and leaving it must not need memory. A
-  // thread leaves this one from the reaper, which is where the memory of everything an
-  // out-of-memory kill ended comes back, and it is the last place that should be unable to proceed
-  // for want of some.
+  // Intrusive for the same reason as the live list: the reaper removes threads here, and it is
+  // where memory from an out-of-memory kill is returned, so it must never need memory itself.
   ProcessThreads threads_;
   std::atomic<uint32_t> threadCount_ = 0;
   std::atomic_uint_fast64_t processorMicroseconds_ = 0;
@@ -256,17 +237,15 @@ private:
   std::atomic<unsigned> ioPortRangeCount_ = 0;
 };
 
-// A thread's place on a run queue, and its place in the list of threads the reaper has still to
-// finish with. The third, for the list its process keeps, is declared above Process, which holds
-// that one. Intrusive for the reason the live list is, and more sharply: the scheduler
-// queues a thread from the switch stub, where there is no caller to unwind an exception to, and
-// hands a dead one over from the incoming thread's stack. Neither may fail for want of memory, and
-// both run at the moment there is least of it -- everything an out-of-memory kill ends passes
-// through the two of them.
+// A thread's links on a run queue and on the reaper's list (the process thread list hook is
+// declared above Process). Intrusive for the same reason as the live list, more strictly: the
+// scheduler queues threads from the switch stub, where an exception has nowhere to go, and hands
+// dead threads to the reaper from the incoming thread's stack. Neither may fail for lack of memory,
+// and both run at the moment memory is scarcest, since everything an out-of-memory kill ends passes
+// through them.
 //
-// Two hooks rather than one. A thread is on at most one of the lists at a time, because what the
-// reaper is handed has already left every queue, but that is a property of the state machine rather
-// than of the lists; a hook apiece is what makes each list check it rather than assume it.
+// Two hooks rather than one. A thread is only ever on one of these lists at a time, but that is a
+// property of the state machine; separate hooks let each list check it rather than assume it.
 struct ThreadQueueTag;
 struct ThreadReapTag;
 using ThreadQueueHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadQueueTag>>;
@@ -277,18 +256,17 @@ class Thread : public Object,
                public ThreadQueueHook,
                public ThreadReapHook {
 public:
-  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
-  // resolved a thread can only check a thread's rights.
+  // Rights a handle to a thread can carry. HandleTable::lookup reads the type from here.
   using Rights = ThreadRights;
 
   ObjectType type() const override { return ObjectType::kThread; }
 
   enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
-  // How soon a thread wants a processor back, which is a separate question from how much of one it
-  // is entitled to. It selects the length of the slice the fair scheduler hands out: a shorter
-  // slice puts the thread's virtual deadline nearer, so it is chosen sooner and more often without
-  // being given any more processor time overall. See kernel/scheduling-design.md.
+  // How soon a thread wants the processor back, independent of how much processor time it gets. It
+  // sets the slice length: a shorter slice puts the virtual deadline nearer, so the thread is
+  // chosen sooner and more often without receiving more time overall. See
+  // kernel/scheduling-design.md.
   enum class Latency { kInteractive, kNormal, kBackground };
 
   enum State {
@@ -312,36 +290,32 @@ public:
   bool servicingPager() const { return servicingPager_; }
   void setServicingPager(bool servicing) { servicingPager_ = servicing; }
 
-  // Whether this thread is inside a MemoryReserve::Region, and so may take the pages the physical
-  // allocator holds back. Counted rather than a flag because the regions nest: tearing a process
-  // down opens one, and every handle it closes destroys an object that opens another.
+  // Whether this thread is inside a MemoryReserve::Region and may use the pages the physical
+  // allocator holds back. A count because regions nest: process teardown opens one, and each object
+  // it destroys can open another.
   bool holdingMemoryReserve() const { return memoryReserve_ != 0; }
   void enterMemoryReserve() { ++memoryReserve_; }
   void leaveMemoryReserve() { --memoryReserve_; }
 
-  // Charges this thread, and the process it belongs to, for a quantum that has ended.
-  //
-  // One method rather than two adds at the call site, so that the pairing is in one place: the two
-  // totals answer different questions -- what a thread has spent and what a program has -- and
-  // neither can be derived from the other, so they must not be able to drift apart.
+  // Charges this thread and its process for a quantum that has ended. One method keeps the two
+  // totals from drifting apart, since neither can be derived from the other.
   void charge(uint64_t microseconds);
 
-  // Microseconds this thread has had a processor. It excludes the quantum it is in the middle of,
-  // which is charged when it gives the processor up.
+  // Microseconds this thread has run, excluding the current quantum, which is charged when it gives
+  // up the processor.
   uint64_t getProcessorMicroseconds() const {
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
 
-  // Creates a kernel thread of the process the caller is running in, beginning at `address` with
-  // `context` in its first argument.
+  // Creates a kernel thread in the caller's process, starting at `address` with `context` as its
+  // argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);
 
-  // Creates a thread of `process`, beginning at `entryPoint` in ring three with `stackTop` in the
+  // Creates a thread of `process` that starts in ring three at `entryPoint`, with `stackTop` as its
   // stack pointer and `argument` in the first argument register.
   //
-  // The kernel allocates no stack. A thread's stack is memory in the address space like any other,
-  // which whoever creates the thread has already placed and knows the extent of; the kernel would
-  // have to guess at both the size and the address.
+  // The kernel does not allocate a stack. The creator has already placed the stack in the address
+  // space and knows its size and address.
   static ThreadRef create(const ProcessRef &process, void *entryPoint, void *stackTop,
                           void *argument = nullptr);
 
@@ -352,27 +326,24 @@ public:
   Latency getLatency();
   ProcessRef getProcess();
 
-  // The same, without taking a reference. For callers that are the thread itself, or are holding it
-  // some other way, and would otherwise pay two atomic operations to look at something that cannot
-  // go away underneath them: a thread holds its process, so this is live for as long as the thread
-  // the caller already has is.
+  // Like getProcess, without taking a reference. A thread holds its process, so the pointer is
+  // valid for as long as the caller's reference to the thread.
   Process *process() const { return process_.get(); }
   State getState();
   void setPriority(Priority priority);
 
-  // Sets how soon this thread wants a processor back. Takes effect at the start of its next slice,
-  // which is what keeps a thread from shortening its deadline over and over to stay selected.
+  // Sets how soon this thread wants the processor back. Takes effect at the start of its next
+  // slice, so a thread cannot keep moving its deadline earlier to stay selected.
   void setLatency(Latency latency);
 
-  // The base of fs while this thread is in ring three, which is where the C library keeps its
-  // thread control block and everything reached through it -- errno, the stack guard, and every
-  // thread local. It is set once from a system call and restored on every switch to this thread,
-  // because fs is per processor and the scheduler is what moves a thread between them.
+  // The fs base in ring three, where the C library keeps the thread control block (errno, stack
+  // guard, thread locals). Set by a system call and restored on every switch to this thread, since
+  // fs is per processor.
   void setThreadPointer(void *address);
 
-  // What a thread parked on a futex is woken through. Counting rather than broadcast, and one per
-  // thread rather than one per futex, because a waker signals with the bucket lock already given
-  // up: a wake that arrives before the thread reaches its wait is remembered by the count.
+  // Used to wake a thread waiting on a futex. A counting semaphore, one per thread, because the
+  // waker signals after releasing the bucket lock: a wake that arrives before the thread starts
+  // waiting is kept in the count.
   Semaphore &futex();
   void start();
 
@@ -391,27 +362,23 @@ private:
   void prepareKernelStack();
   int processWaitBlocks(bool abandonAll);
 
-  // Asks a thread that is not the caller to terminate, and pushes it towards the point where it
-  // will. The thread kills itself from its own context, at the return to ring three: nothing else
-  // can unwind whatever kernel work it is in the middle of, or run its destructor's worth of
-  // teardown from a stack it is not standing on.
+  // Asks another thread to terminate and pushes it toward doing so. The thread terminates itself on
+  // its way back to ring three, since only it can unwind the kernel work it is in the middle of.
   void requestTerminate();
 
-  // Publishes the thread the scheduler stub has just switched off. Called from the stub itself,
-  // from the instruction after the incoming stack pointer is loaded, because every transition it
-  // makes hands the outgoing thread to somebody who will act on its kernel stack: another processor
-  // resuming it, or the reaper freeing it. Neither may happen while this processor is still on it.
+  // Handles the thread the scheduler stub just switched away from. Called from the stub right after
+  // the incoming stack pointer is loaded, because every transition here hands the outgoing thread
+  // to someone who will use its kernel stack (another processor resuming it, or the reaper freeing
+  // it), which must not happen while this processor is still on it.
   static void completeSwitch();
   static void selectThread();
 
-  // The fair scheduler, which reaches into the state below and so lives here rather than beside the
-  // queue helpers in process/thread.cpp.
+  // The fair scheduler. These access the state below, so they are members.
   //
-  // eligible() is whether a thread has had no more than its share; pickFair() is which thread a
-  // level runs next; levelOf() is the level a thread is counted against; joinFair(), leaveFair()
-  // and chargeFair() keep a level's competitor count and virtual clock straight as threads arrive,
-  // block and are charged. schedule() decides whether anything queued should take a processor away
-  // from what is running on it.
+  // eligible() says whether a thread has had no more than its share; pickFair() picks a level's
+  // next thread; levelOf() is the level a thread is counted against; joinFair(), leaveFair() and
+  // chargeFair() maintain a level's competitor count and virtual clock as threads arrive, block and
+  // run. schedule() decides whether a queued thread should preempt a running one.
   static bool eligible(const Thread &thread);
   static Thread *pickFair(int level);
   static int levelOf(Thread &thread);
@@ -420,20 +387,19 @@ private:
   static void chargeFair(Thread &thread, uint64_t elapsed);
   static void schedule();
 
-  // Quantum expiry, deferred out of the timer interrupt. A friend rather than a member because a
-  // deferred call is named by a function pointer, and the queue that holds it is not the
-  // scheduler's to know about.
+  // Slice expiry, deferred from the timer interrupt. A friend rather than a member because deferred
+  // calls are plain function pointers.
   friend void sliceExpired(void *context);
   [[noreturn]] void terminateSelf();
 
   std::list<WaitBlockRef> awaiting_;
 
-  // The first argument the thread begins with, in rdi. A kernel thread is handed it by the entry
-  // trampoline; a user thread finds it already in the register the trap return restores.
+  // The thread's first argument. A kernel thread receives it from the entry trampoline; a user
+  // thread finds it in the register the trap return restores.
   void *context_;
 
-  // Where the thread begins executing in ring three, and the stack pointer it begins with. Both are
-  // null in a kernel thread, which starts at function_ instead.
+  // The ring three entry point and initial stack pointer. Null for kernel threads, which start at
+  // function_.
   void *entryPoint_;
 
   ThreadFunction function_;
@@ -453,38 +419,37 @@ private:
   void *userStackTop_;
   std::atomic<uint32_t> state_;
 
-  // Whether this thread is answering a pager request. Read and written only by the thread itself,
-  // so it needs neither a lock nor an atomic.
+  // Whether this thread is handling a pager request. Only accessed by the thread itself, so it
+  // needs no lock or atomic.
   bool servicingPager_ = false;
 
-  // How many memory reserve regions this thread has open. Written only by the thread itself; read
-  // by it and, for an allocation made from an interrupt or a DPC, by whatever ran on top of it.
+  // Number of open memory reserve regions. Written only by this thread; read by it and by
+  // interrupts or DPCs that run on top of it and allocate.
   unsigned memoryReserve_ = 0;
 
-  // Set by requestTerminate, from any processor, and tested by the trap return in assembly on the
-  // way back to ring three. A byte rather than a flag inside state_ because the two answer
-  // different questions and the trap return has to be able to ask this one without a lock.
+  // Set by requestTerminate from any processor, and checked by the trap return (in assembly) on the
+  // way back to ring three. Separate from state_ so the trap return can check it without a lock.
   std::atomic<bool> terminate_;
 
-  // The fair scheduler's state, all of it covered by the scheduler lock.
+  // Fair scheduler state, protected by the scheduler lock.
   //
-  // Virtual runtime is the service this thread has had, measured on its level's virtual clock
-  // rather than on the wall: with every thread on a level weighted the same, a microsecond of a
-  // processor advances the thread by a microsecond and the level by a microsecond divided by how
-  // many threads are competing for it. A thread is eligible when it has had no more than its share,
-  // which is when its virtual runtime has not passed the level's virtual time.
+  // Virtual runtime is the service this thread has received, measured on its level's virtual clock.
+  // All threads on a level have equal weight, so a microsecond of processor time advances the
+  // thread by one microsecond and the level by one microsecond divided by the number of competing
+  // threads. A thread is eligible while its virtual runtime has not passed the level's virtual
+  // time.
   //
   // The deadline is where the current slice ends. It is set when the thread joins a level and
-  // renewed when a slice is used up, and it is what selection orders by.
+  // renewed when a slice is used up; selection orders by it.
   uint64_t virtualRuntime_ = 0;
   uint64_t virtualDeadline_ = 0;
   uint64_t slice_;
   Latency latency_;
 
-  // The level this thread is counted against, which is not always what its priority says now: a
-  // priority changed while the thread is competing must not take it out of a level it was never
-  // added to. It is kept after the thread stops competing, so that rejoining the same level can
-  // tell itself apart from arriving at a new one, and is -1 for a thread that has never competed.
+  // The level this thread is counted against, which may differ from its current priority: a
+  // priority change while competing must not move it out of the level it was counted in. Kept after
+  // the thread stops competing, so rejoining the same level can be distinguished from joining a new
+  // one. -1 if it has never competed.
   int fairLevel_ = -1;
   bool competing_ = false;
 
@@ -496,19 +461,18 @@ private:
 };
 
 #ifdef DBG
-// Which process an out-of-memory kill would end. Reaching Process::largest() from user space means
-// emptying the machine, so the ranking is checked here instead. Defined in
-// process/largest_test.cpp.
+// Checks which process an out-of-memory kill would end. Testing Process::largest() from user space
+// would mean exhausting memory, so it is tested here. Defined in process/largest_test.cpp.
 void processLargestSelfTest();
 
-// That a thread outranking everything running reaches a processor without waiting out the minimum
-// quantum. No system call sets a priority, so the arrangement this needs cannot be built from user
-// space. Defined in process/wakeup_test.cpp.
+// Checks that a thread with higher priority than everything running gets a processor without
+// waiting for the running thread's slice to end. No system call sets priority, so this cannot be
+// set up from user space. Defined in process/wakeup_test.cpp.
 void wakeupPreemptionSelfTest();
 
-// That a level divides a processor evenly between threads that ask for the same thing, and serves a
-// thread that asked for a short slice promptly. Neither is reachable from user space, which has no
-// system call for a priority or a latency. Defined in process/fair_test.cpp.
+// Checks that a level divides a processor evenly among equal threads, and serves a thread with a
+// short slice promptly. User space has no system call for priority or latency. Defined in
+// process/fair_test.cpp.
 void fairSchedulingSelfTest();
 #endif
 } // namespace desktop::kernel

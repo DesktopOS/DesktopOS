@@ -15,15 +15,14 @@
 #include <string.h>
 #include <vector>
 
-// See library/trace.md, and kernel/include/kernel/trace.h for what is different about this half.
+// See library/trace.md, and kernel/include/kernel/trace.h for how this half differs.
 namespace desktop::kernel {
 namespace {
 
-// Per processor, and large, because nothing on a trace path may flush: the buffers drain only when
-// asked, so what they hold has to cover the whole of whatever is being measured. Thirty-two
-// thousand scheduling records apiece, which is minutes of an idle machine and seconds of a busy
-// one -- so a whole boot traced end to end will drop, and says so. Scoping tracing to what is being
-// measured is what avoids that; see traceControl.
+// Per-processor buffer size. Large because nothing on a trace path may flush: buffers drain only on
+// request, so they must hold everything being measured. 32K scheduling records each, which is
+// minutes of an idle machine and seconds of a busy one, so tracing a whole boot will drop records
+// (and report it). Enable tracing only around what is being measured; see traceControl.
 constexpr size_t kBufferBytes = 1024 * 1024;
 
 // As in the user-mode half: one line is one debugWrite, sized so the port's lock is held briefly.
@@ -31,9 +30,8 @@ constexpr size_t kBlockBytes = 768;
 
 std::atomic_uint64_t Categories{0};
 
-// What this half actually produces. A request naming only categories a program emits -- loader,
-// rpc, app -- needs no buffers here, and allocating a megabyte a processor for records that will
-// never be written is a cost somebody would have to explain.
+// Categories this half produces. A request naming only user-mode categories (loader, rpc, app)
+// needs no buffers here, so no megabyte per processor is allocated for it.
 constexpr uint64_t kKernelCategories = traceCategoryBit(TraceCategory::kSched) |
                                        traceCategoryBit(TraceCategory::kPager) |
                                        traceCategoryBit(TraceCategory::kCompress);
@@ -46,9 +44,8 @@ struct Buffer {
   bool named;
 };
 
-// Allocated once, on the first request to trace anything, and kept afterwards. Turning tracing off
-// and on again is a thing somebody does repeatedly while investigating, and freeing these in
-// between would be churn for no gain.
+// Allocated on the first trace request and kept, since tracing is often toggled repeatedly during
+// an investigation.
 std::vector<Buffer> *Buffers = nullptr;
 
 constexpr char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -83,8 +80,8 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
   return at;
 }
 
-// Appends one record. The caller has already raised, so nothing on this processor can interrupt
-// into the same buffer.
+// Appends one record. The caller has already raised the level, so nothing on this processor can
+// interrupt into the same buffer.
 void append(Buffer &into, TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
             uint64_t argument, uint64_t timestamp) {
   size_t nameLength = name ? strlen(name) : 0;
@@ -105,8 +102,8 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
   record->kind = kind;
   record->category = category;
 
-  // The one field the kernel can fill in and a program cannot, and the reason a switch record means
-  // anything: it says which processor the thread went onto.
+  // The field only the kernel can fill in, which makes switch records meaningful: the processor the
+  // thread moved onto.
   record->processor = static_cast<uint8_t>(currentPcb()->number);
   record->nameLength = static_cast<uint8_t>(nameLength);
   record->reserved = 0;
@@ -120,11 +117,11 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
   into.used += span;
 }
 
-// How far a block starting at `at` may reach: as many whole records as fit, and never part of one.
+// The end of a block starting at `at`: as many whole records as fit, never a partial one.
 //
-// The alternative -- cutting at a fixed length and having the reader join the pieces -- makes every
-// record after a lost line unreadable, which on a transport that is a shared console is not a rare
-// case. A record is at most 288 bytes and a block is 768, so this always advances.
+// Splitting at a fixed length would make every record after a lost line unreadable, which is common
+// on a shared console. A record is at most 288 bytes and a block 768, so this always makes
+// progress.
 size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   auto end = at;
   while (end < used) {
@@ -143,8 +140,8 @@ size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
 void writeBlock(Buffer &held, unsigned processor, const uint8_t *from, size_t length) {
   char line[64 + (((kBlockBytes + 2) / 3) * 4) + 2];
 
-  // The kernel is identity zero, and its streams are per processor rather than per thread. What the
-  // second field names is a stream and not a thread; the records inside carry the real one.
+  // The kernel is process ID zero, with per-processor rather than per-thread streams. The second
+  // field names a stream; the records carry the actual thread.
   auto used = snprintf(line, sizeof(line), "%s0 %u %llu ", kTraceLinePrefix, processor,
                        static_cast<unsigned long long>(held.sequence));
   if ((used < 0) || (static_cast<size_t>(used) >= sizeof(line))) {
@@ -172,9 +169,9 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
     return;
   }
 
-  // Raised so that an interrupt on this processor cannot land in the middle of an append to the
-  // same buffer. kHigh for the reason the debug port's lock uses it: a trace point is reachable
-  // from every level there is, the scheduler's included.
+  // Raised so an interrupt cannot land in the middle of an append to the same buffer. kHigh, like
+  // the debug port's lock, because trace points are reachable at every level, including the
+  // scheduler's.
   InterruptProtection::Region protection(Irql::kHigh);
 
   auto processor = currentPcb()->number;
@@ -184,7 +181,7 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
 
   auto &held = (*buffers)[processor];
 
-  // Once per buffer, so the host has a name for the track rather than a number.
+  // Once per buffer, so the host shows the track by name rather than number.
   if (!held.named) {
     held.named = true;
     append(held, TraceKind::kProcess, category, "Kernel", 0, 0, timestamp);
@@ -203,7 +200,8 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
   categories &= kTraceAllCategories;
 
   if ((categories & kKernelCategories) && !Buffers) {
-    // At passive level and from the system call only, which is what makes allocating here allowed.
+    // Allocating is allowed here because this is only reached from the system call, at passive
+    // level.
     auto made = new (std::nothrow) std::vector<Buffer>();
     if (!made) {
       return SystemCallError::kNoMemory;
@@ -223,8 +221,7 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
       made->push_back(Buffer{bytes, 0, 0, 0, false});
     }
 
-    // Published only once every buffer exists, so a trace point that runs between the two cannot
-    // see a half-built vector.
+    // Published only once every buffer exists, so a trace point cannot see a half-built vector.
     Buffers = made;
   }
 
@@ -245,9 +242,9 @@ void traceFlushAll() {
   for (unsigned processor = 0; processor < buffers->size(); ++processor) {
     auto &held = (*buffers)[processor];
 
-    // Taken away from the trace points under protection, so that what is written out is a buffer
-    // nothing is still appending to. The write itself is outside, because it takes the port's lock
-    // and would otherwise be done at high level for the whole of a long transfer.
+    // Taken from the trace points under protection, so nothing is appending to the buffer being
+    // written. The write itself happens outside, since it takes the port's lock and would otherwise
+    // run at high level for the whole transfer.
     size_t used = 0;
     {
       InterruptProtection::Region protection(Irql::kHigh);
@@ -261,9 +258,9 @@ void traceFlushAll() {
       at = end;
     }
 
-    // Now that there is room. A drop is otherwise reported by the next record to be appended, and a
-    // buffer that filled and stayed full has no next record -- so the count of what a run lost
-    // would be the one thing the run failed to mention.
+    // Report drops now that there is room. Otherwise a drop is reported by the next appended
+    // record, and a buffer that filled and stayed full has none, so the run's losses would go
+    // unreported.
     InterruptProtection::Region protection(Irql::kHigh);
     if (held.dropped) {
       auto lost = held.dropped;

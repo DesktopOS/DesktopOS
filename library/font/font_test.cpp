@@ -28,7 +28,7 @@ void check(const char *what, bool held) {
   }
 }
 
-// A font read off the build machine, kept for as long as the faces made from it.
+// Reads a font from the build machine. The bytes must outlive any face made from them.
 std::vector<uint8_t> read(const char *name) {
   std::string path = FONT_DIRECTORY;
   path.append(name);
@@ -51,9 +51,7 @@ std::vector<uint8_t> read(const char *name) {
   return bytes;
 }
 
-//////////////////////////////////////////////////////////////
-// Reading UTF-8, which is what turns a caller's bytes into codepoints.
-//////////////////////////////////////////////////////////////
+/// UTF-8 decoding.
 void reading() {
   using desktop::font::count;
   using desktop::font::kReplacement;
@@ -68,7 +66,7 @@ void reading() {
 
   check("four codepoints were counted", count(text) == 4);
 
-  // A malformed sequence takes one byte and no more, so what follows it is still read.
+  // A malformed sequence consumes exactly one byte, so what follows it is still read.
   offset = 0;
   std::string_view broken = "\xc3Z";
   check("a truncated sequence is replaced", next(broken, offset) == kReplacement && offset == 1);
@@ -87,9 +85,7 @@ void reading() {
   check("a stray continuation is replaced", next(stray, offset) == kReplacement && offset == 1);
 }
 
-//////////////////////////////////////////////////////////////
-// A face, and the metrics it reports.
-//////////////////////////////////////////////////////////////
+/// Opening a face and its metrics.
 void faces(const std::vector<uint8_t> &sans, const std::vector<uint8_t> &mono) {
   Bytes bytes{sans.data(), sans.size()};
 
@@ -108,13 +104,13 @@ void faces(const std::vector<uint8_t> &sans, const std::vector<uint8_t> &mono) {
   check("a line is at least as tall as the two together",
         metrics.lineHeight >= metrics.ascent + metrics.descent);
 
-  // The em is sixteen pixels and a face's ascent and descent together are a little more than that
-  // for every font anybody ships. This is a sanity bound rather than a measurement of Noto Sans:
-  // what it catches is a face opened at the wrong size, or metrics read in the wrong fixed point.
+  // At a 16-pixel em, ascent plus descent is slightly more than 16 for any real font. This is a
+  // sanity bound, not a measurement of Noto Sans: it catches a face opened at the wrong size or
+  // metrics read in the wrong fixed-point format.
   check("the face is about the size it was asked for",
         metrics.ascent + metrics.descent >= 16 && metrics.ascent + metrics.descent <= 32);
 
-  // A proportional face is proportional, which is the difference this whole change is about.
+  // A proportional face has varying advances.
   check("an i is narrower than an m", face->advance(U'i') < face->advance(U'm'));
 
   auto mixedFace = Face::open({mono.data(), mono.size()}, 16);
@@ -123,16 +119,14 @@ void faces(const std::vector<uint8_t> &sans, const std::vector<uint8_t> &mono) {
     return;
   }
 
-  // And a monospaced one is not, which is what makes a terminal grid a grid.
+  // A monospaced face does not.
   auto advance = mixedFace->advance(U'i');
   check("every advance in a monospaced face is the same",
         advance != 0 && mixedFace->advance(U'm') == advance &&
             mixedFace->advance(U'W') == advance && mixedFace->advance(U' ') == advance);
 }
 
-//////////////////////////////////////////////////////////////
-// A glyph: where its ink is, and that asking twice gives the same answer.
-//////////////////////////////////////////////////////////////
+/// Glyph placement, coverage and caching.
 void glyphs(const std::vector<uint8_t> &sans) {
   auto face = Face::open({sans.data(), sans.size()}, 32);
   if (face == nullptr) {
@@ -155,8 +149,8 @@ void glyphs(const std::vector<uint8_t> &sans) {
   check("an H sits on the baseline", letter->top > 0);
   check("and within the ascent", static_cast<uint32_t>(letter->top) <= face->metrics().ascent);
 
-  // A capital is solid: it has pixels that are entirely ink, which a glyph rendered at the wrong
-  // depth or read through the wrong pitch would not.
+  // A capital has fully covered pixels, which a glyph rendered at the wrong depth or read with the
+  // wrong pitch would not.
   bool solid = false;
   for (uint32_t index = 0; index < letter->width * letter->height; ++index) {
     if (letter->coverage[index] == 255) {
@@ -165,8 +159,7 @@ void glyphs(const std::vector<uint8_t> &sans) {
   }
   check("an H has pixels that are all ink", solid);
 
-  // Antialiased, which is the other half of the point: an outline rasterized to coverage has
-  // pixels that are neither paper nor ink.
+  // Antialiasing produces pixels that are partly covered.
   bool partial = false;
   for (uint32_t index = 0; index < letter->width * letter->height; ++index) {
     auto value = letter->coverage[index];
@@ -176,9 +169,8 @@ void glyphs(const std::vector<uint8_t> &sans) {
   }
   check("and pixels that are partly covered", partial);
 
-  // Asked for twice, drawn once: the second answer is the first one's bitmap, which is what the
-  // cache is for. The pointer is allowed to move -- the arena grows -- so what is compared is what
-  // it points at.
+  // A second request should come from the cache. The pointer may change as the arena grows, so the
+  // contents are compared.
   std::vector<uint8_t> first(letter->coverage, letter->coverage + letter->width * letter->height);
   auto width = letter->width;
   auto height = letter->height;
@@ -191,15 +183,13 @@ void glyphs(const std::vector<uint8_t> &sans) {
         again != nullptr && again->width == width && again->height == height &&
             std::equal(first.begin(), first.end(), again->coverage));
 
-  // A codepoint no font covers gives the marked box at index zero rather than nothing at all, so a
-  // character nobody expected takes a column and is visible as a gap.
+  // A codepoint the face does not cover draws glyph zero, the replacement box, so it still occupies
+  // a visible column.
   const auto *missing = face->glyph(0xe000);
   check("a codepoint the face does not cover still draws", missing != nullptr);
 }
 
-//////////////////////////////////////////////////////////////
-// Measuring codepoint advances.
-//////////////////////////////////////////////////////////////
+/// Measuring text.
 void measuring(const std::vector<uint8_t> &sans) {
   auto face = Face::open({sans.data(), sans.size()}, 24);
   if (face == nullptr) {
@@ -213,8 +203,7 @@ void measuring(const std::vector<uint8_t> &sans) {
   auto two = desktop::font::measure(*face, std::string_view("WW"));
   check("two of a letter are twice one of it", two == one * 2);
 
-  // UTF-8 reaches the same glyph as the codepoint does, which is the whole of what the decoder is
-  // for on this path.
+  // A UTF-8 sequence measures the same as its codepoint.
   check("a multi-byte character measures as one glyph",
         desktop::font::measure(*face, std::string_view("\xc3\xa9")) ==
             desktop::font::measure(*face, static_cast<char32_t>(0xe9)));
@@ -238,6 +227,6 @@ int main() {
     return 1;
   }
 
-  printf("Fonts are what they say they are.\n");
+  printf("All font checks passed.\n");
   return 0;
 }

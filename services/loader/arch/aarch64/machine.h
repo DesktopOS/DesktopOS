@@ -9,25 +9,24 @@
 #include <elf.h>
 #include <stdint.h>
 
-// Everything about an object that is the instruction set's rather than this system's: what an image
-// says it is, which relocation type means what, and where a thread's local storage sits relative to
-// the thread pointer. This is the only file that names any of it, so an architecture is a directory
-// here and no switch in dynamic.cpp grows a case.
+// Everything about objects that belongs to the instruction set rather than this system: the image's
+// machine identification, relocation type meanings, and where thread-local storage sits relative to
+// the thread pointer. Only this file names any of it, so an architecture is a directory here and
+// dynamic.cpp needs no per-architecture cases.
 //
-// Named machine.h rather than elf.h because this directory goes on the include path: a header
-// called elf.h here would shadow the C library's for everything compiled after it.
+// Named machine.h rather than elf.h because this directory is on the include path, where an elf.h
+// would shadow the C library's.
 namespace loader {
 
 constexpr Elf64_Half kElfMachine = EM_AARCH64;
 constexpr const char *kElfMachineName = "AArch64";
 
-// The relocations the loader applies, by what they do. The names on the right are the only place
-// the numbers appear.
+// The relocations the loader applies, by function. This is the only place the numbers appear.
 //
-// A shared object built here carries four of these in quantity and the descriptor form in ones and
-// twos. The pair below it -- a module and an offset into that module's block, resolved through the
-// thread's vector -- is the older way of saying the same thing, and nothing here emits it: this
-// compiler has no -mtls-dialect for AArch64 and descriptors are what it produces.
+// Shared objects built here contain the first four in quantity and the descriptor form
+// occasionally. The module-and-offset pair below is the older equivalent, resolved through the
+// thread's vector; nothing here emits it, since this compiler has no -mtls-dialect for AArch64 and
+// produces descriptors.
 constexpr uint32_t kRelocationRelative = R_AARCH64_RELATIVE;
 constexpr uint32_t kRelocationAbsolute = R_AARCH64_ABS64;
 constexpr uint32_t kRelocationGlobalData = R_AARCH64_GLOB_DAT;
@@ -38,13 +37,12 @@ constexpr uint32_t kRelocationTlsOffset = R_AARCH64_TLS_DTPREL;
 constexpr uint32_t kRelocationTlsPointer = R_AARCH64_TLS_TPREL;
 constexpr uint32_t kRelocationTlsDescriptor = R_AARCH64_TLSDESC;
 
-// Thread-local storage is variant I here: the blocks sit above the thread pointer and the thread
-// control block below it, so an offset from the thread pointer is positive and the first block
-// assigned is the one nearest it.
+// Variant I thread-local storage: blocks sit above the thread pointer with the control block below,
+// so offsets are positive and the first block is nearest the thread pointer.
 constexpr bool kTlsAboveThreadPointer = true;
 
-// How much room the architecture reserves at the thread pointer before the first block. The two
-// words here are what mlibc calls TP_TCB_OFFSET, and the same sixteen bytes are why the control
-// block is described as ending past the thread pointer rather than at it.
+// The space the architecture reserves at the thread pointer before the first block: two words,
+// which mlibc calls TP_TCB_OFFSET, and why the control block is described as ending past the thread
+// pointer rather than at it.
 constexpr uint64_t kTlsReserved = 16;
 } // namespace loader

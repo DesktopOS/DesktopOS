@@ -10,18 +10,17 @@
 #include <kernel/syscall.h>
 #include <new>
 
-// The one place the kernel's exceptions and user mode's error codes meet. It is a table rather than
-// a translation at each throw site so that a handler is written the way the rest of the kernel is
-// written, and so that the choice of errno for a given failure is made once and can be read.
+// Maps kernel exceptions to user-mode error codes. A table rather than translation at each throw
+// site, so handlers are written like the rest of the kernel and each errno choice is made once, in
+// one place.
 namespace desktop::kernel::syscall {
 
 SystemCallError errorOf(const std::exception &e) {
   auto *exception = &e;
 
-  // dynamic_cast rather than a virtual on the exceptions themselves. The exception types are
-  // desktop::, while which errno each becomes is a decision belonging to the system call boundary
-  // and to nothing else; a virtual would put that decision in common-include, where nothing else
-  // needs it.
+  // dynamic_cast rather than a virtual on the exceptions: the exception types are shared desktop::
+  // types, while the errno mapping belongs to the system call boundary alone, and a virtual would
+  // put it in common-include.
   if (dynamic_cast<const AccessViolationException *>(exception)) {
     return SystemCallError::kAccess;
   }
@@ -29,8 +28,8 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kExists;
   }
 
-  // Both are something the kernel was asked to load and could not, whether because the bytes were
-  // malformed or because a symbol they named was missing. ENOEXEC covers each.
+  // Both mean the kernel could not load something: malformed bytes or a missing symbol. ENOEXEC
+  // covers both.
   if (dynamic_cast<const InvalidFormatException *>(exception)) {
     return SystemCallError::kBadFormat;
   }
@@ -38,8 +37,8 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kBadFormat;
   }
 
-  // The three shapes of "the request itself was wrong": a bad argument, an operation that makes no
-  // sense on what it was given, and an argument that turned out to be zero where it could not be.
+  // Forms of "the request was wrong": a bad argument, an operation that makes no sense on its
+  // target, and a zero where zero is not allowed.
   if (dynamic_cast<const InvalidParameterException *>(exception)) {
     return SystemCallError::kInvalid;
   }
@@ -66,9 +65,9 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kNoMemory;
   }
 
-  // std::bad_alloc is not one of the desktop:: exceptions and is thrown from everywhere: operator
-  // new raises it, and so does anything the kernel builds out of a container, HandleTable among
-  // them. A call reaching a handler that allocates can produce this without the handler naming it.
+  // std::bad_alloc is not a desktop:: exception but can come from anywhere: operator new throws it,
+  // as does any kernel container (HandleTable included), so a handler can produce it without naming
+  // it.
   if (dynamic_cast<const std::bad_alloc *>(exception)) {
     return SystemCallError::kNoMemory;
   }

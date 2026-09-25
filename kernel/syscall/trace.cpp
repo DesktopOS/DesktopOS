@@ -34,15 +34,14 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
 }
 
 SystemCallError traceFlushKernel() {
-  // Drained first. A scheduling record carries an identity and nothing else -- the scheduler has no
-  // business copying a name on every switch -- so the names are added here, and a name appended to
-  // a buffer that is already full is a name that is dropped. Which is what happened before this
-  // drain was in front of it.
+  // Flush first. Scheduling records carry only IDs (the scheduler should not copy names on every
+  // switch), so process names are added here, and a name appended to a full buffer would be
+  // dropped.
   kernel::traceFlushAll();
 
-  // At passive level with nothing held, so walking the live list is allowed here and would not be
-  // at the switch. A process that started and ended between two flushes is the only one that goes
-  // unnamed, and the report says "process <id>" for it rather than inventing one.
+  // At passive level with nothing held, so walking the live list is allowed here, unlike at the
+  // switch. Only a process that started and exited between two flushes goes unnamed, and the report
+  // shows "process <id>" for it.
   if (kernel::traceEnabled(TraceCategory::kSched)) {
     desktop::ProcessListEntry entries[kMaxProcessListBatch];
     uint64_t after = 0;
@@ -54,7 +53,7 @@ SystemCallError traceFlushKernel() {
       }
 
       for (size_t index = 0; index < reported; ++index) {
-        // The listed name is not null terminated, and traceRecord takes a C string.
+        // The listed name is not NUL-terminated, but traceRecord needs a C string.
         char name[kMaxProcessNameLength + 1];
         auto length = entries[index].nameLength;
         if (length > kMaxProcessNameLength) {
@@ -67,8 +66,7 @@ SystemCallError traceFlushKernel() {
         kernel::traceRecord(TraceKind::kProcess, TraceCategory::kSched, name, 0, entries[index].id,
                             0);
 
-        // The cursor is inclusive -- list() skips identities below it -- so the next batch starts
-        // one past the last one reported rather than at it.
+        // list() includes the cursor ID, so the next batch starts one past the last ID reported.
         after = entries[index].id + 1;
       }
 

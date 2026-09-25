@@ -23,19 +23,18 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // The out parameter before anything is created, for the reason vmarReserve gives: the handle is
-  // the only name for what this makes, so one that could not be reported is one nothing could ever
-  // close.
+  // Validate the out parameter before creating anything, as vmarReserve does: the handle would leak
+  // if it could not be reported.
   if (!isWritable(space, pageset)) {
     return SystemCallError::kAccess;
   }
 
-  // A size that overflows the rounding, and one past what a pageset may be, both throw and reach
-  // user mode as an errno through the dispatcher.
+  // A size that overflows when rounded, or exceeds the pageset limit, throws and reaches user mode
+  // as an errno through the dispatcher.
   auto created = Pageset::createAnonymous(size);
 
-  // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
-  // the pageset on the way out.
+  // No unwinding needed if this throws: the local reference is the only one, so dropping it
+  // destroys the pageset.
   auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
 
   space.copyIn(pageset, &value, sizeof(value));
@@ -52,9 +51,8 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
     return SystemCallError::kBadFile;
   }
 
-  // The whole of what stands between a program and every byte of physical memory, which is why it
-  // is asked before any request parameter is acted on: naming an address the kernel is using would
-  // hand out the kernel.
+  // This right is all that stands between a program and all of physical memory, so it is checked
+  // before any parameter is used: naming an address the kernel uses would expose the kernel.
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
     return SystemCallError::kAccess;
   }
@@ -128,9 +126,8 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
     return SystemCallError::kBadFile;
   }
 
-  // The same authority pagesetCreatePhysical stands behind, and for a related reason: this is the
-  // one call that tells a program where memory is, which is the other half of what pointing a
-  // device at a buffer takes.
+  // The same kind of authority as pagesetCreatePhysical: this call tells a program where memory is,
+  // which is the other half of pointing a device at a buffer.
   if (!hasRights(rights, SystemRights::kCreateContiguousPageset)) {
     return SystemCallError::kAccess;
   }
@@ -144,11 +141,11 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
-  // Zero is no bound rather than a bound of zero, which nothing could satisfy.
+  // Zero means no limit, not a limit of zero.
   auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
 
-  // A size past the allocator's largest block, and memory it cannot find, both throw and reach user
-  // mode as an errno through the dispatcher.
+  // A size larger than the allocator's largest block, or memory that cannot be found, throws and
+  // reaches user mode as an errno through the dispatcher.
   auto created = Pageset::createContiguous(size, limit);
   auto base = created->address();
   auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
@@ -176,8 +173,8 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
     return SystemCallError::kInvalid;
   }
 
-  // Written without adding kPageSize - 1, so a request near SIZE_MAX cannot wrap while its output
-  // extent is being proved. Pageset::roundSize performs the corresponding input validation.
+  // Computed without adding kPageSize - 1, so a size near SIZE_MAX cannot wrap while validating the
+  // output buffer. Pageset::roundSize validates the size itself.
   auto pages = size / kPageSize + ((size % kPageSize) ? 1 : 0);
   if (pages > std::numeric_limits<size_t>::max() / sizeof(*addresses)) {
     return SystemCallError::kInvalid;
@@ -207,15 +204,15 @@ SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
     return SystemCallError::kAccess;
   }
 
-  // A machine whose startup does not keep the archive has none to hand out, which is a thing that
-  // is missing rather than a request that was wrong.
+  // A machine whose startup did not keep the archive has none to give out; the archive is missing,
+  // not the request wrong.
   if (!BootArchivePageset) {
     return SystemCallError::kNotFound;
   }
 
-  // Less than a pageset may carry, because every caller gets a handle to the same one. A writable
-  // mapping of it would change what everyone else reads, and there is nothing to allocate into it:
-  // its pages are the bytes the kernel loaded and all of them are already there.
+  // Fewer rights than a pageset normally carries, since every caller gets a handle to the same one.
+  // A writable mapping would change what everyone else reads, and there is nothing to allocate: its
+  // pages are the loaded bytes, all present.
   constexpr auto kArchiveRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                   PagesetRights::kRead | PagesetRights::kExecute;
 
@@ -235,14 +232,14 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
     return SystemCallError::kAccess;
   }
 
-  // A machine whose startup builds no table has none to hand out. Distinct from a table with no
-  // devices in it, which is a machine that was asked and had nothing to say.
+  // A machine whose startup built no table has none to give out. Different from a table with no
+  // devices, which means the machine was asked and reported nothing.
   if (!DeviceTablePageset) {
     return SystemCallError::kNotFound;
   }
 
-  // No kExecute, unlike the boot archive: nothing is ever run out of a device table. The rest is
-  // the same and for the same reason, since this is also one pageset shared by every caller.
+  // No kExecute, unlike the boot archive, since nothing runs from a device table. Otherwise the
+  // same, for the same reason: one pageset shared by every caller.
   constexpr auto kTableRights =
       PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
 
@@ -258,8 +255,8 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long 
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Proved writable first, because a caller that took the offer back and could not be told whether
-  // its memory survived has been given an answer it cannot read.
+  // Validate first: a caller that withdrew the offer but could not be told whether its memory
+  // survived would get an answer it cannot read.
   if (!isWritable(space, retained)) {
     return SystemCallError::kAccess;
   }
@@ -270,8 +267,8 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long 
     return SystemCallError::kBadFile;
   }
 
-  // kAlloc, because what this governs is whether the pages are there at all -- which is the same
-  // question that right already answers for pagesetAlloc.
+  // kAlloc, because this governs whether the pages exist at all, the same question it answers for
+  // pagesetAlloc.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
     return SystemCallError::kAccess;
   }
@@ -297,14 +294,13 @@ SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
     return SystemCallError::kBadFile;
   }
 
-  // kAlloc for the same reason pagesetAlloc asks for it: this is more pages appearing, which is a
-  // different question from what may be done to the ones that are there.
+  // kAlloc, as for pagesetAlloc: adding pages is separate from what may be done to existing ones.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
     return SystemCallError::kAccess;
   }
 
-  // A size below what the pageset has, one past what a page table may describe, and a pageset whose
-  // pages are arithmetic all throw, and reach user mode as an errno through the dispatcher.
+  // A size smaller than the current one, larger than a page table can describe, or a fixed pageset
+  // all throw, and reach user mode as an errno through the dispatcher.
   target->resize(size);
   return SystemCallError::kSuccess;
 }
@@ -325,17 +321,16 @@ SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) 
     return SystemCallError::kBadFile;
   }
 
-  // Putting pages into a pageset is kAlloc rather than kWrite: what a mapping is allowed to do to
-  // the pages that are there and whether more of them may appear are separate questions, and a
-  // holder meant to fill a pageset in is not always one meant to be able to write through it.
+  // Adding pages requires kAlloc rather than kWrite: what mappings may do to existing pages and
+  // whether new pages may appear are separate, and a holder allowed to fill a pageset may not be
+  // allowed to write through it.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
     return SystemCallError::kAccess;
   }
 
-  // An unaligned offset and a range running past the end of the pageset both throw, and reach user
-  // mode as an errno through the dispatcher. Nothing here touches user memory: what the caller
-  // names is an offset into the pageset rather than an address, which is the whole difference
-  // between this and vmarAlloc.
+  // An unaligned offset or a range past the end throws, and reaches user mode as an errno through
+  // the dispatcher. No user memory is touched: the caller names a pageset offset, not an address,
+  // which is the difference from vmarAlloc.
   target->allocate(offset, size);
   return SystemCallError::kSuccess;
 }

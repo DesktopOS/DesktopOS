@@ -110,9 +110,8 @@ static void cpuid(unsigned code, CpuidRegisters *cpuid) {
 }
 
 static void initializeProcessor() {
-  // Every port denied, on this processor's own task state segment. It has to happen before
-  // anything reaches ring three: the segment is otherwise zeroed memory, and a zero bit is a port
-  // the processor would let a program touch.
+  // Deny every port in this processor's TSS before anything reaches ring three: the TSS is
+  // otherwise zeroed, and a zero bit allows access to that port.
   initializeIoMap(*static_cast<Tss *>(StartApData->pcb->tss));
 
   // Initialize the PAT as follows:
@@ -142,13 +141,12 @@ static void initializeProcessor() {
   writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
   writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
-  // Point the syscall instruction at the system call entry. The selectors are the bases the
-  // processor counts from rather than the ones it loads: syscall takes kernel ss from eight bytes
-  // past the kernel code descriptor, and sysretq takes user ss and cs from eight and sixteen bytes
-  // past kUserCode32Selector, with the requested privilege level forced to three.
+  // Point the syscall instruction at the system call entry. The selectors are bases the processor
+  // offsets from: syscall loads kernel ss from eight bytes past the kernel code descriptor, and
+  // sysretq loads user ss and cs from eight and sixteen bytes past kUserCode32Selector, with RPL
+  // forced to three.
   //
-  // Long mode is what makes this instruction available, so the feature bit is checked rather than
-  // acted on. A processor that reached here without it could not have got this far.
+  // Long mode guarantees the instruction exists, so the feature bit is only checked, not acted on.
   CpuidRegisters extended;
   cpuid(0x80000001, &extended);
   assert(extended.edx & (1 << 11));
@@ -158,17 +156,16 @@ static void initializeProcessor() {
   writeMsr(kIA32Lstar, reinterpret_cast<uint64_t>(systemCallEntry));
   writeMsr(kIA32Fmask, kSystemCallFlagMask);
 
-  // Enable the APIC, naming the spurious vector rather than keeping the one already in the
-  // register. Nothing the kernel has done resets that field, so on a warm start it still holds
-  // whatever the firmware or the last operating system put there, and a spurious interrupt would
-  // arrive on a vector this kernel installed no handler at.
+  // Enable the APIC with an explicit spurious vector. Nothing has reset that field, so on a warm
+  // start it holds whatever the firmware or previous OS set, and spurious interrupts would arrive
+  // on a vector with no handler.
   writeApicRegister(ApicRegister::kSpuriousInterruptVector, kApicEnabled | kSpuriousVector);
 
-  // Enabling it also brings back every local vector table entry, and the ones this kernel does not
-  // drive hold whatever was left in them -- a thermal or performance counter interrupt, on a vector
-  // chosen by something else. Mask them. Which of them exist is what the version register's maximum
-  // entry field says, one less than the count, and writing one the processor does not implement
-  // raises a general protection exception. Timer is not here because the line below programs it.
+  // Enabling the APIC also re-enables every local vector table entry, and the ones this kernel does
+  // not use hold leftover settings (a thermal or performance counter interrupt on someone else's
+  // vector), so mask them. The version register's max LVT entry field (count minus one) says which
+  // exist; writing an unimplemented one raises #GP. The timer is excluded because it is programmed
+  // below.
   struct MaskableLvt {
     ApicRegister reg;
     uint32_t leastEntries;
@@ -276,16 +273,12 @@ static void initializeRealtimeClock() {
     now.tm_hour = ((now.tm_hour & 0x7f) + 12) % 24;
   }
 
-  // Both fields are in the units the clock keeps them in rather than the ones struct tm wants. The
-  // year is two digits from 2000, and tm_year counts from 1900. The month is one based, and tm_mon
-  // is zero based -- without the adjustment every date reads one month late.
+  // Convert the clock's units to struct tm's: the year is two digits from 2000 (tm_year counts from
+  // 1900), and the month is one-based (tm_mon is zero-based).
   now.tm_year += 100;
   now.tm_mon -= 1;
 
-  // Microseconds, matching getMonotonicTicks, which is what the offset is added to. Both readers of
-  // getRealtimeClock -- __clock_gettime in kernel/kernel/interop.cpp and
-  // __llvm_libc_timespec_get_utc in kernel/runtime/libc.cpp -- divide by a million, and now the
-  // system call does too.
+  // Microseconds, matching getMonotonicTicks, to which the offset is added.
   RealtimeClockOffset = mktime(&now) * 1000000 - getMonotonicTicks();
   DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);
 }
@@ -295,8 +288,8 @@ static void startProcessor(uint8_t apicId) {
 
   StartApData->initFinished = false;
 
-  // Allocate a PCB for the processor. Counted only once it is in the table, because a processor
-  // already running walks the two together to reach every magazine.
+  // Allocate a PCB for the processor. NumProcessors is only incremented once it is in the table,
+  // because running processors walk the table and count together to reach every magazine.
   StartApData->pcb = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(StartApData->pcb);
   ++NumProcessors;
@@ -334,8 +327,8 @@ void initializeExceptionHandling() {
 #include <arch/traps.inc>
 #undef TRAP
 
-  // Its own stack, because it can arrive while the current one is unusable and because a panic
-  // raises it on the other processors to stop them wherever they are.
+  // NMI gets its own stack, since it can arrive while the current stack is unusable, and a panic
+  // raises it on other processors to stop them wherever they are.
   new (&Idt[2]) IdtEntry(IdtEntry::Type::kInterrupt, nmiInterrupt, 0, 1);
 
   new (&Idt[kDpcVector]) IdtEntry(IdtEntry::Type::kInterrupt, dpcInterrupt);
@@ -377,9 +370,9 @@ void initializeKernel() {
   // Apply proper protections to the AP startup code page.
   protectPages(StartApCode, kPageSize, MemoryPermissions::kReadExecute);
 
-  // Allocate a PCB for the processor and set up initial information.
-  // Counted only once it is in the table, because a processor already running walks the two
-  // together to reach every magazine and a count that leads the table is an index off the end.
+  // Allocate a PCB for the processor. NumProcessors is only incremented once it is in the table,
+  // because running processors walk the table and count together to reach every magazine, and a
+  // count ahead of the table would index past its end.
   StartApData->pcb = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(StartApData->pcb);
   ++NumProcessors;
@@ -401,8 +394,8 @@ void initializeKernel() {
   // Perform non-BSP-specific processor initialization.
   initializeProcessor();
 
-  // Pages may be kept in control blocks from here on. Not before: currentPcb() reads a register
-  // this function programs, and archPrepareKernelAddressSpace allocates well before it runs.
+  // Pages may be cached in control blocks from now on. Not before: currentPcb() reads a register
+  // this function sets, and archPrepareKernelAddressSpace allocates well before this.
   PageMagazinesEnabled = true;
 }
 
@@ -417,9 +410,9 @@ void initializeProcessors() {
   // is the cascade interrupt and is not to be connected to the IO APIC.
   int legacyIrq = 1 << 2;
 
-  // How many processors to start. Bringing a machine up is the reason it exists: a fault that goes
-  // away at one has something to do with more than one, and a fault that does not has nothing to do
-  // with them at all. Absent, and every processor the firmware describes is started.
+  // Number of processors to start, for diagnosis: a fault that disappears with one processor
+  // involves several, and one that persists does not. If absent, every processor the firmware
+  // describes starts.
   auto processorLimit = commandLineNumber("smp", 0);
 
   bool bspProcessed = false;

@@ -26,48 +26,45 @@ struct Declaration {
   desktop::SystemRights system = desktop::SystemRights::kNone;
 
   // The device identifiers this program drives, as <desktop/device_table.h> spells them, and the
-  // class of device it presents once it has one. Both empty for a program that is not a driver.
+  // device class it presents. Both empty for a program that is not a driver.
   //
-  // Read by the Device Manager rather than by the Loader, which is why they are declared in the one
-  // manifest rather than in a second file: what a program may do belongs in one place, and the two
-  // readers each take the keys they care about. Both have to know every key, because a key nobody
-  // recognises is refused by name and that rule is worth more than the duplication.
+  // Read by the Device Manager rather than the Loader. They are in the same manifest because a
+  // program's permissions belong in one place and each reader takes the keys it needs. Both readers
+  // must know every key, since an unrecognized key is rejected by name, which is worth the
+  // duplication.
   std::vector<std::string> devices;
   std::string deviceClass;
 
-  // The file system formats this program can read, and empty for a program that reads none.
+  // The file system formats this program can read, empty for one that reads none.
   //
-  // Read by the namespace rather than by the Loader, for the reason `devices` is read by the Device
-  // Manager: what a program may do belongs in one manifest, and each reader takes the keys it cares
-  // about. What the names are for is saying so in a log -- which format claimed a volume -- because
-  // the matching itself is done by asking each of them, not by comparing a name to anything. A
-  // volume says what it is in its first block and nowhere else.
+  // Read by the namespace rather than the Loader, like `devices`. The names are only for logging
+  // which format claimed a volume: matching is done by asking each format, not by comparing names,
+  // since a volume identifies itself only in its first block.
   std::vector<std::string> filesystems;
 
-  // Whether this program may say what is on the bus it drives. Only a bus driver can see its own
-  // children -- nothing outside a PCI driver can read configuration space -- so publishing is the
-  // one thing a driver tells the Device Manager rather than the other way round, and what it
-  // publishes decides which physical addresses are minted into a pageset for somebody else. That
-  // makes it authority, and authority is declared.
+  // Whether this driver may publish devices on its bus. Only a bus driver can see its children
+  // (nothing outside a PCI driver can read configuration space), so publishing is the one thing a
+  // driver tells the Device Manager, and what it publishes decides which physical addresses are
+  // mapped into pagesets for others. That makes it an authority, and authorities are declared.
   bool bus = false;
 
-  // The contiguous DMA pool minted for each device this driver takes. Zero is a driver which
-  // reaches hardware only through another driver (a USB class driver, for example). Kept in the
-  // manifest so that a compromised driver cannot turn the Device Manager into an unbounded
-  // contiguous-memory allocator.
+  // The contiguous DMA pool size created for each device this driver takes. Zero for a driver that
+  // reaches hardware only through another driver (a USB class driver, for example). Declared in the
+  // manifest so a compromised driver cannot make the Device Manager allocate unbounded contiguous
+  // memory.
   size_t dmaSize = kDefaultDmaSize;
 
   bool operator==(const Declaration &) const = default;
 };
 
-// Reads one manifest. False, with `error` saying why, if it is not one.
+// Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
-// The text is a bounded payload. Boot archive entries and files mapped from the system volume use
-// the same parser without either representation having to append a terminator.
+// The text is a bounded payload, so boot archive entries and files mapped from the system volume
+// use the same parser without appending a terminator.
 //
-// A key the manifest does not define is an error rather than something skipped. A misspelled
-// attribute that is quietly ignored is a service running with a default nobody chose, and the whole
-// reason for declaring this rather than writing it is that what a service may do should be visible.
+// An undefined key is an error rather than ignored: a misspelled attribute that is silently skipped
+// leaves a service running with an unchosen default, and the point of declaring permissions is that
+// they are visible.
 bool parseManifest(std::string_view text, Declaration &declaration, std::string &error);
 
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a

@@ -15,22 +15,21 @@ namespace desktop::base {
 
 class PortRef;
 
-// A port this holds the last word on. Closing it cancels every binding made onto it.
+// An owned port. Closing it cancels every binding targeting it.
 using Port = Owned<PortRef>;
 
-// A queue of packets, and where a program waits for several things at once. <base/executor.h> is
-// one built on top of this; anything wanting to wait without coroutines uses it directly.
+// A packet queue, where a program waits for several things at once. <base/executor.h> is built on
+// it; code waiting without coroutines uses it directly.
 class PortRef : public ObjectRef<PortTag, PortRef> {
 public:
   using ObjectRef::ObjectRef;
 
-  // Queues a packet, whose type must be kUser -- the rest are the kernel's. A port holds a bounded
-  // number, and sending to a full one is NotReadyException rather than a wait.
+  // Queues a packet, whose type must be kUser (the others are the kernel's). Ports hold a bounded
+  // number; sending to a full one throws NotReadyException rather than waiting.
   void send(const PortPacket &packet) const { check(portSend(handle_, &packet)); }
 
-  // Waits for one packet. The timeout is in microseconds; minus one waits for as long as it takes
-  // and zero takes only what is already there. Reaching the timeout with nothing is
-  // NotReadyException.
+  // Waits for one packet. The timeout is in microseconds: -1 waits indefinitely, 0 only takes what
+  // is queued. Throws NotReadyException on timeout.
   PortPacket wait(int64_t timeout = -1) const {
     PortPacket packet{};
     size_t count = 1;
@@ -39,18 +38,16 @@ public:
     return packet;
   }
 
-  // Waits for one packet and then takes whatever else is already there, up to `count`. Returns how
-  // many were written, which is the answer to how many there were: paying for one call rather than
-  // one call each is what this form is for.
+  // Waits for one packet, then takes whatever else is queued, up to `count`, and returns how many
+  // were written. Batching saves a call per packet.
   size_t wait(PortPacket *packets, size_t count, int64_t timeout = -1) const {
     check(portWait(handle_, packets, &count, timeout));
 
     return count;
   }
 
-  // The same, answering rather than raising when the timeout is reached, which is what a caller
-  // polling a port wants. `count` says how many the array holds on the way in and how many were
-  // written on the way out; false leaves it zero.
+  // Like wait, but returns false on timeout instead of throwing, for polling. `count` is the array
+  // capacity on input and packets written on output; zero on false.
   bool tryWait(PortPacket *packets, size_t *count, int64_t timeout = 0) const {
     auto error = portWait(handle_, packets, count, timeout);
     if (error == SystemCallError::kNotReady) {
@@ -62,8 +59,8 @@ public:
     return true;
   }
 
-  // A port carrying every right a port handle can. handleDuplicate is how a weaker one is made --
-  // a server keeps this and hands each client one carrying kSend alone.
+  // A port with every right. handleDuplicate makes weaker ones: a server keeps this and gives each
+  // client one with only kSend.
   static Port create() {
     PortHandle port;
     check(portCreate(&port));

@@ -26,10 +26,9 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// How often a volume writes back what has been written to it. Five seconds, because the kernel will
-// not push a dirty page out on its own -- it declines to reclaim one instead -- so this is both
-// when a file reaches the disk without anybody asking and when the memory holding it becomes
-// collectable again. See services/files.md.
+// How often a volume writes back dirty data. The kernel never pushes dirty pages out (it just skips
+// them when reclaiming), so this is both when data reaches the disk unprompted and when its memory
+// becomes reclaimable again. See services/files.md.
 constexpr uint64_t kFlushInterval = 5000000;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
@@ -40,52 +39,51 @@ uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
 class DirectoryService;
 class FileService;
 
-// Everything one mounted volume holds, out of line so that the header costs its includers nothing.
+// Per-volume state, out of line so the header costs includers nothing.
 struct Volume::State {
   base::Executor &executor;
   std::unique_ptr<Format> format;
   std::unique_ptr<Reader> reader;
 
-  // The pager's port, bound to the executor's so that a request arrives as one more thing the loop
-  // has to do rather than as a thread of its own.
+  // The pager's port, bound to the executor's, so requests arrive as work on the loop rather than a
+  // separate thread.
   base::Port port;
   base::Pager pager;
   base::Timer flushTimer;
   bool active = true;
 
-  // One open file: what the format calls it, how long it is, and the pages that are its cache. Two
-  // openings of one name are handed the same pageset, which is the whole of the caching model.
+  // One open file: its inode, length, and the pageset caching it. Opening a name twice returns the
+  // same pageset; that is the whole caching model.
   //
-  // Held by pointer and never moved, because the pager's key is the index and the fill path holds a
-  // reference across a disk read.
+  // Stored by pointer and never moved, since the pager key is the index and fills hold a reference
+  // across disk reads.
   struct File {
     Inode inode = 0;
     uint64_t size = 0;
     base::Pageset pages;
 
-    // What the directory entry this was opened from said. Held rather than re-read, because the
-    // entry is what knows and a file has no record of its own to go back to.
+    // The modification time from the directory entry it was opened from. Kept because a file has no
+    // record of its own; the entry holds it.
     uint64_t modified = 0;
     bool readOnly = false;
     bool executable = false;
 
-    // Whether this file's bytes have to be produced rather than read from where the format says
-    // they are. See Format::fetch.
+    // Whether the bytes must be produced rather than read from where the format says. See
+    // Format::fetch.
     bool compressed = false;
 
-    // Where its record is, which is what changing the file needs: a file's length and its first
-    // block live in the entry its parent holds, and an inode is not enough to find that.
+    // The parent directory, needed to change the file: its length and first block are in the
+    // parent's entry, and the inode alone cannot find it.
     Inode parent = 0;
     std::string name;
 
-    // How much of the pageset the file's own bytes reach, which is not its length: a pageset is
-    // whole pages and a file ends where it ends. Kept so that growing one knows whether the pages
-    // it has are enough.
+    // How far into the pageset the file's bytes reach. Not the length: pagesets are whole pages.
+    // Kept so growing the file can tell whether the existing pages suffice.
     uint64_t extent = 0;
 
-    // The runs this has answered a write request for and not yet collected, which is exactly the
-    // set of pages that may be dirty -- the kernel drops a page's grant when it collects it, so a
-    // page written again asks again. Nothing else here has to track what was written.
+    // Runs granted write permission and not yet collected, which is exactly the set of possibly
+    // dirty pages: the kernel drops a page's grant when collecting it, so rewriting it asks again.
+    // Nothing else needs to track writes.
     struct Granted {
       uint64_t offset = 0;
       uint64_t length = 0;
@@ -93,66 +91,62 @@ struct Volume::State {
 
     std::vector<Granted> granted;
 
-    // Whether the name this was opened as has gone. Marked rather than removed, because whoever
-    // holds its pages is still holding them -- stale means nothing new is handed this one, not that
-    // it has ceased to exist. See the note on Volume.
+    // Whether the name this was opened as was removed. Marked rather than removed, since holders of
+    // its pages still have them; stale means it is not handed out again. See the note on Volume.
     //
-    // Which matters because a format numbers files by where they are: the blocks a removed file
-    // occupied go back, and the next file made can be given the same ones and so the same number.
-    // Matching that against what is held here would hand out a file that was thrown away.
+    // This matters because formats number files by location: a removed file's blocks are freed, and
+    // the next file created may get the same blocks and number. Matching against this entry would
+    // hand out the removed file.
     bool stale = false;
   };
 
   std::vector<std::unique_ptr<File>> files;
 
-  // Whether nothing may change this volume.
+  // Whether the volume is read-only.
   bool readOnly = true;
 
-  // Directories decoded once and held, keyed the same way. A directory is read where it is opened
-  // rather than where it is first asked about, which is what lets every handler answer without
-  // waiting.
+  // Decoded directories, keyed the same way. A directory is read when opened rather than when first
+  // queried, so every handler can answer without waiting.
   struct Directory {
     Inode inode = 0;
     std::vector<Entry> entries;
 
-    // What the entry this was opened from said, as File carries it. Zero for the root, which has
-    // no parent to hold an entry for it.
+    // The modification time from the parent's entry, as for File. Zero for the root, which has no
+    // parent entry.
     uint64_t modified = 0;
     bool readOnly = false;
 
-    // And the same, for the same reason: a removed directory's blocks are ones the next directory
-    // made can be given, and what is held here would then be that one's contents.
+    // As for File: a removed directory's blocks can be reused by a new directory, and this would
+    // then show the wrong contents.
     bool stale = false;
 
-    // What Directory.watch reports about this directory's names.
+    // Change history for Directory.watch.
     Changes changes;
   };
 
   std::vector<std::unique_ptr<Directory>> directories;
 
-  // Everything served, kept for as long as this process runs. See the note on Volume.
+  // Every service created, kept for the life of the process. See the note on Volume.
   std::vector<std::unique_ptr<DirectoryService>> directoryServices;
   std::vector<std::unique_ptr<FileService>> fileServices;
   std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers;
   std::vector<std::unique_ptr<rpc::File::Server>> fileServers;
   std::vector<base::Channel> held;
 
-  // Both out of line, at the bottom of this file, because the services this holds are only complete
-  // there -- and a constructor has to be able to unwind, which means destroying those vectors.
+  // Both defined at the end of this file, where the services are complete types; the constructor
+  // must be able to unwind, which destroys those vectors.
   State(base::Executor &running, std::unique_ptr<Format> reading, std::unique_ptr<Reader> volume);
   ~State();
 
-  // The file at an inode, opening it if this is the first time anything asked. The index is the
-  // pager's key for it.
+  // The file at an inode, opened on first request; the index is the pager key.
   //
-  // Two openings of one file are the same entry, which is what makes the cache one copy of a file
-  // however many programs are looking at it. Matched by inode where the format has one -- and by
-  // where the record is where it does not, which is a file of no length: FAT calls a file by its
-  // first block and a file with none has nothing to be called, so every empty file on a volume
-  // would otherwise be the same file.
+  // Opening one file twice returns the same entry, so the cache holds one copy however many
+  // programs use it. Matched by inode where the format has one, otherwise by record location. That
+  // matters for empty files: FAT identifies a file by its first block, and every empty file would
+  // otherwise be the same one.
   size_t openFile(Inode parent, const Entry &entry);
 
-  // The entries of a directory, read if this is the first time anything asked.
+  // A directory's entries, read on first request.
   base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false);
 
   ChannelHandle serveDirectory(Directory &directory);
@@ -161,56 +155,51 @@ struct Volume::State {
   base::Task serve();
   base::Task fill(size_t index, uint64_t offset, uint64_t length);
 
-  // Answers a write request: asks the format to find somewhere for the bytes to go, and then tells
-  // the kernel the write may proceed. This is where a volume with no room left says so, before the
-  // write happens rather than after.
+  // Answers a write request: has the format allocate space, then tells the kernel the write may
+  // proceed. A full volume is detected here, before the write happens.
   base::Task permit(size_t index, uint64_t offset, uint64_t length);
 
-  // Takes what was written out of the cache and puts it on the volume. Everything the file has been
-  // granted and not yet collected, which is everything that may be dirty.
+  // Writes back everything granted and not yet collected, which is everything possibly dirty.
   base::Async<bool> writeBack(size_t index);
 
-  // The same for every open file, which is what the timer below does.
+  // Writes back every open file, as the timer below does.
   base::Async<bool> flushEverything();
   base::Task flusher();
 
-  // Sets a file's length, growing its pages when it grew past them.
+  // Sets a file's length, growing its pages if needed.
   base::Async<bool> resize(size_t index, uint64_t size);
 
-  // Re-reads a directory after something in it changed, so that what is served next is what is
-  // there rather than what was.
+  // Rereads a directory after a change so what is served next is current.
   base::Async<bool> refresh(Directory &directory);
 
-  // Takes what the format said about a file after changing it and puts it everywhere this holds a
-  // copy: the file itself, and the entry its parent directory is serving.
+  // Applies what the format reported about a file after changing it to every cached copy: the file
+  // and its parent directory's entry.
   //
-  // Written through rather than re-read, because the format has just said what it wrote and a
-  // second listing would be a directory read per write. What must not happen is the two
-  // disagreeing: a stale parent entry is what a caller opening the file again would be handed, and
-  // it would describe the file as it was before it was written.
+  // Written through rather than reread, since the format just reported what it wrote and relisting
+  // would cost a directory read per write. The copies must not disagree: a stale parent entry would
+  // be handed to the next caller opening the file, describing it as it was before the write.
   void record(File &file, const Entry &updated);
 
-  // Records a change to a name in the directory with this inode and wakes its watchers. Nothing is
-  // recorded when the directory is not held, because a directory nothing has opened is one nothing
-  // can be watching.
+  // Records a change to a name in the given directory and wakes watchers. Nothing is recorded if
+  // the directory is not held, since nothing can be watching an unopened directory.
   //
-  // Changes are recorded once what is served reflects them, here and in the directory handlers, so
-  // that a watcher that looks at the name as soon as it is woken sees the new state.
+  // Changes are recorded once the served state reflects them, so a watcher looking as soon as it
+  // wakes sees the new state.
   void changed(Inode directory, const std::string &name, ::ChangeKind kind);
 
-  // Marks what is held about a removed name stale: open files under it lose their pending write
-  // grants and are not handed out again, and a removed directory's watchers are told it has gone.
+  // Marks what is held for a removed name as stale: open files under it lose pending write grants
+  // and are not handed out again, and a removed directory's watchers are told it is gone.
   void forget(Inode parent, const std::string &name, Inode removed);
 
-  // Now, in seconds since the epoch, for a record about to be written. Zero when the clock says
-  // nothing, which is the same "unknown" a format that records no times answers with.
+  // The current time in seconds since the epoch, for a record being written. Zero if unknown, the
+  // same as formats that record no times.
   uint64_t now() const;
 
-  // Set once the flushing timer is running, so that mounting twice does not start two.
+  // Set once the flush timer is running, so mounting twice does not start two.
   bool flushing = false;
 };
 
-// A directory, and the whole of what a caller holding one may reach.
+// A directory, and everything a caller holding it can reach.
 class DirectoryService : public rpc::Directory::Service {
 public:
   DirectoryService(Volume::State &volume, Volume::State::Directory &directory)
@@ -226,10 +215,9 @@ public:
       co_return;
     }
 
-    // A symbolic link is refused here rather than opened as the file whose bytes are its target,
-    // which would hand a caller the path where it asked for what the path names. kInvalid is what a
-    // directory opened as a file already answers, and it means the same thing: there is something
-    // here and it is not what you asked for. A caller that can follow one asks readLink next.
+    // A symbolic link is refused rather than opened as a file containing its target, which would
+    // give the caller the path instead of what it names. kInvalid is also what opening a directory
+    // as a file returns, with the same meaning. A caller that can follow links calls readLink next.
     if (entry->symlink()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -272,8 +260,8 @@ public:
       co_return;
     }
 
-    // A directory answers with no handle. What a caller does next is openDirectory it, and a call
-    // that could answer with either interface is one whose result a caller cannot type.
+    // A directory returns no handle; the caller then uses openDirectory. A call returning either
+    // interface could not be typed.
     if (!directory) {
       context.handles.file = volume_.serveFile(volume_.openFile(directory_.inode, made));
     }
@@ -308,14 +296,14 @@ public:
       existing = findEntry(directory_.entries, to.c_str(), true);
     }
 
-    // A destination that differs from the source only in case is the source itself, which replacing
-    // would remove.
+    // A destination differing from the source only in case is the source itself, and replacing it
+    // would remove it.
     if (existing && (!context.params().getReplace() || filesystem::sameName(name, to))) {
       context.fail(SystemCallError::kExists);
       co_return;
     }
 
-    // Copied before anything yields, which can refresh the entries these point into.
+    // Copied before anything suspends, since a refresh can replace the entries these point into.
     auto from = source->name;
     auto replaced = existing != nullptr;
     auto displaced = replaced ? existing->name : std::string();
@@ -345,8 +333,8 @@ public:
       co_return;
     }
 
-    // What a file knows about itself includes what it is called, because that is how its record is
-    // found again. A file open across a rename keeps its pages and follows its name.
+    // A file's own state includes its name, since that is how its record is found. A file open
+    // across a rename keeps its pages and follows the new name.
     for (auto &file : volume_.files) {
       if (!file->stale && (file->parent == directory_.inode) && (file->name == from)) {
         file->name = to;
@@ -404,9 +392,9 @@ public:
       }
     }
 
-    // Open descriptions carry the attributes their parent's entry supplied. Keep every cached
-    // view in step with the entry just written so stat() through an existing descriptor and after
-    // reopening report the same value.
+    // Open descriptions carry attributes from their parent's entry. Update every cached copy to
+    // match the entry just written, so stat() through an existing descriptor and after reopening
+    // agree.
     for (auto &file : volume_.files) {
       if (!file->stale && (file->parent == directory_.inode) &&
           filesystem::sameName(file->name, name)) {
@@ -447,13 +435,12 @@ public:
       co_return;
     }
 
-    // Taken before the removal, because what is held about it is found by the number the format
-    // gave it and the entry that carries that number is about to go. The stored spelling is what
-    // open files and watchers know it by.
+    // Taken before removal: cached state is found by the format's number, and the entry holding it
+    // is about to go. Open files and watchers know it by its stored spelling.
     auto removed = entry->inode;
     auto stored = entry->name;
 
-    // Removal releases storage immediately; open mappings do not retain POSIX unlink semantics.
+    // Removal frees storage immediately; open mappings do not keep POSIX unlink semantics.
     if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
@@ -514,8 +501,8 @@ public:
     co_return;
   }
 
-  // The caller's channel closed. Its parked watches are resumed so that their frames finish rather
-  // than waiting for a change nobody will be told about.
+  // The caller's channel closed. Resume its parked watches so their frames finish instead of
+  // waiting for a change nobody will be told about.
   void end() {
     ended_ = true;
     directory_.changes.release(this);
@@ -528,8 +515,7 @@ public:
     std::string wanted = context.params().getName().cStr();
     const auto *entry = findEntry(directory_.entries, wanted.c_str(), true);
     if (!entry) {
-      // The same distinction open() makes, the other way round: a name that is a link is not a
-      // directory, and saying so is what lets a walk follow it rather than stop.
+      // The converse of open(): a link is not a directory, and saying so lets a walk follow it.
       const auto *other = findEntry(directory_.entries, wanted.c_str(), false);
       context.fail((other && other->symlink()) ? SystemCallError::kInvalid
                                                : SystemCallError::kNotFound);
@@ -563,8 +549,8 @@ public:
       co_return;
     }
 
-    // Copied before the format call yields. A concurrent directory change may refresh the entry
-    // vector while the target is being read, but it does not change what this request found.
+    // Copied before the format call suspends. A concurrent change may refresh the entries
+    // meanwhile, but not what this request found.
     auto inode = entry->inode;
     auto modified = entry->modified;
     auto readOnly = entry->readOnly;
@@ -612,7 +598,7 @@ private:
   bool ended_ = false;
 };
 
-// A file, which is its pages and their length.
+// A file: its pages and length.
 class FileService : public rpc::File::Service {
 public:
   FileService(Volume::State &volume, size_t index) : volume_(volume), index_(index) {}
@@ -638,14 +624,13 @@ public:
     }
     auto &file = *volume_.files[index_];
 
-    // The handle moves when it is sent, and this pageset is the cache: what goes out is a duplicate
-    // every opener of this file is handed, which is what makes them share the pages rather than
-    // each getting a copy.
+    // Handles move when sent, and this pageset is the cache, so every opener gets a duplicate of it
+    // and they share the pages.
     //
-    // Write only where the volume allows it and the file does not forbid it. That is the outermost
-    // of the checks on a read-only mount and the one that cannot be got round: a page arrives
-    // read-only whatever the window says, and without this right the kernel refuses to place a
-    // writable window at all -- so a mistake in the paths below cannot reach the disk.
+    // Write rights only if the volume allows writing and the file is not read-only. This is the
+    // outermost check on a read-only mount and cannot be bypassed: pages arrive read-only
+    // regardless, and without this right the kernel refuses a writable mapping, so a bug in the
+    // write paths below cannot reach the disk.
     auto rights = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
                   PagesetRights::kExecute;
     if (!volume_.readOnly && !file.readOnly) {
@@ -681,9 +666,8 @@ public:
       co_return;
     }
 
-    // And then the device, because this is what fsync() reaches and fsync() promises the bytes are
-    // on the medium -- not that a driver has accepted them. Without it the call returns as soon as
-    // the writes were acknowledged, which is a promise the device has not made.
+    // Then flush the device, since fsync() promises the data is on the medium, not merely accepted
+    // by the driver.
     if (!co_await volume_.reader->flush()) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -731,16 +715,14 @@ private:
   size_t index_;
 };
 
-// The entry rather than its parts, now that what a file knows about itself is more than a length
-// and all of it comes from the same place.
+// Takes the whole entry, since everything a file knows about itself comes from it.
 size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   for (size_t index = 0; index < files.size(); ++index) {
     const auto &known = *files[index];
 
-    // The same number, or the same record. The second is what a format whose numbers are not always
-    // there needs: FAT calls a file by its first block, and a file that has none -- one of no
-    // length
-    // -- has nothing to be called, so every empty file on a volume would otherwise be one file.
+    // Same number, or same record. The second is for formats whose numbers are not always present:
+    // FAT identifies a file by its first block, and an empty file has none, so every empty file
+    // would otherwise be one file.
     if (known.stale) {
       continue;
     }
@@ -762,13 +744,11 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   file->parent = parent;
   file->name = entry.name;
 
-  // At least one page, so that a file of no length is still something a caller can map and be given
-  // nothing rather than having to find out there is no pageset. The bytes past `size` in the last
-  // page read as zero, which is what fill() below is careful about.
+  // At least one page, so an empty file can still be mapped and read as nothing instead of having
+  // no pageset. Bytes past `size` in the last page read as zero, which fill() ensures.
   file->extent = size ? roundUp(size, kPageSize) : kPageSize;
 
-  // The key is the index, which is what a request packet carries back and what makes finding the
-  // file it is about an array lookup rather than a search.
+  // The key is the index, which request packets carry back, making lookup an array index.
   file->pages = pager.createPageset(files.size(), file->extent);
   files.push_back(std::move(file));
   return files.size() - 1;
@@ -807,9 +787,8 @@ void Volume::State::changed(Inode directory, const std::string &name, ::ChangeKi
 }
 
 void Volume::State::forget(Inode parent, const std::string &name, Inode removed) {
-  // The blocks it occupied are the volume's once more, so what was waiting to be written would go
-  // over whatever takes them next -- and the number it was known by is one the next thing made can
-  // be given.
+  // The file's blocks are free again, so pending writes would overwrite whatever gets them next,
+  // and its number may be reused.
   for (auto &file : files) {
     if (((file->parent == parent) && (file->name == name)) || (file->parent == removed)) {
       file->granted.clear();
@@ -817,8 +796,8 @@ void Volume::State::forget(Inode parent, const std::string &name, Inode removed)
     }
   }
 
-  // Everything that was in it, too, for a directory: what it held has gone with it, and those
-  // entries are known by numbers that are free again.
+  // For a directory, everything in it too: its entries went with it, and their numbers are free
+  // again.
   for (auto &held : directories) {
     if (held->inode == removed) {
       held->stale = true;
@@ -846,8 +825,8 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
 
   directory.entries = std::move(entries);
 
-  // What a file knows about itself comes from its parent's entry, so a file this directory holds
-  // has just learned its length and its first block may have moved.
+  // Files learn their attributes from their parent's entry, so files in this directory may have new
+  // lengths and first blocks.
   for (auto &file : files) {
     if (file->parent != directory.inode) {
       continue;
@@ -867,8 +846,8 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
   co_return true;
 }
 
-// The metadata defaults because the root is opened without an entry to take it from -- see the
-// note on Directory.info in services/filesystem.capnp.
+// Metadata defaults because the root is opened without an entry to take it from; see Directory.info
+// in services/filesystem.capnp.
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
                                                                      bool readOnly) {
   for (auto &directory : directories) {
@@ -885,9 +864,9 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
     co_return nullptr;
   }
 
-  // Another request may have opened the same directory while this one was listing it. There has to
-  // be one record per directory: a change made through one record is not in another's entries, and
-  // is not reported to another's watchers.
+  // Another request may have opened this directory while it was being listed. There must be one
+  // record per directory, since a change made through one record would not appear in another's
+  // entries or reach its watchers.
   for (auto &existing : directories) {
     if (!existing->stale && (existing->inode == inode)) {
       co_return existing.get();
@@ -933,7 +912,7 @@ base::Task Volume::State::serve() {
 
     auto status = base::portWait(port.handle(), packets, &count, 0);
     if (status == SystemCallError::kNotReady) {
-      // A port is a counting source, so this binding repeats and the wait can be made again.
+      // A port is a counting source, so the binding persists and the wait can be repeated.
       co_await base::Awaitable(executor, port.handle());
       continue;
     }
@@ -950,9 +929,8 @@ base::Task Volume::State::serve() {
         continue;
       }
 
-      // Spawned rather than awaited here, so that a request whose disk read is in flight does not
-      // stop the next one from starting. The pages a request claimed are its own, so two of these
-      // never fill the same page.
+      // Spawned rather than awaited, so a request waiting on a disk read does not delay the next.
+      // Each request claimed its own pages, so two fills never touch the same page.
       auto key = static_cast<size_t>(packet.key);
       if (packet.pager.command == PagerCommand::kWrite) {
         executor.spawn(permit(key, packet.pager.offset, packet.pager.length));
@@ -964,8 +942,8 @@ base::Task Volume::State::serve() {
 }
 
 base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
-  // What a page fault on a mapped file costs, from the pager request arriving to the pages being
-  // supplied. Everything the block and pager categories show sits underneath this one.
+  // The cost of a page fault on a mapped file, from pager request to pages supplied. Block and
+  // pager trace categories show the work underneath.
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fill");
   base::traceCounter(desktop::TraceCategory::kFs, "fillBytes", length);
 
@@ -976,23 +954,22 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   auto &file = *files[index];
   auto blockSize = reader->blockSize();
 
-  // A buffer of this volume's, filled here and then handed to the kernel as the pages of the file.
-  // Its own pool rather than the one the format reads through, because filling a page asks the
-  // format where the bytes are and that read must not be waiting for a buffer this one is holding.
+  // A buffer from this volume, filled and then given to the kernel as the file's pages. From a
+  // separate pool from the format's reads, since filling asks the format where the bytes are, and
+  // that read must not wait for a buffer this fill holds.
   auto scratch = co_await reader->claim();
   auto ok = static_cast<bool>(scratch);
 
   if (ok && active) {
-    // Everything the reads below do not cover: a hole, a short file, the slack at the end of the
-    // last cluster. What map() promises is that the bytes past the file's length read as zero, and
-    // a volume does not clear that slack, so this is where the promise is kept.
+    // Covers what the reads below do not: holes, short files, and the slack at the end of the last
+    // cluster. map() promises bytes past the file's length read as zero, and volumes do not clear
+    // slack, so zero here.
     memset(scratch.data(), 0, length);
   }
 
-  // A file whose bytes are not on the volume in the shape the file has them. There is no location
-  // to ask for, so the format produces them into the buffer instead -- which is the one thing a
-  // format does that is not saying where something is, and is why it is a second entry point rather
-  // than a stranger answer from the first. See services/files.md.
+  // A file whose bytes are not stored in their final form. There is no location to ask for, so the
+  // format produces them into the buffer, which is why this is a separate entry point. See
+  // services/files.md.
   if (ok && file.compressed) {
     ok = co_await format->fetch(*reader, file.inode, offset, length, scratch.data());
   } else if (ok) {
@@ -1012,21 +989,19 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
         want = where.length;
       }
 
-      // Whole blocks, because that is what the device moves, and the run began on a page boundary
-      // so it began on a block boundary too.
+      // Whole blocks, since that is what the device transfers; the run started on a page boundary
+      // and so on a block boundary.
       auto blocks = static_cast<uint32_t>(want / blockSize);
       if (!blocks) {
         ok = false;
         break;
       }
 
-      // A hole, which a format says by naming no block. The bytes are zero and there is nothing on
-      // the volume to read them from, so this is a skip over a buffer that is already zeroed.
+      // A hole: the format names no block. The bytes are zero and already zeroed in the buffer, so
+      // skip it.
       //
-      // It has to be a skip rather than the end of the loop: what follows a hole in a sparse file
-      // is not another hole, and stopping here would deliver the rest of the run as zeroes however
-      // real it is. A format with no holes never reaches this, which is why nothing did before one
-      // had them.
+      // Skip rather than stop: data can follow a hole in a sparse file, and stopping would deliver
+      // the rest of the run as zeroes.
       if (!where.block) {
         done += uint64_t{blocks} * blockSize;
         continue;
@@ -1041,8 +1016,8 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     }
   }
 
-  // The tail again, because the last block read carries whatever the volume holds after the file's
-  // last byte.
+  // Zero the tail again, since the last block read contains whatever the volume holds after the
+  // file's last byte.
   if (ok && (file.size > offset)) {
     auto tail = file.size - offset;
     if (tail < length) {
@@ -1056,9 +1031,9 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   }
 
   if (!ok || !active) {
-    // Permanent, and every faulter waiting on the run is told. A page that could not be read is not
-    // a page that will read next time: what failed is the volume, and saying so is better than
-    // leaving a program blocked on a request nothing is going to answer.
+    // Fail permanently and wake every waiting faulter. A page that could not be read will not read
+    // next time (the volume failed), and reporting it is better than leaving a program blocked on a
+    // request that will never be answered.
     desktop::base::logError("Reading %llu bytes at %llu of a file failed.",
                             static_cast<unsigned long long>(length),
                             static_cast<unsigned long long>(offset));
@@ -1075,9 +1050,9 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   auto allowed = false;
 
   if (active && !readOnly && !file.readOnly) {
-    // Where the bytes will go, found before the write is allowed rather than after it is written.
-    // A volume with no room says so here, which is a write that fails at the instruction that made
-    // it rather than a file that quietly loses its last page.
+    // Allocate space for the data before the write is allowed. A full volume is reported here,
+    // failing the write at the instruction that made it, rather than losing the file's last page
+    // later.
     Entry updated;
     if (co_await format->allocate(*reader, file.parent, file.name, offset, length, now(),
                                   updated)) {
@@ -1098,12 +1073,12 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
     co_return;
   }
 
-  // Remembered before the grant, so that a flush racing the writer that is about to start finds the
-  // run rather than missing it. Collecting a page that is not dirty costs a look at its slot.
+  // Record the grant before granting, so a flush racing the new writer finds it. Collecting a clean
+  // page only costs checking its slot.
   file.granted.push_back(File::Granted{offset, length});
 
-  // And the timer starts here rather than at mount, so that a volume nothing has written to never
-  // wakes up looking for something to write.
+  // Start the flush timer on the first write rather than at mount, so a volume nothing writes to
+  // never wakes up.
   if (!flushing) {
     flushing = true;
     executor.spawn(flusher());
@@ -1129,8 +1104,8 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
     co_return true;
   }
 
-  // Taken rather than read, so that a write arriving while this runs is granted afresh and lands in
-  // the next flush rather than being dropped by this one.
+  // Taken rather than read, so a write granted during this flush goes into the next flush instead
+  // of being dropped.
   auto runs = std::move(file.granted);
   file.granted.clear();
 
@@ -1143,13 +1118,12 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
   auto ok = true;
   auto wrote = false;
 
-  // As far as the last page the file reaches into, and no further.
+  // Up to the last page the file reaches into, no further.
   //
-  // Not the file's length rounded to a device block, which is what this was: a format whose own
-  // blocks are larger than the device's cannot be handed part of one to write, because the checksum
-  // it keeps of a block covers the whole of it. So the offer is the whole page and what the format
-  // will take of it is the format's to say -- which it says by how much extent() answers with, and
-  // a format that stops at its own last byte is handled below.
+  // Not the length rounded to a device block: a format with blocks larger than the device's cannot
+  // write part of one, since its checksum covers the whole block. So the whole page is offered and
+  // the format's extent() says how much it takes; a format stopping at the file's last byte is
+  // handled below.
   auto limit = ((file.size + kPageSize - 1) / kPageSize) * kPageSize;
 
   for (const auto &run : runs) {
@@ -1164,9 +1138,9 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
         want = reader->bufferSize();
       }
 
-      // What the kernel actually has, which is a subset of what was granted: a page written to and
-      // then collected by an earlier flush is clean, and a page reclaimed since is not there at
-      // all. The answer is a bit per page saying which of them came back.
+      // What the kernel actually returns is a subset of what was granted: pages collected by an
+      // earlier flush are clean, and reclaimed pages are gone. The result has a bit per page
+      // returned.
       uint64_t dirty = 0;
       if (base::pagerCollectPages(pager.handle(), file.pages.handle(), at, scratch.pages().handle(),
                                   want, &dirty) != SystemCallError::kSuccess) {
@@ -1187,7 +1161,7 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
           continue;
         }
 
-        // A run of pages that all came back, written as one transfer rather than one apiece.
+        // Consecutive returned pages are written as one transfer.
         uint64_t run2 = 1;
         while ((page + run2 < pages) && (dirty & (uint64_t{1} << (page + run2)))) {
           ++run2;
@@ -1206,19 +1180,17 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
         for (uint64_t moved = 0; moved < bytes;) {
           auto where = co_await format->extent(*reader, file.inode, from + moved);
 
-          // Nothing more here. Past the file's own last byte that is the format declining the slack
-          // at the end of the page rather than losing anything -- a format whose blocks are the
-          // device's stops there, and nothing was written into that slack to lose. Short of it,
-          // there was somewhere for these bytes to go and now there is not.
+          // Nothing more. Past the file's last byte this is the format declining the page's slack,
+          // which loses nothing (a format whose blocks match the device's stops there). Before it,
+          // there was space for these bytes and now there is not.
           if (!where.length) {
             ok = ok && ((from + moved) >= file.size);
             break;
           }
 
-          // No block is a failure and not a hole. Every page being written back was granted by
-          // allocate(), which is what finds it somewhere to go, so a hole at this point means the
-          // format promised room it did not then provide -- and writing to block zero would be
-          // writing over the superblock.
+          // No block here is a failure, not a hole: every page written back was granted through
+          // allocate(), which found it space. A hole means the format did not provide what it
+          // promised, and writing block zero would overwrite the superblock.
           if (!where.block) {
             ok = false;
             break;
@@ -1235,9 +1207,9 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
             break;
           }
 
-          // The format is told what these bytes are before they go down, because a format whose
-          // pointers carry a checksum of what they point at cannot compute one for bytes it never
-          // saw. It still decides neither where they go nor when.
+          // Tell the format what these bytes are before writing, since a format whose pointers
+          // carry checksums cannot compute them for data it never saw. It still decides neither
+          // where nor when they are written.
           auto length = uint64_t{blocks} * blockSize;
           if (!co_await format->wrote(*reader, file.inode, from + moved,
                                       scratch.data() + page * kPageSize + moved, length)) {
@@ -1277,8 +1249,8 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
     desktop::base::logError("Writing a file back to its volume failed.");
   }
 
-  // Reported here rather than when the write was granted, which is before the bytes are written.
-  // What was collected is in the cache every reader maps, so a watcher woken now reads it.
+  // Reported now rather than when the write was granted, which is before the data is written. The
+  // collected data is in the cache every reader maps, so a woken watcher reads it.
   if (wrote && !file.stale) {
     changed(file.parent, file.name, ::ChangeKind::CHANGED);
   }
@@ -1296,22 +1268,21 @@ base::Async<bool> Volume::State::flushEverything() {
     ok = (co_await writeBack(index)) && ok;
   }
 
-  // The bytes are on their way; what the format changed about where they live is not. A format
-  // that publishes a new tree rather than overwriting an old one does all of its writing here, and
-  // the barriers it needs inside that are its own.
+  // The data is written; the format's metadata changes are not yet. A format that publishes a new
+  // tree rather than overwriting does all its writing here, with whatever internal barriers it
+  // needs.
   ok = (co_await format->commit(*reader)) && ok;
 
-  // Once, after all of them, rather than once per file: a barrier is a property of the device and
-  // not of a file, so asking per file would be the same wait repeated for every file on the volume.
+  // One barrier after all files rather than per file: it is a device property, so per-file barriers
+  // would repeat the same wait.
   co_return (co_await reader->flush()) && ok;
 }
 
 base::Task Volume::State::flusher() {
   while (active) {
-    // Rearmed each time round rather than left running, because what this waits for is a quiet
-    // moment after the last flush rather than a drumbeat: a volume nothing is writing to should
-    // cost one wakeup every five seconds that finds nothing to do, and one that is busy should not
-    // have deadlines piling up behind a writeback that is still going.
+    // Rearmed each time rather than periodic: this waits for a quiet interval after the last flush.
+    // An idle volume costs one wakeup every five seconds, and a busy one does not accumulate
+    // deadlines behind a writeback still in progress.
     flushTimer.set(kSystemCallTimerRelative, kFlushInterval, kFlushInterval / 2);
     co_await base::Awaitable(executor, flushTimer.handle());
     if (active) {
@@ -1323,8 +1294,8 @@ base::Task Volume::State::flusher() {
 base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
   auto &file = *files[index];
 
-  // Everything written already, because shrinking gives blocks back and a page collected afterwards
-  // would be written to blocks that are no longer this file's.
+  // Write everything back first: shrinking frees blocks, and a page collected afterwards would be
+  // written to blocks the file no longer owns.
   if (!co_await writeBack(index)) {
     co_return false;
   }
@@ -1337,12 +1308,11 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
   auto before = file.size;
   record(file, updated);
 
-  // What the file no longer has is thrown away rather than kept. The pages are still there and know
-  // nothing about a length, so a file cut short and grown again would read back what it held before
-  // -- and what it held is bytes that are not its any more.
+  // Discard what the file no longer contains. The pages know nothing about lengths, so a file
+  // truncated and grown again would otherwise read back its old contents.
   //
-  // From the page the new length ends in, because that page is half the file and half slack: the
-  // slack has to read as zeroes and what is in it now is the old contents.
+  // Start from the page the new length ends in: part of it is file and part is now slack, which
+  // must read as zero but currently holds old data.
   if ((size < before) && file.extent) {
     auto from = roundDown(size, kPageSize);
     if (from < file.extent) {
@@ -1351,9 +1321,9 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
     }
   }
 
-  // The pages grow with the file but never shrink with it: a mapping keeps the window it was given,
-  // so a pageset that got smaller would be addresses inside somebody's window that no longer
-  // resolve. A file that got shorter is a shorter length over the pages it already had.
+  // The pageset grows with the file but never shrinks: mappings keep their windows, so shrinking
+  // would leave addresses inside a window that no longer resolve. A shorter file is a shorter
+  // length over the same pages.
   auto wanted = size ? roundUp(size, kPageSize) : kPageSize;
   if (wanted > file.extent) {
     try {
@@ -1404,11 +1374,11 @@ base::Async<bool> Volume::mount() {
     co_return false;
   }
 
-  // What the device allows and what the volume itself allows, which is as much as this can ever be.
-  // What a particular mount wants is narrower or the same, and it says so with restrict().
+  // The most this volume can allow: what the device and the volume itself permit. A mount wanting
+  // less uses restrict().
   //
-  // After the probe rather than before it, because whether a volume refuses to be written to can be
-  // something the format reads off the volume -- a sealed one does.
+  // Determined after probing, since the format may read read-only status from the volume (a sealed
+  // one does).
   state_->readOnly = state_->reader->readOnly() || state_->format->readOnly();
 
   if (!co_await state_->openDirectory(state_->format->root())) {
@@ -1433,8 +1403,8 @@ ChannelHandle Volume::serveRoot() {
 }
 
 base::Async<bool> Volume::flush() {
-  // Nothing a read-only volume holds can be dirty, and asking its device for a barrier it does not
-  // need would turn a stop into a wait.
+  // A read-only volume has nothing dirty, and asking the device for an unneeded barrier would turn
+  // a stop into a wait.
   if (state_->readOnly) {
     co_return true;
   }
@@ -1447,8 +1417,7 @@ base::Async<bool> Volume::snapshot(const std::string &name) {
     co_return false;
   }
 
-  // Everything that has been written through a mapping goes down first, so that what is kept is
-  // what a reader would see rather than what the volume happens to have caught up with.
+  // Flush everything written through mappings first, so the snapshot matches what readers see.
   if (!co_await state_->flushEverything()) {
     co_return false;
   }
@@ -1469,9 +1438,9 @@ base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
     co_return false;
   }
 
-  // The cached directories describe the tree the sweep is about to rebuild the accounting for.
-  // Nothing they hold moves, but a listing read across the sweep would be read out of blocks the
-  // sweep is deciding about, so it is done with nothing outstanding.
+  // The cached directories describe the tree whose accounting the sweep rebuilds. Their contents do
+  // not move, but a listing read during the sweep would come from blocks the sweep is deciding
+  // about, so it runs with nothing outstanding.
   co_return co_await state_->format->forgetSnapshot(*state_->reader, name);
 }
 

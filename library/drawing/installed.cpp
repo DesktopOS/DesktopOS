@@ -14,14 +14,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// The half of the icon support that touches a file, kept apart from icons.cpp so that the reading
-// half compiles for the build machine -- the split library/font makes between catalog.cpp and
-// face.cpp.
+// The file-access half of icon support, kept separate from icons.cpp so the parsing half compiles
+// for the build machine, as library/font separates catalog.cpp from face.cpp.
 namespace desktop::drawing {
 namespace {
 
-// Where the system's icon sets are installed, beside its fonts on the sealed system volume, so a
-// mapping of one is shared by everything that opens it.
+// The installed icon sets, beside the fonts on the read-only system volume, so a mapping of one is
+// shared by every process that opens it.
 constexpr const char *kDirectory = "/Desktop/Icons/";
 constexpr const char *kExtension = ".icons";
 
@@ -59,7 +58,7 @@ std::unique_ptr<Icons> Icons::open(std::string_view name) {
   set->mapped_ = length;
   set->bytes_ = {static_cast<const uint8_t *>(window), length};
   if (!set->check()) {
-    desktop::base::logError("Icons: %s is not an icon set this library reads.", path.c_str());
+    desktop::base::logError("Icons: %s is not a valid icon set.", path.c_str());
     return nullptr;
   }
   return set;

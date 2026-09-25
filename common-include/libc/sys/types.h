@@ -9,12 +9,11 @@
  * the POSIX scalar types it includes the whole llvm-libc-types/pthread_*.h set,
  * and those are the headers that #error out on a non-Linux target --
  * __mutex_type.h and pthread_once_t.h both end in "not defined for the target
- * platform". Including <sys/types.h> anywhere therefore failed the build
- * outright, which is why this is written out rather than generated.
+ * platform". So including <sys/types.h> would fail the build, and this is
+ * written out rather than generated.
  *
- * It is llvm-libc's own list with the pthread entries removed. The pthread
- * types are not lost: ../pthread.h defines them, for the reasons set out there.
- * Nothing that includes <sys/types.h> here wants them.
+ * It is llvm-libc's list with the pthread entries removed; ../pthread.h defines
+ * those types.
  */
 #pragma once
 #include <__llvm-libc-common.h>

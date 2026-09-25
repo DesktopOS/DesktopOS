@@ -19,9 +19,8 @@ class Export Transport {
 public:
   virtual ~Transport() = default;
 
-  // Device status, written in the order the specification requires and never out of it. A device is
-  // told what the driver has understood one step at a time, and the last of them is what makes it
-  // start looking at its queues.
+  // Device status bits, written in the order the specification requires. The driver reports
+  // progress one step at a time; the last step lets the device start using its queues.
   static constexpr uint32_t kStatusAcknowledge = 1;
   static constexpr uint32_t kStatusDriver = 2;
   static constexpr uint32_t kStatusDriverOk = 4;
@@ -29,17 +28,15 @@ public:
   static constexpr uint32_t kStatusNeedsReset = 64;
   static constexpr uint32_t kStatusFailed = 128;
 
-  // The one feature this insists on. It is what a device says to mean that it is a virtio 1.0
-  // device rather than one pretending, and refusing it is the transport saying it will not fall
-  // back to the legacy layout.
+  // The one required feature: the device is a virtio 1.0 device. Refusing a device without it means
+  // the transport does not support the legacy layout.
   static constexpr unsigned kFeatureVersion1 = 32;
 
-  // What InterruptStatus says. A used buffer is the ordinary one; a configuration change is the
-  // device saying its configuration space now reads differently.
+  // InterruptStatus bits: a used buffer (the normal case), or a configuration space change.
   static constexpr uint32_t kInterruptUsedBuffer = 1;
   static constexpr uint32_t kInterruptConfigurationChanged = 2;
 
-  // The device kinds this tree has a driver for, out of the many the specification numbers.
+  // Device types this tree has drivers for.
   static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
   static constexpr uint32_t kDeviceGpu = 16;
@@ -48,40 +45,40 @@ public:
   uint32_t deviceId() const { return deviceId_; }
   uint32_t vendorId() const { return vendorId_; }
 
-  // Puts the device back to the state it starts in, and takes it through acknowledge and driver.
-  // Everything a driver does to set a device up happens between this and finish().
+  // Resets the device and takes it through acknowledge and driver. All setup happens between this
+  // and finish().
   virtual void begin() = 0;
 
-  // Offers the driver's features against the device's and settles what both will use.
+  // Negotiates features with the device.
   //
-  // `wanted` is what the driver understands beyond the version bit, as a mask of the low 64
-  // features. False when the device would not accept the result, which the specification makes a
-  // one-way door: a device that clears FEATURES_OK is one this driver cannot drive.
+  // `wanted` is the features the driver understands besides the version bit, as a mask of the low
+  // 64. False if the device rejects the result, which the specification makes final: a device that
+  // clears FEATURES_OK cannot be driven.
   virtual bool negotiate(uint64_t wanted, uint64_t &settled) = 0;
 
-  // Says the driver is ready. After this the device may use the queues.
+  // Reports the driver ready; the device may then use the queues.
   virtual void finish() = 0;
 
-  // Gives up, in the way the specification provides for: the device is told that the driver failed
-  // rather than left half configured with nobody coming back.
+  // Gives up in the way the specification provides: tells the device the driver failed rather than
+  // leaving it half configured.
   virtual void fail() = 0;
 
   virtual uint16_t queueSizeMax(uint16_t queue) = 0;
 
-  // Points a queue at its three rings and starts it. The addresses are physical, because that is
-  // what the device reads them with and there is nothing on either architecture to translate one.
+  // Points a queue at its three rings and starts it. Addresses are physical, since the device uses
+  // them directly and neither architecture has an IOMMU.
   virtual void startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
                           uint64_t deviceRing) = 0;
 
   virtual void notify(uint16_t queue) = 0;
 
-  // What the device raised, and telling it that has been seen. The interrupt line stays masked
-  // until the driver acknowledges the kernel object, and the device goes on asserting until it is
-  // acknowledged here, so both have to happen and this is the one that quiets the device.
+  // Reads and acknowledges the device's interrupt status. The interrupt line stays masked until the
+  // driver acknowledges the kernel object, and the device keeps asserting until acknowledged here,
+  // so both are needed; this one quiets the device.
   virtual uint32_t interruptStatus() = 0;
   virtual void acknowledgeInterrupt(uint32_t status) = 0;
 
-  // The device's own configuration space, which begins after the transport's registers.
+  // The device's configuration space, after the transport's registers.
   virtual uint32_t readConfiguration(size_t offset) = 0;
   virtual uint8_t readConfiguration8(size_t offset) = 0;
   virtual void writeConfiguration(size_t offset, uint32_t value) = 0;
@@ -93,15 +90,15 @@ protected:
   uint32_t status_ = 0;
 };
 
-// The modern MMIO transport: virtio 1.x with the Version register reading 2, which is what the virt
-// board's thirty-two transports are once the run target asks for it.
+// The modern MMIO transport: virtio 1.x with Version reading 2, as the virt board's 32 transports
+// are when the run target requests it.
 class Export MmioTransport : public Transport {
 public:
-  // Points this at a mapped register window, checking that a device is really there.
+  // Attaches to a mapped register window, checking that a device is present.
   //
-  // False for a window with no device in it, which is not a failure: the virt board publishes
-  // thirty-two transports whatever is plugged into them, and an empty one reads a device identifier
-  // of zero. `reason` says why for the cases that are worth reporting.
+  // False for an empty slot, which is normal: the virt board publishes 32 transports regardless of
+  // what is attached, and an empty one reads device ID zero. `reason` explains the cases worth
+  // reporting.
   bool attach(volatile void *registers, const char *&reason);
 
   void begin() override;

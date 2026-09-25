@@ -17,17 +17,17 @@ interface Stream {
   # setMode, allowing callers to report ENOTTY.
   mode @2 () -> (terminal :Bool, mode :TerminalMode);
 
-  # Sets it. The mode belongs to the terminal and not to this stream: there is one keyboard and one
-  # screen, so a caller that turns canonical mode off turns it off for every caller, which is what a
-  # tty has always done. It goes back to the canonical default when the caller that set it closes.
+  # Sets the mode. It belongs to the terminal, not this stream: there is one keyboard and one
+  # screen, so turning canonical mode off affects every caller, as with a traditional tty. It
+  # reverts to the canonical default when the caller that set it closes.
   setMode @3 (mode :TerminalMode) -> (accepted :Bool);
 
-  # How big the terminal is, in characters. Zero by zero for a stream that is not one.
+  # The terminal size in characters. 0x0 for a stream that is not a terminal.
   windowSize @4 () -> (columns :UInt16, rows :UInt16);
 
-  # Whether a read or write can complete without waiting. This is deliberately a level rather
-  # than a subscription: poll() asks, waits for its own deadline when neither is ready, and asks
-  # again. End of stream is readable, because a read that returns zero completes immediately.
+  # Whether a read or write can complete without waiting. A level rather than a subscription: poll()
+  # queries, waits until its own deadline when neither is ready, and queries again. End of stream is
+  # readable, since a read returning zero completes immediately.
   readiness @5 () -> (readable :Bool, writable :Bool);
 
   # Installs the user-space controller for the external command or pipeline currently in front of
@@ -51,10 +51,10 @@ enum ReadEvent {
 
 # Terminal line-discipline settings. See services/terminal.md.
 struct TerminalMode {
-  # Whether the console buffers and edits a line before a reader sees it. False is a key at a time.
+  # Whether the console edits a line before a reader sees it. False delivers a key at a time.
   canonical @0 :Bool;
 
-  # Whether the console echoes what is typed. A line editor draws its own line and turns this off.
+  # Whether the console echoes typed input. Line editors draw their own line and turn this off.
   echo @1 :Bool;
 
   # Enables Ctrl-C interrupt handling through the foreground controller or a read event.

@@ -21,11 +21,10 @@ namespace desktop::base {
 // streams. stdio and isatty use the distinction for buffering and terminal behavior.
 enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo };
 
-// What stat() reports, which is more than a length now that the file systems carry times.
+// What stat() reports.
 //
-// A struct rather than a list of out parameters: the C library asks one question -- what is this --
-// and every field of the answer comes from the same place, so adding one should not change the
-// shape of the call.
+// A struct rather than out parameters: the C library asks one question and every field comes from
+// the same source, so adding a field should not change the call.
 struct FileInformation {
   uint64_t size = 0;
   FileKind kind = FileKind::kRegular;
@@ -34,8 +33,8 @@ struct FileInformation {
   // such as a process's console streams.
   uint64_t device = 0;
 
-  // Seconds since the epoch, and **zero when the format records none** -- the boot archive keeps
-  // no times. Zero is not 1970; a caller that means to print a date should treat it as unknown.
+  // Seconds since the epoch, or zero if the format records no times (the boot archive does not).
+  // Zero means unknown, not 1970.
   uint64_t modified = 0;
 
   // Effective read-only status, including format and mount restrictions.
@@ -45,12 +44,10 @@ struct FileInformation {
   uint64_t inode = 0;
 };
 
-// How much room the volume holding a file has, as statvfs() reports it.
+// Free space on the volume holding a file, as statvfs() reports it.
 //
-// Separate from FileInformation because the two answer about different things: one is about a name
-// and the other about the volume that name is on. The comments on desktop::stats::Space say what
-// free blocks does and does not promise, and the short version is that it is not bytes a caller can
-// write.
+// Separate from FileInformation because it describes the volume rather than the name. See
+// desktop::stats::Space for what free blocks do and do not promise; in short, not writable bytes.
 struct FileSpace {
   uint64_t blockSize = 0;
   uint64_t totalBlocks = 0;
@@ -58,9 +55,9 @@ struct FileSpace {
   uint64_t files = 0;
 };
 
-// How the terminal behind a descriptor is reading, which is the part of termios this system
-// implements. It is services/console/console.capnp's TerminalMode said again here, because the C
-// library's system dependencies are below the RPC stack and cannot see that one.
+// How the terminal behind a descriptor reads: the part of termios this system implements. It
+// repeats services/console/console.capnp's TerminalMode, because the C library's system
+// dependencies are below the RPC stack and cannot use it.
 struct TerminalSettings {
   bool canonical = true;
   bool echo = true;
@@ -71,46 +68,43 @@ struct TerminalSettings {
 struct FileOperations {
   int (*open)(const char *path, int flags, int *descriptor);
 
-  // A read-only descriptor over bytes the caller supplies, with no name anywhere.
+  // A read-only descriptor over caller-supplied bytes, with no name.
   //
-  // What a here-document is: a run of bytes a program reads once. A shell would otherwise have to
-  // write them to a temporary file, open it and unlink it -- which needs somewhere writable to put
-  // it, and needs a removed file to stay readable, which Directory.remove says it does not.
+  // This is what a here-document needs. Otherwise a shell would have to write a temporary file,
+  // open it and unlink it, which needs writable storage and a removed file that stays readable,
+  // which Directory.remove does not provide.
   int (*openMemory)(const void *bytes, size_t length, int *descriptor);
 
-  // The same, resolved against a descriptor rather than against the working directory, which is
-  // what a directory walk needs: openat() and fstatat() are how toybox's dirtree walks a tree, and
-  // how anything that recurses avoids re-resolving a path per level. `directory` is AT_FDCWD for
-  // the working directory.
+  // Like open, resolved against a directory descriptor rather than the working directory, as
+  // directory walks need: toybox's dirtree walks with openat() and fstatat(), avoiding re-resolving
+  // a path per level. `directory` is AT_FDCWD for the working directory.
   //
-  // Unlike open(), this answers for a directory as well as a file. A walk opens the directories it
-  // descends into, and the descriptor it gets back is the one fdopendir() then reads entries from.
+  // Unlike open(), this also opens directories: a walk opens each directory it descends into, and
+  // fdopendir() reads entries from the result.
   int (*openAt)(int directory, const char *path, int flags, int *descriptor);
   int (*read)(int descriptor, void *buffer, size_t count, long *transferred);
 
-  // Writing comes through here now, where it used to go straight to a system call with the console
-  // compiled into it. That is what makes the three descriptors a program starts with things it was
-  // given rather than numbers the kernel recognises, and so what makes them redirectable. A program
-  // that installs no table falls back to the debug port -- see the C library's Write sysdep.
+  // Writes go through the file table rather than directly to a system call, so the three standard
+  // descriptors are ordinary descriptors the program was given and can be redirected. A program
+  // that installs no table falls back to the debug port (see the C library's Write sysdep).
   int (*write)(int descriptor, const void *buffer, size_t count, long *transferred);
   int (*seek)(int descriptor, int64_t offset, int whence, int64_t *position);
   int (*close)(int descriptor);
 
-  // What a descriptor or a path names. Exactly one of the two is given; `descriptor` is negative
-  // when the path is what to look at. `follow` applies to the path's last component and is ignored
-  // for a descriptor, which has already been opened.
+  // Describes what a descriptor or path refers to. Exactly one is given; `descriptor` is negative
+  // when the path is used. `follow` applies to the path's last component and is ignored for a
+  // descriptor.
   int (*measure)(int descriptor, const char *path, bool follow, FileInformation *into);
 
-  // measure(), resolved against a descriptor. This is fstatat(), which a walk calls once per entry
-  // and is the reason a directory descriptor has to remember the path it was opened as.
+  // measure() resolved against a directory descriptor: fstatat(). A walk calls it once per entry,
+  // which is why a directory descriptor remembers the path it was opened with.
   int (*measureAt)(int directory, const char *path, bool follow, FileInformation *into);
 
   // The pages behind an open descriptor, for mmap. `pages` receives a pageset handle the caller
-  // owns and `offset` where in it the file begins.
+  // owns, and `offset` where the file starts in it.
   //
-  // The handle carries write when the descriptor was opened for writing, which is what makes a
-  // shared writable mapping possible: the pages are the cache, so a write through one is a write to
-  // the file.
+  // The handle has write access when the descriptor was opened for writing, which allows shared
+  // writable mappings: the pages are the cache, so writing through one writes the file.
   int (*pages)(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
 
   // Directory traversal and process-local path state. Directory entries are written as the
@@ -127,24 +121,23 @@ struct FileOperations {
   int (*duplicateTo)(int descriptor, int copy);
   int (*statusFlags)(int descriptor, int *flags);
 
-  // Sets a file's length. Exactly one of the two is given; `descriptor` is negative when the path
-  // is what to change, which is truncate() rather than ftruncate().
+  // Sets a file's length. Exactly one is given; a negative `descriptor` means the path is used
+  // (truncate() rather than ftruncate()).
   int (*resize)(int descriptor, const char *path, uint64_t length);
 
-  // Takes a name out. `isDirectory` says which of the two things a name may be is expected, which
-  // is the difference between rmdir() and unlink().
+  // Removes a name. `isDirectory` says which kind is expected, distinguishing rmdir() from
+  // unlink().
   //
-  // Resolved against a descriptor, as openAt is and for the same callers: a walk that deletes what
-  // it finds -- `rm -r`, `find -delete` -- opens each directory and unlinks relative to it rather
-  // than rebuilding a path per entry. `directory` is AT_FDCWD for the working directory.
+  // Resolved against a directory descriptor like openAt, for the same callers: `rm -r` and `find
+  // -delete` unlink relative to each directory they open. `directory` is AT_FDCWD for the working
+  // directory.
   int (*remove)(int directory, const char *path, bool isDirectory);
 
-  // Makes one, resolved the same way.
+  // Creates a directory, resolved the same way.
   int (*makeDirectory)(int directory, const char *path);
 
-  // Renames within one directory. EXDEV for a move across directories, which callers already have
-  // to handle: it is what a move between file systems answers with, and copying and removing is
-  // what they do about it.
+  // Renames within one directory. Moves across directories return EXDEV, which callers already
+  // handle (moving between file systems returns it too) by copying and removing.
   int (*rename)(int fromDirectory, const char *from, int toDirectory, const char *to);
 
   // Requests immediate writeback of a file's dirty pages.
@@ -156,19 +149,18 @@ struct FileOperations {
   int (*setTimes)(int directory, const char *path, bool follow, bool updateModified,
                   uint64_t modified);
 
-  // What the terminal behind a descriptor is doing, and how big it is. ENOTTY for a descriptor
-  // that is not one, which is what tcgetattr and TIOCGWINSZ answer for a file.
+  // Reports the terminal mode and size for a descriptor. ENOTTY if it is not a terminal, which is
+  // what tcgetattr and TIOCGWINSZ report for a file.
   //
-  // The mode belongs to the terminal rather than to the descriptor: setting it sets it for
-  // everything reading that terminal, which is what a tty has always done. See
-  // services/terminal.md.
+  // The mode belongs to the terminal, not the descriptor: setting it affects everything reading
+  // that terminal, as with any tty. See services/terminal.md.
   int (*terminalMode)(int descriptor, TerminalSettings *mode);
   int (*setTerminalMode)(int descriptor, const TerminalSettings *mode);
   int (*windowSize)(int descriptor, uint16_t *columns, uint16_t *rows);
 
-  // Reads the text a symbolic link holds, resolved against a directory as the other *at
-  // operations are. The bytes are not terminated, and a short buffer receives a truncated target
-  // rather than an error, as readlink() requires.
+  // Reads a symbolic link's target, resolved against a directory like the other *at operations. The
+  // bytes are not terminated, and a short buffer receives a truncated target rather than an error,
+  // as readlink() requires.
   int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
   // Whether I/O on a descriptor can complete without waiting. Regular files are always ready;
@@ -176,14 +168,14 @@ struct FileOperations {
   // descriptor kind for which readiness has no useful meaning yet.
   int (*readiness)(int descriptor, bool *readable, bool *writable);
 
-  // Which of the streams the process was built holding a descriptor is -- 0, 1 or 2 -- or -1 for
-  // one that is a file. EBADF for one that is closed.
+  // Which of the process's initial streams (0, 1 or 2) a descriptor is, or -1 for a file. EBADF if
+  // closed.
   //
-  // This is what lets a shell hand a child the redirection it has just applied to itself. A child
-  // is given channels rather than descriptors (see services/loader/loader.capnp), so the shell has
-  // to know, of each of its own three, whether there is a channel to pass on or bytes to serve --
-  // and only the file table knows. fstat cannot answer it: two descriptors are both character
-  // devices and are still two different streams.
+  // This lets a shell pass a child a redirection it applied to itself. Children receive channels
+  // rather than descriptors (see services/loader/loader.capnp), so the shell must know for each of
+  // its three streams whether there is a channel to pass or bytes to serve, which only the file
+  // table knows. fstat cannot tell: two descriptors can both be character devices and still be
+  // different streams.
   int (*streamIndex)(int descriptor, int *stream);
 
   // Gives the terminal an event channel for the external command or pipeline currently in front
@@ -192,56 +184,45 @@ struct FileOperations {
   int (*claimTerminalForeground)(int descriptor, ChannelHandle controller);
   int (*releaseTerminalForeground)(int descriptor);
 
-  // How much room the volume holding a path has, or the one behind a descriptor. Exactly one of the
-  // two is given; `descriptor` is negative when the path is what to look at. This is statvfs().
+  // Free space on the volume holding a path or descriptor. Exactly one is given; a negative
+  // `descriptor` means the path is used. This is statvfs().
   //
-  // Which volume a path is on is a question only the mount table answers, so this walks it rather
-  // than asking the file: a path is matched against every mount point and the longest one that
-  // covers it wins, which is what makes /Volumes/Data/x report the Data volume rather than the
-  // system one.
+  // The volume is determined from the mount table: the longest mount point covering the path wins,
+  // so /Volumes/Data/x reports the Data volume rather than the system volume.
   //
-  // Appended, like everything above it since this table was first written, for the reason the note
-  // in the middle of it gives.
+  // New entries are appended at the end of this table.
   int (*space)(int descriptor, const char *path, FileSpace *into);
 
-  // Two descriptors over one buffer: `descriptors[0]` is read and `descriptors[1]` is written.
+  // Two descriptors over one buffer: `descriptors[0]` reads and `descriptors[1]` writes.
   //
-  // The buffer is in this process rather than in a service. Both ends begin here, so a round trip
-  // to something else would be this process asking itself a question, carried by the executor the
-  // caller is already inside. Handing an end to a child is the separate question, and the answer
-  // is the one ports/zsh/launcher.cpp already gives for a redirected file: serve a Stream over the
-  // descriptor.
+  // The buffer is in this process rather than a service: both ends start here, so going through a
+  // service would be the process talking to itself. Passing an end to a child works as for a
+  // redirected file (see ports/zsh/launcher.cpp): serve a Stream over the descriptor.
   //
-  // Reading one waits for bytes and writing a full one waits for room, which is the first thing
-  // here that waits on another thread rather than on a service. See services/files.md on why that
-  // waiting happens with the descriptor table's lock let go.
+  // Reading waits for data and writing to a full pipe waits for room; this waits on another thread
+  // rather than a service. See services/files.md for why the descriptor table lock is released
+  // while waiting.
   int (*pipe)(int descriptors[2]);
 };
 
-// Installs them, which whatever provides files does once before anything can ask. Null uninstalls,
-// which nothing has a reason to do.
+// Installs the operations; whatever provides files does this once before use. Null uninstalls.
 Export void setFileOperations(const FileOperations *operations);
 
-// What is installed, or null in a program that links no file library.
+// The installed operations, or null in a program linking no file library.
 Export const FileOperations *fileOperations();
 
-// Writes to this program's output. The number of bytes written is stored through `written` when one
-// is given, and can be short. Interleaved correctly with printf: both go through the same C library
-// stream.
+// Writes to this program's output, storing the number of bytes written through `written` if given
+// (possibly short). Correctly interleaved with printf, since both use the same C library stream.
 //
-// Over the C library rather than over the system call, so the error is the C library's errno rather
-// than one the kernel chose; SystemCallError is what it is spelled as either way, which is the
-// point of a program seeing one convention.
+// Goes through the C library rather than the system call, so the error is the C library's errno,
+// expressed as a SystemCallError like everywhere else.
 //
-// Inline because that is all it is: the C library call is already the exported symbol, and a
-// definition in the base library would be a second one that exists only to reach it.
+// Inline because it is only a wrapper: the C library call is already the exported symbol.
 inline SystemCallError write(const void *buffer, size_t length, size_t *written = nullptr) {
   auto count = ::write(STDOUT_FILENO, buffer, length);
 
-  // The C library reports failure as -1 with errno set; this interface returns the error itself, so
-  // that a caller has one value to test rather than two. The cast is well defined for an errno this
-  // enumeration does not name, and such a value reaching here would mean the C library failed in a
-  // way the kernel underneath it cannot.
+  // The C library reports failure as -1 with errno set; this returns the error directly so callers
+  // test one value. The cast is defined even for an errno the enumeration does not name.
   if (count < 0) {
     return static_cast<SystemCallError>(errno);
   }

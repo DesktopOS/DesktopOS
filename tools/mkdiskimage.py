@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Compose one bootable GPT disk from volumes that are already built.
 
-A machine that boots from a single device needs its EFI system partition and its
-volumes on that device. This writes the partition table and relays the payloads
-tools/mkdesktopfs.py already produced, rather than building them a second time --
-each of those is a disk with one partition at an offset, so what is copied is the
-volume inside it.
+A machine booting from a single device needs its EFI system partition and its
+volumes on that device. This writes the partition table and copies the volumes
+tools/mkdesktopfs.py already built rather than rebuilding them; each of those images
+is a disk with one partition at an offset, so the volume inside it is copied.
 
     tools/mkdiskimage.py --output Desktop.usb \\
         --entry /EFI/BOOT/BOOTX64.EFI BOOTX64.EFI \\
         --entry /Desktop/System/Kernel kernel/Kernel \\
         --volume Desktop.img --volume Data.img
 
-Writes a JSON description of the layout beside the image, which is what
-tools/deploy.py rewrites a single partition from without recomputing where it goes."""
+Writes a JSON description of the layout beside the image, which tools/deploy.py
+uses to rewrite a single partition without recomputing its location."""
 
 from __future__ import annotations
 
@@ -35,16 +34,15 @@ from gpt import (
 )
 from mkfatimage import PARTITION_TYPE_ESP, Volume
 
-# Partitions start on a megabyte. Nothing here requires it -- the table records sectors -- but it is
-# what every other partitioning tool does, and a flash device that erases in blocks of that size
-# writes very much better for it.
+# Partitions start on a 1 MiB boundary. The table records sectors, so nothing requires it, but every partitioning tool
+# does it, and flash devices that erase in blocks of that size write much faster for it.
 ALIGNMENT = 1024 * 1024
 
-# What the EFI system partition holds, and what it is called. FAT32 needs 65525 clusters, and
-# mkfatimage formats one sector per cluster, so this cannot go far below 48 MiB.
+# The EFI system partition's contents and name. FAT32 needs 65525 clusters and mkfatimage formats one sector per
+# cluster, so this cannot be much below 48 MiB.
 DEFAULT_ESP_SIZE = 48 * 1024 * 1024
 
-# Where a volume begins inside the image mkdesktopfs wrote, which is its --partition-offset.
+# Where a volume starts inside the image mkdesktopfs wrote: its --partition-offset.
 DEFAULT_VOLUME_OFFSET = 1024 * 1024
 
 
@@ -74,8 +72,7 @@ class Volume_:
         if block_size != BLOCK_SIZE:
             raise SystemExit(f"mkdiskimage: {path} uses {block_size}-byte blocks, not {BLOCK_SIZE}")
 
-        # The volume's own length, not the file's: the image may be padded, and what belongs on the
-        # partition is what the superblock says the volume is.
+        # The volume's length from its superblock, not the file's: the image may be padded.
         self.size = blocks * block_size
         self.label = label.rstrip(b"\0").decode("ascii", "replace")
         self.serial = identity.hex()
@@ -115,8 +112,7 @@ def main() -> int:
 
     volumes = [Volume_(path, options.volume_offset) for path in options.volume]
 
-    # The EFI system partition first, because firmware boots the disk and not a partition of it, and
-    # a disk whose first partition is the one it boots from is what every tool expects to see.
+    # The EFI system partition first: firmware boots the disk, and tools expect the boot partition first.
     layout = []
     at = ALIGNMENT
     partitions = [
@@ -158,8 +154,7 @@ def main() -> int:
         )
         at += volume.size
 
-    # Room for the backup header and array behind the last partition, and a whole megabyte so that
-    # the disk's size is as round as everything inside it.
+    # Room after the last partition for the backup header and array, rounded up to a whole megabyte.
     size = align(at + GPT_RESERVED_SECTORS * SECTOR_SIZE + SECTOR_SIZE)
     table = guid_partition_table(size // SECTOR_SIZE, partitions, options.esp_serial)
 

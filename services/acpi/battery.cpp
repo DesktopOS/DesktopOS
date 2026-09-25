@@ -9,20 +9,20 @@
 #include "acpica.h"
 #include <base/log.h>
 
-// What the firmware says about the machine's power, decoded once.
+// The firmware's power information, decoded in one place.
 //
-// This is the device class the note on Acpi.evaluate argues for: the third element of _BST is the
-// remaining capacity and _BIX is _BIF with a revision in front of it and six fields inserted into
-// the middle, and a caller that had to know either is a caller this service should have spared.
+// This is the device-class method the note on Acpi.evaluate calls for: callers should not need to
+// know that _BST's third element is the remaining capacity, or that _BIX is _BIF with a revision
+// prepended and six fields inserted in the middle.
 namespace desktop::acpi {
 namespace {
 
-// What the firmware writes for a figure it does not have. A rate of this is why `seconds` is zero
-// rather than enormous.
+// The firmware's value for an unknown figure. An unknown rate is why `seconds` is zero rather than
+// huge.
 constexpr uint32_t kUnknown = 0xffffffff;
 
-// _STA's battery bit. The other bits say the device is there; this one says a battery is in it, and
-// a bay somebody has emptied is a device that is present and a battery that is not.
+// _STA's battery-present bit. The other bits say the device exists; this says a battery is in it,
+// so an empty bay is a present device without a battery.
 constexpr uint64_t kBatteryPresent = 0x10;
 
 // _BST's state word.
@@ -30,13 +30,13 @@ constexpr uint64_t kDischarging = 1 << 0;
 constexpr uint64_t kCharging = 1 << 1;
 constexpr uint64_t kCritical = 1 << 2;
 
-// What the firmware notifies a battery or an adapter with: the readings changed, or the description
-// of the battery itself did. Both mean read everything again.
+// Notifications for a battery or adapter: the readings changed, or the battery's description did.
+// Both mean rereading everything.
 constexpr UINT32 kStatusChanged = 0x80;
 constexpr UINT32 kInformationChanged = 0x81;
 
-// Where _BIF and _BIX keep the same fields. _BIX puts a revision first and adds six more between
-// the low-capacity warning and the granularities, so every index past that differs by seven.
+// Field positions shared by _BIF and _BIX. _BIX adds a revision first and six fields between the
+// low-capacity warning and the granularities, so every later index differs by seven.
 struct InformationLayout {
   unsigned powerUnit;
   unsigned designCapacity;
@@ -49,15 +49,14 @@ struct InformationLayout {
 constexpr InformationLayout kBifLayout = {0, 1, 2, 9, 10, 13};
 constexpr InformationLayout kBixLayout = {1, 2, 3, 16, 17, 20};
 
-// The devices, found on the first call that wants them. Written and read only by the command
-// thread, which is the one thread that runs the interpreter after event delivery starts, so there
-// is nothing here two threads reach at once.
+// The devices, found on first use. Only the command thread reads or writes this, and it is the only
+// thread running the interpreter after event delivery starts, so there is no concurrent access.
 std::vector<ACPI_HANDLE> Batteries;
 ACPI_HANDLE Adapter = nullptr;
 bool Searched = false;
 
-// Set before the threads exist and read by them afterwards. A plain pointer because it is written
-// once, during bring-up, and never again.
+// Set before the threads exist and read by them afterward. A plain pointer, since it is written
+// once during bring-up.
 void (*Changed)() = nullptr;
 
 uint64_t integerAt(const ACPI_OBJECT &package, unsigned index) {
@@ -74,8 +73,8 @@ std::string stringAt(const ACPI_OBJECT &package, unsigned index) {
     return {};
   }
 
-  // A firmware may answer either, and a buffer holding text is how several of them spell a model
-  // number. Anything else is left empty rather than printed as a number nobody can read.
+  // Firmware may return either, and several encode a model number as a buffer of text. Anything
+  // else is left empty rather than shown as an unreadable number.
   const auto &element = package.Package.Elements[index];
   if (element.Type == ACPI_TYPE_STRING) {
     return element.String.Pointer ? std::string(element.String.Pointer) : std::string();
@@ -90,8 +89,8 @@ std::string stringAt(const ACPI_OBJECT &package, unsigned index) {
   return {};
 }
 
-// Reads a package method and hands the caller the object. The buffer is ACPICA's and the caller
-// frees it; the length is the firmware's to choose, so it cannot be one on the stack.
+// Evaluates a package method and returns the object. The buffer is ACPICA's and the caller frees
+// it; the firmware chooses the length, so it cannot be a stack buffer.
 bool evaluatePackage(ACPI_HANDLE object, const char *name, ACPI_BUFFER &into) {
   into = {ACPI_ALLOCATE_BUFFER, nullptr};
   if (ACPI_FAILURE(AcpiEvaluateObject(object, const_cast<char *>(name), nullptr, &into))) {
@@ -117,8 +116,8 @@ uint64_t evaluateNumber(ACPI_HANDLE object, const char *name, bool &answered) {
   return answered ? value.Integer.Value : 0;
 }
 
-// _BIX where the firmware has one and _BIF where it does not. What differs between them is where
-// the fields are, which is the whole of why the layout travels with the package.
+// _BIX where the firmware provides it, otherwise _BIF. They differ in field positions, which is why
+// the layout is returned with the package.
 bool readInformation(ACPI_HANDLE object, BatteryReading &reading) {
   ACPI_BUFFER held = {};
   const InformationLayout *layout = nullptr;
@@ -133,9 +132,8 @@ bool readInformation(ACPI_HANDLE object, BatteryReading &reading) {
 
   const auto &package = *static_cast<const ACPI_OBJECT *>(held.Pointer);
   if (package.Package.Count < layout->minimumElements) {
-    // Short of what the revision it claims to be requires. Refused rather than read as far as it
-    // goes: the fields after the missing one would be read at the wrong indices, which is worse
-    // than no reading at all.
+    // Shorter than its claimed revision requires. Rejected rather than partially read, since later
+    // fields would be read from the wrong indices, which is worse than no reading.
     ACPI_FREE(held.Pointer);
     return false;
   }
@@ -177,8 +175,8 @@ bool readState(ACPI_HANDLE object, BatteryReading &reading) {
   return true;
 }
 
-// Runs on a worker thread: ACPICA hands a notification to AcpiOsExecute rather than calling it
-// where the interrupt arrived, which is what keeps this off the thread holding the interpreter.
+// Runs on a worker thread: ACPICA passes notifications to AcpiOsExecute rather than calling them in
+// the interrupt handler, keeping this off the thread holding the interpreter.
 void notified(ACPI_HANDLE, UINT32 value, void *) {
   if ((value != kStatusChanged) && (value != kInformationChanged)) {
     return;
@@ -195,8 +193,8 @@ ACPI_STATUS takeBattery(ACPI_HANDLE object, UINT32, void *, void **) {
 }
 
 ACPI_STATUS takeAdapter(ACPI_HANDLE object, UINT32, void *, void **) {
-  // The first one. A machine with two mains inputs would need _PSR from each and a rule for
-  // disagreement, and no such machine has been seen here.
+  // The first adapter only. A machine with two mains inputs would need _PSR from each and a rule
+  // for disagreement; none has been seen.
   if (!Adapter) {
     Adapter = object;
   }
@@ -207,9 +205,9 @@ ACPI_STATUS takeAdapter(ACPI_HANDLE object, UINT32, void *, void **) {
 void watchDevice(ACPI_HANDLE object) {
   auto status = AcpiInstallNotifyHandler(object, ACPI_DEVICE_NOTIFY, notified, nullptr);
   if (ACPI_FAILURE(status)) {
-    // Not fatal, and not silent. The poll in the Power service is what covers a device that cannot
-    // be watched, so what is lost is promptness rather than the reading.
-    base::logWarning("A power device cannot be watched: %s", AcpiFormatException(status));
+    // Not fatal, but reported. The Power service's poll covers devices that cannot be watched, so
+    // only promptness is lost.
+    base::logWarning("Could not watch a power device: %s", AcpiFormatException(status));
   }
 }
 } // namespace
@@ -217,12 +215,12 @@ void watchDevice(ACPI_HANDLE object) {
 void setPowerChangeHandler(void (*changed)()) { Changed = changed; }
 
 namespace {
-// Finds the devices, once, on the thread that is already holding the interpreter.
+// Finds the devices once, on the thread already holding the interpreter.
 //
-// **Not at start-up.** AcpiGetDevices evaluates _STA, which is AML, and after startEventDelivery
-// the executor thread is not allowed to run the interpreter -- see the threading rule in
-// services/acpi/acpi.md. Doing it here means the search and the notify handlers happen on the
-// command thread, and a machine nobody has asked about its batteries never evaluates any of it.
+// Not at startup: AcpiGetDevices evaluates _STA, which is AML, and after startEventDelivery the
+// executor thread may not run the interpreter (see the threading rule in services/acpi/acpi.md).
+// Searching here keeps the search and notify handlers on the command thread, and a machine never
+// asked about batteries evaluates none of it.
 void discover() {
   if (Searched) {
     return;
@@ -261,14 +259,14 @@ void readBatteries(std::vector<BatteryReading> &into) {
       reading.path = path;
     }
 
-    // A device with no _STA is present by definition, which is what the specification says about
-    // every device object: the method exists to say otherwise.
+    // A device with no _STA is present, per the specification; the method exists to report
+    // otherwise.
     bool answered = false;
     auto status = evaluateNumber(object, "_STA", answered);
     reading.installed = !answered || ((status & kBatteryPresent) != 0);
 
-    // Nothing else is worth asking about a bay with nothing in it, and asking anyway is how a
-    // firmware is made to answer with a package of unknowns.
+    // Nothing else is worth querying for an empty bay, and doing so makes firmware return a package
+    // of unknowns.
     if (reading.installed && readInformation(object, reading)) {
       readState(object, reading);
 
@@ -277,8 +275,8 @@ void readBatteries(std::vector<BatteryReading> &into) {
         reading.percent = static_cast<uint8_t>(percent > 100 ? 100 : percent);
       }
 
-      // Only at a rate the firmware gave. What is left at an unknown rate is a division nobody
-      // should publish, so the field stays zero and a caller draws no time.
+      // Only with a rate the firmware reported. Time remaining at an unknown rate is meaningless,
+      // so the field stays zero and callers show no time.
       if (reading.rate) {
         auto charge =
             reading.charging
@@ -304,8 +302,8 @@ bool readAcAdapter(bool &online) {
   bool answered = false;
   online = evaluateNumber(Adapter, "_PSR", answered) != 0;
 
-  // An adapter whose _PSR will not evaluate is one this cannot speak for. Reported as absent rather
-  // than as unplugged: those are different machines and only one of them is running on a battery.
+  // An adapter whose _PSR fails to evaluate is reported as absent rather than unplugged, since only
+  // an unplugged machine is running on battery.
   return answered;
 }
 } // namespace desktop::acpi

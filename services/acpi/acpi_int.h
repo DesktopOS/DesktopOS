@@ -14,12 +14,12 @@
 
 namespace desktop::acpi {
 
-// DeviceInterrupt::flags, spelled here rather than reached through <desktop/device_table.h>: this
-// service publishes devices and does not read the kernel's table.
+// DeviceInterrupt::flags, defined here rather than included from <desktop/device_table.h>, since
+// this service publishes devices and does not read the kernel's table.
 inline constexpr uint32_t kInterruptLevel = 1u << 0;
 inline constexpr uint32_t kInterruptActiveLow = 1u << 1;
 
-// One device out of the namespace, in the terms DeviceManager.publish takes.
+// One namespace device, in the form DeviceManager.publish takes.
 struct Device {
   struct Register {
     uint64_t address;
@@ -46,20 +46,19 @@ struct Device {
   uint8_t pciStartBus = 0;
 };
 
-// Where AcpiOsGetRootPointer answers from. The service does not go looking for the root pointer:
-// the Device Manager mints a mapping of the page the kernel said it was on and hands it over with
-// the device, so the physical address arrives with the binding and is recorded here before ACPICA
-// is started. Zero until then, which is a bug rather than a machine without ACPI -- nothing binds
-// this service on a machine that publishes no root pointer.
+// The address AcpiOsGetRootPointer returns. The Device Manager maps the page the kernel reported
+// and passes it with the device, so the physical address is recorded here before ACPICA starts.
+// Zero before then, which would be a bug: nothing binds this service on a machine with no root
+// pointer.
 void setRootPointer(uint64_t address);
 
-// One namespace object, described the way namespaceDevices() describes them. `handle` is an
-// ACPI_HANDLE; spelled void * so that a caller does not need ACPICA's headers to hold one. A device
-// with no identifier comes back with none, which is what says the object was not one.
+// Describes one namespace object like namespaceDevices() does. `handle` is an ACPI_HANDLE, typed
+// void * so callers need no ACPICA headers. An object without an identifier is returned without
+// one, meaning it is not a device.
 Device describeDevice(void *handle);
 
-// One battery, decoded out of _BIF or _BIX and _BST. The fields and their units are described once,
-// in services/power/power.capnp, which is the shape this is carried to a caller in.
+// One battery, decoded from _BIF or _BIX and _BST. The fields and units are documented in
+// services/power/power.capnp, the form in which callers receive it.
 struct BatteryReading {
   std::string path;
   std::string model;
@@ -70,8 +69,8 @@ struct BatteryReading {
   uint32_t rate = 0;
   uint32_t seconds = 0;
 
-  // 255 is a battery whose last full charge the firmware will not say, which is not the same as an
-  // empty one and must not be drawn as one.
+  // 255 means the firmware did not report the last full charge, which is not an empty battery and
+  // must not be drawn as one.
   uint8_t percent = 255;
   bool installed = false;
   bool milliwattHours = true;
@@ -80,33 +79,32 @@ struct BatteryReading {
   bool critical = false;
 };
 
-// What to call when a battery or the AC adapter changes. `changed` runs on a worker thread, because
-// ACPICA hands a notification to AcpiOsExecute rather than running it where the interrupt arrived.
+// Sets the function called when a battery or AC adapter changes. `changed` runs on a worker thread,
+// since ACPICA passes notifications to AcpiOsExecute rather than running them in the interrupt
+// handler.
 //
-// Only records the handler. **Finding the devices is not done here**: that means evaluating _STA,
-// and after startEventDelivery the executor thread may not run the interpreter. The search happens
-// inside the two readers below, which already run on the command thread, at the first call that
-// wants one -- so a machine nobody asks about its batteries evaluates none of it.
+// Only records the handler; it does not find the devices, since that requires evaluating _STA, and
+// after startEventDelivery the executor thread may not run the interpreter. The search happens
+// inside the two readers below, which run on the command thread, at the first call, so a machine
+// never asked about batteries evaluates none of it.
 void setPowerChangeHandler(void (*changed)());
 
-// What each battery says now, and whether the machine is on mains power. Both run the interpreter,
-// so both belong on the command thread and neither on the executor.
+// Current battery readings, and whether the machine is on mains power. Both run the interpreter, so
+// both must run on the command thread, never the executor.
 //
-// readAcAdapter is false for a machine with no adapter device, or one whose _PSR will not
-// evaluate: neither is a machine running on a battery, and saying so would be a different claim.
+// readAcAdapter returns false with no adapter device or when _PSR fails to evaluate; neither means
+// the machine is on battery.
 void readBatteries(std::vector<BatteryReading> &into);
 bool readAcAdapter(bool &online);
 
-// Finds the Embedded Controller and makes the regions AML reaches it through work.
+// Finds the Embedded Controller and installs the handler for the regions AML uses to reach it.
 //
-// Belongs after AcpiEnableSubsystem and before AcpiInitializeObjects: an _INI method may read the
-// controller, and one that runs before this does reads nothing. Nothing this builds for has a
-// controller, so nothing here runs -- see acpi.md.
+// Must run after AcpiEnableSubsystem and before AcpiInitializeObjects, since an _INI method may
+// access the controller. The QEMU machines have no controller, so this is untested; see acpi.md.
 void installEmbeddedController();
 
-// Every device the namespace describes that carries an identifier. Belongs after
-// AcpiInitializeObjects: _STA has not run until then, and a walk before it reports devices the
-// firmware would have said were not there.
+// Every namespace device with an identifier. Must run after AcpiInitializeObjects, since _STA has
+// not run until then and an earlier walk would report devices the firmware says are absent.
 std::vector<Device> namespaceDevices();
 
 struct ConfigurationWindow {
@@ -116,50 +114,46 @@ struct ConfigurationWindow {
   explicit operator bool() const { return size != 0; }
 };
 
-// Where a PCI bus's configuration space is, physically, from the MCFG, and how much of the table's
-// window remains from that bus onward. Empty for a segment and bus no window covers, which is AML
-// naming configuration space this machine does not map.
+// A PCI bus's physical configuration space address from the MCFG, and how much of the window
+// remains from that bus onward. Empty if no window covers the segment and bus, meaning AML named
+// configuration space this machine does not map.
 //
-// Read on the first call, so the tables have to be loaded before it.
+// Read on first call, so the tables must be loaded first.
 ConfigurationWindow configurationWindow(uint16_t segment, uint8_t bus);
 
-// Applies the MADT's interrupt source overrides to an ISA interrupt number, which is what an IRQ
-// resource descriptor carries. `number` and `flags` are updated where the firmware moved the line
-// or said it idles the other way, and left alone where it did not.
+// Applies the MADT's interrupt source overrides to an ISA interrupt number, as IRQ resource
+// descriptors carry. `number` and `flags` are updated where the firmware remapped the line or
+// changed its polarity or trigger mode, and left unchanged otherwise.
 //
-// Read on the first call, so the tables have to be loaded before it.
+// Read on first call, so the tables must be loaded first.
 void interruptOverride(uint32_t source, uint32_t &number, uint32_t &flags);
 
-// AcpiOsExecute's queue, and what drains it.
+// AcpiOsExecute's queue and its drain.
 //
-// ACPICA hands over global event and notify work expecting it to happen later; what it does not
-// expect is for it to happen inside the call, where the caller holds the interpreter and the
-// callback wants it. So nothing runs where it was queued.
+// ACPICA queues global event and notify work expecting it to run later, not inside the call, where
+// the caller holds the interpreter the callback needs. So nothing runs where it is queued.
 void queueDeferred(void (*function)(void *), void *context);
 
-// Runs what is queued, on this thread. The bring-up path: the service is still single threaded and
-// there is nobody else to run it.
+// Runs queued work on this thread. Used during bring-up, while the service is single-threaded.
 void runDeferredWork();
 
-// AcpiOsWaitEventsComplete. Runs the queue inline before the workers exist and waits for it to be
-// empty and nothing in flight once they do.
+// AcpiOsWaitEventsComplete. Runs the queue inline before the workers exist; afterward, waits until
+// the queue is empty and nothing is in flight.
 void waitForDeferredWork();
 
-// The handler ACPICA installs for the system control interrupt, and the line it named. Kept until
-// there is a thread to deliver to it.
+// Records ACPICA's system control interrupt handler and line, kept until a thread exists to deliver
+// to it.
 void recordInterruptHandler(uint32_t number, uint32_t (*handler)(void *), void *context);
 bool forgetInterruptHandler(uint32_t (*handler)(void *));
 
-// Runs `run(state)` on the ACPI thread and then sends a kUser packet carrying `key` to `port`.
+// Runs `run(state)` on the ACPI thread, then sends a kUser packet carrying `key` to `port`.
 //
-// This is what keeps the interpreter off the executor. An RPC handler suspends, its coroutine
-// handle is the key, and the stray handler resumes it when the packet arrives -- so the call runs
-// on a thread that may block and the reply is written on the thread that writes every other reply.
+// This keeps the interpreter off the executor. An RPC handler suspends with its coroutine handle as
+// the key, and the stray handler resumes it when the packet arrives, so the call runs on a thread
+// that may block and the reply is written on the executor like every other reply.
 void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state);
 
-// Starts the command thread, the worker threads and, if ACPICA asked for an interrupt, the thread
-// that waits on it.
-// Called once the service is otherwise idle: the bring-up runs ACPICA on one thread and this is
-// where that stops being true.
+// Starts the command thread, the worker threads and, if ACPICA requested an interrupt, the thread
+// that waits on it. Called once the service is idle, ending single-threaded bring-up.
 void startEventDelivery(base::Interrupt &line);
 } // namespace desktop::acpi

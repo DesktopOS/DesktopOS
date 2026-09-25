@@ -22,54 +22,54 @@ enum class Split {
 
 // Window placement in logical units, including compositor frames. Scene converts to output pixels.
 //
-// Windows are tiled: the screen is a tree of splits with a window at every leaf, so the windows
-// cover it exactly and none of them overlaps. A window arriving halves the largest one and takes
-// the new half; a window leaving gives its half back to whatever it was split from, which is the
-// same arrangement the screen had before it arrived. Nothing here is positioned by hand -- what a
-// person can move is a divider, and that only changes how two tiles share what they already have.
+// Windows are tiled: the screen is a tree of splits with a window at each leaf, so windows cover it
+// exactly without overlapping. A new window halves the largest one and takes the new half; a
+// departing window returns its area to the node it was split from, restoring the previous
+// arrangement. Nothing is positioned manually: a user can only move dividers, which changes how two
+// tiles share their space.
 class Layout {
 public:
-  // A divider's place, as the first child's fraction of what the split divides. A share rather than
-  // a coordinate, so that an arrangement survives a screen that changed size; fixed point because
-  // both ends of the arithmetic are integers. Fine enough that the rounding is well under a logical
-  // unit on any screen, which is what lets a divider land exactly where it was dragged.
+  // A divider's position, as the first child's fraction of the split. A ratio rather than a
+  // coordinate so arrangements survive screen size changes; fixed point because both ends of the
+  // arithmetic are integers. Fine enough that rounding is well under a logical unit on any screen,
+  // so a divider lands exactly where it was dragged.
   static constexpr uint32_t kRatioUnit = 1u << 20;
 
-  // The screen, in logical units. Every window follows it, because every window is part of it.
+  // The screen size in logical units. Every window follows it.
   void resize(uint32_t width, uint32_t height);
 
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
-  // Halves the largest window and gives the new half to this one, so the screen stays covered
-  // exactly. The direction alternates: the first window fills the screen, the second takes the
-  // right of it, and the two after that take the bottoms of those halves -- a window to a quadrant.
-  // Ties go to the newest window, which is what turns two halves into a half beside two quarters
-  // rather than into three strips. Adding one that is already here does nothing.
+  // Halves the largest window and gives the new half to this one, so the screen stays exactly
+  // covered. The direction alternates: the first window fills the screen, the second takes its
+  // right half, and the next two take the bottoms of those halves, giving one window per quadrant.
+  // Ties go to the newest window, so two halves become a half beside two quarters rather than three
+  // strips. Adding an existing window does nothing.
   void add(uint32_t window);
 
-  // Gives the window's area back to whatever it was split from, which is the inverse of add().
+  // Returns the window's area to the node it was split from; the inverse of add().
   void remove(uint32_t window);
   bool holds(uint32_t window) const;
 
-  // Moves the divider that makes one of a window's edges, in logical units. `grip` is the edge or
-  // the corner a drag took hold of and says which of `x` and `y` is meant; a corner moves one
-  // divider of each direction. An edge of the screen is not a divider and nothing moves it, and a
-  // divider stops where either side would fall below Frame::kMinimumWidth or kMinimumHeight.
+  // Moves the divider forming one of a window's edges, in logical units. `grip` is the edge or
+  // corner a drag grabbed and says which of `x` and `y` applies; a corner moves one divider in each
+  // direction. Screen edges are not dividers and do not move, and a divider stops where either side
+  // would fall below Frame::kMinimumWidth or kMinimumHeight.
   void divide(uint32_t window, Part grip, int32_t x, int32_t y);
 
-  // What a drag on `grip` would move: the grip itself when every edge it names is a divider, the
-  // one edge of a corner that is, and kNone when none is -- a window alone on the screen has
-  // nothing to resize against. Any part that is not an edge or a corner is kNone too. It is what
-  // decides whether an edge shows a resize cursor.
+  // What a drag on `grip` would move: the grip itself if every edge it names is a divider, the one
+  // edge of a corner that is, or kNone if none is (a window alone on screen has nothing to resize
+  // against). Parts other than edges and corners also give kNone. Decides whether an edge shows a
+  // resize cursor.
   Part reach(uint32_t window, Part grip) const;
 
-  // Where a window goes. Empty for one this does not hold, and for every window while the screen
-  // has no size, which is how a caller asks whether it is placed at all.
+  // A window's area. Empty for an unknown window, and for every window while the screen has no
+  // size, so callers can use it to check whether a window is placed.
   Rectangle areaOf(uint32_t window) const;
 
-  // Oldest to newest, which is the order they are drawn in. Tiles do not overlap, so this decides
-  // nothing about what is seen; it is what the scene and the seat are handed.
+  // Oldest to newest, the draw order. Tiles do not overlap, so this does not affect visibility; it
+  // is what the scene and seat receive.
   std::vector<uint32_t> order() const;
 
 private:
@@ -77,8 +77,8 @@ private:
     // A leaf names a window and has no children; a split has two children and names none.
     uint32_t window = 0;
 
-    // When the leaf arrived. It is what order() sorts on and what breaks a tie between two windows
-    // of the same size, so the tree can be reshaped without losing how old a window is.
+    // When the leaf was added. order() sorts on it and it breaks ties between equally sized
+    // windows, so the tree can be reshaped without losing window age.
     uint32_t sequence = 0;
 
     Split split = Split::kVertical;
@@ -96,40 +96,40 @@ private:
     bool first = false;
   };
 
-  // The leaf holding a window, its area, and optionally the splits passed through on the way down.
-  // Null for a window this does not hold or a screen with no size.
+  // The leaf holding a window, its area, and optionally the splits above it. Null for an unknown
+  // window or a screen with no size.
   const Node *locate(uint32_t window, Rectangle &area, std::vector<Step> *path) const;
 
-  // What a split's two children get. Exact: the second takes what the first left, so no row or
-  // column of the screen belongs to neither.
+  // The areas of a split's two children. Exact: the second gets whatever the first leaves, so no
+  // row or column is lost.
   static void halve(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second);
 
   static uint32_t extentOf(const Rectangle &area, Split split);
 
-  // The smallest a subtree can be along one direction: splits across it need only their larger
+  // The minimum size of a subtree along one direction: splits across it need only their larger
   // child, splits along it need both.
   static uint32_t minimumOf(const Node &node, Split along);
 
-  // The ratio that gives a split's first child this much of an extent. Rounded up, so that halving
-  // the extent by it gives back exactly the share asked for rather than a unit less.
+  // The ratio giving a split's first child `share` of `extent`. Rounded up so halving the extent by
+  // it gives exactly the requested share rather than one unit less.
   static uint32_t ratioFor(uint32_t share, uint32_t extent);
 
-  // The ratio a split may actually have, which is the one it asks for held far enough from either
-  // end that both children keep their minimum. A split with no room for both keeps what it has,
-  // because no ratio would help.
+  // The ratio a split may actually use: the requested one, kept far enough from either end that
+  // both children keep their minimum. A split without room for both keeps its current ratio, since
+  // no ratio would help.
   static uint32_t allow(const Node &node, uint32_t extent);
 
-  // Holds every ratio in the tree to what the screen allows. Run after anything that changes a
-  // ratio or the area one divides, so that a stored ratio is always one the screen can honour.
+  // Clamps every ratio in the tree to what the screen allows. Run after anything that changes a
+  // ratio or a split's area, so stored ratios are always valid.
   static void legalize(Node &node, const Rectangle &area);
 
   // Moves the deepest split above a window that divides in this direction with the window on this
-  // side of it, which is the one whose divider is that edge of the window. Deepest because the
-  // splits above it make edges further out.
+  // side, which is the split forming that edge of the window. Deepest because higher splits form
+  // edges further out.
   static void steer(const std::vector<Step> &path, Split split, bool side, int32_t to);
 
-  // Whether a split of this direction, with the window on this side of it, is above it on the path:
-  // whether steer() would find anything to move.
+  // Whether the path has a split in this direction with the window on this side, meaning steer()
+  // would find something to move.
   static bool divides(const std::vector<Step> &path, Split split, bool side);
 
   static bool contains(const Node &node, uint32_t window);

@@ -17,11 +17,11 @@
 
 namespace desktop::kernel::syscall {
 
-// The handle table slot a handle names, or zero if the value cannot name one.
+// The table slot a handle refers to, or zero if the value is invalid.
 //
-// A handle occupies thirty-two bits of the register it arrives in, so the truncation belongs here,
-// once the bits that made a wide value invalid have been refused rather than discarded. Zero is
-// never a slot a handle names, which is what lets one result say both things.
+// A handle occupies 32 bits of the register it arrives in, so the truncation happens here, after
+// rejecting (rather than discarding) the bits that make a wide value invalid. Zero is never a valid
+// slot, so one result can report both.
 inline handle slotOf(Handle value) {
   auto raw = static_cast<uint64_t>(value);
   if (!value.isValid() || (raw > UINT32_MAX)) {
@@ -31,31 +31,28 @@ inline handle slotOf(Handle value) {
   return static_cast<handle>(raw);
 }
 
-// Whether a value is one of the reserved handles: kCurrentProcess, kCurrentThread or
-// kCurrentAddressSpace. They name what the caller is already inside and occupy no table slot, which
-// is what the calls below have to know about them -- there is nothing to close, nothing to record a
-// binding against, and nothing to move into another process.
+// Whether a value is a reserved handle: kCurrentProcess, kCurrentThread or kCurrentAddressSpace.
+// These refer to what the caller is running in and occupy no table slot, so there is nothing to
+// close, bind or transfer.
 //
-// A generation of zero is what makes the values free to reserve, but it does not make them all
-// meaningful: the three named above are the whole of it, and any other value with a zero generation
-// is a handle naming nothing, which the table refuses on its own.
+// Reserved values have generation zero, but only these three are meaningful; any other value with
+// generation zero refers to nothing and the table rejects it.
 bool isReserved(Handle value);
 
-// The object a handle names, with `rights` receiving what the handle permits.
+// The object a handle refers to, with `rights` receiving the handle's rights.
 //
-// A reserved value answers with what the caller is running in, carrying every right: a caller
-// already inside one of these can do everything a handle to it would allow, so the reserved form
-// grants nothing it did not have. Anything else is a slot in the caller's table, resolved exactly
-// as it was before there were reserved values.
+// A reserved value resolves to what the caller is running in, with every right: the caller can
+// already do everything a handle to it would allow. Anything else is looked up in the caller's
+// table.
 //
-// Null when the handle names nothing or names an object of another kind, with `rights` left as
-// kNone -- which every caller reports as kBadFile.
+// Null if the handle refers to nothing or to an object of another type, with `rights` left as
+// kNone; callers report kBadFile.
 ProcessRef resolve(Process &caller, ProcessHandle value, ProcessRights &rights);
 ThreadRef resolve(Process &caller, ThreadHandle value, ThreadRights &rights);
 AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceRights &rights);
 
-// The same for a call handed a handle without being told what kind it is, which is what
-// handleDuplicate is. The rights come back with their kind erased, as they are in the table.
+// Like resolve, for callers given a handle of unknown type (handleDuplicate). The rights are
+// returned untyped, as stored in the table.
 ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights);
 
 // Touches every page of an output parameter before the syscall has side effects,
@@ -65,24 +62,22 @@ template <typename T> bool isWritable(AddressSpace &space, T *address) {
   return space.touch(address, sizeof(*address), true);
 }
 
-// The same for a buffer a call writes, whose length is the caller's rather than its type's. The
-// template above cannot describe one: sizeof(*address) is not a question a void pointer answers.
+// Like isWritable, for a buffer whose length comes from the caller rather than its type.
 inline bool isWritable(AddressSpace &space, void *address, size_t length) {
   return space.touch(address, length, true);
 }
 
-// The same for a buffer a call reads. Whether the range is in user space is part of the question,
-// so a handler that asks this does not have to ask isUserRange as well.
+// Validates a buffer the call reads, including that it lies in user space, so callers need not also
+// check isUserRange.
 inline bool isReadable(AddressSpace &space, const void *address, size_t length) {
   return space.touch(address, length, false);
 }
 
-// The error a call reports for an exception that reached the dispatcher's barrier. Every handler
-// sits behind that barrier, which is what lets one throw the way the rest of the kernel does
-// instead of translating a failure at every site that can produce one.
+// The error reported for an exception that reached the dispatcher. Every handler runs behind that
+// catch, so handlers can throw like the rest of the kernel instead of translating failures at each
+// site.
 //
-// Anything it does not recognise is kUnexpected. That is a diagnosis rather than a code with a
-// meaning: an exception type the kernel throws and this does not name is a gap here, not a
-// condition user mode can do anything about.
+// Unrecognized exceptions map to kUnexpected. That indicates a gap here, not a condition user mode
+// can act on.
 SystemCallError errorOf(const std::exception &e);
 } // namespace desktop::kernel::syscall

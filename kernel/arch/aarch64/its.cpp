@@ -16,10 +16,9 @@
 #include <kernel/runtime.h>
 #include <kernel/spinlock.h>
 
-// The ITS turns a device's write of an EventID into an LPI. The rest of the kernel deliberately
-// sees neither: the thirty-two LPIs here are translated again into the logical message lines the
-// generic Interrupt object owns. PCI supplies only its requester ID and receives only the address
-// and data to write.
+// The ITS turns a device's write of an EventID into an LPI. The rest of the kernel sees neither:
+// the 32 LPIs here are mapped to the logical message lines the generic Interrupt object owns, and
+// PCI only supplies a requester ID and receives an address and data to write.
 
 namespace desktop::kernel {
 namespace {
@@ -78,9 +77,9 @@ uint32_t MaximumDeviceId;
 bool Initialized;
 bool LineTaken[kMessageInterruptCount];
 
-// At most one device per line can be live, so thirty-two records are a strict upper bound even
-// when a single device consumes several lines. Each gets a page from a permanent contiguous block;
-// no allocation is attempted while the ITS lock is held.
+// At most one device per line can be live, so 32 records is a strict upper bound even when a device
+// uses several lines. Each gets a page from a permanent contiguous block, so nothing is allocated
+// under the ITS lock.
 struct Device {
   bool used = false;
   uint32_t requester = 0;
@@ -140,7 +139,7 @@ bool submit(uint64_t word0, uint64_t word1, uint64_t word2, uint64_t word3 = 0) 
   CommandWriter = (CommandWriter + kCommandSize) % kCommandQueueSize;
   write64(Registers, kCommandWriter, CommandWriter);
 
-  // A stuck ITS is a failed interrupt controller, not permission to spin forever in a syscall.
+  // A stuck ITS is a failed interrupt controller; do not spin forever inside a system call.
   for (unsigned attempt = 0; attempt < 10000000; ++attempt) {
     if ((read64(Registers, kCommandReader) & (kCommandQueueSize - 1)) == CommandWriter) {
       return true;
@@ -223,8 +222,8 @@ bool configureTable(unsigned index, uint64_t original, size_t entries) {
   return read64(Registers, kTableBase + index * kTableStride) & kValid;
 }
 
-// Defined below, and named here because the initializer proves the whole path works before it says
-// it does. The board reaches them through the struct rather than by name -- see gic.h.
+// Declared here because initialization tests the whole path before reporting success. The board
+// reaches these through the struct rather than by name (see gic.h).
 bool allocate(uint32_t requester, unsigned &line);
 void release(uint32_t requester, unsigned line);
 bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
@@ -252,8 +251,8 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   auto deviceBits = static_cast<unsigned>(((type >> 13) & 0x1f) + 1);
   MaximumDeviceId = (deviceBits >= 32) ? 0xffffffffu : ((uint32_t{1} << deviceBits) - 1);
 
-  // Locate this CPU's redistributor both for its LPI tables and for MAPC's target. GITS_TYPER.PTA
-  // decides whether that target is the redistributor's physical address or Processor_Number.
+  // Find this CPU's redistributor, for its LPI tables and as MAPC's target. GITS_TYPER.PTA decides
+  // whether the target is the redistributor's physical address or its processor number.
   auto affinity = readAffinity();
   auto packed = (affinity & 0xffffff) | (((affinity >> 32) & 0xff) << 24);
   for (physaddr_t physical = redistributors;; physical += kRedistributorStride) {
@@ -270,9 +269,9 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
     }
   }
 
-  // Program the device and collection BASERs. Other table types are optional caches and remain
-  // invalid. The device table spans the advertised DeviceID space used by the firmware map; the
-  // collection table needs only collection zero for the boot CPU.
+  // Program the device and collection BASERs. Other table types are optional caches and stay
+  // invalid. The device table covers the DeviceID range the firmware map uses; the collection table
+  // only needs collection zero, for the boot CPU.
   bool deviceTable = false;
   bool collectionTable = false;
   auto requestedLast = uint64_t{deviceBase} + requesterCount - 1;
@@ -298,9 +297,9 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   write64(Registers, kCommandQueueBase, queueBase);
   write64(Registers, kCommandWriter, 0);
 
-  // IDbits=13 describes fourteen-bit INTIDs, enough for LPIs 8192 through 8223. Both allocations
-  // use 64 KB alignment because PENDBASER requires it; the property table itself uses one byte per
-  // LPI and is deliberately overallocated to the same simple lifetime.
+  // IDbits=13 means 14-bit INTIDs, enough for LPIs 8192 through 8223. Both tables are 64 KiB
+  // aligned because PENDBASER requires it; the property table only needs a byte per LPI but is
+  // overallocated to share the same lifetime.
   auto propertyPhysical = allocateAligned(kTablePageSize);
   auto pendingPhysical = allocateAligned(kTablePageSize);
   auto property = static_cast<uint8_t *>(physicalAddressToVirtual(propertyPhysical));
@@ -325,7 +324,7 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   write64(Redistributor, kRedistributorPendingBase, pendingBase);
   write32(Redistributor, kRedistributorControl, read32(Redistributor, kRedistributorControl) | 1);
 
-  // Every possible live requester has an ITT page reserved before interrupts are exposed.
+  // Reserve an ITT page for every possible requester before any interrupt is exposed.
   auto ittBlock = allocateAligned(kMessageInterruptCount * kPageSize);
   for (unsigned i = 0; i < kMessageInterruptCount; ++i) {
     Devices[i].itt = ittBlock + i * kPageSize;
@@ -341,9 +340,9 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   Initialized = true;
 #ifdef DBG
   // Exercise every command used after boot before a driver depends on it. The requester comes from
-  // the firmware map itself, so this remains valid on boards whose requester range does not begin
-  // at zero. A processor cannot generate the device write that would deliver the LPI, but xHCI's
-  // first interrupt covers that final edge end to end.
+  // the firmware map, so this works on boards whose requester range does not start at zero. A
+  // processor cannot generate the device write that delivers the LPI; xHCI's first interrupt covers
+  // that.
   unsigned testLine;
   uint64_t testAddress = 0;
   uint32_t testData = 0;

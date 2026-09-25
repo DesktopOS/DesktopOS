@@ -29,25 +29,24 @@
 #include <unistd.h>
 #include <vector>
 
-// Starting a program, for anything that is not a shell.
+// Starting a program, for callers other than the shell.
 //
-// ports/zsh/launcher.cpp got here first and stays where it is: what it does is bound up with being
-// a shell -- pipelines of several stages joined by buffers, a terminal handed to the foreground,
-// interrupts turned into terminations, `2>&1` worked out from zsh's own descriptor table. What is
-// here is the part underneath all of that, which is what anything else needs: start one program,
-// give it these three streams, tell me when it has ended.
+// ports/zsh/launcher.cpp has its own implementation, tied to being a shell: multi-stage pipelines
+// joined by buffers, terminal foreground handoff, interrupts as terminations, and `2>&1` resolved
+// from zsh's descriptor table. This is the part underneath that anything else needs: start one
+// program with three streams and report when it ends.
 //
-// The one translation is the same one the shell makes. A child is given *channels* -- see
-// services/loader/loader.capnp -- and a POSIX caller has *descriptors*, so a descriptor that is to
-// reach a child is served to it as a Stream from this side.
+// It makes the same translation the shell does: children receive channels (see
+// services/loader/loader.capnp) while POSIX callers have descriptors, so a descriptor passed to a
+// child is served to it as a Stream from this side.
 namespace desktop::base {
 namespace {
 
-// Serves one of this process's descriptors to a child, as the Stream a child reads and writes.
+// Serves one of this process's descriptors to a child as a Stream.
 //
-// Reads and writes go through the C library rather than reaching into the file table, so whatever
-// the descriptor turns out to be -- a pipe, a file, one of this process's own streams -- answers
-// the way it would if this process were using it.
+// Uses the C library's read and write rather than the file table directly, so whatever the
+// descriptor is (a pipe, a file, one of this process's streams) behaves as it would for this
+// process.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -82,9 +81,8 @@ public:
     co_return;
   }
 
-  // None of these is a terminal. A child given one of these for its standard output is a child
-  // whose isatty() says no, which is what a program checks before laying its output out for a
-  // screen.
+  // Never a terminal, so a child given one of these as output gets false from isatty() and does not
+  // format for a screen.
   base::rpc::Handled mode(ModeContext context) override {
     context.results().setTerminal(false);
     context.reply();
@@ -104,8 +102,8 @@ public:
     co_return;
   }
 
-  // Asked of the descriptor rather than answered yes, because it may be a pipe: a child polling
-  // its own input has to be told when there is nothing there, or it spins.
+  // Asked of the descriptor rather than answered yes, since it may be a pipe: a child polling its
+  // input must be told when nothing is there, or it spins.
   base::rpc::Handled readiness(ReadinessContext context) override {
     bool readable = true;
     bool writable = true;
@@ -123,22 +121,20 @@ private:
   int descriptor_;
 };
 
-// Ends the serving thread's loop when the child it was serving has gone.
+// Stops the serving thread's loop when its child exits.
 //
-// On that thread's own executor, because stopping one from outside would not wake it: it is
-// sitting in a port wait for the child's next request, and Executor::stop only takes effect
-// between packets.
+// Runs on that thread's executor, since stopping it from outside would not wake it: it waits on its
+// port for the child's next request, and Executor::stop only takes effect between packets.
 base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process) {
   co_await base::Awaitable(executor, process);
   executor.stop();
 }
 
-// One thread per served descriptor, which is the whole reason this is threads and not one loop.
+// One thread per served descriptor, which is why this uses threads rather than one loop.
 //
-// A child whose standard input is a pipe nothing has written to yet leaves this blocked inside
-// ::read until something does. Were the same thread serving the child's standard output, that
-// output would go unattended for as long as the read waited -- and a child that writes before it
-// reads would then be waiting for a thread that is waiting for it.
+// A child whose standard input is an unwritten pipe leaves this blocked in ::read. If the same
+// thread served the child's standard output, that output would go unserviced meanwhile, and a child
+// that writes before reading would deadlock with it.
 void serve(ChannelHandle channel, int descriptor, ProcessHandle process) {
   base::Executor executor;
   if (!executor.valid()) {
@@ -157,13 +153,12 @@ void serve(ChannelHandle channel, int descriptor, ProcessHandle process) {
   server.stop();
   base::handleClose(process);
 
-  // The duplicate this thread was given, and the last thing holding that end of a pipe open: the
-  // caller's own descriptor went as soon as it had handed it over. Closing it here is what tells
-  // whoever is at the other end that the child has finished with it.
+  // This thread's duplicate is the last thing holding its end of a pipe open (the caller closed its
+  // own after handing it over), so closing it tells the other end the child is done with it.
   (void)::close(descriptor);
 }
 
-// What was started and has not been collected.
+// A started child not yet collected.
 struct Child {
   base::Process process;
 };
@@ -178,7 +173,7 @@ std::map<uint64_t, Child> &children() {
   return started;
 }
 
-// The launch itself, which is one message once the streams are ready.
+// Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request,
                   const ChannelHandle streams[3], ProcessHandle &process, int &error) {
   auto bootstrap = base::bootstrapChannel();
@@ -221,7 +216,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request,
     environment.set(index, request.environment[index]);
   }
 
-  // Absent means the child finds the console itself, which is what -1 asked for.
+  // Absent means the child opens the console itself, which is what -1 requested.
   if (streams[0].isValid()) {
     message.handles.standardIn = base::ChannelRef(streams[0]);
   }
@@ -256,8 +251,8 @@ int wait(uint64_t id, bool block, uint64_t *ended, int *status) {
 
 constexpr SpawnOperations kOperations = {.wait = wait};
 
-// Installed the way library/base-cpp/files.cpp installs its own, and for the same reason: the
-// sysdep that needs it is in libbase, below this.
+// Installed like library/base-cpp/files.cpp's table, for the same reason: the sysdep using it is in
+// libbase, below this library.
 struct Install {
   Install() { setSpawnOperations(&kOperations); }
 };
@@ -270,8 +265,8 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     return EINVAL;
   }
 
-  // A channel pair per stream that is a descriptor of ours: the far end goes to the child in the
-  // launch, and this side is served once the child exists.
+  // A channel pair for each stream that is one of our descriptors: the far end goes to the child in
+  // the launch, and this end is served once the child exists.
   const int descriptors[3] = {request.input, request.output, request.error};
   base::Channel served[3];
   ChannelHandle handouts[3];
@@ -312,9 +307,9 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     return EIO;
   }
 
-  // Started after the launch rather than before it, because each one waits on the child's handle
-  // to know when to stop and there is no handle until the launch has answered. Anything the child
-  // sends before its thread is running waits in the channel, which is what a channel is for.
+  // Started after the launch, since each waits on the child's handle to know when to stop and the
+  // handle only exists once the launch replies. Anything the child sends first waits in the
+  // channel.
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
       continue;
@@ -326,18 +321,17 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
       continue;
     }
 
-    // Retain a duplicate for the stream server: the caller may close its descriptor
-    // as soon as spawn returns, as subprocess does with its child pipe ends.
+    // Keep a duplicate for the stream server, since the caller may close its descriptor as soon as
+    // spawn returns (subprocess does this with its child pipe ends).
     int held = -1;
     if (int error = files->duplicate(descriptors[index], 0, &held); error || (held < 0)) {
       base::handleClose(watched);
       continue;
     }
 
-    // Detached rather than joined. A serving thread ends when the child does -- that is what the
-    // duplicate above is for -- except when it is inside a read of a pipe this process has neither
-    // written to nor closed, which nothing can complete. Joining would make that a hang here
-    // instead of a thread nobody is waiting for.
+    // Detached rather than joined. A serving thread ends with its child (which is what the
+    // duplicate above is for), except when blocked reading a pipe this process has neither written
+    // nor closed, which never completes. Joining would turn that into a hang here.
     std::thread(serve, served[index].release(), held, watched).detach();
   }
 
@@ -365,7 +359,7 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
   base::ProcessRef child(handle);
   if (!child.tryExitCode(&code)) {
     if (!block) {
-      // WNOHANG with nothing to report, which is a success answering zero rather than an error.
+      // WNOHANG with nothing to report: success, returning zero.
       *ended = 0;
       *status = 0;
       return 0;
@@ -388,15 +382,15 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
     }
   }
 
-  // Collected once, so that a second wait on the same child is ECHILD rather than the same answer
-  // twice -- which is what tells subprocess it has already reaped this one.
+  // Collected once, so a second wait returns ECHILD, telling subprocess the child was already
+  // reaped.
   {
     std::lock_guard held(registryLock());
     children().erase(id);
   }
 
-  // The shape POSIX encodes: the code in the second byte, which is what WIFEXITED reads as a
-  // normal exit and WEXITSTATUS reads as the number. Nothing here is stopped or signalled.
+  // POSIX encoding: the exit code in the second byte, which WIFEXITED reads as a normal exit and
+  // WEXITSTATUS as the code. Processes here are never stopped or signalled.
   *ended = id;
   *status = static_cast<int>((code & 0xff) << 8);
   return 0;

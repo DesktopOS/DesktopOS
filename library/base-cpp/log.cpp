@@ -17,31 +17,27 @@
 #include <string.h>
 #include <string>
 
-// The half of logging that needs a channel.
+// The part of logging that needs a channel.
 //
-// libbase is below the RPC stack, so what connects the two is the table in <base/log.h>: this
-// installs itself into it from a static constructor. It is the arrangement files.cpp beside it uses
-// for files, for the same reason.
+// libbase is below the RPC stack, so this installs itself into the table in <base/log.h> from a
+// static constructor, as files.cpp does for files.
 //
-// What differs is that the fallback here is not a failure. A program that reaches no Logger still
-// logs; it logs to the kernel's debug port instead. So everything below may give up at any point
-// and the caller loses nothing but the routing -- and a program for which the port is the right
-// answer says so, with logToDebugPort.
+// Unlike files, falling back is not a failure: a program that cannot reach the Logger still logs to
+// the kernel's debug port. So anything below may give up, losing only the routing, and a program
+// for which the port is right can say so with logToDebugPort.
 namespace desktop::log {
 namespace {
 
 ::Level schemaLevel(base::LogLevel level) {
-  // The two enumerations are written in the same order deliberately, and the cast is what says so.
+  // The two enumerations are in the same order by design.
   return static_cast<::Level>(static_cast<uint32_t>(level));
 }
 
-// Everything this process holds on behalf of its logging.
+// Everything this process holds for logging.
 //
-// One executor of its own rather than the program's, and on a port of its own. A log call is made
-// from wherever the program happens to be -- including from inside a service's own request handler
-// -- so the message it sends has to be written there and then; running a loop of this library's own
-// is what that means, and a separate port is what stops a program running an executor of its own
-// having work taken off it.
+// Uses its own executor and port rather than the program's: log calls happen anywhere, including
+// inside a service's request handler, so each message must be sent immediately, and a separate port
+// keeps this from taking work away from a program's own executor.
 class Logging {
 public:
   bool reach() {
@@ -75,9 +71,9 @@ public:
       return;
     }
 
-    // A log call reached from inside this library's own machinery would be one that sends a message
-    // in order to send a message. Nothing here logs today, but the RPC stack below it may come to,
-    // and the recursion that would cause is not something a caller could diagnose.
+    // A log call from inside this library's own machinery would send a message in order to send a
+    // message. Nothing here logs today, but the RPC stack might, and the resulting recursion would
+    // be undiagnosable.
     sending_ = true;
 
     auto request = client_->writeRequest();
@@ -85,30 +81,28 @@ public:
     request.setTag(tag ? tag : "?");
     request.setMessage(capnp::Text::Reader(message, length));
 
-    // One way, so this is the whole of it: what comes back says whether the message was written,
-    // and a full channel means this line is gone. That is the trade $oneWay exists to make.
+    // One-way, so the result only says whether the message was written; if the channel is full,
+    // this line is dropped. That is the trade $oneWay makes.
     request.send();
 
     sending_ = false;
   }
 
   bool enabled(base::LogLevel level, const char *tag) {
-    // Only this program's own tag is answered from here. A line under somebody else's is sent and
-    // filtered at the far end, because the level in force for a tag this program does not own is
-    // not something one cached answer can stand for -- which is a message spent on a line that may
-    // be dropped, and is the rare case by a long way.
+    // Only this program's own tag is answered locally. Lines under another tag are sent and
+    // filtered at the Logger, since the level for a tag this program does not own cannot be cached
+    // here. That costs a message for a line that may be dropped, which is rare.
     const auto *own = base::logTag();
     if (!tag || !own || strcmp(tag, own)) {
       return true;
     }
 
-    // Asked once and kept, because this is on the path of every line and a round trip to find out
-    // whether to send a line would cost more than sending it.
+    // Asked once and cached, since this is on every line's path and a round trip per line would
+    // cost more than sending it.
     //
-    // What it costs is that setLevel does not reach a program that has already asked. Turning a
-    // driver up at run time is a thing to be able to do and the level it is turned up from is read
-    // at startup; making this live needs the Logger to push rather than be asked, which is an event
-    // and is not built.
+    // The cost is that setLevel does not reach a program that already asked. Raising a driver's
+    // level at run time would need the Logger to push changes rather than be asked; that event does
+    // not exist yet.
     if (!known_) {
       if (!reach()) {
         return true;
@@ -164,8 +158,8 @@ private:
 };
 
 Logging &logging() {
-  // Built on first use rather than at startup, so that a program linking this library but never
-  // saying anything makes no port and no executor.
+  // Created on first use, so a program linking this library but never logging creates no port or
+  // executor.
   static Logging instance;
   return instance;
 }
@@ -178,8 +172,8 @@ bool enabledLine(base::LogLevel level, const char *tag) { return logging().enabl
 
 constexpr base::LogOperations kOperations = {writeLine, enabledLine};
 
-// Installed before the program's own code runs, which is what linking this library means. A static
-// constructor is the only place with that timing, and all it does is write one pointer.
+// Installed before the program's code runs, which is the point of linking this library. A static
+// constructor provides that timing, and only stores one pointer.
 struct Install {
   Install() noexcept { base::setLogOperations(&kOperations); }
 };

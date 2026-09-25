@@ -18,13 +18,11 @@
 // no asynchronous delivery, no signal mask, and no pending-signal queue.
 namespace desktop::base {
 
-// Records what sigaction() was told and reports what it had been told before. Either pointer may be
-// null, as sigaction's own may. False for a signal number outside the range this keeps, which is
-// the EINVAL sigaction owes for one.
+// Records the action sigaction() set and returns the previous one. Either pointer may be null, as
+// with sigaction. False for a signal number out of range (sigaction's EINVAL).
 Export bool setSignalAction(int signal, const struct sigaction *action, struct sigaction *previous);
 
-// Runs what the program installed for `signal`. False when it installed nothing, asked for the
-// default, or asked for the signal to be ignored -- in each of which cases there is nothing to run
-// and the caller carries on.
+// Runs the program's handler for `signal`. False if there is none, it is the default, or it is
+// ignored, in which case the caller continues.
 Export bool deliverSignal(int signal);
 } // namespace desktop::base

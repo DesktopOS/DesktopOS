@@ -17,23 +17,22 @@ import sys
 # common-include/base/system/systemcall.h.
 MAXIMUM_ARGUMENTS = 6
 
-# The column the generated C++ wraps at, matching .clang-format. Nothing formats the build tree, so
-# what comes out of here is what anyone reading it sees.
+# The column the generated C++ wraps at, matching .clang-format. Nothing formats the build tree, so this output is what
+# readers see.
 LINE_LENGTH = 120
 
-# Comments go first, replaced by whitespace rather than removed so that reported line numbers stay
-# the ones in the file. Preprocessor lines go with them: an #include or a #pragma cannot contain a
-# declaration, and a #define could otherwise be mistaken for one.
+# Comments are removed first, replaced by whitespace so reported line numbers match the file. Preprocessor lines are
+# removed too: an #include or #pragma cannot contain a declaration, and a #define could be mistaken for one.
 COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 DIRECTIVES = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 
 MARKER = re.compile(r"\bSystemCall\b")
 
-# What has to follow the marker: a return type, a name, and a parenthesised parameter list.
+# What must follow the marker: a return type, a name, and a parenthesized parameter list.
 SIGNATURE = re.compile(r"\A\s*(?P<returns>[A-Za-z_]\w*)\s+(?P<name>[A-Za-z_]\w*)\s*\((?P<parameters>[^()]*)\)\s*\Z")
 
-# A parameter is a type followed by a name. The type is whatever is left once the trailing
-# identifier is taken off, which keeps the '*' of "void *hint" on the type where it belongs.
+# A parameter is a type followed by a name. The type is what remains after removing the trailing identifier, which keeps
+# the '*' in "void *hint" with the type.
 PARAMETER = re.compile(r"\A(?P<type>.*?)\s*(?P<name>[A-Za-z_]\w*)\Z", re.DOTALL)
 
 # Attributes may precede the marker. Only [[noreturn]] means anything here.
@@ -41,7 +40,7 @@ ATTRIBUTE = re.compile(r"\[\[\s*(?P<name>[A-Za-z_]\w*)\s*\]\]")
 
 
 class ParseError(Exception):
-    """A declaration this script cannot read. Carries the file and line to say where."""
+    """A declaration this script cannot parse. Carries the file and line."""
 
     def __init__(self, path: str, line: int, message: str):
         super().__init__(f"{path}:{line:d}: {message}")
@@ -62,15 +61,16 @@ class Argument:
         return f"{cast_name}<{target}>({expression})"
 
     def declaration(self) -> str:
-        # "void *hint" rather than "void * hint": the '*' belongs to the type but sits against the
-        # name, which is how the rest of the tree writes it.
+        # "void *hint" rather than "void * hint": the '*' belongs to the type but is written against the name, as in the
+        # rest of the tree.
         separator = "" if self.is_pointer else " "
         return f"{self.type}{separator}{self.name}"
 
     @property
     def abi_type(self) -> str:
-        """How the argument is spelled at the C entry point. A pointer stays one so that the header
-        is worth reading from another language; everything else is the register it travels in."""
+        """The argument's type at the C entry point. Pointers stay pointers so the header is readable from other
+        languages; everything else is the register-width type it travels in.
+        """
         return "void *" if self.is_pointer else "long"
 
     def abi_declaration(self) -> str:
@@ -82,8 +82,8 @@ class Argument:
         if not self.is_pointer:
             return f"static_cast<long>({expression})"
 
-        # Two steps rather than one reinterpret_cast, because a pointer to const cannot be cast to
-        # void * directly and several calls take one.
+        # Two casts rather than one reinterpret_cast, since a pointer to const cannot be cast directly to void *, and
+        # several calls take one.
         return f"const_cast<void *>(static_cast<const void *>({expression}))"
 
 
@@ -115,8 +115,9 @@ class Call:
 
     @property
     def abi_name(self) -> str:
-        """The exported symbol. Prefixed because the flat namespace it lands in is the C library's:
-        the console call is named write, and so is the one in unistd.h."""
+        """The exported symbol. Prefixed because it shares a flat namespace with the C library: the console call is
+        named write, as is the one in unistd.h.
+        """
         return "__desktop_" + self.name
 
     @property
@@ -188,8 +189,8 @@ def parse(path: str) -> list[Call]:
         if end < 0:
             raise ParseError(path, line, "system call declaration is not terminated by a semicolon")
 
-        # Anything between the end of the previous declaration and the marker. Attributes are the
-        # only thing allowed to be there, and [[noreturn]] the only one that is understood.
+        # Anything between the end of the previous declaration and the marker. Only attributes may appear there, and
+        # only [[noreturn]] is understood.
         start = max(text.rfind(";", 0, marker.start()), text.rfind("{", 0, marker.start())) + 1
         no_return = False
 
@@ -210,8 +211,8 @@ def parse(path: str) -> list[Call]:
         name = signature.group("name")
         returns = signature.group("returns")
 
-        # A call reports its outcome in its result and everything else through an out parameter, so
-        # there is nothing else for it to return. One that never returns at all has nothing to say.
+        # A call reports its outcome in its result and everything else through out parameters, so it returns nothing
+        # else. One that never returns has nothing to return.
         if no_return and returns != "void":
             raise ParseError(path, line, f'"{name}" is [[noreturn]] and must return void, not {returns}')
         if not no_return and returns != "SystemCallError":
@@ -231,8 +232,9 @@ BANNER = "// Generated by tools/syscalls.py from common-include/base/system -- d
 
 
 def write(path: str, body: str) -> None:
-    """Leave the file alone when the contents have not changed, so that an edit which does not
-    alter the interface -- a comment, a reordered include -- does not touch its timestamp."""
+    """Leaves the file unchanged when its contents are the same, so an edit that does not change the interface (a
+    comment, a reordered include) does not update its timestamp.
+    """
     text = BANNER + body
 
     if os.path.exists(path):
@@ -250,9 +252,10 @@ def includes(headers: list[str], *generated: str) -> str:
 
 
 def call_expression(head: str, pieces: list[str], tail: str = "") -> str:
-    """A call expression. `head` is the line up to and including the open parenthesis, so that the
-    continuation lines can be indented from it when the arguments do not fit on one. `tail` closes
-    anything `head` opened around the call, which is how the stubs wrap one in a cast."""
+    """A call expression. `head` is the line through the opening parenthesis, so continuation lines can be indented from
+    it when the arguments do not fit on one line. `tail` closes anything `head` opened around the call, which is how
+    stubs wrap a call in a cast.
+    """
     close = ")" + tail
     if not pieces:
         return head + close
@@ -271,8 +274,8 @@ def generate_numbers(path: str, calls: list[Call]) -> None:
     for call in calls:
         body.append(f"  {call.constant} = {call.number:d},\n")
 
-    # Zero is not a call, so that a register the caller never loaded names nothing. The limit is one
-    # past the last, which is the length of the dispatch table.
+    # Zero is not a call, so an unloaded register names nothing. The limit is one past the last call, the length of the
+    # dispatch table.
     body.append(f"  kSystemCallLimit = {len(calls) + 1:d}\n}};\n")
     write(path, "".join(body))
 
@@ -346,12 +349,12 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
         if not entry.arguments:
             body.append("  (void)arguments;\n")
 
-        # A call that does not come back leaves the thunk with no return statement, which is not a
-        # missing one: the handler carries [[noreturn]] as well.
+        # A call that does not return leaves the thunk without a return statement, which is correct since the handler is
+        # also [[noreturn]].
         head = f"  {entry.name}(" if entry.no_return else f"  return {entry.name}("
         body.append(call_expression(head, pieces) + ";\n}\n")
 
-    # Entry zero is not a call, so that a number register the caller never loaded names nothing.
+    # Entry zero is not a call, so an unloaded number register names nothing.
     body.append("\nconst SystemCallHandler kTable[kSystemCallLimit] = {\n    nullptr,\n")
 
     for call in calls:
@@ -468,9 +471,8 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
 
         body.append(f"\n{entry.abi_declaration()} {{\n")
 
-        # The trap hands back a register, and the cast is what names it. It is unchecked on purpose:
-        # the kernel is the only thing that loads that register, and a value it did not put there is
-        # not something user mode could do anything about.
+        # The trap returns a register, and the cast gives it a type. Unchecked deliberately: only the kernel loads that
+        # register, and user mode could do nothing about a value it did not put there.
         if entry.no_return:
             head, tail = "  desktop::base::systemCall(", ""
         else:

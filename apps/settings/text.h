@@ -25,8 +25,8 @@ inline std::string format(const Value &value) {
     std::snprintf(buffer, sizeof(buffer), "%lld", static_cast<long long>(value.asInteger()));
     return buffer;
   case Value::Type::kNumber:
-    // Six digits covers everything a person types; the loop is what stops a number that needs more
-    // from being printed as one it is not.
+    // Six significant digits covers anything a person types; the loop ensures a number needing more
+    // is not printed as a different number.
     for (int digits = 6; digits <= 17; ++digits) {
       std::snprintf(buffer, sizeof(buffer), "%.*g", digits, value.asNumber());
       if (std::strtod(buffer, nullptr) == value.asNumber()) {

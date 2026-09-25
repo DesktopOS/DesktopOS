@@ -27,8 +27,8 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
     return SystemCallError::kAccess;
   }
 
-  // Nothing else is defined, and a flag nobody named is a caller describing a line some way this
-  // does not implement rather than a bit to ignore.
+  // No other flags are defined; an unknown flag describes signalling this does not implement, so it
+  // is refused rather than ignored.
   if (flags & ~(kInterruptLevel | kInterruptActiveLow)) {
     return SystemCallError::kInvalid;
   }
@@ -38,8 +38,8 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
     return SystemCallError::kAccess;
   }
 
-  // A line this machine does not have, and one something else already holds, both throw and reach
-  // user mode as an errno through the dispatcher.
+  // A line the machine does not have, or one already held, throws and reaches user mode as an errno
+  // through the dispatcher.
   auto created = Interrupt::create(number, flags);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 
@@ -70,8 +70,8 @@ SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
   uint64_t target = 0;
   uint32_t message = 0;
 
-  // A machine with no message interrupts, and one that has run out of them, both throw and reach
-  // user mode as an errno through the dispatcher.
+  // A machine without message interrupts, or one that has run out, throws and reaches user mode as
+  // an errno through the dispatcher.
   auto created = Interrupt::createMessage(requester, target, message);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 

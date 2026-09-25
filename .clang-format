@@ -3,15 +3,12 @@
 #
 #   Source formatting rules.
 #
-#   Stock LLVM style with exactly one deviation: a 120-column limit instead of
-#   80. Resist adding more knobs here -- the value of an off-the-shelf style is
-#   that nobody has to argue about it, and every option added is an argument.
+#   Stock LLVM style with one deviation: a 100-column limit instead of 80.
+#   Avoid adding options; an off-the-shelf style needs no debate.
 #
-#   Vendored code (Boost, musl, libc++, libc++abi, libunwind, ACPICA, newlib)
-#   is excluded by a `.clang-format` containing `DisableFormat: true` at the
-#   root of each vendored tree. Note that `.clang-format-ignore` does NOT work
-#   in clang-format 22 -- it parses without error and is then ignored -- so do
-#   not reach for it. See tools/format.py for the authoritative exclusion list.
+#   Vendored code lives in the submodules under external/, which tools/format.py
+#   excludes; see its VENDORED list. `.clang-format-ignore` does not work in
+#   clang-format 22 (it parses without error and is ignored), so do not use it.
 #############################################################
 Language: Cpp
 BasedOnStyle: LLVM

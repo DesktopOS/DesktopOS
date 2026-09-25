@@ -12,19 +12,18 @@
 #include <kernel/spinlock.h>
 
 namespace desktop::kernel {
-// One registration on an interrupt line. Several may share a line, and each is asked in turn until
-// one says it recognised the interrupt.
+// One handler registration on an interrupt line. Several may share a line; each is called in turn
+// until one recognizes the interrupt.
 //
-// Named for what it holds rather than for the line, because Interrupt is the kernel object a
-// program holds a handle to -- see <kernel/interrupt.h>.
+// Named for what it holds rather than the line, since Interrupt is the kernel object programs hold
+// handles to (see <kernel/interrupt.h>).
 struct Isr : public boost::intrusive::slist_base_hook<> {
   void *context;
   IsrFunction isr;
 };
 
-// The sixteen entries of the table VBAR_EL1 names, in the order the architecture lays them out. The
-// low two bits are the kind of exception and the next two are where it came from, which is why the
-// index is what the entry stubs pass rather than a decoded pair.
+// The sixteen VBAR_EL1 entries, in architectural order. The low two bits are the exception kind and
+// the next two its origin, so the entry stubs pass the index rather than a decoded pair.
 enum class ExceptionVector : uint64_t {
   kCurrentSpelZeroSynchronous,
   kCurrentSpelZeroIrq,
@@ -44,8 +43,8 @@ enum class ExceptionVector : uint64_t {
   kLowerAarch32Serror,
 };
 
-// ESR_EL1. The exception class is the top six bits and says how to read the rest; the instruction
-// specific syndrome is the low 25.
+// ESR_EL1. The exception class is the top six bits and determines how to read the rest; the
+// instruction-specific syndrome is the low 25 bits.
 constexpr uint64_t exceptionClass(uint64_t esr) { return esr >> 26; }
 constexpr uint64_t exceptionSyndrome(uint64_t esr) { return esr & 0x1ffffff; }
 
@@ -64,12 +63,11 @@ constexpr uint64_t kEsrBreakpointLower = 0b110000;
 constexpr uint64_t kEsrBreakpointCurrent = 0b110001;
 constexpr uint64_t kEsrBrk = 0b111100;
 
-// The write-not-read bit of a data abort's syndrome, which is what says whether the access that
-// faulted was a store.
+// The write-not-read bit of a data abort's syndrome: whether the faulting access was a store.
 constexpr uint64_t kAbortWriteNotRead = 1 << 6;
 
-// SPSR_EL1's mode field. Zero is EL0t, which is the only way user mode is entered, so a frame whose
-// saved mode is anything else was interrupted in the kernel.
+// SPSR_EL1's mode field. Zero is EL0t, the only way user mode is entered, so any other value means
+// the frame interrupted the kernel.
 constexpr uint64_t kSpsrModeMask = 0xf;
 constexpr uint64_t kSpsrModeEl0 = 0;
 
@@ -77,20 +75,18 @@ constexpr bool fromUserMode(const TrapFrame *frame) {
   return (frame->spsr & kSpsrModeMask) == kSpsrModeEl0;
 }
 
-// The table itself, and the return path out of it. Both are in arch/aarch64/vectors.S and neither
-// is callable as an ordinary function.
+// The vector table and its return path, both in arch/aarch64/vectors.S; neither can be called as a
+// normal function.
 extern "C" void exceptionVectors();
 extern "C" void exceptionReturn() NoReturn;
 
-// Returns non-zero when the interrupted code should not simply be resumed: the scheduler has been
-// asked to choose again, and doing that means coming back on another thread's stack. The vector
-// path in vectors.S is what acts on it.
+// Returns nonzero when the interrupted code should not simply resume: the scheduler was asked to
+// choose again, which means returning on another thread's stack. vectors.S acts on it.
 uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame);
 
 // The two synchronous exceptions that are not failures. Both are reached from exceptionDispatch
-// rather than from the vector table: an entry has thirty-two instructions to work with and every
-// one of them goes on saving the frame, so which kind of synchronous exception this was is a
-// question about ESR_EL1 and is asked in C++.
+// rather than the vector table: an entry's 32 instructions all go to saving the frame, so ESR_EL1
+// is decoded in C++.
 void systemCallHandler(TrapFrame *frame);
 void pageFaultHandler(TrapFrame *frame);
 

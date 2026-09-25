@@ -41,18 +41,17 @@ SUCCESS = {
     "production": re.compile(r"Desktop shell is ready\."),
 }
 
-# And what says it did not, in either build: a suite that failed, a program the loader could not
-# start, a panic, or a CPU that cannot run the target instruction set.
+# Signs of failure in either build: a suite that failed, a program the loader could not start, a panic, or a CPU that
+# cannot run the target instruction set.
 FAILURE = re.compile(
     r"failed with \d+ failed check|could not be started|KERNEL PANIC:|has encountered a problem|CPU requires x86-64-v3"
 )
 
-# How long to keep reading after a failure matches. A panic prints its reason first and its
-# processor snapshots and stack trace afterwards.
+# How long to keep reading after a failure matches. A panic prints its reason first, then processor snapshots and a
+# stack trace.
 FAILURE_DRAIN_SECONDS = 3.0
 
-# Where --usb puts the monitor. One port per build directory, because the lock lets the two modes
-# and the two architectures run at once, and each of them would otherwise want the same one.
+# The --usb monitor port. One per build directory, since the lock lets both modes and both architectures run at once.
 MONITOR_PORTS = {
     ("test", "x86_64"): 4444,
     ("production", "x86_64"): 4445,
@@ -60,17 +59,16 @@ MONITOR_PORTS = {
     ("production", "aarch64"): 4447,
 }
 
-# Where the boot disk's FAT partition starts, which is what mtools has to be told before it can
-# reach a file inside it. tools/mkfatimage.py's default, which meson.build does not override.
+# The byte offset of the boot disk's FAT partition, which mtools needs to reach files inside it. tools/mkfatimage.py's
+# default, which meson.build does not override.
 BOOT_PARTITION_OFFSET = 1024 * 1024
 
-# Where the EFI loader looks for the kernel command line on the boot volume. See
-# kernel/machine/pc/efi/loader.cpp.
+# Where the EFI loader reads the kernel command line on the boot volume. See kernel/machine/pc/efi/loader.cpp.
 COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
 
 
-# Lines the running system prints to ask for something only the emulator can do, in the order it
-# prints them. Each is matched once, and `provoke` below says what to do about it.
+# Lines the guest prints to request something only the emulator can do, in the order it prints them. Each is matched
+# once, and `provoke` below handles it.
 MARKERS = (
     "USB-HOTPLUG remove-root",
     "USB-HOTPLUG add-nested",
@@ -80,22 +78,20 @@ MARKERS = (
     "ACPI-EVENT power-button",
 )
 
-# And the line that says the guest is about to stop itself. Not one of the markers above: those are
-# matched in order, because each is provoked once and the one before it has to have happened first.
-# This one needs no provoking and its predecessors do not all occur on every machine -- the ACPI
-# button is x86-64 alone -- so it is looked for on its own.
+# The line saying the guest is about to stop itself. Unlike the markers above, which are matched in order because each
+# depends on the previous, this needs no action and its predecessors do not occur on every machine (the ACPI button is
+# x86-64 only), so it is matched separately.
 STOP_MARKER = "POWER-STOP requested"
 
-# What the guest says as it stops, per --power, as the `reason` QEMU puts on the event.
+# The `reason` QEMU reports when the guest stops, per --power.
 #
-# QEMU is started with -no-reboot -no-shutdown, so a guest that stops does not take QEMU with it: it
-# raises an event and the VM is paused. Watching for that is a stronger assertion than QEMU exiting
-# would be, because the reason says the guest did it and says which of the two it did -- and with
-# -no-reboot a guest reset arrives as SHUTDOWN rather than RESET, so the event name alone would not.
+# QEMU runs with -no-reboot -no-shutdown, so a stopping guest does not end QEMU: it raises an event and the VM pauses.
+# Checking the event is stronger than checking that QEMU exited, since the reason says the guest did it and which way;
+# with -no-reboot a guest reset arrives as SHUTDOWN rather than RESET, so the event name alone would not tell.
 GUEST_STOP_REASONS = {"off": "guest-shutdown", "restart": "guest-reset", "none": ""}
 
-# How long to wait for that event after the suite says everything passed. The sequence ends every
-# program and flushes every volume first, so it is not instant.
+# How long to wait for that event after the suite passes. The shutdown ends every program and flushes every volume
+# first, so it takes a moment.
 GUEST_STOP_SECONDS = 30.0
 
 
@@ -136,8 +132,8 @@ class Qmp:
         while True:
             response = self.receive()
             if "event" in response:
-                # Kept rather than dropped. Unplugging is asynchronous, and the event saying it
-                # finished can arrive while any later command is waiting for its own reply.
+                # Kept rather than dropped. Unplugging is asynchronous, and its completion event can arrive while a
+                # later command is waiting for its reply.
                 self.events.append(response)
                 continue
             if response.get("id") != self.serial:
@@ -147,16 +143,16 @@ class Qmp:
             return
 
     def screendump(self, path: str) -> None:
-        """A PPM of what the guest is displaying, which is the only way to read a console made of
-        pixels. QEMU writes the file itself, so this waits for the command rather than the file."""
+        """A PPM of the guest's display, the only way to read a console made of pixels. QEMU writes the file itself, so
+        this waits for the command to complete rather than for the file.
+        """
         self.execute("screendump", {"filename": path})
 
     def unplug(self, identifier: str) -> None:
-        """Removes a device and waits for QEMU to finish letting go of it.
+        """Removes a device and waits for QEMU to finish releasing it.
 
-        device_del only asks. The device is unrealized later, and its drive stays claimed until it
-        is -- so plugging the same drive into a new device without waiting fails with a permission
-        conflict, which is what made this test flaky.
+        device_del only requests removal. The device is unrealized later, and its drive stays claimed until then, so
+        plugging the same drive into a new device without waiting fails with a permission conflict.
         """
         self.execute("device_del", {"id": identifier})
         while True:
@@ -174,15 +170,14 @@ class Qmp:
 
 
 def guest_stopped(qmp: Qmp, reason: str) -> bool:
-    """Whether the guest has said it stopped itself, without waiting for it to.
+    """Whether the guest has reported stopping itself, without waiting.
 
-    `data.guest` is what separates a guest that reached \\_S5 or PSCI SYSTEM_OFF from a stop
-    anything else asked for, and `data.reason` says which of the two it did. Events already
-    collected are searched too: QMP events arrive while any command is waiting for its reply, so
-    the one being looked for may have been read already.
+    `data.guest` distinguishes a guest reaching \\_S5 or PSCI SYSTEM_OFF from a stop requested by anything else, and
+    `data.reason` says which it did. Already-collected events are searched too, since QMP events can arrive while any
+    command waits for its reply.
 
-    Does not block, because the caller is also reading the guest's console and a wait here would
-    stop it -- which would lose exactly the lines that say why a stop did not happen.
+    Does not block, since the caller is also reading the guest's console, and blocking would lose the lines explaining
+    why a stop did not happen.
     """
     qmp.socket.settimeout(0.0)
     try:
@@ -206,9 +201,8 @@ def guest_stopped(qmp: Qmp, reason: str) -> bool:
 
 def provoke(qmp: Qmp, marker: str) -> None:
     if marker == MARKERS[5]:
-        # The ACPI power button, which is the one event a q35 guest can be made to take without
-        # attaching hardware to it. QEMU raises the fixed event and goes on running; what the guest
-        # does about it is the guest's business, and this one only reports it.
+        # The ACPI power button, the one event a q35 guest can receive without attaching hardware. QEMU raises the fixed
+        # event and keeps running; the guest only reports it.
         qmp.execute("system_powerdown")
     elif marker == MARKERS[0]:
         qmp.unplug("usb-root")
@@ -243,11 +237,10 @@ def provoke(qmp: Qmp, marker: str) -> None:
 
 
 def usb_arguments(directory: str, port: int) -> list[str]:
-    """The drive a person plugs in, and the monitor they plug it with.
+    """The drive to plug in manually, and the monitor to plug it in with.
 
-    The image is a pair of block nodes and not a -drive, which would be shorter: a -drive is
-    released along with the device that was using it, so the second time the same stick is plugged
-    in there is no longer a drive of that name to plug. A node stays whether anything holds it.
+    The image is a pair of block nodes rather than a shorter -drive: a -drive is released with the device using it, so
+    the second time the stick is plugged in there would be no drive of that name. A node persists regardless.
     """
     return [
         "-blockdev",
@@ -260,7 +253,7 @@ def usb_arguments(directory: str, port: int) -> list[str]:
 
 
 def announce(port: int) -> None:
-    """Say where the monitor is and what to type at it, since neither is discoverable."""
+    """Print where the monitor is and what to type, since neither is discoverable."""
     print(
         "The QEMU monitor is on 127.0.0.1:" + str(port) + ", which `nc 127.0.0.1 " + str(port) + "` opens.\n"
         "\n"
@@ -290,9 +283,9 @@ def configure(directory: str, mode: str, architecture: str) -> None:
         "-Dbuild_mode=" + mode,
     ]
 
-    # llvm-libc's header generator needs PyYAML and the RPC step needs pycapnp, neither of which is
-    # in a system Python. The virtualenv in the tree is where they are, and a directory configured
-    # without it fails partway through the first build rather than at configure time.
+    # llvm-libc's header generator needs PyYAML and the RPC step needs pycapnp, neither in a system Python. The in-tree
+    # virtualenv has them, and a directory configured without it fails during the first build rather than at configure
+    # time.
     interpreter = os.path.join(ROOT, ".venv", "bin", "python3")
     if os.path.exists(interpreter):
         command += ["-Dhdrgen_python=" + interpreter, "-Drpc_python=" + interpreter]
@@ -314,10 +307,10 @@ def configured_mode(directory: str) -> str:
 
 
 def verify(directory: str, mode: str) -> None:
-    """Refuse to run somebody else's build out of a directory that is named for this one.
+    """Refuse to run another mode's build from a directory named for this one.
 
-    A directory configured before this option existed answers nothing until a build has regenerated
-    its introspection, which is why an empty answer is not a wrong one.
+    A directory configured before this option existed reports nothing until a build regenerates its introspection, so an
+    empty answer is accepted.
     """
     existing = configured_mode(directory)
     if existing and existing != mode:
@@ -358,7 +351,7 @@ def prepare(directory: str, mode: str, architecture: str, extra: str | None = No
         subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
     subprocess.run(["ninja", "-C", directory], check=True)
     if extra:
-        # Not built by default, because it is the same bytes as the media beside it.
+        # Not built by default, since it contains the same bytes as the media beside it.
         subprocess.run(["ninja", "-C", directory, extra], check=True)
     verify(directory, mode)
 
@@ -368,14 +361,12 @@ def set_command_line(
 ) -> None:
     """Boot this run with `line` on the kernel command line.
 
-    Neither machine needs a rebuild for it and neither carries it the same way. The virt board takes
-    it from QEMU, which writes it into /chosen/bootargs in the devicetree it builds. The PC has no
-    such channel: UEFI firmware boots a file rather than a command, so the line is written into a
-    file on the EFI system partition of the boot disk the build just produced.
+    Neither machine needs a rebuild, and they receive it differently. The virt board gets it from QEMU, which writes it
+    to /chosen/bootargs in the devicetree it builds. The PC has no such channel, since UEFI firmware boots a file rather
+    than a command, so the line is written to a file on the EFI system partition of the boot disk.
 
-    Written every run, the empty line included. Nothing in the build knows the image was touched, so
-    a line left behind by an earlier run would boot again with nothing saying so -- and the first
-    symptom of a run that is quietly still tracing is a test that times out.
+    Written on every run, even when empty. The build does not know the image was modified, so a line left by an earlier
+    run would silently apply again, and the first symptom of a run still tracing unintentionally is a test timeout.
     """
     if architecture != "x86_64":
         command += ["-append", line]
@@ -383,8 +374,8 @@ def set_command_line(
 
     disk = os.path.join(directory, medium)
     environment = dict(os.environ)
-    # As tools/mkfatimage.py sets it: mtools otherwise refuses an image whose sector count is not a
-    # whole number of tracks, which is true of every image whose size is a round number of bytes.
+    # As tools/mkfatimage.py sets it: mtools otherwise rejects an image whose sector count is not a whole number of
+    # tracks, which is true of every image with a round byte size.
     environment["MTOOLS_SKIP_CHECK"] = "1"
 
     result = subprocess.run(
@@ -399,11 +390,10 @@ def set_command_line(
 
 
 def set_memory(command: list[str], size: str) -> None:
-    """Replaces the RAM the build configured with `size`, for this run only.
+    """Replaces the build's configured RAM with `size`, for this run only.
 
-    Rewritten in place rather than appended, because a second -m is not reliably the one QEMU
-    keeps. The build always writes one; its absence means qemu-command.txt was produced by
-    something other than this tree's meson.build.
+    Replaced in place rather than appended, since QEMU does not reliably honor the second of two -m options. The build
+    always writes one; its absence means qemu-command.txt came from something other than this tree's meson.build.
     """
     try:
         at = command.index("-m")
@@ -430,9 +420,8 @@ def qemu_command(directory: str, hardware: bool, usb_image: bool = False) -> lis
 def claim(directory: str):
     """Hold the build directory for one VM.
 
-    Two QEMUs against the same raw images corrupt the data volume, and the first symptom is a
-    boot that fails somewhere unrelated. The lock is the directory's, so the two modes and the two
-    architectures are free to run at once.
+    Two QEMUs using the same raw images corrupt the data volume, and the first symptom is an unrelated boot failure. The
+    lock is per directory, so both modes and both architectures can run at once.
     """
     lock = open(os.path.join(directory, ".qemu.lock"), "w")  # noqa: SIM115
     try:
@@ -462,12 +451,11 @@ def watch(
     require_vulkan: bool = False,
     stop_reason: str = "",
 ) -> int:
-    """Run QEMU with nothing to look at, and say whether the system came up.
+    """Run QEMU without a display and report whether the system came up.
 
-    Nothing ends on its own: the machine is started with -no-shutdown, and a system that boots keeps
-    running. So this reads the debug console until it says one way or the other, and then stops the
-    VM itself -- which is QEMU and not a shell around it, since the images stay open until the
-    process holding them is gone.
+    Nothing ends on its own: the machine runs with -no-shutdown, and a booted system keeps running. So this reads the
+    debug console until it reports success or failure, then stops the VM itself (QEMU directly, not a wrapper shell,
+    since the images stay open until the process holding them exits).
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
@@ -485,9 +473,8 @@ def watch(
     next_marker = 0
     failed_at = None
 
-    # Set when the guest says it is about to stop itself, which it prints before it says the suite
-    # passed -- so this is always decided before the success line can match. `stopping_at` is when
-    # that wait began, and its presence is what says everything else has already passed.
+    # Set when the guest says it is about to stop, which it prints before the success line, so this is always decided
+    # before success can match. `stopping_at` is when that wait began; its presence means everything else has passed.
     expect_stop = False
     stopping_at = None
 
@@ -502,8 +489,7 @@ def watch(
                 if remaining <= 0:
                     break
             elif stopping_at is not None:
-                # Still reading the console, because the lines that say why a stop is taking its
-                # time are printed while it is taken.
+                # Still reading the console, since lines explaining a slow shutdown are printed during it.
                 if guest_stopped(qmp, stop_reason):
                     sys.stdout.flush()
                     print("\nThe system came up and stopped itself.", file=sys.stderr)
@@ -543,8 +529,8 @@ def watch(
                 if failed_at is None and stopping_at is None:
                     print("\nThe debug console ended before the system came up.", file=sys.stderr)
                 if stopping_at is not None:
-                    # The console going is what a machine that stopped looks like from here. The
-                    # event is still what decides it, so wait the rest of the time out for one.
+                    # From here, a closed console is what a stopped machine looks like. The event still decides, so wait
+                    # out the remaining time for it.
                     selector.unregister(process.stdout)
                     while not guest_stopped(qmp, stop_reason) and (time.monotonic() < stopping_at + GUEST_STOP_SECONDS):
                         time.sleep(0.05)
@@ -587,9 +573,8 @@ def watch(
                     break
                 sys.stdout.flush()
 
-                # A run that asked for a stop is not over until the machine stopped. Everything
-                # the suite checks has passed by here; what is left to assert is the last step,
-                # which nothing in the guest can report because the guest is gone.
+                # A run that requested a stop is not over until the machine stops. The suite has passed; what remains is
+                # the final step, which nothing in the guest can report since the guest is gone.
                 if stop_reason and expect_stop:
                     if qmp is None:
                         qmp = Qmp(qmp_path, deadline)
@@ -748,21 +733,20 @@ def main() -> int:
 
     line = arguments.command_line
 
-    # Before whatever --command-line said, so that an explicit log= still wins: the Loader takes the
-    # last word of a kind. The product keeps warning and above, but what says it came up is an info
-    # line, so a headless run that did not ask for a level would wait out its timeout on a system
-    # that booted. The window shows the screen and needs no such thing.
+    # Before --command-line's words, so an explicit log= still wins, since the Loader takes the last occurrence. The
+    # product logs only warnings and above, but the line announcing it came up is info, so a headless run that did not
+    # set a level would time out on a system that booted. The windowed run shows the screen and needs no such line.
     if arguments.headless and arguments.mode == "production":
         line = ("log=info " + line).strip()
 
-    # After whatever --command-line said, so that the two together are not a contradiction: the
-    # Loader takes the last word of a kind, and --trace is the more specific request.
+    # After --command-line's words, so they do not conflict: the Loader takes the last occurrence, and --trace is the
+    # more specific request.
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
     line = (line + " graphics=" + arguments.graphics).strip()
 
-    # How the suite ends, which only it reads. Passed on every run so that a value left over from an
-    # earlier one cannot decide this one -- the same rule the whole line is written under.
+    # How the suite ends, read only by the suite. Passed on every run so a value left from an earlier run cannot decide
+    # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
 
@@ -803,11 +787,10 @@ def main() -> int:
 
 
 def report(directory: str) -> None:
-    """Decodes the trace out of the console this run captured.
+    """Decodes the trace from this run's captured console.
 
-    Two outputs because they are read by different things. The report is ranked text, which is what
-    somebody -- or something -- investigating a slowdown reads and can diff against another run;
-    trace.json is for ui.perfetto.dev on the occasions a timeline is what is wanted.
+    Two outputs for different readers: the report is ranked text for investigating a slowdown and diffing against
+    another run, and trace.json is for ui.perfetto.dev when a timeline is needed.
     """
     log = os.path.join(directory, "run.log")
     if not os.path.exists(log):
@@ -872,8 +855,8 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
 
     log = os.path.join(directory, "run.log")
 
-    # The test build plugs its own USB device in over QMP, and a screenshot is taken through it, so
-    # either wants a socket only this run can reach.
+    # The test build hot-plugs its USB device over QMP, and screenshots are taken through it, so either needs a socket
+    # only this run can reach.
     if arguments.mode == "test" or arguments.screenshot:
         with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
             qmp_path = os.path.join(private, "qmp.sock")

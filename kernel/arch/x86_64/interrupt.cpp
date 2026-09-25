@@ -16,12 +16,11 @@
 
 namespace desktop::kernel {
 
-// Where the wired half of the line space ends and the message half begins; the two counts are in
-// <arch/apic.h>, beside the vectors they are the length of.
+// Where wired lines end and message lines begin; the counts are in <arch/apic.h>, next to the
+// vectors.
 //
-// A message line is not wired to anything. Nothing routes it, nothing shares it, and there is no
-// redirection entry to mask -- which is why the two halves of this file's line space behave
-// differently below.
+// Message lines are not wired: nothing routes or shares them, and there is no redirection entry to
+// mask, which is why the two kinds behave differently below.
 constexpr int kMessageLineBase = kWiredLineCount;
 
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
@@ -30,9 +29,8 @@ static boost::intrusive::slist<Isr>
 Spinlock IsrListLock[kInterruptLineCount];
 static_assert(countof(IsrList) == countof(IsrListLock));
 
-// Which message lines are taken. A legacy line is claimed by whoever asks for that number, but a
-// message line has no number of its own until one is handed out -- the vector *is* the identity, so
-// this is what hands them out.
+// Which message lines are allocated. A legacy line is claimed by number, but a message line has no
+// number until one is allocated (the vector is its identity), so this allocates them.
 constexpr int kMessageLineCount = countof(IsrList) - kMessageLineBase;
 
 Spinlock MessageLineLock;
@@ -80,12 +78,11 @@ void configureInterrupt(int irq, bool level, bool activeLow, Irql) {
     throw InvalidParameterException();
   }
 
-  // Safe to rebuild: nothing can be holding it, because the interrupt it belongs to has never been
-  // delivered.
+  // Safe to rebuild: nothing can hold it, since the interrupt has never been delivered.
   new (&IsrListLock[irq]) Spinlock(irqlForVector(kIrq0Vector + irq));
 
-  // A message line has no redirection entry. Nothing routes it: the device writes the address and
-  // the data straight into the local interrupt controller.
+  // Message lines have no redirection entry: the device writes the address and data directly to the
+  // local APIC.
   if (isMessageLine(irq)) {
     return;
   }
@@ -93,12 +90,11 @@ void configureInterrupt(int irq, bool level, bool activeLow, Irql) {
   writeIoApicIrq(irq, !activeLow, level ? IrqTriggerMode::kLevel : IrqTriggerMode::kEdge);
 }
 
-// A message line is left alone by both of these, and losing nothing by it. Masking exists because a
-// level triggered device goes on holding its line up until somebody quiets it, and an unmasked line
-// would be raised again the instant end-of-interrupt is written. A message is not a line being held
-// up: it is one write the device made, and it will make another when it has something else to say.
-// So there is nothing to mask, and the count the interrupt object keeps is what does not lose the
-// second message while the driver is still working on the first.
+// Message lines are unaffected by both of these, harmlessly. Masking exists because a
+// level-triggered device keeps its line asserted until quieted, so an unmasked line would fire
+// again as soon as end-of-interrupt is written. A message is a single write, and the device sends
+// another only when it has something new; the interrupt object's count ensures a second message is
+// not lost while the driver handles the first.
 void maskInterrupt(int irq) {
   if ((irq < 0) || (irq >= countof(IsrList))) {
     throw InvalidParameterException();
@@ -119,7 +115,7 @@ void unmaskInterrupt(int irq) {
   }
 }
 
-// One of the lines nothing is wired to, for a device that raises its interrupt by writing one.
+// Allocates an unwired line for a device that signals by writing a message.
 bool allocateMessageInterrupt(uint32_t, unsigned &line) {
   Spinlock::Region lock(MessageLineLock);
 
@@ -143,19 +139,18 @@ void releaseMessageInterrupt(uint32_t, unsigned line) {
   MessageLineTaken[line - kMessageLineBase] = false;
 }
 
-// What a device has to write, and where, to raise this line.
+// The address and data a device writes to raise this line.
 //
-// The address names a processor and the data names a vector, which is the whole of what a message
-// signalled interrupt is on this architecture: there is no controller in between to be programmed,
-// no routing table to agree with, and nothing shared with any other device.
+// The address selects a processor and the data a vector; on this architecture that is all an MSI
+// is, with no controller to program, no routing table, and nothing shared with other devices.
 bool messageInterruptTarget(uint32_t, unsigned line, uint64_t &address, uint32_t &data) {
   if (!isMessageLine(static_cast<int>(line)) || (line >= countof(IsrList))) {
     return false;
   }
 
-  // Bits 19:12 are the destination, which is the processor this was asked on. Fixed delivery, edge
-  // triggered, physical destination mode: the rest of the address and data are zero because every
-  // choice they offer is the default one.
+  // Bits 19:12 are the destination, the processor this was called on. Fixed delivery,
+  // edge-triggered, physical destination mode: every other field is zero because the defaults are
+  // what is wanted.
   address = kLocalInterruptBase | (uint64_t{currentPcb()->apicId} << 12);
   data = kIrq0Vector + line;
   return true;
@@ -183,8 +178,8 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
     }
   }
 
-  // Outside the lock, which is held at the level the handler runs at: freeing memory there would
-  // put the heap's lock underneath a device interrupt's.
+  // Outside the lock, which is held at the handler's level; freeing memory there would nest the
+  // heap lock inside a device interrupt's.
   delete removed;
 }
 

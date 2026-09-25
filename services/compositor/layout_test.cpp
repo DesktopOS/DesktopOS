@@ -10,8 +10,8 @@
 #include <stdio.h>
 #include <vector>
 
-// Where a window goes is policy, and policy is testable on the build machine without booting
-// anything. Exactly the arrangement services/vfs/naming_test.cpp uses.
+// Window placement is policy, tested on the build machine without booting, as
+// services/vfs/naming_test.cpp does.
 namespace {
 
 int failures = 0;
@@ -40,9 +40,9 @@ void check(const char *what, bool got, bool wanted) {
   }
 }
 
-// Every window together covers the screen exactly and no two of them overlap, which is the whole
-// claim tiling makes. Checked by area rather than by naming the rectangles, so that it holds for
-// arrangements this file does not spell out.
+// The windows together cover the screen exactly with no overlap, the defining property of tiling.
+// Checked by area rather than by listing rectangles, so it covers arrangements not spelled out
+// here.
 void covers(const char *what, const desktop::compositor::Layout &layout, uint32_t width,
             uint32_t height) {
   auto order = layout.order();
@@ -79,9 +79,8 @@ int main() {
   using desktop::compositor::Part;
   using desktop::compositor::Rectangle;
 
-  // One window, then two, then a window to each quadrant. The direction alternates, and a tie
-  // between two windows of the same size goes to the newer -- which is what makes the third window
-  // halve the second rather than the first.
+  // One window, then two, then one per quadrant. The direction alternates, and ties between equally
+  // sized windows go to the newer, so the third window halves the second rather than the first.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -114,14 +113,14 @@ int main() {
 
     check("oldest to newest", layout.order(), std::vector<uint32_t>{1, 2, 3, 4});
 
-    // Adding one that is here does nothing. Nothing is split, so nothing moves.
+    // Adding an existing window does nothing: nothing is split, so nothing moves.
     layout.add(1);
     check("adding a window twice", layout.order(), std::vector<uint32_t>{1, 2, 3, 4});
     check("and it stays where it was", layout.areaOf(1), Rectangle{0, 0, 640, 480});
   }
 
-  // Closing windows undoes exactly what opening them did: a window's area goes back to what it was
-  // split from, and the rest of the screen does not move.
+  // Closing windows exactly undoes opening them: a window's area returns to what it was split from,
+  // and the rest of the screen stays put.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -151,8 +150,7 @@ int main() {
     check("removing one twice", layout.order(), std::vector<uint32_t>{});
   }
 
-  // A window closing from the middle gives its area to its own half rather than to the whole
-  // screen: what it was split from is what gets it back.
+  // A window closing in the middle returns its area to its own half, not the whole screen.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -173,8 +171,8 @@ int main() {
     layout.add(1);
     layout.add(2);
 
-    // A screen of no size places nothing. The compositor asks before the display has answered, and
-    // a window told it was zero by zero is better than one told a rectangle nobody has.
+    // A zero-sized screen places nothing. The compositor may ask before the display has reported a
+    // size, and telling a window it is 0x0 is better than giving it an invented rectangle.
     check("a screen with no size", layout.areaOf(1), Rectangle{});
     check("but the windows are held", layout.holds(2), true);
 
@@ -187,8 +185,8 @@ int main() {
     covers("a screen that changed size", layout, 1920, 1080);
   }
 
-  // An odd screen is divided exactly rather than evenly: what one side rounds away, the other one
-  // gets, so there is no column of the screen belonging to neither.
+  // An odd-sized screen is divided exactly rather than evenly: whatever one side rounds off, the
+  // other gets, so no column belongs to neither.
   {
     Layout layout;
     layout.resize(1281, 961);
@@ -201,8 +199,8 @@ int main() {
     covers("an odd screen", layout, 1281, 961);
   }
 
-  // A divider is what a person can move. Dragging an edge that is one changes how two windows share
-  // what they have; dragging one that is the screen's own changes nothing.
+  // Dividers are what users can move. Dragging an edge that is a divider changes how two windows
+  // share space; dragging a screen edge changes nothing.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -214,12 +212,12 @@ int main() {
     check("gives the other window the rest", layout.areaOf(2), Rectangle{800, 0, 480, 960});
     covers("after a divider moved", layout, 1280, 960);
 
-    // The same divider from the other side, which is the second window's left edge.
+    // The same divider from the other side: the second window's left edge.
     layout.divide(2, Part::kLeft, 300, 0);
     check("and from the other side", layout.areaOf(1), Rectangle{0, 0, 300, 960});
     check("the window on the right grows", layout.areaOf(2), Rectangle{300, 0, 980, 960});
 
-    // The screen's own edges are nobody's divider.
+    // Screen edges are not dividers.
     layout.divide(1, Part::kLeft, 200, 0);
     check("dragging the screen's left edge", layout.areaOf(1), Rectangle{0, 0, 300, 960});
     layout.divide(1, Part::kTop, 0, 200);
@@ -227,7 +225,7 @@ int main() {
     layout.divide(2, Part::kRight, 900, 0);
     check("or its right", layout.areaOf(2), Rectangle{300, 0, 980, 960});
 
-    // Neither side may be squeezed past what a frame needs.
+    // Neither side may shrink below what a frame needs.
     layout.divide(1, Part::kRight, 10, 0);
     check("a divider pushed past the minimum", layout.areaOf(1),
           Rectangle{0, 0, Frame::kMinimumWidth, 960});
@@ -240,7 +238,7 @@ int main() {
           Rectangle{0, 0, 1280 - Frame::kMinimumWidth, 960});
   }
 
-  // A corner moves one divider of each direction, and a window has at most one of each.
+  // A corner moves one divider in each direction; a window has at most one of each.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -249,8 +247,8 @@ int main() {
     layout.add(3);
     layout.add(4);
 
-    // The second window's bottom left corner: the divider down the middle and the one across the
-    // right half.
+    // The second window's bottom-left corner: the vertical divider down the middle and the
+    // horizontal one across the right half.
     layout.divide(2, Part::kBottomLeft, 500, 300);
     check("a corner moves the divider beside it", layout.areaOf(2), Rectangle{500, 0, 780, 300});
     check("and the one under it", layout.areaOf(3), Rectangle{500, 300, 780, 660});
@@ -259,8 +257,8 @@ int main() {
     covers("after a corner moved", layout, 1280, 960);
   }
 
-  // A divider somebody moved is kept as a share of the screen rather than as a place on it, so a
-  // screen that changed size keeps the arrangement instead of the pixels.
+  // A moved divider is stored as a fraction of the screen rather than a position, so a resized
+  // screen keeps the arrangement rather than the pixels.
   {
     Layout layout;
     layout.resize(1000, 800);
@@ -272,20 +270,20 @@ int main() {
     check("a divider follows the screen", layout.areaOf(1), Rectangle{0, 0, 1400, 800});
     covers("a screen that grew", layout, 2000, 800);
 
-    // Until the screen is too small for where it was put, and then it stops as far over as the
-    // window on the other side of it allows.
+    // Until the screen is too small for its position; then it stops as far as the window on the
+    // other side allows.
     layout.resize(2 * Frame::kMinimumWidth + 40, 800);
     check("a screen that shrank holds it", layout.areaOf(2),
           Rectangle{Frame::kMinimumWidth + 40, 0, Frame::kMinimumWidth, 800});
     covers("a screen that shrank", layout, 2 * Frame::kMinimumWidth + 40, 800);
 
-    // And a screen too small for both keeps them on it rather than off it.
+    // A screen too small for both keeps them on screen.
     layout.resize(100, 60);
     covers("a screen too small for either", layout, 100, 60);
   }
 
-  // What a drag on an edge would move, which is what decides whether it shows a resize cursor. An
-  // edge of the screen moves nothing; a corner with one divider moves that one.
+  // What a drag on an edge would move, which decides whether it shows a resize cursor. A screen
+  // edge moves nothing; a corner with one divider moves that one.
   {
     Layout layout;
     layout.resize(1280, 960);

@@ -13,37 +13,35 @@
 
 namespace desktop::virtio {
 
-// The modern PCI transport: virtio 1.x on a PCI function, which is the same device the MMIO
-// transport drives reached a different way.
+// The modern PCI transport: virtio 1.x on a PCI function, the same device the MMIO transport drives
+// reached through a different bus.
 //
-// Nothing about it is at a fixed offset. A function's configuration space carries a chain of
-// capabilities, and the virtio ones say which base address register each of the four structures is
-// in and where in it -- so attaching is a walk, and a driver has to map whatever registers the walk
-// names rather than a window somebody decided in advance.
+// Nothing is at a fixed offset: the function's configuration space has a capability chain, and the
+// virtio capabilities give the BAR and offset of each of the four structures. Attaching is a walk,
+// and the driver must map whatever registers it finds.
 //
-// Two steps, because the second needs memory this cannot get for itself. `probe` reads the
-// capabilities out of configuration space and says which registers it needs; the driver maps those
-// and calls `attach`. What sits between them is a round trip to the Device Manager, which is why it
-// cannot be one call.
+// Two steps because the second needs mappings this cannot create: `probe` reads the capabilities
+// and reports which registers are needed; the driver maps them (a round trip to the Device Manager)
+// and calls `attach`.
 class Export PciTransport : public Transport {
 public:
-  // Where a modern-only function's device identifier starts. A PCI device identifier of
-  // kModernDeviceBase plus a kind is a virtio 1.0 function saying what it is; anything below it is
-  // a transitional function, which says the same thing in its subsystem identifier instead.
+  // Where modern-only device IDs start. kModernDeviceBase plus a device type identifies a virtio
+  // 1.0 function; lower IDs are transitional functions, which report the type in their subsystem ID
+  // instead.
   static constexpr uint16_t kModernDeviceBase = 0x1040;
 
-  // How far above that the specification assigns kinds. Bounded so that a device identifier which
-  // merely happens to be large is not read as a virtio kind.
+  // How far above the base the specification assigns types, so an unrelated large device ID is not
+  // read as a virtio type.
   static constexpr uint16_t kMaxDeviceKind = 0x40;
 
-  // The four structures the specification defines, and the one this does not use.
+  // The four structures the specification defines, plus one this does not use.
   static constexpr uint8_t kCapabilityCommon = 1;
   static constexpr uint8_t kCapabilityNotify = 2;
   static constexpr uint8_t kCapabilityInterrupt = 3;
   static constexpr uint8_t kCapabilityDevice = 4;
   static constexpr uint8_t kCapabilitySharedMemory = 8;
 
-  // Where one structure lives: which base address register, and where in it.
+  // Where one structure is: which BAR, and the offset in it.
   struct Region {
     bool present = false;
     uint8_t bar = 0;
@@ -51,12 +49,12 @@ public:
     uint64_t length = 0;
   };
 
-  // Reads the capability chain. False for a function with no virtio capabilities, which is a device
-  // that is not virtio however its identifiers read, or a legacy one -- and either way not this.
+  // Reads the capability chain. False if the function has no virtio capabilities: either not virtio
+  // whatever its IDs say, or legacy, and unsupported either way.
   bool probe(volatile void *configuration, const char *&reason);
 
-  // Which base address registers the structures found by `probe` are in, as a bitmap. The driver
-  // maps each and hands the mappings back.
+  // The BARs containing the structures `probe` found, as a bitmap. The driver maps each and passes
+  // the mappings back.
   uint32_t neededRegisters() const { return needed_; }
 
   // A device-owned aperture described by a shared-memory capability. The returned address is an
@@ -66,12 +64,12 @@ public:
     return sharedMemory_[id].present ? &sharedMemory_[id] : nullptr;
   }
 
-  // Points the transport at the mapped registers. `bars` is indexed by base address register number
-  // and holds null for the ones that were not needed.
+  // Attaches to the mapped registers. `bars` is indexed by BAR number, with null for BARs not
+  // needed.
   bool attach(volatile uint8_t *const *bars, const char *&reason);
 
-  // Where the interrupt this device sends has to be written, and with what. MSI-X is preferred and
-  // MSI is the fallback; a legacy pin is not used.
+  // Configures where and what the device writes to signal an interrupt. MSI-X is preferred with MSI
+  // as fallback; legacy pins are not used.
   bool useMessageInterrupt(volatile uint8_t *const *bars, uint64_t address, uint32_t data,
                            const char *&reason);
 

@@ -13,9 +13,8 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError handleClose(Handle value) {
-  // A reserved handle holds no reference and occupies no slot, so there is nothing here to release.
-  // Refused rather than tolerated, because succeeding would tell a caller it had let go of
-  // something.
+  // A reserved handle holds no reference and occupies no slot, so there is nothing to release.
+  // Refused rather than ignored, since success would claim something was released.
   if (isReserved(value)) {
     return SystemCallError::kInvalid;
   }
@@ -25,9 +24,9 @@ SystemCallError handleClose(Handle value) {
     return SystemCallError::kBadFile;
   }
 
-  // Releasing the last reference to an object destroys it, so this is the first call that runs code
-  // it does not control and the first that can be handed an exception from arbitrary depth. It is
-  // written as though it cannot be: the dispatcher's barrier catches whatever a destructor raises.
+  // Releasing the last reference destroys the object, so this is the first call that runs code it
+  // does not control and can receive an exception from any depth. The dispatcher's catch handles
+  // whatever a destructor throws.
   if (!currentProcess()->handles().remove(slot)) {
     return SystemCallError::kBadFile;
   }
@@ -39,30 +38,27 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
-  // reported is one nothing could ever close.
+  // Validate before installing the handle, as processCreate does: a handle that cannot be reported
+  // leaks.
   if (!isWritable(space, duplicate)) {
     return SystemCallError::kAccess;
   }
 
-  // A reserved handle resolves like any other, which makes this the way a caller turns one into a
-  // handle it can close, send or wait on. What it duplicates is the object, so what comes back is
-  // an ordinary table handle rather than another reserved value.
+  // Reserved handles resolve like any other, so this is how a caller turns one into a handle it can
+  // close, send or wait on. The result is an ordinary table handle.
   HandleRights held;
   auto object = resolveAny(caller, original, held);
   if (!object) {
     return SystemCallError::kBadFile;
   }
 
-  // Two questions rather than one. The original has to permit being duplicated at all, and what is
-  // asked for has to be rights it has: a handle is never the source of one stronger than itself, so
-  // rights only ever weaken as they are passed along. Asking for what it already carries is the
-  // ordinary case and is not a narrowing.
+  // Two checks: the original must allow duplication, and the requested rights must be a subset of
+  // its own. A handle never produces a stronger one, so rights only weaken as they are passed
+  // along. Requesting the same rights is the normal case.
   //
-  // Both are asked of rights whose kind is erased, and neither needs it. kDuplicate is one of the
-  // two rights every kind has, at a position they all agree on, and the subset test is the same
-  // question whatever the bits mean -- which is why this is the one call that does not have to know
-  // what it is looking at.
+  // Neither check needs the object type: kDuplicate is one of the two rights every type has, at the
+  // same bit, and the subset test is independent of what the bits mean. So this call does not need
+  // to know what the handle refers to.
   if (!hasRights(held, CommonRights::kDuplicate) || !hasRights(held, rights)) {
     return SystemCallError::kAccess;
   }

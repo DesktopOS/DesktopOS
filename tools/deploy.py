@@ -10,16 +10,15 @@
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py log       test --disk /dev/disk4           what the loader said on its last boot
 
-The build is named the way tools/run.py names it, and is not optional: which one reaches the
-stick is the difference between a machine that says what it is doing and one that does not, and
-defaulting that quietly is how the wrong one gets written.
+The build is named as tools/run.py names it, and is required: the test and production builds
+differ in what the machine reports while booting, and a silent default risks writing the wrong
+one.
 
-`write` is for a stick that does not hold this system yet. Everything after it exists so that
-trying a kernel again does not mean writing 180 MB and waiting: `update` copies the loader,
-kernel and boot archive onto the EFI system partition. With `--image`, it also copies that
-image's kernel command line.
+`write` is for a stick that does not hold this system yet. The other actions avoid rewriting
+180 MB to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
+system partition, and with `--image` also that image's kernel command line.
 
-The data volume is never written by anything but `write`, so /Home survives a refresh."""
+Only `write` writes the data volume, so /Home survives a refresh."""
 
 from __future__ import annotations
 
@@ -38,10 +37,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
 
-# What the EFI loader reads, and what has to travel together, named within the EFI system
-# partition. BOOTX64.EFI and Kernel share BootInfo: a stick carrying one from this build and one
-# from another boots into a version check that fails, and on hardware with no debug port that
-# failure is a black screen. So `update` copies both whatever changed.
+# The files the EFI loader reads, which must be updated together, relative to the EFI system partition. BOOTX64.EFI and
+# Kernel share BootInfo: a stick with one from this build and one from another fails a version check at boot, which on
+# hardware without a debug port is a black screen. So `update` always copies both.
 ESP_FILES = (
     ("EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI"),
     ("Desktop/System/Kernel", os.path.join("kernel", "Kernel")),
@@ -50,24 +48,22 @@ ESP_FILES = (
 
 COMMAND_LINE_PATH = "Desktop/System/CommandLine.txt"
 
-# Where the EFI loader says what it found. A machine whose debug port decodes nothing has no other
-# way to tell anyone; see kernel/machine/pc/efi/loader.cpp.
+# Where the EFI loader records what it found. A machine whose debug port decodes nothing has no other way to report it;
+# see kernel/machine/pc/efi/loader.cpp.
 BOOT_LOG_PATH = "Desktop/System/BootLog.txt"
 
-# What macOS leaves on a volume it has mounted, which is removed before the stick goes back to a
-# machine that boots from it. The loader opens files by name and reads no directory, so these are
-# inert rather than harmful.
+# Files macOS leaves on a volume it mounted, removed before the stick is used to boot. The loader opens files by name
+# and never reads directories, so they are harmless but untidy.
 MACOS_LEAVINGS = (".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".Trashes")
 
 IMAGE = "Desktop.usb"
 LAYOUT = "Desktop.usb.map.json"
 
-# A volume mounted at one of these is the running system, whatever else its disk claims about
-# itself.
+# A volume mounted at one of these is the running system, whatever its disk reports.
 SYSTEM_MOUNTS = ("/", "/System/Volumes/Data", "/System/Volumes/Preboot", "/System/Volumes/VM")
 
-# How many times a disk that will not go offline, or a volume that will not mount, is asked
-# again, and how long to leave whoever is holding it between tries.
+# How many times to retry a disk that will not go offline or a volume that will not mount, and how long to wait between
+# attempts.
 BUSY_ATTEMPTS = 8
 BUSY_PAUSE = 0.5
 
@@ -104,7 +100,7 @@ def candidates() -> list[dict]:
     found = []
     for identifier in listing.get("WholeDisks", []):
         info = diskutil("info", "-plist", identifier)
-        # A volume of this disk mounted on a system path disqualifies the disk itself.
+        # A volume of this disk mounted at a system path disqualifies the whole disk.
         for volume in listing.get("AllDisksAndPartitions", []):
             if volume.get("DeviceIdentifier") != identifier:
                 continue
@@ -126,7 +122,7 @@ def describe(info: dict) -> str:
 
 
 def chosen(disk: str | None) -> dict:
-    """The disk to write to, or a listing and an exit if the choice has not been made."""
+    """The disk to write to, or a listing and exit if none was chosen."""
     found = candidates()
     if not disk:
         if not found:
@@ -190,9 +186,10 @@ def raw(identifier: str) -> str:
 
 
 def unmount(identifier: str, force: bool = False) -> bool:
-    """Take every volume on the disk offline, reporting whether they all went.
+    """Takes every volume on the disk offline, returning whether all went.
 
-    A forced unmount that fails is fatal: nothing after it can open the device."""
+    A failed forced unmount is fatal, since nothing after it can open the device.
+    """
     command = ["diskutil", "unmountDisk", *(["force"] if force else []), "/dev/" + identifier]
     result = subprocess.run(command, capture_output=True, check=False)
     if result.returncode != 0 and force:
@@ -202,10 +199,11 @@ def unmount(identifier: str, force: bool = False) -> bool:
 
 
 def quiesce(identifier: str) -> None:
-    """Wait for the disk to go offline, forcing it on the last try.
+    """Waits for the disk to go offline, forcing it on the last attempt.
 
-    An unmount fails while something still holds a volume, which after a write is usually the
-    mounter itself opening what it has just mounted."""
+    Unmounting fails while something holds a volume, which after a write is usually the mounter itself opening what it
+    just mounted.
+    """
     for attempt in range(BUSY_ATTEMPTS):
         if unmount(identifier, force=attempt == BUSY_ATTEMPTS - 1):
             return
@@ -233,21 +231,20 @@ def esp_device(identifier: str) -> str:
 
 
 def elevated(*arguments: str) -> subprocess.CompletedProcess:
-    """A diskutil command that may need the administrator, tried as this user first.
+    """A diskutil command that may need administrator rights, tried unprivileged first.
 
-    Mounting the EFI system partition of a real disk is root's to do: diskutil refuses it for
-    anyone else, ahead of Disk Arbitration, with nothing to say but that the volume failed to
-    mount. It is not root's on a disk image, which is why the first try is unprivileged. Either
-    way the volume comes up owned by the user running this, so nothing past the mount needs sudo
-    -- only the mount and the unmount that closes it."""
+    Mounting a real disk's EFI system partition requires root: diskutil refuses it for other users before Disk
+    Arbitration is involved, reporting only that the volume failed to mount. Disk images do not require root, so the
+    first attempt is unprivileged. Either way the volume is owned by the invoking user, so only the mount and the final
+    unmount need sudo.
+    """
     result = subprocess.run(["diskutil", *arguments], capture_output=True, check=False)
     if result.returncode == 0:
         return result
 
     print(f"deploy: diskutil {arguments[0]} needs the administrator.")
     result = subprocess.run(["sudo", "diskutil", *arguments], capture_output=True, check=False)
-    # sudo turning us away is not the sort of thing that comes right on the next try, and asking
-    # again is another password prompt.
+    # A sudo refusal will not resolve itself on retry, and retrying means another password prompt.
     if result.returncode != 0 and b"sudo:" in result.stderr:
         raise SystemExit("deploy: " + result.stderr.decode(errors="replace").strip())
 
@@ -255,7 +252,7 @@ def elevated(*arguments: str) -> subprocess.CompletedProcess:
 
 
 def mount(device: str) -> str:
-    """Mount the volume, or return where it already is, giving the directory it is reachable at."""
+    """Mounts the volume, or finds where it is already mounted, returning its directory."""
     for attempt in range(BUSY_ATTEMPTS):
         point = diskutil("info", "-plist", device).get("MountPoint")
         if point:
@@ -273,12 +270,12 @@ def mount(device: str) -> str:
 
 @contextmanager
 def esp(identifier: str) -> Iterator[str]:
-    """The disk's EFI system partition as a directory, mounted for as long as the block runs.
+    """The disk's EFI system partition as a directory, mounted for the duration of the block.
 
-    Going through the mount rather than the raw device is what keeps a refresh from racing the
-    mounter: macOS mounts a FAT volume back moments after anything writes to the disk it sits on,
-    so a series of raw writes finds the device busy from the second one on. One mount covers them
-    all instead."""
+    Using the mount rather than the raw device avoids racing the mounter: macOS remounts a FAT volume moments after
+    anything writes to its disk, so a series of raw writes finds the device busy from the second write on. One mount
+    covers them all.
+    """
     device = esp_device(identifier)
     point = mount(device)
     try:
@@ -294,11 +291,11 @@ def esp(identifier: str) -> Iterator[str]:
 
 
 def put(point: str, path: str, content: bytes) -> None:
-    """Write one file onto the mounted volume, without the sidecar macOS leaves beside it.
+    """Writes one file onto the mounted volume, without the sidecar macOS creates beside it.
 
-    Every file written to a FAT volume here gets a com.apple.provenance attribute, which the
-    filesystem keeps in an AppleDouble file named for it. Those are not ours and do not belong on
-    the stick."""
+    Every file written to a FAT volume here gets a com.apple.provenance attribute, which the file system stores in an
+    AppleDouble file. Those are not part of the image and do not belong on the stick.
+    """
     target = os.path.join(point, path)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "wb") as into:
@@ -325,7 +322,7 @@ def image_esp_file(image: str, path: str) -> bytes:
 
 
 def copy_region(source: str, source_offset: int, target: str, target_offset: int, size: int) -> None:
-    """dd one partition's worth, by block so that macOS dd has something efficient to do."""
+    """Copies one partition with dd, by block, so macOS dd can do it efficiently."""
     block = 1024 * 1024
     if source_offset % block or target_offset % block or size % block:
         raise SystemExit("deploy: a partition is not megabyte-aligned, which this cannot write.")
@@ -365,8 +362,8 @@ def main() -> int:
     if options.image and options.action not in ("write", "update"):
         parser.error("--image is only supported with write or update")
 
-    # Naming no build is refused rather than assumed. Every action but the listing writes to a
-    # disk, and writing the wrong build is a boot spent finding that out.
+    # A build must be named rather than assumed. Every action except listing writes to a disk, and writing the wrong
+    # build wastes a boot discovering it.
     if options.action != "list" and not options.mode:
         raise SystemExit("deploy: say which build to write: " + " or ".join(MODES) + ".")
 
@@ -384,8 +381,7 @@ def main() -> int:
     if not options.no_build and not options.image:
         prepare(directory, options.mode, options.architecture, IMAGE)
 
-    # Only the actions that relay a partition read the image; a refresh goes through the volume
-    # the stick already has.
+    # Only actions that copy a partition read the image; a refresh goes through the stick's existing volume.
     image = os.path.abspath(options.image) if options.image else os.path.join(directory, IMAGE)
     if (options.image or options.action in ("write", "system")) and not os.path.exists(image):
         raise SystemExit(f"deploy: {image} is missing; build it or choose an existing image.")
@@ -406,9 +402,8 @@ def main() -> int:
         return 0
 
     if options.action == "update":
-        # No confirmation: this replaces boot files on the existing EFI partition. A saved image
-        # also supplies its own command line. Read everything before mounting the stick so a
-        # missing source leaves it untouched.
+        # No confirmation: this replaces boot files on the existing EFI partition. A saved image also supplies its own
+        # command line. Everything is read before mounting the stick, so a missing source leaves it untouched.
         sources = []
         if options.image:
             for esp_path, _source in ESP_FILES:
@@ -446,8 +441,7 @@ def main() -> int:
         return 0
 
     if options.action == "log":
-        # Read from the stick rather than from the build: the point of it is what the machine
-        # wrote, which is not what this host would have predicted.
+        # Read from the stick rather than the build, since the point is what the machine wrote.
         text = None
         with esp(identifier) as point:
             written = os.path.join(point, BOOT_LOG_PATH)

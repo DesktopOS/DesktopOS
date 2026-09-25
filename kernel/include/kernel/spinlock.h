@@ -13,9 +13,9 @@
 
 namespace desktop::kernel {
 
-// The kernel's only lock. It spins rather than blocking, and it raises this processor's interrupt
-// protection level for as long as it is held, because what it is mostly protecting things from is
-// this same processor being interrupted into code that wants the same lock.
+// The kernel's only lock. It spins rather than blocking, and raises this processor's interrupt
+// protection level while held, since the main hazard is this processor being interrupted into code
+// that wants the same lock.
 class Spinlock : private boost::noncopyable {
 public:
   enum class Access { kShared, kExclusive };
@@ -33,11 +33,10 @@ public:
 
   explicit Spinlock(Irql requiredIrql = Irql::kDispatch) noexcept;
 
-  // Returns the interrupt protection level this processor was at before the lock raised it, which
-  // the holder hands back to release. It belongs to the acquisition rather than to the lock: a
-  // second processor can be waiting for the same lock, and a shared lock can have several holders
-  // at once, so one slot inside the lock is one processor's level being restored by another --
-  // which lowers a processor out of a critical section and lets an interrupt into the middle of it.
+  // Returns the level this processor was at before the lock raised it, which the holder passes back
+  // to release. It belongs to the acquisition, not the lock: other processors may be waiting, and a
+  // shared lock can have several holders, so a single slot in the lock would let one processor
+  // restore another's level, dropping it out of a critical section mid-way.
   Irql acquire(Access access = Access::kExclusive);
   void release(Irql previous);
 

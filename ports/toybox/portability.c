@@ -7,22 +7,22 @@
  **********************************************************/
 #include "toys.h"
 
-// This replaces lib/portability.c, which every system needs its own of. Upstream's is a stack of
-// #if branches over Linux, macOS, FreeBSD and Android, and DesktopOS is none of them: reaching the
-// #else in that file lands on the Linux branch and its inotify, sys/statfs.h and /proc.
+// Replaces lib/portability.c, which each system needs its own version of. Upstream's is a series of
+// #if branches for Linux, macOS, FreeBSD and Android, and DesktopOS is none of them: its #else
+// falls into the Linux branch, with inotify, sys/statfs.h and /proc.
 //
-// What is here is what lib/portability.h and lib/lib.h declare, and no more. Several of them can
-// only fail, and each says why rather than returning a plausible number -- a wrong answer about
-// a device number or a file system type is one that shows up as a confusing line of output much
-// later, where a failure shows up at once.
+// This defines what lib/portability.h and lib/lib.h declare, and nothing more. Several functions
+// can only fail, and each explains why rather than returning a plausible value, since a wrong
+// device number or file system type surfaces much later as confusing output, while a failure
+// surfaces immediately.
 
-// There is no fork. Creating a process here means asking the Loader to load an image
-// (services/loader/loader.capnp), which cannot copy a running one -- see ports/zsh/launcher.cpp
-// for the shape that does work. toybox calls this only from xpopen_setup(), so a command that
-// needs a child gets a diagnostic instead of a child.
+// There is no fork. Creating a process means asking the Loader to load an image
+// (services/loader/loader.capnp), which cannot copy a running one; see ports/zsh/launcher.cpp for
+// the approach that works. toybox calls this only from xpopen_setup(), so a command that needs a
+// child gets a diagnostic instead.
 pid_t xfork(void) { error_exit("no fork"); }
 
-// getentropy() limits one call to 256 bytes. Each chunk comes from the kernel's generator; see
+// getentropy() is limited to 256 bytes per call. Each chunk comes from the kernel's generator; see
 // kernel/random.md.
 void xgetrandom(void *buf, unsigned buflen) {
   while (buflen) {
@@ -35,9 +35,9 @@ void xgetrandom(void *buf, unsigned buflen) {
   }
 }
 
-// No format mounted by DesktopOS carries extended attributes. An empty list is the truthful
-// answer to preservation code asking what there is to copy; asking for or setting a named value
-// is unsupported. These are Toybox portability functions rather than libc entry points.
+// No format DesktopOS mounts supports extended attributes. An empty list is the correct answer to
+// code asking what to preserve; reading or setting a named value is unsupported. These are toybox
+// portability functions, not libc entry points.
 ssize_t xattr_flist(int fd, char *list, size_t size) {
   (void)fd, (void)list, (void)size;
   return 0;
@@ -55,9 +55,8 @@ ssize_t xattr_fset(int fd, const char *name, const void *value, size_t size, int
   return -1;
 }
 
-// Watching a file for changes needs both a notification mechanism and a way to wait on more than
-// one descriptor, and there is neither: no inotify, no kqueue, and poll() is ENOSYS. `tail -f`
-// is the only caller.
+// Watching files for changes needs a notification mechanism, and there is none: no inotify or
+// kqueue. `tail -f` is the only caller.
 struct xnotify *xnotify_init(int max) {
   struct xnotify *watch = xzalloc(sizeof(struct xnotify));
 
@@ -68,8 +67,8 @@ struct xnotify *xnotify_init(int max) {
   return watch;
 }
 
-// Upstream spells this parameter `not`, which is a C++ alternative token -- clang-format reads it
-// as an operator and mangles the declaration. Renamed here rather than excluded from formatting.
+// Upstream names this parameter `not`, a C++ alternative token that clang-format parses as an
+// operator and mangles. Renamed here rather than excluded from formatting.
 int xnotify_add(struct xnotify *watch, int fd, char *path) {
   if (watch->count == watch->max)
     error_exit("xnotify_add overflow");
@@ -81,33 +80,33 @@ int xnotify_add(struct xnotify *watch, int fd, char *path) {
 
 int xnotify_wait(struct xnotify *watch, char **path) { error_exit("no file change notification"); }
 
-// A device number. Nothing here has one: stat() reports a kind and a size and leaves st_rdev
-// zero, because a character device is reached by opening a service by name rather than by a
-// number in a namespace. Both halves are zero for every file, which is what st_rdev holds.
+// A device number. Nothing here has one: stat() reports a kind and a size and leaves st_rdev zero,
+// since devices are reached by opening a service by name, not by number. Both halves are zero for
+// every file, matching st_rdev.
 int dev_minor(int dev) { return 0; }
 
 int dev_major(int dev) { return 0; }
 
 int dev_makedev(int major, int minor) { return 0; }
 
-// What a mounted volume's format is called. `stat -f` asks; nothing fills in a struct statfs
-// here, so it is asking about a structure statfs() refused to write.
+// A mounted volume's format name, requested by `stat -f`. Nothing fills in a struct statfs here, so
+// this describes a structure statfs() did not fill.
 char *fs_type_name(struct statfs *statfs) { return NULL; }
 
-// The mount list. Volumes are mounted by the namespace (services/vfs) and are reachable by
-// walking /Volumes, not by reading a table -- and there is no /proc or /etc/mtab to read one
-// out of. A caller gets an empty list, which is the same shape as a system with nothing mounted.
+// The mount list. The namespace (services/vfs) mounts volumes, reachable by walking /Volumes rather
+// than reading a table, and there is no /proc or /etc/mtab. Callers get an empty list, as on a
+// system with nothing mounted.
 struct mtab_list *xgetmountlist(char *path) { return NULL; }
 
 int mountlist_istype(struct mtab_list *ml, char *typelist) { return 0; }
 
-// The size of a block device, which a program cannot ask: a disk is reached over
-// drivers/block.capnp by a driver holding the device channel, and a program holds files.
+// The size of a block device, which programs cannot query: disks are reached over
+// drivers/block.capnp by the driver holding the device channel, and programs hold files.
 int get_block_device_size(int fd, unsigned long long *size) { return 0; }
 
-// sendfile() moves bytes between two descriptors inside the kernel. Nothing here is inside the
-// kernel -- a file is a mapping and a write is a message -- so use upstream's portable read/write
-// path directly. A -1 return is a hard write failure to Toybox rather than a request to fall back.
+// sendfile() copies between two descriptors inside the kernel. Here files are mappings and writes
+// are messages, so upstream's portable read/write path is used directly. A -1 return is a hard
+// write failure to toybox, not a request to fall back.
 long long sendfile_len(int in, int out, long long bytes, long long *consumed) {
   long long total = 0;
 
@@ -141,7 +140,7 @@ int rename_exchange(char *file1, char *file2) {
   return -1;
 }
 
-// Linux's execution domains. Only `setarch` wants one, and it is not built.
+// Linux execution domains. Only `setarch` uses one, and it is not built.
 int personality(int persona) {
   errno = ENOSYS;
 

@@ -14,9 +14,9 @@
 
 namespace desktop::kernel {
 
-// Auxiliary vector tags. These are the System V ones and are not in the kernel's cut-down <elf.h>,
-// which describes images rather than the stack a process starts on. The C library reads them from
-// its own <elf.h>; the values are fixed by the ABI and agree.
+// System V auxiliary vector tags. Not in the kernel's reduced <elf.h>, which describes images
+// rather than the initial stack. The C library uses its own <elf.h>; the values are fixed by the
+// ABI.
 constexpr uintptr_t kAuxNull = 0;
 constexpr uintptr_t kAuxPageSize = 6;
 constexpr uintptr_t kAuxEntry = 9;
@@ -24,8 +24,7 @@ constexpr uintptr_t kAuxSecure = 23;
 constexpr uintptr_t kAuxRandom = 25;
 constexpr uintptr_t kAuxExecFn = 31;
 
-// What AT_RANDOM points at. The C library seeds its stack guard from these bytes, so the size is
-// fixed by the ABI.
+// Size of the AT_RANDOM block, fixed by the ABI. The C library seeds its stack guard from it.
 constexpr size_t kAuxRandomSize = 16;
 
 ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *image) {
@@ -64,8 +63,8 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
 
     auto address = reinterpret_cast<void *>(phdr->p_vaddr);
 
-    // The pages arrive zeroed, which is what a segment whose memory size exceeds its file size
-    // wants for the remainder.
+    // Pages arrive zeroed, which supplies the zero-fill for a segment whose memory size exceeds its
+    // file size.
     space.allocate(address, phdr->p_memsz, permissions);
     space.copyIn(address, addPtr(image, phdr->p_offset), phdr->p_filesz);
 
@@ -84,28 +83,25 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
   return layout;
 }
 
-// Writes the System V initial process stack into the top of the stack allocated here, and returns
-// the stack pointer the entry point begins with.
+// Writes the System V initial process stack at the top of the stack allocated here and returns the
+// entry point's initial stack pointer.
 //
-// The layout is fixed by the ABI, from the returned pointer upwards: the argument count, the
-// argument pointers, a null, the environment pointers, a null, then tag and value pairs ending in
-// AT_NULL. The strings the vectors point at sit above all of it. The C library walks exactly this
-// on the way to main, so an error here shows up as a fault inside it rather than as anything that
-// names the stack.
+// The ABI fixes the layout, from the returned pointer up: argc, argument pointers, null,
+// environment pointers, null, then tag/value pairs ending in AT_NULL, with the strings above all of
+// it. The C library walks this before main, so a mistake here shows up as a fault inside the C
+// library.
 void *buildEntryStack(AddressSpace &space, const std::string &name,
                       const std::vector<std::string> &args, void *entryPoint, SystemHandle system) {
   space.allocate(reinterpret_cast<void *>(kUserStackTop - kUserStackSize), kUserStackSize,
                  MemoryPermissions::kReadWrite);
 
-  // Argument zero is the image name when the creator supplied nothing, which is what a program
-  // printing its own name expects to find.
+  // With no arguments, argument zero is the image name, as programs printing their own name expect.
   std::vector<std::string> arguments = args;
   if (arguments.empty()) {
     arguments.push_back(name);
   }
 
-  // Everything the vectors point at goes first, at the very top, so that the addresses are known
-  // before the vectors that carry them are written.
+  // Strings go at the very top first, so their addresses are known before the vectors are written.
   uintptr_t top = kUserStackTop;
 
   auto pushBytes = [&](const void *data, size_t size) {
@@ -114,8 +110,8 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
     return top;
   };
 
-  // From the generator whether or not it is seeded: this is the first process, and the driver that
-  // could still seed the generator on a machine with no other source is one it starts.
+  // From the generator whether or not it is seeded: this is the first process, and on a machine
+  // with no other entropy source, the driver that would seed the generator is started by it.
   uint8_t seed[kAuxRandomSize];
   randomRead(seed, sizeof(seed));
   auto randomAddress = pushBytes(seed, sizeof(seed));
@@ -126,9 +122,8 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
     argumentAddresses.push_back(pushBytes(argument.c_str(), argument.size() + 1));
   }
 
-  // The auxiliary vector. A statically linked image finds its own program headers through
-  // __ehdr_start and does not need AT_PHDR, so the entries below are what a program reads for its
-  // own sake rather than what the C library needs to start.
+  // The auxiliary vector. A static image finds its program headers through __ehdr_start and does
+  // not need AT_PHDR, so these entries are for programs to read, not for C library startup.
   const uintptr_t auxiliary[][2] = {
       {kAuxPageSize, kPageSize},
       {kAuxEntry, reinterpret_cast<uintptr_t>(entryPoint)},
@@ -139,15 +134,15 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
       {kAuxNull, 0},
   };
 
-  // Everything from here down is machine words. Size the whole block first so that the alignment is
-  // applied once, to the bottom: the ABI wants the entry point to see a sixteen byte aligned stack
-  // pointer, and padding after the fact would move it.
+  // The rest is machine words. Size the whole block first so alignment is applied once, at the
+  // bottom: the ABI requires a 16-byte aligned stack pointer at entry, and padding afterwards would
+  // move it.
   size_t words = 1                              // The argument count.
                  + argumentAddresses.size() + 1 // The argument vector and its terminator.
                  + 1                            // The empty environment's terminator.
                  + sizeof(auxiliary) / sizeof(uintptr_t);
 
-  // An odd number of words would leave the stack pointer eight past a multiple of sixteen.
+  // An odd number of words would leave the stack pointer eight bytes off 16-byte alignment.
   top = alignDown(top - words * sizeof(uintptr_t), 16);
 
   std::vector<uintptr_t> block;
@@ -159,8 +154,8 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
 
   block.push_back(0);
 
-  // No environment yet. The terminating null still has to be there: the C library reads until it
-  // finds one and then expects the auxiliary vector immediately after.
+  // No environment yet, but the terminating null is still required: the C library reads until it
+  // finds one and expects the auxiliary vector right after.
   block.push_back(0);
 
   for (const auto &entry : auxiliary) {
@@ -181,16 +176,16 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
 
   auto process = Process::create(name);
 
-  // The kernel creates authority once, here, for the one process it starts. Every later process is
-  // built by this Loader and can receive only a duplicate it chose to pass through processCreate.
+  // The kernel creates the system authority once, for the one process it starts. Every later
+  // process is built by this Loader and only receives a duplicate it chooses to pass through
+  // processCreate.
   auto system = SystemHandle(process->handles().add(System::create(), SystemRights::kAll));
 
   auto &space = process->addressSpace();
   auto layout = loadImage(space, name, image);
 
-  // The anonymous mapping arena. It begins one page above the image, so that running off the end of
-  // the last segment faults rather than landing in the heap, and stops one page below the stack for
-  // the same reason from the other side.
+  // The anonymous mapping arena, starting one page above the image and ending one page below the
+  // stack, so running off either end faults.
   auto arenaStart = alignUp(layout.imageEnd, kPageSize) + kPageSize;
   auto arenaLimit = kUserStackTop - kUserStackSize - kPageSize;
 

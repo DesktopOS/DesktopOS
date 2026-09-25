@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Rasterise one font into the kernel console's 8x16 glyph table.
 
-Run by hand, and the output committed: the kernel needs 1.5 KiB of glyphs and should not need a
-font engine to build. Provenance is recorded in fonts/README.md, beside the fonts themselves.
+Run by hand, with the output committed: the kernel needs 1.5 KiB of glyphs and should not need a
+font engine to build. Provenance is recorded in fonts/README.md, beside the fonts.
 
     tools/mkconsolefont.py --output kernel/kernel/console_font.cpp
 
-macOS only, because it rasterises through CoreText rather than carrying a font engine of its own.
-That is acceptable for something whose output is committed and regenerated about never; see
---preview to look at what it produced before committing it."""
+macOS only, since it rasterizes through CoreText rather than carrying a font engine. That is
+acceptable for output that is committed and rarely regenerated; use --preview to inspect the result
+before committing it."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ LAST = 0x7E
 WIDTH = 8
 HEIGHT = 16
 
-# Chosen by eye against the preview below. 13 points is the largest that keeps Cascadia's advance
-# inside eight pixels, the baseline leaves four rows for descenders, and the threshold is where
-# stems stay one pixel apart in 'm' and 'W' without breaking the thin strokes in 'g' and 's'.
+# Chosen by eye against the preview below. 13 points is the largest size keeping Cascadia's advance within eight pixels,
+# the baseline leaves four rows for descenders, and the threshold keeps stems one pixel apart in 'm' and 'W' without
+# breaking the thin strokes in 'g' and 's'.
 SIZE = 13.0
 BASELINE = 4.0
 THRESHOLD = 150
@@ -164,8 +164,8 @@ def emit(glyphs: dict[int, list[int]], font: str) -> str:
 
     for code in range(FIRST, LAST + 1):
         rows = ", ".join(f"0x{value:02x}" for value in glyphs[code])
-        # The code first, so that the character is never the last thing on the line: a comment
-        # ending in a backslash continues onto the next one.
+        # The code first, so the character is never last on the line: a comment ending in a backslash would continue
+        # onto the next line.
         lines.append(f"    {{{rows}}}, // 0x{code:02x} {chr(code)!r}")
 
     lines += ["};", "} // namespace desktop::kernel", ""]

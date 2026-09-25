@@ -24,14 +24,13 @@
 
 namespace desktop::kernel {
 
-// Where invalidateTlbRange stops naming addresses and flushes everything instead. The same number
-// the x86-64 port uses, for the same reason: past it, the work of walking the list overtakes what
-// keeping the other translations is worth.
+// Above this many pages, invalidateTlbRange flushes everything instead of invalidating each
+// address. Same value as the x86-64 port.
 static constexpr size_t kTlbFlushThreshold = 33;
 
 namespace boot {
-// The kernel's own translation root, once archPrepareKernelAddressSpace has built it. Out here
-// rather than beside KernelRoot below because a processor being started is given it.
+// The kernel's translation root once archPrepareKernelAddressSpace has built it. Declared here
+// rather than next to KernelRoot because processors being started need it.
 physaddr_t KernelRootPhysical;
 } // namespace boot
 
@@ -52,12 +51,10 @@ void Pte::update(Pte pte) {
   asm volatile("dsb ishst" ::: "memory");
 }
 
-// Broadcast, in hardware. The inner shareable variants of TLBI reach every processor in the domain,
-// so there is no counterpart here to the x86-64 shootdown IPI or to the threshold that decides when
-// a range is large enough to be worth flushing wholesale instead.
+// TLBI's inner-shareable variants broadcast to every processor in hardware, so there is no
+// equivalent of the x86-64 shootdown IPI here.
 //
-// vaae1is rather than vae1is: "all ASID" invalidates the address in every address space, which is
-// what a kernel mapping -- global, and so tagged with no ASID -- needs.
+// vaae1is (all ASIDs) rather than vae1is, because kernel mappings are global and carry no ASID.
 void invalidateTlb(void *address) {
   if (address) {
     asm volatile("dsb ishst\n"
@@ -75,12 +72,10 @@ void invalidateTlb(void *address) {
                    : "memory");
 }
 
-// A run of addresses. There is no interprocessor interrupt to save here -- the invalidation is
-// broadcast by the instruction itself -- but the barriers around it are per call rather than per
-// address, and those are what a page at a time was paying for.
+// Invalidates a range of addresses. The invalidation is broadcast by the instruction, so the saving
+// over one call per page is the barriers, which are issued once per call.
 //
-// The threshold is the same one the x86-64 port uses to decide a range is not worth naming
-// address by address.
+// Uses the same flush-everything threshold as the x86-64 port.
 void invalidateTlbRange(void *address, size_t pages) {
   if (!pages) {
     return;
@@ -103,13 +98,12 @@ void invalidateTlbRange(void *address, size_t pages) {
                    : "memory");
 }
 
-// The same instruction sequence, over addresses that need not be consecutive. What both of these
-// save is the barriers rather than the invalidations: a tlbi is one instruction the hardware
-// broadcasts, where the dsb on either side of it waits for every processor in the domain to answer.
+// Invalidates a list of addresses that need not be consecutive. As above, the saving is the
+// barriers: each tlbi is a single broadcast instruction, but each dsb waits for every processor in
+// the domain.
 //
-// No threshold here. A caller with a list has already decided which addresses are worth naming --
-// it built the list -- so flushing everything instead would throw away translations it deliberately
-// did not ask about.
+// No threshold: the caller chose these addresses, so flushing everything would discard translations
+// it did not ask about.
 void invalidateTlbPages(const uintptr_t *pages, size_t count) {
   if (!count) {
     return;
@@ -126,9 +120,8 @@ void invalidateTlbPages(const uintptr_t *pages, size_t count) {
                    : "memory");
 }
 
-// The same, for this processor alone. There is no cheaper instruction than the broadcast one on
-// this architecture -- the non-shareable variants are not faster, they are just less correct -- so
-// this exists to satisfy the interface rather than to save anything.
+// Local invalidation. The non-shareable variants are not faster on this architecture, so this
+// exists only to satisfy the interface.
 void invalidateLocalTlb() {
   asm volatile("dsb nshst\n"
                "tlbi vmalle1\n"
@@ -138,31 +131,28 @@ void invalidateLocalTlb() {
 }
 
 namespace {
-// Levels are numbered as the x86-64 port numbers them -- 1 is the leaf and 4 is the root -- because
-// kernel/memory/ names them and reads the same on both. ARM counts the other way, 0 at the root, so
-// portable level L is ARM level 4 - L and the address bits it selects start at 12 + 9 * (L - 1).
+// Levels are numbered as in the x86-64 port (1 is the leaf, 4 the root) so kernel/memory/ can use
+// the same numbers on both. ARM numbers the other way (0 at the root), so portable level L is ARM
+// level 4 - L, and its index bits start at 12 + 9 * (L - 1).
 constexpr unsigned indexAt(uintptr_t address, int level) {
   return (address >> (12 + 9 * (level - 1))) & 0x1ff;
 }
 
-// Anything in the high half is translated through TTBR1, which is the kernel's own root and is
-// written once. Everything else is a process's, through TTBR0.
+// High-half addresses translate through TTBR1, the kernel's root, which is written once. Everything
+// else is a process's, through TTBR0.
 bool isKernelAddress(const void *address) { return reinterpret_cast<intptr_t>(address) < 0; }
 
-// The table an entry points at, through the direct map. There is no recursive self map here: TTBR1
-// means the kernel's tables are not in every address space's root, so there is nothing for a self
-// map to be recursive about, and the direct map reaches any table by physical address.
+// The table an entry points at, through the direct map. There is no recursive self map: with TTBR1
+// the kernel's tables are not in each address space's root, and the direct map reaches any table.
 Pte *tableBelow(const Pte *entry) {
   return static_cast<Pte *>(physicalAddressToVirtual(entry->physicalAddress()));
 }
 
-// The kernel's root table, which changes exactly once: boot builds a finished one beside the block
-// descriptors start.S came up on, and everything reserved or mapped between those two moments goes
-// into the new one while the processor is still running out of the old.
+// The kernel's root table. It changes exactly once: boot builds a complete one alongside the block
+// descriptors start.S came up on, and switches to it while still running from the old one.
 //
-// This is what the x86-64 port does by repointing its self map, and for the same reason -- the
-// kernel image cannot be remapped a page at a time underneath the instruction stream doing the
-// remapping.
+// This corresponds to the x86-64 port repointing its self map, for the same reason: the kernel
+// image cannot be remapped page by page underneath the code doing the remapping.
 Pte *KernelRoot = KernelPageDirectory;
 
 Pte *rootTable(const void *address) {
@@ -174,10 +164,9 @@ Pte *rootTable(const void *address) {
 }
 } // namespace
 
-// Walks to the entry at `level`, or returns null if nothing on the way there exists. Unlike the
-// x86-64 counterpart -- which computes an address in the self map and so always has something to
-// point at -- this has to walk, so a caller that means to create the path says so by calling
-// reservePte instead.
+// Walks to the entry at `level`, or returns null if an intermediate table is missing. Unlike the
+// x86-64 version, which computes an address in the self map, this must walk; callers that want the
+// path created use reservePte.
 Pte *getPte(void *address, int level) {
   assert((level >= 1) && (level <= 4));
 
@@ -196,15 +185,12 @@ Pte *getPte(void *address, int level) {
   return &table[indexAt(addr, level)];
 }
 
-// Creates the path down to `address` and marks the leaf reserved, which is what says an address is
-// spoken for before anything is mapped there.
+// Creates the path down to `address` and marks the leaf reserved.
 //
-// The intermediate entries are built with the ordinary constructor even though a table descriptor
-// reads almost none of what it sets: for a table, everything in bits 11:2 -- the attribute index,
-// the access permissions, shareability, the access flag -- is ignored by the hardware, and the
-// execute-never bits it does define live at 59 and 60 rather than at 53 and 54. So what this writes
-// is either the address, the two bits that make it a table, or ignored. Access is restricted at the
-// leaf, not on the way down.
+// Intermediate entries use the ordinary constructor even though a table descriptor ignores most of
+// it: bits 11:2 (attribute index, access permissions, shareability, access flag) are ignored for
+// tables, and the table execute-never bits are at 59 and 60 rather than 53 and 54. So everything
+// written is either the address, the two table bits, or ignored. Access is restricted at the leaf.
 void reservePte(void *address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
   auto kernel = isKernelAddress(address);
@@ -218,9 +204,9 @@ void reservePte(void *address) {
           Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute);
       entry->update(kernel ? next.global(true) : next.user(true));
     } else if (!entry->table()) {
-      // A block descriptor where a table was wanted. Splitting one while the processor is running
-      // out of it is exactly what break-before-make forbids, so boot builds the finished tables
-      // separately instead -- see archPrepareKernelAddressSpace below.
+      // A block descriptor where a table was expected. Splitting it while running from it would
+      // violate break-before-make, so boot builds the final tables separately (see
+      // archPrepareKernelAddressSpace).
       panic("Page table entry is a block");
     }
 
@@ -239,10 +225,8 @@ void freePte(void *address) {
   pte->update(Pte(Pte::Type::kInvalid));
 }
 
-// No TLB maintenance, and that is architectural rather than an omission: a translation table walk
-// may not cache an invalid entry, so nothing can be holding a stale translation for an address that
-// was reserved a moment ago. Going the other way does need it, which is why unmapPage invalidates
-// and this does not.
+// No TLB maintenance needed: table walks may not cache invalid entries, so a just-reserved address
+// has no stale translation. Removing a mapping does need it, which is why unmapPage invalidates.
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
   auto pte = getPte(address, 1);
   assert(pte && pte->reserved());
@@ -264,10 +248,8 @@ physaddr_t detachPage(void *address) {
   return physical;
 }
 
-// One page, shot down on its own. Page zero is reserved as the invalid physical address, so the
-// zero detachPage returns for a page that was reserved rather than mapped cannot be a page that was
-// really there -- and a page that was not mapped has no translation to remove and nothing to give
-// back.
+// Unmaps and invalidates one page. Physical page zero is never allocated, so a zero from detachPage
+// means the page was reserved but not mapped, with nothing to invalidate or free.
 void unmapPage(void *address, bool shouldFreePage) {
   auto physical = detachPage(address);
   if (!physical) {
@@ -281,16 +263,15 @@ void unmapPage(void *address, bool shouldFreePage) {
   }
 }
 
-// The translation root of a process, which starts empty.
+// Creates an empty process translation root.
 //
-// Nothing of the kernel's is copied into it. The kernel translates through TTBR1, so this root
-// describes the low half and nothing else -- where the x86-64 counterpart has to share its upper
-// half with every other address space and then repoint the self map inside it, because there the
-// two halves are one set of tables.
+// Nothing of the kernel's is copied in: the kernel translates through TTBR1, so this root only
+// describes the low half. (On x86-64 both halves share one set of tables, so the upper half must be
+// shared and the self map repointed.)
 physaddr_t createUserAddressSpace() { return allocatePage(true); }
 
-// Walks `root` to the leaf covering `address`, or returns null if nothing on the way there exists.
-// The walk goes through the direct map, which is how every walk on this port is done.
+// Walks `root` to the leaf covering `address` through the direct map, or returns null if an
+// intermediate table is missing.
 Pte *findUserPte(physaddr_t root, void *address) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
 
@@ -318,12 +299,11 @@ physaddr_t userPhysicalAddress(physaddr_t root, void *address) {
   return pte->physicalAddress() + pageOffset(reinterpret_cast<uintptr_t>(address));
 }
 
-// Walks down to the leaf, creating any table that does not exist yet.
+// Walks down to the leaf, creating missing tables.
 //
-// The intermediate entries are marked as reaching user memory even though ARM does not require it:
-// a table descriptor's permission bits are restrictive only, so one left permissive grants nothing
-// by itself and the leaf is what actually decides. Setting it anyway is what makes this walk and
-// the x86-64 one -- where the bit is demanded at every level -- read the same.
+// Intermediate entries are marked user-accessible even though ARM does not require it: table
+// permission bits can only restrict, so the leaf decides. Setting it keeps this walk the same as
+// the x86-64 one, which requires the bit at every level.
 PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
@@ -349,26 +329,20 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
 
   auto pte = &table[indexAt(addr, 1)];
 
-  // Not merely "not present". A protected page and a compressed one are both invalid to the
-  // hardware and both name something the kernel still owns, so mapping over either would lose it
-  // silently -- which is exactly the mistake this assert exists to catch.
+  // Must be invalid, not just non-present: protected and compressed pages are both invalid to the
+  // hardware but still refer to something the kernel owns, and mapping over them would lose it.
   assert(pte->invalid());
 
-  // No TLB maintenance, and that is architectural rather than an omission: a translation table walk
-  // may not cache an invalid entry, so nothing can be holding a stale translation for an address
-  // that had none a moment ago.
+  // No TLB maintenance: table walks may not cache invalid entries.
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
   return {1, tables};
 }
 
-// Points an entry that is already there at a different page. mapUserPage refuses to write over a
-// live entry, which is what catches a mapping made twice; this is the one case where replacing one
-// is the point, and it is where a copy-on-write page arrives.
+// Replaces a live entry with a different page, for copy-on-write. mapUserPage refuses to overwrite
+// a live entry to catch double mappings; this is the one case where replacing is intended.
 //
-// Break-before-make, because the entry being replaced names a different page. Writing one valid
-// entry straight over another is architecturally a misprogrammed translation -- a processor is
-// entitled to have both cached and to use either -- so the old one goes down and is shot down
-// before the new one goes up.
+// Uses break-before-make: writing one valid entry over another is a misprogrammed translation (a
+// processor may cache both and use either), so the old entry is invalidated first.
 void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
                          MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
@@ -404,12 +378,11 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   bool invalidated = false;
 
-  // Break every live entry before making its replacement. Protected entries are already invalid
-  // in hardware and were shot down when they became protected, so they need no first step.
+  // Break every live entry before making its replacement. Protected entries are already invalid and
+  // were invalidated when they became protected.
   //
-  // A compressed page is skipped by both passes, and that is the answer rather than an omission: it
-  // stays compressed while the record refuses access and comes back the first time the addresses
-  // are touched after the protection is lifted. There is no entry to rewrite in between.
+  // Compressed pages are skipped by both passes: they stay compressed while access is refused and
+  // are restored on first touch after the protection is lifted.
   for (auto va = start; va < end; va += kPageSize) {
     auto pte = findUserPte(root, reinterpret_cast<void *>(va));
     if (!pte || !pte->present()) {
@@ -429,8 +402,8 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
     return;
   }
 
-  // Invalid-to-valid needs no further maintenance: an invalid translation may not be retained by
-  // a table walk, and any entry that was live above was invalidated before reaching this pass.
+  // Invalid-to-valid needs no further maintenance: table walks may not cache invalid entries, and
+  // every live entry was invalidated above.
   for (auto va = start; va < end; va += kPageSize) {
     auto pte = findUserPte(root, reinterpret_cast<void *>(va));
     if (!pte || !pte->protectedPage()) {
@@ -454,14 +427,12 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
 
-    // A segment can begin part way into a page that the previous one already backed. Reusing that
-    // page is the only correct answer: mapping a second one over it would discard what is there.
+    // A segment can start partway into a page the previous segment already backed; reuse that page
+    // rather than mapping over its contents.
     //
-    // Asked of the entry rather than of userPhysicalAddress, which answers zero for a page that is
-    // there in a form with no frame -- a protected one, or a compressed one -- and would have this
-    // map over it. Nothing reaches here with either today, the kernel's own loader being the only
-    // caller and running before there is anything to protect or compress, but the question this
-    // wants answered is whether the address is spoken for and not whether it has a frame.
+    // Checks the entry rather than userPhysicalAddress, which returns zero for protected and
+    // compressed pages. Neither can occur yet (the kernel's loader is the only caller and runs
+    // first), but the right question is whether the address is in use, not whether it has a frame.
     auto existing = findUserPte(root, page);
     if (existing && !existing->invalid()) {
       continue;
@@ -476,7 +447,7 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
 }
 
 namespace {
-// Which of the pages behind a range this address space owns and has to give back.
+// Which pages in a range this address space owns and must free.
 enum class Ownership {
   kNone,   // every one of them belongs to a pageset
   kAll,    // every one of them was produced here
@@ -487,27 +458,22 @@ enum class Ownership {
 // Keep storage bounded and allocation-free so teardown can run during memory exhaustion.
 constexpr size_t kReleaseBatch = 32;
 
-// Takes the entries down, and gives the pages back only if this address space is what owns them.
-// The three callers below are the same walk and differ in that one question, which is asked beside
-// the entry that decides it -- once per page, because a copy-on-write range is the case where two
-// pages of one range can answer it differently.
+// Unmaps a range and frees the pages this address space owns. The three callers below differ only
+// in ownership, which is checked per page because a copy-on-write range can contain both kinds.
 PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   PageRelease released = {};
 
-  // What this pass has taken down and not yet invalidated, and the frames of those it owes back.
-  // Two arrays rather than one of pairs because they do not fill at the same rate: a copy-on-write
-  // range takes down pages it does not own.
+  // Entries unmapped but not yet invalidated, and the frames among them to free. Separate arrays
+  // because a copy-on-write range unmaps pages it does not own.
   uintptr_t taken[kReleaseBatch];
   physaddr_t owing[kReleaseBatch];
   size_t takenCount = 0;
   size_t owingCount = 0;
 
-  // A page goes back only once nothing can still reach it. The free list is shared, so a page
-  // returned while an entry still names it can be handed to another processor and zeroed underneath
-  // whoever is still translating through the stale entry it left behind -- which is why the
-  // invalidation is before the frees and not beside them.
+  // Free a page only after invalidating it. The free list is shared, so a page freed while a stale
+  // TLB entry still names it could be reallocated and zeroed under a processor still using it.
   auto retire = [&]() {
     invalidateTlbPages(taken, takenCount);
 
@@ -523,15 +489,14 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
     auto page = reinterpret_cast<void *>(va);
     auto pte = findUserPte(root, page);
 
-    // Unmapping a range that was never mapped is not an error: the C library frees on paths where
-    // it cannot know whether the mapping survived.
+    // Unmapping a range that was never mapped is allowed: the C library frees on paths where it
+    // cannot know whether the mapping survived.
     if (!pte || (!pte->present() && !pte->protectedPage() && !pte->compressed())) {
       continue;
     }
 
-    // A compressed page has no frame to give back and is not resident, so it is counted on its own
-    // and its block goes here. There is nothing to shoot down: the entry the processor could have
-    // cached was already invalid.
+    // A compressed page has no frame and is not resident, so it is counted separately and its block
+    // freed here. The entry was already invalid, so there is nothing to invalidate.
     if (pte->compressed()) {
       auto handle = pte->compressedHandle();
       pte->update(Pte(Pte::Type::kInvalid));
@@ -547,9 +512,8 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
 
     auto physical = pte->physicalAddress();
 
-    // The tables above the leaf are left in place. They cost one page each and will be reused by
-    // the next mapping in the same two megabytes, and destroyUserAddressSpace releases them either
-    // way.
+    // Intermediate tables are left in place: they cost a page each, will be reused by the next
+    // mapping in the same 2 MiB, and destroyUserAddressSpace frees them regardless.
     pte->update(Pte(Pte::Type::kInvalid));
     ++released.pages;
 
@@ -572,23 +536,21 @@ PageRelease freeUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kAll);
 }
 
-// Takes one page out of an address space, but only if the entry there still names that frame.
+// Unmaps one page, but only if the entry still refers to `physical`.
 //
-// By frame rather than by address, because between a pageset giving a page up and this running a
-// faulter can have put a different one at the same address -- and unmapping that one would be
-// unmapping a page that is legitimately there. False means there was nothing of this frame's to
-// take, which is the ordinary answer for a mapping that never touched the page.
+// Matched by frame because, between a pageset giving up the page and this call, a fault may have
+// mapped a different page at the same address, which must stay. Returns false if the entry does not
+// refer to this frame, which is normal for a mapping that never touched the page.
 //
-// The frame is not freed. Whoever asked for this owns it and is the one that knows when nothing
-// reaches it any more.
+// The frame is not freed; the caller owns it.
 bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   auto pte = findUserPte(root, address);
   if (!pte || (!pte->present() && !pte->protectedPage())) {
     return false;
   }
 
-  // Said rather than left to fall out of physicalAddress(). A compressed entry has no frame, so it
-  // cannot be the one the caller named, and reading one out of it would be reading a handle.
+  // Checked explicitly: a compressed entry has no frame, and physicalAddress() would return its
+  // handle.
   if (pte->compressed()) {
     return false;
   }
@@ -605,22 +567,21 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
 bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   auto pte = findUserPte(root, address);
 
-  // A compressed entry is not present, so it falls out here rather than at physicalAddress() --
-  // which must not be asked of one. Said explicitly because "not present" reads as "nothing is
-  // mapped here", and a compressed page is not nothing.
+  // Checked explicitly because physicalAddress() must not be called on a compressed entry, and a
+  // compressed page is not "nothing mapped".
   if (!pte || pte->compressed() || !pte->present() || (pte->physicalAddress() != physical)) {
     return false;
   }
 
-  // A copied page is this address space's own. Nothing outside is writing it back, so nothing
-  // outside has any business making it read-only again.
+  // A copied page belongs to this address space and is not written back, so it is never
+  // write-protected.
   if (pte->copied() || !pte->writable()) {
     return false;
   }
 
-  // Break before make, as every replacement of a live entry here does. Taking permissions away
-  // without it is architecturally permitted, but a window where the entry is invalid costs one
-  // resolvable fault at worst and keeps this the same shape as everything around it.
+  // Break-before-make, as for every live entry replacement here. Reducing permissions without it is
+  // architecturally allowed, but the invalid window costs at most one resolvable fault and keeps
+  // this consistent with the rest of the file.
   auto replacement = Pte(*pte).readOnly();
   pte->update(Pte(Pte::Type::kInvalid));
   invalidateTlb(address);
@@ -629,15 +590,16 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
-// The sweep's four operations on an entry. See kernel/include/kernel/compress.h for why none of
-// them invalidates anything and why reattaching rebuilds rather than restoring a saved entry.
-// The next address at or after `from` and below `limit` whose entry names something -- a page, a
-// page held behind kNoAccess, or a compressed page -- or `limit` when there is none.
+// The sweep's four operations on an entry follow. See kernel/include/kernel/compress.h for why none
+// of them invalidates the TLB and why reattaching rebuilds the entry rather than restoring a saved
+// one.
 //
-// A table that is not there is skipped whole rather than a page at a time, which is what makes a
-// sweep of an address space cost a lookup per thing that is mapped instead of one per address it
-// could have mapped. A process with a few megabytes of memory placed a hundred megabytes up is
-// otherwise walked from the bottom every time and never reached.
+// nextUserPage returns the first address in [from, limit) whose entry refers to something (a page,
+// a kNoAccess page, or a compressed page), or `limit` if there is none.
+//
+// Missing tables are skipped whole, so sweeping an address space costs one lookup per mapped page
+// rather than one per possible address. Otherwise a process with a few megabytes mapped 100 MB up
+// would be walked from the bottom every time.
 uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit) {
   auto at = alignUp(from, kPageSize);
 
@@ -648,8 +610,7 @@ uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit) {
     for (int level = 4; level > 1; --level) {
       auto entry = &table[indexAt(at, level)];
       if (!entry->table()) {
-        // Past everything this level's entry could have covered, which is 512 to the power of one
-        // less than the level, in pages.
+        // Skip everything this entry could cover: 512^(level - 1) pages.
         auto span = uintptr_t{kPageSize} << (9 * (level - 1));
         at = alignUp(at + 1, span);
         missing = true;
@@ -663,7 +624,7 @@ uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit) {
       continue;
     }
 
-    // The leaf table, scanned from where the address falls rather than re-walked for each entry.
+    // Scan the leaf table from the address's index instead of re-walking for each entry.
     auto index = indexAt(at, 1);
     for (; index < 512; ++index) {
       if (at >= limit) {
@@ -721,8 +682,7 @@ PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
                               size_t size) {
-  // Prove the whole range is there before copying any of it, so that a caller which gets false
-  // never has to wonder how much of its buffer was touched.
+  // Check the whole range first, so a caller that gets false knows its buffer was not touched.
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -735,8 +695,8 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
   while (size) {
     auto physical = userPhysicalAddress(root, const_cast<void *>(address));
 
-    // Stop at the end of the source page: consecutive user pages are not consecutive physical ones,
-    // so a copy that ran past the boundary would read the wrong memory.
+    // Stop at the end of each source page, since consecutive user pages are not physically
+    // consecutive.
     auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
     memcpy(destination, physicalAddressToVirtual(physical), chunk);
 
@@ -766,10 +726,9 @@ bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source, 
   return true;
 }
 
-// Frees every table a user address space is made of, and the pages under them. The kernel's half is
-// not walked because it is not here: TTBR1 is a root of its own, so this root describes the process
-// and nothing else -- where the x86-64 counterpart has to stop at level 4 entry 256 to avoid
-// freeing the kernel out from under every other process.
+// Frees every table in a user address space and the pages they map. The kernel lives under TTBR1,
+// so this root only describes the process. (On x86-64 the walk must stop at level 4 entry 256 to
+// avoid freeing the kernel's tables.)
 void destroyUserAddressSpace(physaddr_t root) {
   auto level0 = static_cast<Pte *>(physicalAddressToVirtual(root));
 
@@ -795,8 +754,7 @@ void destroyUserAddressSpace(physaddr_t root) {
           if (level3[index3].present() || level3[index3].protectedPage()) {
             freePage(level3[index3].physicalAddress());
           } else if (level3[index3].compressed()) {
-            // No frame to free -- that went back when the page was compressed. What this address
-            // space still owns is the block, and nothing else names it.
+            // The frame was freed when the page was compressed; only the block remains.
             releaseCompressedPage(level3[index3].compressedHandle());
           }
         }
@@ -822,10 +780,9 @@ struct AbandonRequest {
 void abandonAddressSpaceWorker(void *context) {
   auto request = static_cast<const AbandonRequest *>(context);
 
-  // The register rather than the cached copy in the control block. A processor that has not yet run
-  // the scheduler has never written the cached one, and startProcessors leaves the two disagreeing
-  // until it does; what decides whether this processor is translating through the doomed tables is
-  // the value the processor is actually using.
+  // Read the register rather than the control block's cached copy: a processor that has not yet run
+  // the scheduler has never written the cached one, and startProcessors leaves the two out of sync
+  // until it does.
   if (currentPageDirectory() != request->root) {
     return;
   }
@@ -833,35 +790,30 @@ void abandonAddressSpaceWorker(void *context) {
   switchPageTables(request->replacement);
   currentPcb()->pageDirectory = request->replacement;
 
-  // The process is about to be taken apart, and the control block holds a bare pointer to it. The
-  // system process is what this processor is running in now, and it is never collected.
+  // The process is about to be destroyed and the control block holds a raw pointer to it. Point it
+  // at the system process, which this processor is now running in and which is never destroyed.
   currentPcb()->currentProcess = Process::system();
   invalidateLocalTlb();
 }
 } // namespace
 
-// Gets every processor off an address space that is about to be destroyed. Not just this one: a
-// thread of the dying process was last running somewhere, and nothing moves that processor's TTBR0
-// until it switches threads -- so a processor left standing on these tables translates through
-// pages that have gone back to the free list and are zeroed by the next allocation.
+// Moves every processor off an address space that is about to be destroyed. A processor that last
+// ran one of the dying process's threads keeps its TTBR0 until it switches threads, and would
+// translate through freed (and soon zeroed) table pages.
 void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
   AbandonRequest request{root, replacement};
   ipiCall(abandonAddressSpaceWorker, &request);
 }
 
-// TTBR0, which is the process half. TTBR1 is the kernel's and is written once, by
-// archActivateKernelAddressSpace, and never again -- so unlike the x86-64 CR3 reload this switches
-// a process without disturbing anything of the kernel's, and there are no global pages to preserve
-// across it because the kernel's mappings are not in this root at all.
+// Loads TTBR0, the process half. TTBR1 is the kernel's and is written once, by
+// archActivateKernelAddressSpace, so switching processes does not touch the kernel's mappings.
 void switchPageTables(physaddr_t address) {
   asm volatile("msr ttbr0_el1, %0\n"
                "isb" ::"r"(address)
                : "memory");
 }
 
-// Only TTBR0 changes, and there are no global pages to preserve across it: unlike the x86-64 CR3
-// reload, which swaps the kernel's mappings out and back in with the process's, the kernel lives in
-// TTBR1 and is not part of what is being switched.
+// Only TTBR0 changes, so there are no global pages to preserve (unlike an x86-64 CR3 reload).
 void switchAddressSpace(physaddr_t pageDirectory) {
   if (currentPageDirectory() == pageDirectory) {
     return;
@@ -880,21 +832,20 @@ physaddr_t currentPageDirectory() {
 }
 
 namespace boot {
-// Nothing to reserve. The virt board holds its secondary cores powered off until the kernel issues
-// a PSCI CPU_ON, so there is no trampoline placed anywhere for one to start on.
+// Nothing to reserve: the virt board keeps secondary cores off until a PSCI CPU_ON, so no
+// trampoline is needed.
 void archReserveBootPages() {}
 
-// Builds the address space the kernel runs in from here on, beside the one it is running in now.
+// Builds the kernel's final address space alongside the one it is running in.
 //
-// start.S came up on two block descriptors: a gigabyte of Device memory at kernel_mapping_addr and
-// a gigabyte of normal memory covering the image. The image has to be remapped a page at a time so
-// that each program header gets its own permissions, and a block cannot be split into a table while
-// the processor is executing out of it -- break-before-make means invalidating it first, and what
-// would be invalidated is the instruction stream doing the invalidating.
+// start.S came up on two block descriptors: 1 GiB of Device memory at kernel_mapping_addr and 1 GiB
+// of normal memory covering the image. The image needs remapping page by page so each program
+// header gets its own permissions, but a block cannot be split into a table while executing from
+// it: break-before-make would invalidate the mapping of the code doing the invalidation.
 //
-// So a second root is built here instead, and everything reserved or mapped from now on goes into
-// it. The direct map carries over wholesale, the Device gigabyte carries over as the block it
-// already is, and the kernel's own gigabyte is left empty for the program headers to fill.
+// So a second root is built here and used for everything reserved or mapped from now on. The direct
+// map is copied as is, the Device gigabyte is kept as a block, and the kernel's gigabyte is left
+// empty for the program headers to fill.
 void archPrepareKernelAddressSpace() {
   KernelRootPhysical = allocatePage(true);
   auto root = static_cast<Pte *>(physicalAddressToVirtual(KernelRootPhysical));
@@ -912,8 +863,8 @@ void archPrepareKernelAddressSpace() {
   KernelRoot = root;
 }
 
-// One register write. The new root maps this instruction stream at the address it is already
-// running at, which is what makes replacing a translation base register underneath it legal.
+// The new root maps this code at the address it is already running at, so replacing TTBR1
+// underneath it is safe.
 void archActivateKernelAddressSpace() {
   asm volatile("msr ttbr1_el1, %0\n"
                "isb" ::"r"(KernelRootPhysical)

@@ -35,8 +35,8 @@ namespace {
 constexpr size_t kPageSize = 0x1000;
 constexpr size_t kIdentifyLength = 512;
 
-// The commands this issues. Everything moves by DMA: the controller below is an AHCI one, whose
-// engine has no programmed-I/O data path at all.
+// The commands used. Everything uses DMA: the controller below is AHCI, whose engine has no
+// programmed I/O data path.
 constexpr uint8_t kCommandReadDma = 0xc8;
 constexpr uint8_t kCommandWriteDma = 0xca;
 constexpr uint8_t kCommandReadDmaExtended = 0x25;
@@ -45,18 +45,16 @@ constexpr uint8_t kCommandFlushCache = 0xe7;
 constexpr uint8_t kCommandFlushCacheExtended = 0xea;
 constexpr uint8_t kCommandIdentify = 0xec;
 
-// The drive/head register. Addressing is linear rather than by cylinder for everything here; the
-// low four bits carry the top of a 28-bit address and are zero for a 48-bit one.
+// The drive/head register. Addressing is always linear rather than cylinder-based; the low four
+// bits hold the top of a 28-bit address and are zero for a 48-bit one.
 constexpr uint8_t kDeviceLinear = 1 << 6;
 
-// What a 28-bit command can reach, and how much of it one can move. A 48-bit command's count is
-// sixteen bits with zero meaning 65536, but the transfer is bounded by the controller's memory
-// long before that.
+// The 28-bit command range and per-command limit. A 48-bit command's count is 16 bits with zero
+// meaning 65536, but the controller's buffer limits transfers long before that.
 constexpr uint64_t kSmallAddressLimit = uint64_t{1} << 28;
 constexpr uint32_t kSmallSectorLimit = 256;
 
-// The words of an IDENTIFY DEVICE answer this reads. It is 256 little-endian words, and the
-// numbering is the specification's.
+// The IDENTIFY DEVICE words read: 256 little-endian words, numbered as in the specification.
 constexpr size_t kIdentifyConfiguration = 0;
 constexpr size_t kIdentifyCapabilities = 49;
 constexpr size_t kIdentifySmallSectors = 60;
@@ -76,7 +74,7 @@ constexpr uint16_t kSupportsLargeAddress = 1 << 10;
 constexpr uint16_t kSupportsFlush = 1 << 12;
 constexpr uint16_t kSupportsFlushExtended = 1 << 13;
 
-// Word 106 is only meaningful when its top two bits read as one and zero.
+// Word 106 is only valid when its top two bits read as one and zero.
 constexpr uint16_t kSectorSizeValidMask = 0xc000;
 constexpr uint16_t kSectorSizeValid = 0x4000;
 constexpr uint16_t kSectorSizeLarge = 1 << 12;
@@ -89,7 +87,7 @@ uint16_t word(const uint8_t *identify, size_t index) {
   return static_cast<uint16_t>(identify[index * 2] | (uint16_t{identify[index * 2 + 1]} << 8));
 }
 
-// A string in an IDENTIFY answer is ASCII in big-endian words, padded with spaces.
+// IDENTIFY strings are ASCII in big-endian words, padded with spaces.
 std::string text(const uint8_t *identify, size_t index, size_t words) {
   std::string result;
   for (size_t at = 0; at < words; ++at) {
@@ -122,9 +120,9 @@ struct BoundDevice {
   uint32_t maximumTransfer = 0;
   bool largeAddress = false;
 
-  // How this device's cache is emptied: the command to send, or none. `volatileCache` is what
-  // separates the two reasons for having none -- a device with nothing to make durable from one
-  // that is holding writes and will not say when it has stopped.
+  // How to flush this device's cache: the command to send, or none. `volatileCache` distinguishes
+  // the two reasons for having none: a device with nothing to make durable, and one holding writes
+  // that cannot be told to flush them.
   uint8_t flushCommand = 0;
   bool volatileCache = false;
 
@@ -137,12 +135,11 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Block::Server>> callers;
 };
 
-// What a caller gets when it opens the disk.
+// The service a caller gets when it opens the disk.
 //
-// No serialization here and no buffer of its own. A command occupies the port's task file
-// registers until the device gives them back, so the controller already admits one at a time, and
-// the caller's pageset is handed straight on to it rather than copied through anything of this
-// driver's.
+// No serialization or buffer of its own. A command occupies the port's task file registers until
+// the device releases them, so the controller already admits one at a time, and the caller's
+// pageset is passed straight to it without copying here.
 class BlockService : public rpc::Block::Service {
 public:
   explicit BlockService(BoundDevice &device) : device_(device) {}
@@ -168,12 +165,12 @@ public:
     return transfer(std::move(context), true);
   }
 
-  // Empties the device's write-back cache, and does not answer until it has.
+  // Flushes the device's write-back cache, replying only once done.
   //
-  // A device with no cache to empty is answered as though it had flushed one without a command
-  // being sent, because what the caller needs is the promise that earlier writes are durable and on
-  // such a device they already were. kNoCall is only for the device that keeps writes and will not
-  // say when it has stopped, which is a promise nothing here can make on its behalf.
+  // A device with no cache is answered as flushed without sending a command, since callers need the
+  // guarantee that earlier writes are durable, which on such a device they already are. kNoCall is
+  // only for a device that caches writes and cannot be told to flush, a guarantee nothing here can
+  // provide.
   base::rpc::Handled flush(FlushContext context) override {
     if (!device_.online) {
       context.fail(SystemCallError::kCanceled);
@@ -212,8 +209,8 @@ private:
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
 
-    // Owned however this ends: the handle moved into this process when the message arrived. It is
-    // released below only where it has been handed on to the controller.
+    // Owned however this ends, since the handle arrived with the message. Released below only when
+    // passed to the controller.
     base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
 
     if (!count || !buffer.valid()) {
@@ -231,8 +228,8 @@ private:
       co_return;
     }
 
-    // As much as one command moves, which is what the controller can hold. A caller that wants
-    // more asks again, having been told how much moved.
+    // At most one command's worth, which is what the controller can hold. A caller wanting more
+    // asks again, using the returned byte count.
     count = std::min(count, device_.maximumTransfer / device_.blockSize);
     if (!device_.largeAddress) {
       count = std::min(count, kSmallSectorLimit);
@@ -266,15 +263,15 @@ private:
     auto response = co_await request.send();
     buffer.release();
 
-    // No diagnostic of its own for a device error: the controller has already reported the task
-    // file registers, which is everything there is to say and more than this end can see.
+    // No separate diagnostic for a device error: the controller already logged the task file
+    // registers, which is more than this side can see.
     if (!response.ok()) {
       context.fail(device_.online ? response.status() : SystemCallError::kCanceled);
       co_return;
     }
 
-    // A device that ended early moved whole sectors or it moved nothing this can report: a
-    // fraction of one is not a block the caller can be told it has.
+    // A device that stopped early moved whole sectors or nothing reportable: a partial sector is
+    // not a block the caller can be told about.
     auto transferred = response.results().getTransferred() / device_.blockSize;
     context.results().setTransferred(transferred);
     context.reply();
@@ -345,8 +342,8 @@ public:
       co_return;
     }
 
-    // The packet command set is a different driver's, whichever bus it arrives on. Declining lets
-    // the manager offer the port to one, if there ever is one.
+    // The packet command set needs a different driver regardless of bus. Declining lets the manager
+    // offer the port to one, if one exists.
     if (described.results().getPacket()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -386,7 +383,7 @@ public:
   }
 
 private:
-  // Asks the device what it is, and reads out of the answer everything this driver needs.
+  // Identifies the device and reads everything this driver needs from the response.
   base::Async<bool> identify(BoundDevice &device) {
     auto extent = alignUp(kIdentifyLength, kPageSize);
 
@@ -402,7 +399,7 @@ private:
           mapping.map(pages, extent, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
                       mapping.start()));
     } catch (const std::exception &thrown) {
-      base::logError("Could not make somewhere for %s to answer into: %s.", device.name.c_str(),
+      base::logError("Could not allocate an IDENTIFY buffer for %s: %s.", device.name.c_str(),
                      thrown.what());
       co_return false;
     }
@@ -418,20 +415,20 @@ private:
     copy.release();
 
     if (!response.ok() || (response.results().getTransferred() < kIdentifyLength)) {
-      base::logWarning("Declining %s: it would not identify itself (%ld).", device.name.c_str(),
+      base::logWarning("Declining %s: IDENTIFY failed (%ld).", device.name.c_str(),
                        static_cast<long>(response.status()));
       co_return false;
     }
 
     if (word(identify, kIdentifyConfiguration) & kConfigurationNotAta) {
-      base::logWarning("Declining %s: it does not answer the register command set.",
+      base::logWarning("Declining %s: it does not implement the register command set.",
                        device.name.c_str());
       co_return false;
     }
 
-    // Linear addressing, which everything since the last century has and nothing here implements
-    // an alternative to. A device without it would need cylinder/head/sector arithmetic out of
-    // words this does not read.
+    // Linear addressing, which every modern device supports and nothing here provides an
+    // alternative to. A device without it would need cylinder/head/sector arithmetic from words
+    // this driver does not read.
     if (!(word(identify, kIdentifyCapabilities) & kCapabilityLinear)) {
       base::logWarning("Declining %s: it does not address blocks linearly.", device.name.c_str());
       co_return false;
@@ -451,9 +448,8 @@ private:
       }
     }
 
-    // The 28-bit count is what a device reports when it has no 48-bit one, and also what a large
-    // device reports there as a saturated value. Either way it is the answer only when the 48-bit
-    // words gave none.
+    // The 28-bit count is what a device without 48-bit addressing reports, and also a saturated
+    // value on a large device. Either way it is used only when the 48-bit words give nothing.
     if (!blocks) {
       blocks = uint64_t{word(identify, kIdentifySmallSectors)} |
                (uint64_t{word(identify, kIdentifySmallSectors + 1)} << 16);
@@ -483,7 +479,7 @@ private:
     }
 
     if (device.maximumTransfer < device.blockSize) {
-      base::logWarning("Declining %s: one of its blocks does not fit in a transfer.",
+      base::logWarning("Declining %s: its block size exceeds the transfer buffer.",
                        device.name.c_str());
       co_return false;
     }
@@ -494,10 +490,10 @@ private:
     } else if (supported2 & kSupportsFlush) {
       device.flushCommand = kCommandFlushCache;
     } else if (device.volatileCache) {
-      // Neither flush command and a cache that is on, which is the one case a file system cannot be
-      // given the ordering promise its commit depends on. Said here rather than at each refused
-      // flush, there being one device and any number of flushes.
-      base::logWarning("%s caches writes and will not say when they are durable.",
+      // No flush command but a write cache enabled: the one case where a file system cannot get the
+      // ordering guarantee its commit relies on. Reported once here rather than at each refused
+      // flush.
+      base::logWarning("%s has a write cache but no flush command; writes may not be durable.",
                        device.name.c_str());
     }
 
@@ -509,7 +505,7 @@ private:
   std::vector<std::unique_ptr<DeviceServer>> servers_;
 };
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, AtaDisk &driver)
@@ -534,13 +530,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -551,6 +547,6 @@ int main(int, char *[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

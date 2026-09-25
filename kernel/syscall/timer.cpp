@@ -16,17 +16,16 @@ SystemCallError timerCreate(TimerHandle *timer) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // The out parameter before anything is created, for the reason portCreate gives: the handle is
-  // the only name for what this makes, so one that could not be reported is one nothing could ever
-  // close.
+  // Validate the out parameter before creating anything, as portCreate does: the handle would leak
+  // if it could not be reported.
   if (!isWritable(space, timer)) {
     return SystemCallError::kAccess;
   }
 
   auto created = Timer::create();
 
-  // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
-  // the timer on the way out.
+  // No unwinding needed if this throws: the local reference is the only one, so dropping it
+  // destroys the timer.
   auto value = TimerHandle(caller.handles().add(created, TimerRights::kAll));
 
   space.copyIn(timer, &value, sizeof(value));
@@ -53,9 +52,7 @@ SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline, uint64
     return SystemCallError::kInvalid;
   }
 
-  // The window the timer may fire in, which is what the object below is expressed in terms of. The
-  // sum is taken in a width that cannot wrap, so slack large enough to carry the deadline past the
-  // end of time is refused rather than arming something in the past.
+  // Reject slack that would overflow the deadline rather than arm a timer in the past.
   if (slack > (UINT64_MAX - deadline)) {
     return SystemCallError::kInvalid;
   }
@@ -90,8 +87,8 @@ SystemCallError timerCancel(TimerHandle timer) {
     return SystemCallError::kAccess;
   }
 
-  // Nothing to stop is an answer rather than a failure: a timer that has already fired is one
-  // whose deadline is gone, and the caller finds that out from the same call either way.
+  // Nothing to cancel is a result, not a failure: the timer has already fired, and the caller
+  // learns that from this call.
   return target->cancel() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
 }
 } // namespace desktop::kernel::syscall

@@ -11,18 +11,17 @@
 #include <string>
 #include <string_view>
 
-// Stops the machine, or restarts it.
+// Shuts down or restarts the machine.
 //
-// Everything this does is the power service's; what is here is the argument and the message. The
-// call does not come back when it worked, so the code after it is the failure path and nothing
-// else. See services/power.md.
+// The power service does the work; this handles arguments and messages. The call returns only on
+// failure, so the code after it is the failure path. See services/power.md.
 namespace {
 int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out, "usage: shutdown [-r|--reboot] [-h|--halt] [reason...]\n");
-  fprintf(out, "  Ends every program, puts every volume onto its device, and stops the machine.\n");
-  fprintf(out, "  -r, --reboot  restart instead of stopping\n");
-  fprintf(out, "  -h, --halt    stop, which is what happens with no option at all\n");
+  fprintf(out, "  Ends every program, flushes every volume, and shuts down the machine.\n");
+  fprintf(out, "  -r, --reboot  restart instead of shutting down\n");
+  fprintf(out, "  -h, --halt    shut down (the default)\n");
   return status;
 }
 } // namespace
@@ -34,8 +33,8 @@ int main(int argc, char *argv[], char *[]) {
   for (int index = 1; index < argc; ++index) {
     std::string_view argument = argv[index];
 
-    // Options first and the reason after them, with no option accepted once the reason has begun:
-    // a reason is free text and a word in it that looks like an option is a word in it.
+    // Options first, then the reason; no option is accepted after the reason starts, since the
+    // reason is free text and a word that looks like an option is part of it.
     if (reason.empty() && ((argument == "-r") || (argument == "--reboot"))) {
       restarting = true;
     } else if (reason.empty() && ((argument == "-h") || (argument == "--halt"))) {
@@ -50,7 +49,7 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
-  printf("%s the machine...\n", restarting ? "Restarting" : "Stopping");
+  printf("%s...\n", restarting ? "Restarting" : "Shutting down");
   fflush(stdout);
 
   long error = 0;
@@ -60,8 +59,7 @@ int main(int argc, char *argv[], char *[]) {
     desktop::power::shutdown(reason.c_str(), error);
   }
 
-  // Only ever reached when it did not work.
-  fprintf(stderr, "shutdown: the machine will not %s (%ld).\n", restarting ? "restart" : "stop",
-          error);
+  // Reached only on failure.
+  fprintf(stderr, "shutdown: %s failed (%ld).\n", restarting ? "restart" : "shutdown", error);
   return 1;
 }

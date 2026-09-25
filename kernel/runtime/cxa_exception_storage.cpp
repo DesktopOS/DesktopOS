@@ -1,37 +1,28 @@
 /*
  * Desktop Kernel -- per-thread storage for the Itanium ABI exception globals.
  *
- * This file replaces libcxxabi/src/cxa_exception_storage.cpp, which is
- * deliberately left out of libcxxabi_sources in external/meson.build. It is
- * the one upstream translation unit this tree substitutes rather than
- * compiles, so the reasoning is worth stating in full.
+ * Replaces libcxxabi/src/cxa_exception_storage.cpp, which external/meson.build leaves out of
+ * libcxxabi_sources. It is the only upstream translation unit this tree substitutes rather than
+ * compiles.
  *
- * libc++abi picks its storage strategy at compile time:
+ * libc++abi chooses its storage at compile time:
  *
  *     #if   defined(_LIBCXXABI_HAS_NO_THREADS)   one static global
  *     #elif __has_feature(cxx_thread_local)      static thread_local
  *     #else                                      pthread_key
  *
- * clang reports cxx_thread_local for this target, so upstream lands on
- * thread_local. That requires a TLS runtime: a PT_TLS segment, a per-thread
- * block, and FS_BASE pointing at it. This kernel has none of that -- the only
- * thread_local in the entire image was the one on the line above, and reaching
- * it page-faulted on the first throw. libc++abi 8 had
- * no such branch and always took the pthread_key path, which is why exceptions
- * worked before the version bump and stopped afterwards.
+ * clang reports cxx_thread_local for this target, so upstream uses thread_local, which needs a TLS
+ * runtime (a PT_TLS segment, per-thread blocks, FS_BASE pointing at them). The kernel has none, so
+ * the first throw would page fault.
  *
- * The middle branch cannot be switched off from the command line -- there is
- * no flag that makes __has_feature(cxx_thread_local) false -- so the choice
- * was to patch libc++abi, to implement kernel TLS, or to provide these two
- * functions ourselves. This is the third. It is a transcription of upstream's
- * own pthread_key fallback (the #else branch), not a new design, so it
- * inherits that path's semantics exactly, including the documented extension
- * that __cxa_get_globals_fast returns null before the first __cxa_get_globals.
+ * No flag makes __has_feature(cxx_thread_local) false, so the options were to patch libc++abi,
+ * implement kernel TLS, or provide these two functions here. This is a transcription of upstream's
+ * own pthread_key fallback (the #else branch), so it has the same semantics, including the
+ * documented extension that __cxa_get_globals_fast returns null before the first __cxa_get_globals.
  *
- * If kernel TLS is implemented later, delete this file and put
- * cxa_exception_storage.cpp back in the source list; nothing else refers to
- * it. Until then, the thing to watch on a submodule bump is the __cxa_eh_globals
- * layout in libcxxabi/src/cxa_exception.h, which this file allocates by size.
+ * If kernel TLS is implemented, delete this file and restore cxa_exception_storage.cpp to the
+ * source list; nothing else refers to it. On a submodule update, check the __cxa_eh_globals layout
+ * in libcxxabi/src/cxa_exception.h, since this file allocates it by size.
  */
 
 #include "cxa_exception.h"
@@ -67,9 +58,8 @@ extern "C" {
 __cxa_eh_globals *__cxa_get_globals() {
   __cxa_eh_globals *retVal = __cxa_get_globals_fast();
 
-  // First call on this thread. __calloc_with_fallback rather than calloc
-  // because this runs on the throw path, where the heap may already be the
-  // thing that failed.
+  // First call on this thread. __calloc_with_fallback rather than calloc because this runs on the
+  // throw path, where the heap may be what failed.
   if (retVal == nullptr) {
     retVal = static_cast<__cxa_eh_globals *>(__calloc_with_fallback(1, sizeof(__cxa_eh_globals)));
     if (retVal == nullptr) {
@@ -82,9 +72,8 @@ __cxa_eh_globals *__cxa_get_globals() {
   return retVal;
 }
 
-// Reliably returns null if not preceded by a call to __cxa_get_globals(). That
-// is an extension to the Itanium ABI which libc++abi itself relies on in
-// several places, so it must be preserved here.
+// Returns null if __cxa_get_globals() has not been called. libc++abi relies on this Itanium ABI
+// extension in several places.
 __cxa_eh_globals *__cxa_get_globals_fast() {
   if (std::__libcpp_execute_once(&flag_, construct) != 0) {
     __abort_message("execute once failure in __cxa_get_globals_fast()");

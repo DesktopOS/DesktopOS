@@ -32,11 +32,11 @@ reads it from the boot archive, so no settings file changes it. See
 is subject to filtering and normally does not reach the captured console; tests
 must use `logError` for failures.
 
-The C library's own diagnostics take the same fallback, tagged with the program
-name: mlibc's panics, an unhandled C++ exception, and the line a program ends on
-when it takes a signal's default action. They bypass the Logger deliberately --
-`abort()` and an escaping exception are both reached from places where the RPC
-stack and the allocator are the least trustworthy things in the process.
+The C library's own diagnostics use the same fallback, tagged with the program
+name: mlibc panics, unhandled C++ exceptions, and the message printed when a
+signal's default action ends a program. They bypass the Logger deliberately,
+since `abort()` and escaping exceptions are reached when the RPC stack and the
+allocator may be unreliable.
 
 Kernel diagnostics and panic output use the architecture's debug device directly
 (PC port `0xe9`, or PL011 on QEMU virt). `debugWrite` is available in production
@@ -63,37 +63,40 @@ or terminal request. Launchers can forward existing channels or serve redirected
 descriptors as streams to their children. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
-A stream that has gone -- closing a Console window ends that Console -- is a
-hangup, and the three operations answer it the way a program can act on. A write
-fails with `EIO`: the debug port is the fallback for a console that could never be
-reached, not for one that has gone, so output is not diverted to the log for as
-long as the program runs. A read reports the end of its input rather than an
-error, because a reader told `EIO` asks again and a reader told the input ended
-stops. Readiness reports both directions ready, since the read that reports the
-end and the write that fails both answer at once; failing `poll` instead leaves a
-caller that polls around a delay with no delay left. A program that keeps drawing
-is expected to stop when its terminal does: `top` leaves when its terminal input
-ends, and on a failed write if the hangup arrives while it is drawing.
+A stream whose far end has gone (closing a Console window ends that Console) is a
+hangup, reported in ways a program can act on:
 
-A hangup is told from a call that went wrong by the status: writing to a closed
-channel answers `kNotFound`, and a call still pending when the far end closes is
-failed with `kCanceled`.
+- A write fails with `EIO`. The debug port is the fallback for a console that
+  was never reachable, not for one that went away, so output is not diverted to
+  the log.
+- A read reports end of input rather than an error, since a reader told `EIO`
+  retries while a reader told the input ended stops.
+- Readiness reports both directions ready, since the read and the write both
+  complete immediately; failing `poll` instead would leave a caller that polls
+  around a delay spinning without one.
 
-Whether a descriptor is a terminal is answered from what the process holds and
-never opens anything: a descriptor the process was given a stream for is asked,
-and one nobody chose a channel for reports a terminal, because what it would write
-through is the Console or the `debugWrite` fallback and both are. stdio asks this
-of every stream as a program exits -- it decides how to buffer a stream before
-flushing it, whether or not anything was ever written -- so a program with nothing
-to say would otherwise start the Console service, window and all, on its way out.
+Programs that keep drawing should stop when their terminal does: `top` exits when
+its terminal input ends, or on a failed write if the hangup arrives while it is
+drawing.
 
-The Loader refuses to open a service for the program that provides it, which is
-what keeps the Console from becoming its own terminal; its own output takes the
-`debugWrite` fallback, as a service's should. The refusal matters because the
-question is asked while a program exits: the C library asks whether standard
-output is a terminal before flushing it, and a service answering on the executor
-it would be asking from cannot reply until that call returns. The Logger avoids
-logging to itself for the same reason.
+The status distinguishes a hangup from other failures: writing to a closed
+channel returns `kNotFound`, and a call pending when the far end closes fails
+with `kCanceled`.
+
+Whether a descriptor is a terminal is answered without opening anything: a
+descriptor with a supplied stream asks that stream, and one without reports a
+terminal, since it would write to the Console or the `debugWrite` fallback,
+both of which are terminals. stdio asks this of every stream at exit to choose a
+buffering mode before flushing, whether or not anything was written, so otherwise
+a program with no output would start the Console service and a window as it
+exited.
+
+The Loader refuses to open a service for the program that provides it, so the
+Console never becomes its own terminal; its output uses the `debugWrite`
+fallback, like any service's. This matters at exit: the C library asks whether
+standard output is a terminal before flushing it, and a service cannot answer a
+request from its own executor while that executor is blocked on the request. The
+Logger avoids logging to itself for the same reason.
 
 ## Display path
 
@@ -112,19 +115,20 @@ has only a debug-port target; there is one Console and no pty service.
 
 ## The kernel console
 
-Kernel diagnostics also go to a framebuffer console when the machine has a framebuffer and no
-driver has claimed it. It exists because the PC's debug port is a QEMU device: a physical machine
-decodes nothing at `0xe9`, so without it every fault between kernel entry and a display driver is
-a black screen.
+Kernel diagnostics also go to a framebuffer console when the machine has a
+framebuffer that no driver has claimed. The PC's debug port is a QEMU device;
+physical machines decode nothing at `0xe9`, so without this console a fault
+between kernel entry and a display driver would show only a blank screen.
 
-[console.h](../kernel/include/kernel/console.h) describes it. It draws 8x16 glyphs, scaled so text
-is legible on a high-density panel, into the top left of the firmware's scanout; it allocates
-nothing and takes no lock of its own, because `panicWrite` calls it. Reaching the last row wraps to
-the first rather than scrolling, which would mean either reading write-combining memory back or
-repainting every cell.
+See [console.h](../kernel/include/kernel/console.h). It draws 8x16 glyphs, scaled
+for legibility on high-density panels, at the top left of the firmware's scanout.
+It allocates nothing and takes no lock of its own, since `panicWrite` calls it.
+Reaching the last row wraps to the first rather than scrolling, which would
+require reading back write-combining memory or repainting every cell.
 
-The EFI loader fills the same scanout before handing over, so a screen that stays that colour is a
-kernel that stopped before it could draw -- distinct from firmware that never ran the loader.
+The EFI loader fills the same scanout with a solid color before handing over, so
+a screen that stays that color means the kernel stopped before drawing, as
+distinct from firmware that never ran the loader.
 
-Device Manager calls `debugConsoleRelease` before it binds a display driver, because two writers to
-one scanout produce neither picture. A panic draws anyway.
+Device Manager calls `debugConsoleRelease` before binding a display driver, since
+two writers to one scanout would corrupt both. A panic draws anyway.

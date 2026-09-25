@@ -14,33 +14,31 @@
 #include <string>
 #include <string_view>
 
-// Walking a path, on the caller's side.
+// Client-side path walking.
 //
-// This is the half of the namespace that is deliberately not a service. Paths are convenient and
-// resolving them where the tree lives would be simpler -- and would make the namespace ambient
-// authority: every program able to open it by name would reach everything in it. Here instead, a
-// walk starts from a Directory handle the caller already holds and can reach only what is under it,
-// so the same string names different files to two processes holding different roots. That is the
-// whole of what containment costs, and it is why it is free.
+// The namespace is deliberately not resolved by a service. Resolving paths where the tree lives
+// would be simpler, but would make the namespace ambient authority: any program able to open it by
+// name could reach everything. Instead a walk starts from a Directory handle the caller holds and
+// only reaches what is below it, so the same path can name different files for processes with
+// different roots. That is what makes containment free.
 //
-// In libbase-cpp, because the descriptor table there is built on it: reaching a file by name is a
-// walk from a Directory handle, and open() is the caller with no choice about it. The Loader and
-// the test suite walk paths directly and reach the same code.
+// In libbase-cpp because its descriptor table is built on it: opening by name is a walk from a
+// Directory handle, and open() walks from the root. The Loader and test suite call it directly.
 namespace desktop::vfs {
 
-// What a walk ended at. Exactly one of the two is valid, and `directory` is what a path naming a
-// directory answers with -- the caller says which it wanted by which one it reads.
+// The result of a walk. Exactly one member is valid; a path naming a directory returns `directory`,
+// and the caller reads the one it asked for.
 struct Opened {
   SystemCallError status = SystemCallError::kNotFound;
   ChannelHandle file;
   ChannelHandle directory;
 
-  // The device the opened object belongs to. Directory operations return zero while a walk stays
-  // on its current mount and a nonzero replacement when it crosses one.
+  // The device the opened object belongs to. Directory operations return zero while a walk stays on
+  // its mount and a nonzero replacement when it crosses into another.
   uint64_t device = 0;
 
-  // Set when a walk was asked not to follow its last component and that component was a symbolic
-  // link. Its text and attributes are the link's, rather than those of what it names.
+  // Set when the walk was told not to follow its last component and that component was a symbolic
+  // link; the text and attributes are then the link's own.
   bool symbolic = false;
   std::string target;
   uint64_t modified = 0;
@@ -50,9 +48,9 @@ struct Opened {
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
-// A channel to this process's root directory, the one open() walks paths from, and its device.
-// The caller owns the channel. It is separate from the C library's own, so a caller can use it with
-// openPath on an executor of its own.
+// A channel to this process's root directory (the one open() walks from), and its device. The
+// caller owns the channel. Separate from the C library's, so it can be used with openPath on the
+// caller's own executor.
 Export SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
 
 // Walks path from the supplied Directory, ignoring leading/repeated slashes. Dot and dot-dot
@@ -63,20 +61,19 @@ Export base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Cl
                                     std::string_view path, uint64_t device = 0,
                                     bool followLast = true);
 
-// Where a path's last component would go, which is what making one and taking one out need.
+// The directory containing a path's last component, and the component, as creating and removing
+// need.
 //
-// A name is created in a directory rather than at a path, for the reason a path is walked rather
-// than resolved: the directory is the capability and the name is what it is being asked to do
-// something with.
+// Names are created in a directory rather than at a path, for the same reason paths are walked: the
+// directory is the capability, and the name is what it is asked to act on.
 struct Parent {
   SystemCallError status = SystemCallError::kNotFound;
 
-  // The directory holding the name. **Invalid when the path had one component**, which means the
-  // directory the walk started from -- there is nothing above it to hand back, and the caller
-  // already has it.
+  // The directory containing the name. Invalid when the path has one component, meaning the
+  // directory the walk started from, which the caller already has.
   ChannelHandle directory;
 
-  // The last component, which is what to create, remove or rename within `directory`.
+  // The last component: what to create, remove or rename within `directory`.
   std::string name;
 
   uint64_t device = 0;
@@ -84,11 +81,12 @@ struct Parent {
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
-// Walks everything but the last component of `path`, and hands back that directory and the name.
-// The same refusals openPath makes, for the same reasons.
-// With `followLast`, a final symbolic link is resolved too and the answer is the effective target's
-// parent and name. Metadata operations use that form; creation, removal and rename leave it false
-// because those operate on the link's name itself.
+// Walks all but the last component of `path` and returns that directory and the name, with the same
+// restrictions as openPath.
+//
+// With `followLast`, a final symbolic link is resolved and the result is its target's parent and
+// name. Metadata operations use that; creation, removal and rename do not, since they act on the
+// link itself.
 Export base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
                                       std::string_view path, uint64_t device = 0,
                                       bool followLast = false);

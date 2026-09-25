@@ -15,11 +15,11 @@ namespace desktop::kernel {
 namespace {
 
 // Enough pages of each shape to fill a store page of the smallest class and spill into a second,
-// which is what exercises the partial list rather than only the first page of it.
+// which exercises the partial list beyond its first page.
 constexpr size_t kPagesPerShape = 70;
 
-// A scratch page, taken from the allocator rather than the stack: the kernel stack is four pages
-// and this test wants two whole ones at a time.
+// A scratch page from the allocator rather than the stack: the kernel stack is four pages and this
+// test needs two pages at a time.
 class Scratch {
 public:
   Scratch() : page_(allocatePage(false)) {}
@@ -31,11 +31,11 @@ private:
   physaddr_t page_;
 };
 
-// A page whose contents are decided by `seed` alone, so that what came back can be checked against
-// what went in without keeping a copy of it.
+// Fills a page with contents determined by `seed` alone, so results can be checked without keeping
+// a copy.
 //
-// `kind` picks how compressible it is: runs compress hard, counting compresses well, and noise
-// does not compress at all and is what the store has to refuse.
+// `kind` selects compressibility: runs compress very well, a counting pattern compresses well, and
+// noise does not compress and must be refused by the store.
 void fill(uint8_t *page, unsigned kind, uint64_t seed) {
   switch (kind) {
   case 0:
@@ -72,16 +72,16 @@ bool same(const uint8_t *left, const uint8_t *right) {
 }
 } // namespace
 
-// Runs once, from initializeMemory. What it is really asserting is the last line: every page the
-// store took has gone back. A store that leaked a page would pass every round trip above and be
-// found only by a machine that ran out of memory a long time later.
+// Runs once, from initializeMemory. The key assertion is the last one: every page the store took
+// has been returned. A leaking store would pass every round trip and only show up much later as a
+// machine running out of memory.
 void compressSelfTest() {
-  // The entry encoding, pinned here rather than beside itself. Every static_assert in arch/pte.h
-  // reads back the same union member its constructor wrote; a compressed entry is written through
-  // one member and read through two others, which is not something a constant expression may do.
+  // The entry encoding is checked here rather than in arch/pte.h: the static_asserts there read
+  // back the union member their constructor wrote, but a compressed entry is written through one
+  // member and read through two others, which a constant expression cannot do.
   //
-  // Every bit of the handle field set, which is what catches a field declared too narrow, and the
-  // copied bit both ways, which is what freeCopiedUserPages depends on.
+  // Setting every bit of the handle catches a field declared too narrow, and the copied bit is
+  // checked both ways because freeCopiedUserPages depends on it.
   constexpr uint64_t kEveryBit = (uint64_t{1} << kCompressedHandleBits) - 1;
   for (auto copied : {false, true}) {
     auto entry = Pte::compressedPage(kEveryBit, copied);
@@ -95,8 +95,8 @@ void compressSelfTest() {
     }
   }
 
-  // And that a handle really does fit in one. The store is what decides how wide a handle is; the
-  // entry is what has the least room for it, so this is the direction the check has to run.
+  // The handle must fit in an entry. The store determines handle width, and the entry has the least
+  // room, so the check runs in this direction.
   static_assert(kCompressedHandleBits <= 36);
 
   if (compressedPageCount() || compressedStorePages()) {
@@ -106,12 +106,12 @@ void compressSelfTest() {
   Scratch source;
   Scratch back;
 
-  // After the two pages above, so that what the last check measures is the store and not this
-  // test's own working memory, which is still held when it runs.
+  // Measured after allocating the scratch pages above, so the final check measures the store and
+  // not this test's own memory.
   auto freeBefore = freePageCount();
 
-  // A page of zeroes costs no block at all, which is the case worth having a state for: it is what
-  // a fresh anonymous page is, and what calloc leaves behind.
+  // A page of zeroes costs no block, which is worth a separate state: fresh anonymous pages and
+  // calloc'd memory are like this.
   memset(source.bytes(), 0, kPageSize);
   auto zero = compressPage(source.bytes());
   if (!zero) {
@@ -130,16 +130,15 @@ void compressSelfTest() {
 
   releaseCompressedPage(zero);
 
-  // Noise is what the store has to refuse: a page that will not compress small enough is one that
-  // would cost a whole store page to hold a page, which saves nothing and costs a decompression
-  // every time it is touched.
+  // Noise must be refused: a page that does not compress well enough would cost a whole store page
+  // to hold, saving nothing and costing a decompression on every touch.
   fill(source.bytes(), 2, 1);
   if (compressPage(source.bytes())) {
     panic("The compressed page store took a page that does not compress");
   }
 
-  // Then the two shapes that do, held all at once so that the store has to grow, hand out from
-  // more than one page of a class, and keep every one of them straight.
+  // Then the two compressible shapes, all held at once so the store has to grow, allocate from more
+  // than one page per class, and keep every block separate.
   CompressedHandle handles[2][kPagesPerShape];
 
   for (unsigned kind = 0; kind < 2; ++kind) {
@@ -156,8 +155,8 @@ void compressSelfTest() {
     panic("The compressed page store miscounted what it holds");
   }
 
-  // Every page read back and compared, which is what catches two handles naming one block. A store
-  // that overlapped them would have every count right and every page wrong.
+  // Read every page back and compare, which catches two handles referring to one block (the counts
+  // would all be right and the contents wrong).
   for (unsigned kind = 0; kind < 2; ++kind) {
     for (size_t at = 0; at < kPagesPerShape; ++at) {
       fill(source.bytes(), kind, at);
@@ -169,24 +168,24 @@ void compressSelfTest() {
     }
   }
 
-  // The store is worth having only if a store page holds more than one page's worth, which is the
-  // whole of why the largest class is the largest that fits twice.
+  // The store is only worthwhile if a store page holds more than a page's worth of data, which is
+  // why the largest class is the largest that fits twice.
   auto held = compressedPageCount();
   auto spent = compressedStorePages();
   if (spent >= held) {
     panic("The compressed page store spent more pages than it saved");
   }
 
-  // Freed from the middle outwards, so that a page goes from full to partial and back to empty and
-  // has to leave its class's list from somewhere other than the head.
+  // Freed from the middle outward, so a page goes from full to partial to empty and leaves its
+  // class's list from somewhere other than the head.
   for (unsigned kind = 0; kind < 2; ++kind) {
     for (size_t at = 1; at < kPagesPerShape; at += 2) {
       releaseCompressedPage(handles[kind][at]);
     }
   }
 
-  // What is left must still be exactly what it was, which is what says freeing a block did not
-  // disturb its neighbours.
+  // The remaining pages must be unchanged, showing that freeing a block did not disturb its
+  // neighbours.
   for (unsigned kind = 0; kind < 2; ++kind) {
     for (size_t at = 0; at < kPagesPerShape; at += 2) {
       fill(source.bytes(), kind, at);
@@ -208,10 +207,9 @@ void compressSelfTest() {
     panic("The compressed page store lost pages");
   }
 
-  // And the same question of the one thing that puts pages into the store on its own: a pageset,
-  // compressed and then destroyed. It is asked here rather than on the running system because
-  // there the sweep is still going while the answer is being read, so what the count does either
-  // side of a handle closing is a race and not a measurement.
+  // The same check for a pageset compressed and then destroyed, the only thing that puts pages into
+  // the store on its own. Checked here rather than on the running system, where the sweep keeps
+  // running while the count is read, so the before and after would race.
   {
     constexpr size_t kPagesetPages = 32;
     constexpr size_t kExtent = kPagesetPages * kPageSize;
@@ -219,7 +217,7 @@ void compressSelfTest() {
     auto pageset = Pageset::createAnonymous(kExtent);
     pageset->allocate(0, kExtent);
 
-    // Produced and filled, because a page nothing has touched is not there to compress.
+    // Produce and fill each page, since untouched pages cannot be compressed.
     for (size_t at = 0; at < kExtent; at += kPageSize) {
       auto page = pageset->fault(at, true, false);
       if (page.kind != PagesetFault::Kind::kReady) {
@@ -233,8 +231,8 @@ void compressSelfTest() {
       panic("A pageset would not compress every page of itself");
     }
 
-    // Read back through the fault path, which is where a slot holding a handle becomes a page
-    // again. Half of them, so that the destructor below still has something to give back.
+    // Read back through the fault path, where a slot holding a handle becomes a page again. Only
+    // half, so the destructor below still has compressed pages to free.
     for (size_t at = 0; at < kExtent / 2; at += kPageSize) {
       auto page = pageset->fault(at, false, false);
       if (page.kind != PagesetFault::Kind::kReady) {

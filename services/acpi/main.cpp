@@ -33,11 +33,11 @@
 
 namespace {
 
-// Runs something on the ACPI thread and resumes here when it is done.
+// Runs work on the ACPI thread and resumes the caller when it finishes.
 //
-// The coroutine handle is the key, so there is nothing to look anything up in: the stray handler
-// below turns the packet's key straight back into the handle it came from. The handle is alive for
-// exactly as long as the coroutine is suspended, which is exactly as long as the call is running.
+// The coroutine handle is the packet key, so no lookup is needed: the stray handler below converts
+// the key back into the handle. The handle is valid exactly while the coroutine is suspended, which
+// is exactly while the work runs.
 class OnAcpiThread {
 public:
   OnAcpiThread(desktop::PortHandle port, void (*run)(void *), void *state)
@@ -57,7 +57,7 @@ private:
   void *state_;
 };
 
-// Every packet the executor gets that is not a binding's is one of the above, finished.
+// Every non-binding packet the executor receives is a completed OnAcpiThread call.
 void resumeCaller(const desktop::PortPacket &packet) {
   if (packet.type != desktop::PortPacket::Type::kUser) {
     return;
@@ -66,14 +66,14 @@ void resumeCaller(const desktop::PortPacket &packet) {
   std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
 }
 
-// Bounds on what evaluate will carry back. The lengths are the firmware's to choose and a message
-// has to fit in a channel, so a value larger than this is refused rather than truncated: half a
-// buffer read as though it were the whole one is worse than an error.
+// Limits on what evaluate returns. The firmware chooses the lengths and a message must fit in a
+// channel, so a larger value is refused rather than truncated, since a partial buffer read as
+// complete is worse than an error.
 constexpr size_t kMaxBuffer = 0x10000;
 constexpr size_t kMaxElements = 512;
 constexpr unsigned kMaxDepth = 8;
 
-// One ACPI_OBJECT into the message, recursively. False for something too large or too deeply
+// Encodes one ACPI_OBJECT into the message, recursively. False if it is too large or too deeply
 // nested, which fails the whole call.
 bool encodeValue(const ACPI_OBJECT &object, ::Value::Builder value, unsigned depth) {
   switch (object.Type) {
@@ -113,16 +113,15 @@ bool encodeValue(const ACPI_OBJECT &object, ::Value::Builder value, unsigned dep
   }
 
   default:
-    // A reference, a processor, a power resource: something that names an object rather than
-    // holding a value. Reported as what it was, so that one odd element does not cost the package
-    // it is in.
+    // A reference, processor or power resource: something that names an object rather than holding
+    // a value. Reported by type, so one unusual element does not fail its whole package.
     value.setOther(object.Type);
     return true;
   }
 }
 
-// What ACPICA answered, as something to put in a message. Its own strings are compiled in here --
-// unlike in the kernel, where ACPI_NO_ERROR_MESSAGES takes them out.
+// Logs an ACPICA failure. ACPICA's message strings are compiled in here, unlike in the kernel,
+// where ACPI_NO_ERROR_MESSAGES removes them.
 bool failed(const char *what, ACPI_STATUS status) {
   if (ACPI_SUCCESS(status)) {
     return false;
@@ -132,13 +131,13 @@ bool failed(const char *what, ACPI_STATUS status) {
   return true;
 }
 
-// How many events there have been and what the last one was. Written by the interrupt thread inside
-// ACPICA's dispatch and read by the executor, so both are atomic; the pair is not, which is why the
-// count is stored last and read first.
+// The event count and the most recent event. Written by the interrupt thread inside ACPICA's
+// dispatch and read by the executor, so both are atomic; the pair is not, so the event is stored
+// before the count and the count is read first.
 std::atomic<uint64_t> EventCount;
 std::atomic<::Event> LastEvent{::Event::NONE};
 
-// Coroutines parked in watch(), and the executor port to wake them through.
+// Coroutines waiting in watch(), and the executor port used to wake them.
 std::vector<std::coroutine_handle<>> Watchers;
 pthread_mutex_t WatcherLock = PTHREAD_MUTEX_INITIALIZER;
 desktop::PortHandle ExecutorPort;
@@ -156,12 +155,12 @@ void reportEventToWatchers() {
                                   .status = 0,
                                   .signal = {}};
     if (desktop::base::portSend(ExecutorPort, &packet) != desktop::SystemCallError::kSuccess) {
-      desktop::base::logError("An ACPI watcher cannot be woken, and is left waiting.");
+      desktop::base::logError("Could not wake an ACPI watcher; it remains waiting.");
     }
   }
 }
 
-// Parks until the event count passes what the caller has already seen.
+// Waits until the event count passes what the caller has already seen.
 class UntilEvent {
 public:
   explicit UntilEvent(uint64_t seen) : seen_(seen) {}
@@ -171,8 +170,8 @@ public:
   bool await_suspend(std::coroutine_handle<> handle) const {
     pthread_mutex_lock(&WatcherLock);
 
-    // Checked again under the lock: an event between await_ready and here would otherwise park a
-    // coroutine that nothing is going to wake, because the wake has already happened.
+    // Checked again under the lock: an event between await_ready and here would otherwise leave a
+    // coroutine waiting for a wake that already happened.
     if (EventCount.load(std::memory_order_acquire) > seen_) {
       pthread_mutex_unlock(&WatcherLock);
 
@@ -191,7 +190,7 @@ private:
   uint64_t seen_;
 };
 
-// What the firmware can be asked to do. One of these per caller.
+// Firmware operations callers can request. One instance per caller.
 class Firmware : public desktop::rpc::Acpi::Service {
 public:
   explicit Firmware(desktop::PortHandle port) : port_(port) {}
@@ -208,14 +207,14 @@ public:
       co_return;
     }
 
-    // Encoded here rather than on the thread that evaluated it: the message being built belongs to
-    // this executor, and the buffer ACPICA allocated is plain memory that outlives the call.
+    // Encoded here rather than on the evaluating thread, since the message belongs to this
+    // executor, and ACPICA's buffer is plain memory that outlives the call.
     auto encoded = encodeValue(*static_cast<const ACPI_OBJECT *>(work.answer.Pointer),
                                context.results().getResult(), 0);
     ACPI_FREE(work.answer.Pointer);
 
     if (!encoded) {
-      desktop::base::logDebug("%s answers with something too large to carry.", work.path.c_str());
+      desktop::base::logDebug("%s returned a value too large to send.", work.path.c_str());
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -230,8 +229,8 @@ public:
     Sleep work = {.state = ACPI_STATE_S5};
     co_await OnAcpiThread(port_, runSleep, &work);
 
-    // Only reached when it did not work, because it does not come back when it did.
-    desktop::base::logError("The machine will not turn off: %s", AcpiFormatException(work.status));
+    // Only reached on failure; a successful power-off does not return.
+    desktop::base::logError("Power-off failed: %s", AcpiFormatException(work.status));
     co_return;
   }
 
@@ -241,7 +240,7 @@ public:
     Sleep work = {.state = 0};
     co_await OnAcpiThread(port_, runReset, &work);
 
-    desktop::base::logError("The machine will not restart: %s", AcpiFormatException(work.status));
+    desktop::base::logError("Restart failed: %s", AcpiFormatException(work.status));
     co_return;
   }
 
@@ -249,8 +248,8 @@ public:
     Power work;
     co_await OnAcpiThread(port_, runBatteries, &work);
 
-    // Encoded here rather than on the thread that read it, for the reason evaluate gives: the
-    // message being built belongs to this executor.
+    // Encoded here rather than on the reading thread, as in evaluate: the message belongs to this
+    // executor.
     auto listed = context.results().initBatteries(static_cast<unsigned>(work.batteries.size()));
     for (unsigned index = 0; index < work.batteries.size(); ++index) {
       const auto &reading = work.batteries[index];
@@ -289,8 +288,8 @@ public:
   desktop::base::rpc::Handled watch(WatchContext context) override {
     co_await UntilEvent(context.params().getSeen());
 
-    // The count before the event, because the interrupt thread writes them the other way round: a
-    // reader that took the count last could read a count that belongs to an event it has not seen.
+    // The event before the count, reversing the interrupt thread's write order: reading the count
+    // last could pick up a count for an event not yet read.
     auto event = LastEvent.load(std::memory_order_acquire);
     context.results().setCount(EventCount.load(std::memory_order_acquire));
     context.results().setEvent(event);
@@ -302,8 +301,8 @@ private:
   struct Evaluation {
     std::string path;
 
-    // ACPICA's own allocation, freed by the caller once it has been read. The length is the
-    // firmware's to choose, so the buffer cannot be one on the stack.
+    // ACPICA allocates this and the caller frees it after reading. The firmware chooses the length,
+    // so it cannot be a stack buffer.
     ACPI_BUFFER answer = {ACPI_ALLOCATE_BUFFER, nullptr};
     ACPI_STATUS status = AE_OK;
   };
@@ -319,16 +318,16 @@ private:
     bool acOnline = false;
   };
 
-  // Everything below runs on the ACPI thread. Nothing in them touches the executor or anything it
-  // owns; what they write is read after the await that submitted them has resumed.
+  // Everything below runs on the ACPI thread. None of it touches the executor or its state; results
+  // are read after the submitting await resumes.
   static void runEvaluate(void *state) {
     auto &work = *static_cast<Evaluation *>(state);
 
     work.status =
         AcpiEvaluateObject(nullptr, ACPI_STRING(work.path.c_str()), nullptr, &work.answer);
 
-    // An object that produced nothing at all -- a method with no return value -- succeeds and
-    // leaves nothing to read, which is not something this can answer with.
+    // An object that produced nothing (a method with no return value) succeeds with nothing to
+    // return, which this call cannot express.
     if (ACPI_SUCCESS(work.status) && !work.answer.Pointer) {
       work.status = AE_NULL_OBJECT;
     }
@@ -342,8 +341,8 @@ private:
       return;
     }
 
-    // Interrupts stay on, which a kernel would turn off here. There is no way to turn them off from
-    // a program and nothing to gain by it: what the register write does is stop the machine.
+    // Interrupts stay enabled, unlike in a kernel. A program cannot disable them, and there is no
+    // benefit: the register write stops the machine.
     work.status = AcpiEnterSleepState(work.state);
   }
 
@@ -364,9 +363,9 @@ private:
   desktop::PortHandle port_;
 };
 
-// A caller reaches the interface above by opening `firmware/0` through the DeviceRegistry, which is
-// how every bound device is reached. The service's own name is the Device Manager's, and what it
-// answers there is DriverProvider.
+// Callers reach the interface above by opening `firmware/0` through the DeviceRegistry, as for
+// every bound device. The service's own name belongs to the Device Manager, where it implements
+// DriverProvider.
 class Callers : public desktop::rpc::DeviceProvider::Service {
 public:
   explicit Callers(desktop::base::Executor &executor) : executor_(executor) {}
@@ -401,10 +400,9 @@ public:
     auto description = context.params().getDevice();
     desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
 
-    // The mapping the manager minted over the root pointer's page is closed rather than used.
-    // ACPICA maps by physical address through AcpiOsMapMemory and will ask for this page along with
-    // every other, so what is wanted from the device is the address the register names and not a
-    // second way to reach it. The handle is taken so that declining closes it.
+    // The mapping the manager created over the root pointer's page is closed unused. ACPICA maps
+    // physical addresses through AcpiOsMapMemory and will map this page along with every other, so
+    // only the register's address is needed. The handle is adopted so declining closes it.
     desktop::base::Pageset rootPointerPage{desktop::base::PagesetRef(
         context.paramHandles.registers, static_cast<size_t>(description.getRegisterSize()))};
     desktop::base::Pageset dma{desktop::base::PagesetRef(context.paramHandles.dma, 0)};
@@ -412,8 +410,7 @@ public:
 
     auto rootPointer = description.getRegisterAddress();
     if (!rootPointer || !told.valid()) {
-      desktop::base::logError(
-          "Declining the ACPI device: it carries no root pointer, or no way to publish.");
+      desktop::base::logError("Declining the ACPI device: no root pointer, or no publisher.");
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -433,8 +430,8 @@ public:
     told_ = std::move(told);
     node_ = description.getNode();
 
-    // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
-    // the name the manager gave it.
+    // A bus has nothing to open but must still accept callers, since every bound device is
+    // reachable by its manager-assigned name.
     auto pair = desktop::base::Channel::create();
     provider_ = std::move(pair.first);
     providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
@@ -442,8 +439,8 @@ public:
     providerServer_->start();
     context.handles.provider = pair.second.release();
 
-    // Answered before anything is enumerated, for the reason every bus answers first: the manager
-    // is inside this bind and cannot take a published device until it comes back.
+    // Replied before enumerating, as every bus does: the manager is inside this bind call and
+    // cannot accept published devices until it returns.
     context.reply();
 
     executor_.spawn(enumerate());
@@ -451,23 +448,23 @@ public:
   }
 
 private:
-  // Everything from the root pointer to a namespace with its objects initialized.
+  // Brings ACPICA from the root pointer to a namespace with initialized objects.
   //
-  // The order is the kernel's, and for the kernel's reasons. \_PIC(1) tells the firmware that the
-  // APIC interrupt model is the one in use, which is only true once the IO APICs have been
-  // programmed -- and they were, by the kernel, before user space existed, so this cannot now come
-  // too early. The namespace walk has to follow AcpiInitializeObjects, because _STA has not run
-  // until then and a walk before it reports devices the firmware would have said were not there.
+  // The order matches the kernel's. \_PIC(1) tells the firmware the APIC interrupt model is in use,
+  // which is true only once the IO APICs are programmed; the kernel did that before user space
+  // started, so this cannot be too early. The namespace walk must follow AcpiInitializeObjects,
+  // since _STA has not run until then and an earlier walk would report devices the firmware says
+  // are absent.
   bool start() {
-    if (failed("ACPICA will not start", AcpiInitializeSubsystem()) ||
+    if (failed("ACPICA initialization failed", AcpiInitializeSubsystem()) ||
         failed("The ACPI tables cannot be read", AcpiInitializeTables(nullptr, 0, true)) ||
         failed("The ACPI tables cannot be loaded", AcpiLoadTables()) ||
         failed("ACPI cannot be enabled", AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION))) {
       return false;
     }
 
-    // Between the two, because an _INI method may read the controller and one that runs before the
-    // regions work reads nothing.
+    // Between the two, since an _INI method may access the embedded controller, and one running
+    // before its region handler is installed reads nothing.
     desktop::acpi::installEmbeddedController();
 
     if (failed("The ACPI namespace cannot be initialized",
@@ -480,8 +477,7 @@ private:
     argument.Integer.Value = 1;
     ACPI_OBJECT_LIST arguments = {.Count = 1, .Pointer = &argument};
 
-    // Absent on a machine whose firmware never had an interrupt model to be told about, which is
-    // not a failure: it means there was never anything to say.
+    // Absent on firmware with no interrupt model to select, which is not a failure.
     auto status = AcpiEvaluateObject(nullptr, ACPI_STRING("\\_PIC"), &arguments, nullptr);
     if ((status != AE_NOT_FOUND) && failed("Selecting the APIC interrupt model", status)) {
       return false;
@@ -523,8 +519,8 @@ private:
       request.setPciSegment(device.pciSegment);
       request.setPciStartBus(device.pciStartBus);
 
-      // Not a PCI function. The bridge this publishes is where PCI begins, and what is behind it is
-      // PciBus's to publish and to say the requester of.
+      // Not a PCI function. The published bridge is where PCI begins; PciBus publishes what is
+      // behind it and reports their requesters.
       request.setMessageRequester(0xffffffff);
 
       auto response = co_await request.send();
@@ -540,54 +536,50 @@ private:
     desktop::base::logInfo("The ACPI namespace describes %llu device(s).",
                            static_cast<unsigned long long>(published));
 
-    // The manager is walking its list waiting for this. Everything above arrived after it had gone
-    // past the device that produced it, so until this is said it has no way to know whether more is
-    // coming -- and on this machine the PCI host bridge every disk is behind is one of them.
+    // The manager is waiting for this. It already passed the device that produced the entries
+    // above, so until this call it cannot know whether more are coming; on QEMU, the PCI host
+    // bridge every disk sits behind is one of them.
     auto finished = co_await devices_->enumeratedRequest().send();
     if (!finished.ok()) {
-      desktop::base::logError("Saying the ACPI namespace is enumerated failed with %ld.",
+      desktop::base::logError("Reporting ACPI enumeration complete failed with %ld.",
                               static_cast<long>(finished.status()));
     }
 
-    // And only now does the service stop being single threaded. Everything above ran ACPICA on this
-    // one thread; from here the firmware's own events arrive on another, and what they queue runs
-    // on two more.
+    // Only now does the service become multithreaded. Everything above ran ACPICA on this thread;
+    // from here firmware events arrive on another thread, and their queued work runs on two more.
     deliverEvents();
     co_return;
   }
 
-  // General purpose events, which is how the firmware asks for anything: a button, a lid, a thermal
-  // trip, a device appearing. Enabled after the namespace is walked, because a _PRW method says
-  // which event belongs to which device and evaluating one before its device exists is evaluating
-  // it against a namespace that is still being built.
+  // General purpose events, through which firmware reports buttons, lids, thermal trips and device
+  // arrivals. Enabled after the namespace walk, since a _PRW method maps events to devices, and
+  // evaluating one before its device exists would use an incomplete namespace.
   void deliverEvents() {
     desktop::acpi::startEventDelivery(sci_);
 
-    // Only the handler, which evaluates nothing. Finding the battery devices means evaluating _STA,
-    // and from here on the executor thread may not run the interpreter -- so the search happens on
-    // the command thread, at the first call that wants it. See services/acpi/acpi.md.
+    // Only the handler, which evaluates nothing. Finding battery devices requires evaluating _STA,
+    // and from here the executor thread may not run the interpreter, so the search happens on the
+    // command thread at the first call that needs it. See services/acpi/acpi.md.
     desktop::acpi::setPowerChangeHandler(reportPowerChange);
 
     auto status = AcpiUpdateAllGpes();
     if (ACPI_FAILURE(status)) {
-      desktop::base::logError("The ACPI events cannot be enabled: %s", AcpiFormatException(status));
+      desktop::base::logError("Enabling ACPI events failed: %s", AcpiFormatException(status));
 
       return;
     }
 
-    // Named rather than consumed. What a caller acts on arrives through watch(); this is what says
-    // an event reached ACPICA at all -- that the line is delivered, that the handler runs on its
-    // own thread without deadlocking against the interpreter, and that what it queues is run.
+    // Logged rather than consumed. Callers act on events through watch(); this shows that an event
+    // reached ACPICA: the interrupt is delivered, the handler runs on its own thread without
+    // deadlocking against the interpreter, and its queued work runs.
     AcpiInstallGlobalEventHandler(reportEvent, nullptr);
 
-    // The buttons, which are fixed events rather than general purpose ones on firmware that
-    // declares them that way -- and a fixed event is not enabled by AcpiUpdateAllGpes and is
-    // disabled again by ACPICA if it arrives with no handler installed, to stop one nobody is
-    // listening to from arriving forever. So each is asked for by name.
+    // The buttons, which some firmware declares as fixed events. Fixed events are not enabled by
+    // AcpiUpdateAllGpes, and ACPICA disables one that arrives with no handler, so each is requested
+    // by name.
     //
-    // Firmware that describes its buttons as namespace devices instead declares PNP0C0C and
-    // PNP0C0E, raises a general purpose event and notifies them; those arrive through the handler
-    // above without any of this.
+    // Firmware that describes its buttons as namespace devices (PNP0C0C and PNP0C0E) instead raises
+    // a general purpose event and notifies them; those arrive through the handler above.
     static const Button kPower = {"power", ::Event::POWER_BUTTON};
     static const Button kSleep = {"sleep", ::Event::SLEEP_BUTTON};
     if (!(AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON)) {
@@ -606,26 +598,26 @@ private:
   void enableButton(UINT32 event, const Button &which) {
     auto status = AcpiInstallFixedEventHandler(event, reportButton, const_cast<Button *>(&which));
     if (status == AE_NOT_EXIST) {
-      // This machine's firmware does not have that button as a fixed event, which is ordinary.
+      // The firmware does not provide this button as a fixed event, which is normal.
       return;
     }
 
     if (ACPI_FAILURE(status)) {
-      desktop::base::logError("The %s button cannot be handled: %s", which.name,
+      desktop::base::logError("Installing the %s button handler failed: %s", which.name,
                               AcpiFormatException(status));
 
       return;
     }
   }
 
-  // Runs on the interrupt thread, inside ACPICA's own dispatch. Says it was handled, because
-  // answering otherwise leaves ACPICA to disable the event as unclaimed.
+  // Runs on the interrupt thread inside ACPICA's dispatch. Reports the event as handled, since
+  // otherwise ACPICA disables it as unclaimed.
   static UINT32 reportButton(void *context) {
     auto which = static_cast<const Button *>(context);
     desktop::base::logInfo("ACPI event: the %s button was pressed.", which->name);
 
-    // The event before the count, because a watcher reads the count last and would otherwise be
-    // told about an event whose identity had not been written yet.
+    // The event before the count, since a watcher reads the count first and would otherwise see an
+    // event whose identity was not yet written.
     LastEvent.store(which->event, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
@@ -633,17 +625,17 @@ private:
     return ACPI_INTERRUPT_HANDLED;
   }
 
-  // Runs on a worker thread, because ACPICA queues a notification through AcpiOsExecute rather than
-  // running it where the interrupt arrived. What it says is only that something about the machine's
-  // power moved; which battery is not carried, because what a caller does is read them all again.
+  // Runs on a worker thread, since ACPICA queues notifications through AcpiOsExecute rather than
+  // running them in the interrupt handler. Only reports that power state changed, not which
+  // battery, since callers reread all of them.
   static void reportPowerChange() {
     LastEvent.store(::Event::BATTERY_CHANGED, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }
 
-  // Every fixed and general purpose event, named. The handler ACPICA calls once it has decided what
-  // an interrupt was, and the only consumer of one there is.
+  // Logs every fixed and general purpose event. ACPICA calls this after classifying an interrupt;
+  // it is the only global event consumer.
   static void reportEvent(UINT32 type, ACPI_HANDLE, UINT32 number, void *) {
     desktop::base::logInfo("ACPI event: %s %u.",
                            type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
@@ -660,7 +652,7 @@ private:
   uint32_t node_ = 0;
 };
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, AcpiBus &service)
@@ -686,17 +678,16 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
-  // The whole of the I/O space, in one grant.
+  // Grants the whole I/O port space.
   //
-  // Not the ranges this machine's devices decode, which is what a driver asks for: AML reaches a
-  // port through an OperationRegion that is not known about until the method holding it runs, and
-  // ACPICA has no callback that says which ports a method is about to touch. There is no set of
-  // ranges to ask for ahead of time, so there is nothing narrower to ask for. See drivers/README.md
-  // on what the right already costs to hold.
+  // Not only the ranges this machine's devices decode, as a driver would request: AML reaches ports
+  // through OperationRegions not known until the method containing them runs, and ACPICA has no
+  // callback announcing which ports a method will access, so there is no narrower set to request in
+  // advance. See drivers/README.md on the cost of holding this right.
   desktop::base::grantIoPorts(desktop::base::systemHandle(), 0, 0x10000);
 
   desktop::base::Executor executor;

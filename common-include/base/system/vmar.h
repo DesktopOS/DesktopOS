@@ -13,13 +13,11 @@
 
 namespace desktop {
 
-// What vmarMap is asked for. It is a block in memory rather than a list of arguments because the
-// call needs seven of them and there are six argument registers -- and because a mapping has more
-// still to say later, which a register would have nowhere to put.
+// The arguments to vmarMap. A struct in memory because the call needs seven arguments and there are
+// six argument registers, and so fields can be added later.
 //
-// The protection and cache attributes are MemoryPermissions and MemoryCache from desktop/types.h,
-// widened. They are not spelled as those types here so that this header stays what it is: a
-// declaration of the interface that costs a program nothing but stddef and stdint to include.
+// The protection and cache fields are desktop/types.h's MemoryPermissions and MemoryCache, widened.
+// They use plain integer types so this header only depends on stddef and stdint.
 struct VmarMapRequest {
   VmarHandle vmar;
   uintptr_t requestedStart;
@@ -59,15 +57,13 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
                                      long protection, uintptr_t *start);
 
-// Releases a range within a virtual memory address range.
+// Releases a range within a VMAR.
 //
-// The start address must be page-aligned and the operating system may round the size up. Whatever
-// is backed within the region is unmapped and the addresses return to the VMAR, which may hand
-// them out again.
+// The start must be page aligned and the size may be rounded up. Anything mapped in the range is
+// unmapped and the addresses return to the VMAR for reuse.
 //
-// Part of the region naming nothing is not a failure. The C library releases memory on paths where
-// it cannot know what survived, and a region that is already free is in the state the caller asked
-// for.
+// Parts of the range that are already free are not an error: the C library releases memory on paths
+// where it cannot know what survived.
 SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size);
 
 // Maps a pageset into a VMAR. Start and pagesetOffset must be page-aligned; size may be

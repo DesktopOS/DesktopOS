@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile and link the EFI boot loader, which is a PE32+ image rather than an ELF.
-Meson drives one target triple per build directory and the kernel owns it, so the
-loader is built by explicit clang and lld-link invocations from a custom_target --
-the same arrangement, and for the same reason, as tools/link-and-split.py."""
+Meson supports one target triple per build directory, used by the kernel, so the
+loader is built by explicit clang and lld-link invocations from a custom_target, as
+tools/link-and-split.py does for the same reason."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-# The loader runs before there is an operating system and inside firmware that owns the stack it is
-# called on. -mno-red-zone is not a preference: an interrupt taken in firmware would write over the
-# 128 bytes below the stack pointer that the System V ABI lets a leaf function use.
+# The loader runs inside firmware, which owns the stack it is called on. -mno-red-zone is required: an
+# interrupt taken in firmware would overwrite the 128 bytes below the stack pointer that the System V
+# ABI lets leaf functions use.
 # Firmware owns extended state until kernel entry; the loader uses only general registers.
 COMPILE_FLAGS = [
     "-target",

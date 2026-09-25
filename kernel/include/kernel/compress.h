@@ -9,14 +9,14 @@
 #include <cstdint>
 #include <kernel/memory.h>
 
-// Where a page goes when the machine is short of memory and the page cannot be fetched again.
+// Stores compressed pages that cannot be fetched again when memory is short.
 //
-// Anonymous memory has nowhere to come from a second time, which is why kernel/memory/memory.md
-// says it is never given back. Compressing it in place is not swap: there is no device, no
-// writeback and no ordering against a volume, and a page that will not compress is left alone. What
-// it buys is a rung on the reclaim ladder between the file cache and ending a process.
+// Anonymous memory cannot be refetched, so kernel/memory/memory.md describes it as never reclaimed.
+// Compressing it in place is not swap: there is no device, no writeback and no ordering against a
+// volume, and a page that does not compress is left alone. It adds a step to reclaim between the
+// file cache and ending a process.
 //
-// This file is the store and nothing else. What to compress and when is reclaim.cpp's.
+// This file is only the store. What to compress and when is decided in reclaim.cpp.
 namespace desktop::kernel {
 
 // 36-bit compressed-page handle, stored in PTE bits 12..47 on both architectures:
@@ -28,82 +28,75 @@ using CompressedHandle = uint64_t;
 
 constexpr unsigned kCompressedHandleBits = 36;
 
-// Compresses one page, read through the direct map, and answers where it went.
+// Compresses one page, read through the direct map, and returns its handle.
 //
-// Zero for a page this would not store, which is not a failure: a page that will not compress
-// small enough to be worth storing, and a store that could not take another page because the
-// machine has no memory to give it, are both answered the same way and both mean leave the page
-// alone. **Compression must never destroy a page it could not store**, so this is the only answer
-// that can be given -- which is also why running out of memory is caught here rather than thrown
-// at a caller that is part way through taking an address space's entries down.
+// Returns zero if the page is not stored, which is not an error: a page that does not compress well
+// enough, and a store that cannot grow because memory is exhausted, both mean leave the page alone.
+// Compression must never lose a page it could not store. This is also why running out of memory is
+// handled here rather than thrown at a caller partway through unmapping an address space's entries.
 CompressedHandle compressPage(const void *page);
 
-// Writes the page back where the caller says, which must be a whole page reached through the
-// direct map. The handle is still valid afterwards, because installing the page is what has to
-// succeed before the block can go.
+// Writes the page into the caller's page, which must be a whole page reached through the direct
+// map. The handle remains valid afterwards, since the page must be installed before the block is
+// freed.
 //
-// A block that will not expand is not a corrupt volume, it is this kernel's own compressor
-// disagreeing with its own decompressor over memory nothing outside has touched. It panics.
+// A block that fails to expand means this kernel's compressor and decompressor disagree over memory
+// nothing else has touched, so it panics.
 void expandCompressedPage(CompressedHandle handle, void *page);
 
-// Gives the block back. Called after the page it held is somewhere else, or when whatever named it
-// is being taken apart.
+// Frees the block, once the page is somewhere else or whatever referred to it is being destroyed.
 void releaseCompressedPage(CompressedHandle handle);
 
-// How many pages are held compressed, and how many pages of the machine's memory are holding them.
-// The ratio between the two is what says whether this is paying for itself.
-// What a handle's block occupies, which is its size class and not the length that went into it.
-// Zero for a page held with no block at all.
+// Bytes a handle's block occupies (its size class, not the compressed length), or zero for a page
+// held without a block.
 //
-// It exists because the killer ranks by what ending a process would return, and a compressed page
-// is not a page of that: counting one as a frame makes a process whose memory compressed ten to one
-// look ten times larger than it is, and picks it over processes that really are holding more.
+// Used because the out-of-memory killer ranks processes by what ending them would free. Counting a
+// compressed page as a whole frame would make a process whose memory compressed ten to one look ten
+// times larger than it is.
 size_t compressedBlockBytes(CompressedHandle handle);
 
+// Pages held compressed, and pages of memory used to hold them. Their ratio shows whether
+// compression is paying for itself.
 uint64_t compressedPageCount();
 uint64_t compressedStorePages();
 
-// How many pages have been expanded back out of the store since boot, which is the counterpart of
-// faultReclaimCount and is kept for the same reason: the path that runs leaves nothing else behind.
+// Pages expanded back out of the store since boot. Like faultReclaimCount, kept because the path
+// otherwise leaves no trace.
 uint64_t decompressionCount();
 
-// The four things a sweep does to a page table entry, implemented once per architecture.
+// The four operations a sweep performs on a page table entry, implemented per architecture.
 //
-// They exist rather than reusing mapUserPage because every table above these entries is already
-// there -- the entry being replaced is in one -- so there is nothing to build and nothing to report
-// building. Reading an entry is not here: a caller that has already found the reservation covering
-// an address inspects the entry itself, exactly as the fault path does.
+// They exist instead of reusing mapUserPage because every table above these entries already exists,
+// so there is nothing to build or report. Reading an entry is not here: a caller that found the
+// covering reservation inspects the entry directly, as the fault path does.
 //
-// **None of them invalidates anything.** Detaching is the only one that has to, and it is the only
-// one a caller does to a run of pages at once, so the invalidation belongs to the caller and is one
-// for the run. The other three go from an entry the hardware treats as invalid to another, and an
-// invalid translation may not be cached on either architecture.
+// None of them invalidates the TLB. Only detaching needs it, and detaching is done to a run of
+// pages, so the caller invalidates once for the run. The other three change one hardware-invalid
+// entry to another, and neither architecture caches invalid translations.
 
-// The next address at or after `from` and below `limit` whose entry names something, or `limit`.
+// The first address in [from, limit) whose entry refers to something, or `limit`.
 //
-// What a sweep walks an address space with. A table that is not there is skipped whole rather than
-// a page at a time, so the cost is one lookup per thing that is mapped and not one per address that
-// could have been: a process holding a few megabytes placed a hundred megabytes up is otherwise
-// walked from the bottom on every sweep and never reached at all.
+// Used by sweeps to walk an address space. Missing tables are skipped whole, so the cost is one
+// lookup per mapped page rather than per possible address; otherwise a process with a few megabytes
+// mapped 100 MB up would be walked from the bottom on every sweep.
 uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit);
 
-// Takes one page down, if the entry still names that frame. Nothing may reach the frame afterwards,
-// once the caller has invalidated -- which it must do before reading the page, because a write to a
-// page that is present and writable does not fault and would otherwise race whoever is reading it.
+// Unmaps one page if the entry still refers to `frame`. The caller must invalidate before reading
+// the page: a write to a present, writable page does not fault, so it could race the reader.
 bool detachUserPage(physaddr_t root, void *address, physaddr_t frame);
 
-// Puts back a page that was detached and then could not be stored, exactly as it was.
+// Restores a detached page that could not be stored, exactly as it was.
 //
-// Rebuilt from the mapping rather than from a saved copy of the entry, which is exact for the only
-// pages a sweep detaches: a page of anonymous memory and a copy-on-write page that has been copied
-// are both mapped at their record's permissions and cache, and the copied bit is carried across.
+// Rebuilt from the mapping rather than a saved entry, which is exact for the only pages a sweep
+// detaches: anonymous pages and copied copy-on-write pages are both mapped with their record's
+// permissions and cache, and the copied bit is carried over.
 void reattachUserPage(physaddr_t root, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied);
 
-// Replaces a detached entry with one that says where the page went.
+// Replaces a detached entry with one recording the compressed handle.
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied);
 
-// And the other way, which is what a fault on a compressed entry ends with.
+// The reverse, used when a fault on a compressed entry is resolved.
 void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
                         MemoryPermissions permissions, MemoryCache cache, bool copied);
 } // namespace desktop::kernel

@@ -19,12 +19,11 @@ namespace desktop::virtio {
 // Memory barriers order access shared with the device. Packed queues are unsupported.
 class Export Queue {
 public:
-  // The three rings, at the offsets this lays them out at within the memory it was given.
+  // The offsets of the three rings within the queue's memory.
   //
-  // The device reads all three, so they live in the pool the Device Manager minted rather than
-  // anywhere this process allocated for itself: an ordinary pageset is pages gathered one at a
-  // time from wherever the allocator had one, and a device pointed at one would be reading whatever
-  // else those physical addresses happened to hold.
+  // The device reads all three, so they are in the DMA pool the Device Manager provided, not memory
+  // this process allocated: an ordinary pageset's pages are scattered physically, so a device given
+  // it would read whatever else those addresses held.
   struct Layout {
     uint64_t descriptors = 0;
     uint64_t driverRing = 0;
@@ -32,41 +31,39 @@ public:
     size_t extent = 0;
   };
 
-  // Lays a queue of `size` out at the start of the mapped memory.
+  // Lays out a queue of `size` entries at the start of the memory.
   //
-  // `memory` is where this process can reach it and `physical` is where the device can. False when
-  // the memory is not large enough to hold the rings, which is the one way this can fail.
+  // `memory` is this process's address and `physical` the device's. False if the memory is too
+  // small for the rings, the only failure.
   bool create(uint16_t size, void *memory, uint64_t physical, size_t extent);
 
   uint16_t size() const { return size_; }
   const Layout &layout() const { return layout_; }
 
-  // One buffer of a request. `deviceWritable` says which way it goes: set for a buffer the device
-  // fills, clear for one it reads.
+  // One buffer of a request. `deviceWritable` is set for buffers the device fills and clear for
+  // those it reads.
   struct Buffer {
     uint64_t address;
     uint32_t length;
     bool deviceWritable;
   };
 
-  // Offers a request to the device, as one chain of buffers in the order the device expects them.
+  // Offers a request to the device as one chain of buffers, in the order the device expects.
   //
-  // False when there are not that many descriptors free. The caller is expected to have taken the
-  // completions it was told about before asking for another, and nothing here is consumed when it
-  // fails -- a chain is offered whole or not at all.
+  // False if not enough descriptors are free. Callers should take reported completions before
+  // offering more, and nothing is consumed on failure: a chain is offered whole or not at all.
   bool offer(const Buffer *buffers, size_t count, uint16_t &head);
 
-  // The single-buffer case, which is a chain of one.
+  // A chain of one buffer.
   bool offer(uint64_t address, uint32_t length, bool deviceWritable, uint16_t &head);
 
-  // Takes one completion, if there is one. `head` is the first descriptor of the chain that
-  // completed and `length` is how much the device wrote across it, which for a request it only read
-  // is zero. The whole chain goes back to the free list.
+  // Takes one completion, if any. `head` is the chain's first descriptor and `length` how much the
+  // device wrote across it (zero for requests it only read). The chain returns to the free list.
   bool take(uint16_t &head, uint32_t &length);
 
 private:
-  // The three ring structures, exactly as the specification lays them out. Packed because their
-  // shape is fixed by the device on the other side and not by this compiler.
+  // The ring structures, laid out exactly as the specification requires. Packed because the device
+  // defines their layout, not this compiler.
   struct Descriptor {
     uint64_t address;
     uint32_t length;
@@ -93,12 +90,12 @@ private:
   Layout layout_;
   uint16_t size_ = 0;
 
-  // What this has offered and what it has taken back. Both count up without wrapping, the way the
-  // rings' own indices do; the ring position is the low bits.
+  // Counts of chains offered and taken back. Both increase without wrapping, like the rings'
+  // indices; the ring position is the low bits.
   uint16_t offered_ = 0;
   uint16_t taken_ = 0;
 
-  // Which descriptors are not outstanding, as a free list through the `next` fields.
+  // Head of the free descriptor list, linked through the `next` fields.
   uint16_t free_ = 0;
   uint16_t available_ = 0;
 };

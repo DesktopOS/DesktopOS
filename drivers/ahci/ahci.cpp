@@ -36,35 +36,33 @@
 
 namespace desktop::ahci {
 namespace {
-// The pool the manifest asks for, and how it is divided. A port needs one page of engine
-// structures -- command list, received frames and the one command table -- and a run of memory to
-// move data through, because a caller's pageset is pages from wherever the allocator had one and
-// the engine reads by physical address.
+// The DMA pool the manifest requests, and its division. Each port needs one page of engine
+// structures (command list, received frames and the single command table) and a data buffer, since
+// callers' pagesets are scattered pages and the engine addresses memory physically.
 constexpr size_t kDmaPoolSize = 4 * 1024 * 1024;
 
-// How much one command moves, at most and at least. A port gets an equal share of what the engine
-// structures leave, capped at the first: a controller with a few ports would otherwise divide four
-// megabytes into buffers far larger than a caller ever asks to fill, and one with thirty-two of
-// them would not fit a fixed share at all. Below the second there is no point continuing -- a
-// filesystem read is several pages and would be split into a command each.
+// The maximum and minimum amount one command moves. Each port gets an equal share of what the
+// engine structures leave, capped at the maximum, since a controller with few ports would otherwise
+// get buffers far larger than any request, and one with 32 ports would not fit a fixed share. Below
+// the minimum there is no point continuing, since a file system read spans several pages and would
+// be split into many commands.
 constexpr size_t kMaximumTransfer = 128 * 1024;
 constexpr size_t kMinimumTransfer = 32 * 1024;
 
-// One scatter/gather entry per command, which is only enough because the memory it points at is
-// contiguous and no larger than an entry can describe.
+// One scatter/gather entry per command, sufficient because the buffer is contiguous and no larger
+// than one entry can describe.
 static_assert(kMaximumTransfer <= kRegionMaximum);
 
-// How long a command is given before the device is treated as having stopped answering. The same
-// five seconds xHCI gives a control transfer, and for the same reason.
+// How long a command may take before the device is considered unresponsive. The same five seconds
+// xHCI allows a control transfer, for the same reason.
 constexpr uint64_t kCommandTimeout = 5ull * 1000 * 1000;
 
-// How long the specification's register waits are allowed to take. A reset is quoted at a second;
-// the rest settle far faster, and the loop below is a spin rather than a sleep.
+// The limit for the specification's register waits. A reset is specified at up to a second; the
+// others settle much faster, and the loop below spins rather than sleeps.
 constexpr unsigned kRegisterAttempts = 2000000;
 
-// And how long a link that is still negotiating is given. Shorter, because this one is per port and
-// is waited out at boot: a controller with nothing on most of its ports must not spend a register
-// wait on each of them.
+// The limit for a link still negotiating. Shorter, since it applies per port at boot, and a
+// controller with most ports empty must not spend a full register wait on each.
 constexpr unsigned kDetectionAttempts = 200000;
 
 size_t alignUp(size_t value, size_t alignment) {
@@ -87,7 +85,7 @@ void write32(volatile uint8_t *base, size_t offset, uint32_t value) {
   *reinterpret_cast<volatile uint32_t *>(base + offset) = value;
 }
 
-// What a command's completion carries back, and what the coroutine that issued it waits on.
+// A command's completion result, which the issuing coroutine waits on.
 struct Completion {
   bool active = false;
   bool done = false;
@@ -112,8 +110,8 @@ private:
   Completion &completion_;
 };
 
-// The caller's buffer, mapped for as long as one command takes. The device never sees it; this is
-// the far end of the copy through the pool.
+// The caller's buffer, mapped for the duration of one command. The device never sees it; this is
+// the other end of the copy through the pool.
 class Window {
 public:
   Window(base::PagesetRef pages, size_t extent, bool writable) {
@@ -131,7 +129,7 @@ private:
   uint8_t *memory_ = nullptr;
 };
 
-// One port of the controller, with the memory its engine reads and the state of the command in it.
+// One controller port: the memory its engine reads and its command state.
 struct Port {
   explicit Port(base::Executor &executor) : lock(executor) {}
 
@@ -149,8 +147,8 @@ struct Port {
   bool atapi = false;
   bool online = false;
 
-  // One command at a time, which is what a non-queued command means: it owns the task file
-  // registers until the device hands them back.
+  // One command at a time, as non-queued commands require: it owns the task file registers until
+  // the device releases them.
   base::AsyncMutex lock;
   Completion completion;
 
@@ -158,8 +156,8 @@ struct Port {
   base::Channel transport;
 };
 
-// One command's data, as the caller's mapped memory rather than the port's. Empty for a command
-// that moves none.
+// One command's data, as the caller's mapped memory rather than the port's buffer. Empty for a
+// command that transfers nothing.
 struct Transfer {
   uint8_t *memory = nullptr;
   size_t length = 0;
@@ -169,7 +167,7 @@ struct Transfer {
 
 class Controller;
 
-// The transport one disk driver is given, which is one port of this controller.
+// The transport given to one disk driver: one port of this controller.
 class PortService : public rpc::AtaPort::Service {
 public:
   PortService(Controller &controller, Port &port) : controller_(controller), port_(port) {}
@@ -182,8 +180,8 @@ private:
   Port &port_;
 };
 
-// A bus has nothing of its own to say to a caller and still has to take one, every bound device
-// being reachable by the name the manager gave it.
+// A bus has nothing to say to callers but must accept them, since every bound device is reachable
+// by its manager-assigned name.
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
   base::rpc::Handled connect(ConnectContext context) override {
@@ -267,8 +265,8 @@ public:
                   version_ >> 16, (version_ >> 8) & 0xff, static_cast<unsigned>(ports_.size()),
                   generationRate(capabilitySpeed_), wide_ ? ", 64-bit addressing" : "");
 
-    // Answered before anything is published, for the reason the PCI bus driver gives: the manager
-    // is inside this bind and cannot take a publication until it returns.
+    // Replied before publishing anything, as the PCI bus driver does: the manager is inside this
+    // bind and cannot accept a publication until it returns.
     context.reply();
 
     executor_.spawn(pump());
@@ -276,15 +274,13 @@ public:
     co_return;
   }
 
-  // One command, issued in the port's single slot and waited for, with the caller's data copied in
-  // and out inside the same lock.
+  // Issues one command in the port's single slot and waits, copying the caller's data in and out
+  // under the same lock.
   //
-  // The copies belong here rather than at either end of a call to this. There is one transfer
-  // buffer per port, and it is in use from the moment a write's bytes are laid into it until a
-  // read's have been taken out again -- so a caller that copied on its own side of this would hold
-  // the port's buffer across a stretch of time the port's lock did not cover, and a second request
-  // arriving in that stretch would write its payload over one the device was still reading, or
-  // still filling.
+  // The copies belong here rather than at the caller. There is one transfer buffer per port, in use
+  // from when a write's data is copied in until a read's data is copied out, so a caller copying
+  // outside the lock would let a second request overwrite a payload the device was still reading or
+  // filling.
   base::Async<Completion> issue(Port &port, uint8_t command, uint16_t features, uint64_t lba,
                                 uint16_t count, uint8_t device, const Transfer &transfer) {
     auto held = co_await port.lock.lock();
@@ -306,9 +302,9 @@ public:
     memset(header, 0, sizeof(*header));
     memset(table, 0, kRegionTableOffset - kCommandTableOffset + sizeof(RegionDescriptor));
 
-    // The frame the device reads. Its fields are the task file registers, split across two halves
-    // for the 48-bit forms: the low three address bytes and the low feature and count bytes are
-    // written where a 28-bit command writes them, and the high halves follow.
+    // The frame the device reads. Its fields are the task file registers, split into two halves for
+    // the 48-bit forms: the low three address bytes and low feature and count bytes go where a
+    // 28-bit command puts them, followed by the high halves.
     auto *fis = table;
     fis[0] = kFisHostToDevice;
     fis[1] = kFisCommandBit;
@@ -347,8 +343,8 @@ public:
     port.completion.active = true;
     port.completion.serial = ++serial_;
 
-    // The engine reads all of the above out of memory the processor has just written, and the
-    // register write below is what tells it to. Nothing may be reordered across that.
+    // The engine reads everything above from memory the processor just wrote, and the register
+    // write below starts it. Nothing may be reordered across that.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     write32(port.registers, kPortCommandIssue, 1u << kCommandSlot);
 
@@ -358,15 +354,15 @@ public:
     result = port.completion;
     port.completion.active = false;
 
-    // A command that ended in an error or was abandoned leaves the engine holding a slot this
-    // driver has stopped waiting for, so the port is restarted before the next one is issued.
+    // A command that failed or was abandoned leaves the engine holding a slot this driver no longer
+    // waits on, so the port is restarted before the next command.
     if (result.failed || result.timedOut) {
       recover(port);
       co_return result;
     }
 
-    // The engine can report having moved more than it was given room for only if something is
-    // wrong; taking the smaller of the two is what keeps a bad count from being a bad copy.
+    // The engine can only report moving more than it was given room for if something is wrong;
+    // taking the smaller value keeps a bad count from causing a bad copy.
     result.transferred = std::min<uint32_t>(result.transferred, static_cast<uint32_t>(length));
     if (result.transferred && !transfer.writing) {
       memcpy(transfer.memory, port.transfer, result.transferred);
@@ -397,8 +393,8 @@ private:
     poolAddress_ = description.getDmaAddress();
   }
 
-  // The controller's own registers, which are in the sixth base address register and nowhere else,
-  // and the message it raises its interrupt with.
+  // The controller's registers, which are always in the sixth base address register, and the
+  // message it signals interrupts with.
   base::Async<bool> attach(const char *&reason) {
     base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
@@ -467,8 +463,8 @@ private:
     return false;
   }
 
-  // Firmware hands the controller over rather than being taken from: a machine whose firmware is
-  // still driving this one would otherwise be two drivers on one set of registers.
+  // Firmware hands the controller over through the BIOS handoff; otherwise firmware still driving
+  // it and this driver would share registers.
   bool takeOwnership(const char *&reason) {
     if (!(read32(registers_, kHostCapabilities2) & kCapability2Handoff)) {
       return true;
@@ -480,15 +476,15 @@ private:
       return false;
     }
 
-    // The busy bit says firmware is still copying state out; it is allowed a further two seconds
-    // and its absence is not an error, the ownership bit above being what actually decides.
+    // The busy bit means firmware is still saving state; it gets up to two more seconds, and timing
+    // out is not an error, since the ownership bit above is what decides.
     (void)wait32(registers_, kHostHandoff, kHandoffBusy, 0);
     return true;
   }
 
   bool start(const char *&reason) {
-    // AHCI mode first: a controller in its legacy mode answers a different set of registers, and
-    // the capability and version registers below are only meaningful once this is set.
+    // AHCI mode first: in legacy mode the controller presents different registers, and the
+    // capability and version registers below are only meaningful once this is set.
     write32(registers_, kHostControl, read32(registers_, kHostControl) | kControlAhciEnable);
     if (!takeOwnership(reason)) {
       return false;
@@ -515,16 +511,15 @@ private:
       return false;
     }
 
-    // Without 64-bit addressing the engine reads a 32-bit address, so a pool above four gigabytes
-    // is memory this controller cannot be pointed at. Refusing is the only honest answer: every
-    // address in it would be truncated.
+    // Without 64-bit addressing the engine uses 32-bit addresses, so a pool above 4 GiB is
+    // unreachable. Refusing is the only correct option, since every address would be truncated.
     if (!wide_ && ((poolAddress_ + kDmaPoolSize) > 0x100000000ull)) {
       reason = "the controller addresses 32 bits and its memory is above four gigabytes";
       return false;
     }
 
-    // A page of engine structures and a share of what is left to move data through, per port that
-    // the controller says exists.
+    // One page of engine structures and a share of the rest for data, for each port the controller
+    // reports.
     unsigned count = 0;
     for (unsigned index = 0; index < kMaximumPorts; ++index) {
       count += (implemented >> index) & 1;
@@ -569,7 +564,7 @@ private:
     return true;
   }
 
-  // Stops a port's engines. Both have to be idle before the addresses they read can be changed.
+  // Stops a port's engines. Both must be idle before the addresses they use can be changed.
   bool idlePort(Port &port) {
     auto command = read32(port.registers, kPortCommand);
     if (command & kPortCommandStart) {
@@ -590,8 +585,7 @@ private:
 
   void startPort(Port &port, bool staggered) {
     if (!idlePort(port)) {
-      base::logWarning("%s port %u would not go idle and is left alone.", name_.c_str(),
-                       port.index);
+      base::logWarning("%s port %u did not go idle; leaving it.", name_.c_str(), port.index);
       return;
     }
 
@@ -602,20 +596,20 @@ private:
     write32(port.registers, kPortFisBaseUpper,
             static_cast<uint32_t>((port.engineAddress + kReceivedFisOffset) >> 32));
 
-    // Power and spin-up first, because a staggered controller leaves its ports unpowered and a
-    // device that is not spinning never reports a detection. Both bits are ignored by a controller
-    // that does not implement them.
+    // Power and spin-up first: with staggered spin-up, ports start unpowered, and a device that is
+    // not spinning never reports detection. Controllers that do not implement these bits ignore
+    // them.
     auto command = read32(port.registers, kPortCommand);
     command |= kPortCommandPowerOn;
     if (staggered) {
       command |= kPortCommandSpinUp;
     }
 
-    // Receiving frames has to be on before the link comes up: the device's first frame is what
-    // writes the signature register, and a controller that is not receiving drops it.
+    // Frame reception must be on before the link comes up: the device's first frame writes the
+    // signature register, and a controller not receiving drops it.
     write32(port.registers, kPortCommand, command | kPortCommandFisEnable);
     if (!wait32(port.registers, kPortCommand, kPortCommandFisRunning, kPortCommandFisRunning)) {
-      base::logWarning("%s port %u would not start receiving frames.", name_.c_str(), port.index);
+      base::logWarning("%s port %u did not start receiving frames.", name_.c_str(), port.index);
       return;
     }
 
@@ -623,11 +617,10 @@ private:
     write32(port.registers, kPortInterruptStatus, read32(port.registers, kPortInterruptStatus));
     write32(port.registers, kPortInterruptEnable, kPortInterruptEnabled);
 
-    // Whether anything is on the link, waiting only where something might be. Detection reads 0 for
-    // a port with nothing attached, and that answer is final -- so an empty port costs nothing
-    // here. It reads 1 while the physical layer is still negotiating, which is what a disk that has
-    // only just been powered reports and what the wait below is for; QEMU never shows it, and a
-    // machine with a real disk in it does.
+    // Checks for a device on the link, waiting only if one might be there. Detection reads 0 for an
+    // empty port, which is final, so empty ports cost nothing. It reads 1 while the physical layer
+    // is still negotiating, as a just-powered disk reports; the wait below is for that. QEMU never
+    // shows it, but real hardware does.
     for (unsigned attempt = 0; attempt < kDetectionAttempts; ++attempt) {
       if ((read32(port.registers, kPortSataStatus) & kSataStatusDetectionMask) !=
           kSataStatusDetectionNegotiating) {
@@ -642,10 +635,10 @@ private:
       return;
     }
 
-    // The device has to have finished whatever it was doing before a command can be issued into
-    // the task file registers it is still holding.
+    // The device must finish any work in progress before a command can be issued into the task file
+    // registers it still holds.
     if (!wait32(port.registers, kPortTaskFile, kTaskFileBusy | kTaskFileDataRequest, 0)) {
-      base::logWarning("%s port %u is occupied by a device that will not go ready.", name_.c_str(),
+      base::logWarning("%s port %u has a device that did not become ready.", name_.c_str(),
                        port.index);
       return;
     }
@@ -658,13 +651,11 @@ private:
     write32(port.registers, kPortCommand, read32(port.registers, kPortCommand) | kPortCommandStart);
   }
 
-  // Puts a port back in a state that will take a command, after one ended in an error or was
-  // abandoned. The engine may still own the abandoned slot, so it is stopped rather than reissued
-  // into.
+  // Restores a port to a state that accepts commands after one failed or was abandoned. The engine
+  // may still own the abandoned slot, so it is stopped rather than reissued into.
   void recover(Port &port) {
     if (!idlePort(port)) {
-      base::logError("%s port %u will not go idle and is being left stopped.", name_.c_str(),
-                     port.index);
+      base::logError("%s port %u did not go idle; leaving it stopped.", name_.c_str(), port.index);
       port.online = false;
       return;
     }
@@ -673,7 +664,7 @@ private:
     write32(port.registers, kPortInterruptStatus, read32(port.registers, kPortInterruptStatus));
 
     if (!wait32(port.registers, kPortTaskFile, kTaskFileBusy | kTaskFileDataRequest, 0)) {
-      base::logError("%s port %u holds a device that will not clear its task file.", name_.c_str(),
+      base::logError("%s port %u has a device that did not clear its task file.", name_.c_str(),
                      port.index);
       port.online = false;
       return;
@@ -683,9 +674,8 @@ private:
             read32(port.registers, kPortCommand) | kPortCommandFisEnable | kPortCommandStart);
   }
 
-  // What a link generation runs at, as the rate rather than the number: generation 1 is 1.5 Gb/s
-  // and not 1, so a log line that printed the generation would be quietly wrong about two of the
-  // three.
+  // A link generation's rate rather than its number: generation 1 is 1.5 Gb/s, so printing the
+  // number would be wrong for two of the three.
   static const char *generationRate(unsigned generation) {
     switch (generation) {
     case 1:
@@ -718,16 +708,16 @@ private:
     }
   }
 
-  // Every port whose bit is set in the controller's own status, and what its command did.
+  // Handles every port with its bit set in the controller's status, completing its command.
   //
-  // One of these rather than each command awaiting the line itself: the interrupt is the
-  // controller's and not a port's, so a command that waited on it directly would wake for every
-  // other port's completion as well.
+  // One handler rather than each command waiting on the line: the interrupt belongs to the
+  // controller, not a port, so a command waiting directly would wake for every other port's
+  // completion too.
   base::Task pump() {
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_);
       if (status != SystemCallError::kSuccess) {
-        base::logWarning("%s's interrupt stopped answering with %ld.", name_.c_str(),
+        base::logWarning("Waiting for %s's interrupt failed with %ld.", name_.c_str(),
                          static_cast<long>(status));
         for (auto &port : ports_) {
           port->online = false;
@@ -745,9 +735,9 @@ private:
           continue;
         }
 
-        // The port's own status first and the controller's second, which is the order the
-        // specification gives: clearing the controller's bit while the port still asserts would
-        // leave the line raised with nothing to acknowledge it.
+        // The port's status first, then the controller's, in the order the specification gives:
+        // clearing the controller's bit while the port still asserts would leave the line raised
+        // with nothing to acknowledge it.
         auto reported = read32(port->registers, kPortInterruptStatus);
         write32(port->registers, kPortInterruptStatus, reported);
         finish(*port, reported);
@@ -758,7 +748,7 @@ private:
     }
   }
 
-  // What one port's report means for the command in it.
+  // Applies one port's status to its current command.
   void finish(Port &port, uint32_t reported) {
     auto &completion = port.completion;
     if (!completion.active || completion.done) {
@@ -769,15 +759,14 @@ private:
     auto issued = read32(port.registers, kPortCommandIssue) & (1u << kCommandSlot);
     auto failed = (reported & kPortInterruptFatal) || (taskFile & kTaskFileError);
 
-    // A command that is neither finished nor failed is one whose slot the engine still owns: the
-    // frame that arrived was a step of it and not its end.
+    // A command neither finished nor failed still owns its slot: the frame that arrived was an
+    // intermediate step.
     if (issued && !failed) {
       return;
     }
 
-    // The byte count the engine wrote, which is ordinary memory rather than a register: the reads
-    // above are what established that the command is over, and this must not be taken from before
-    // them.
+    // The byte count the engine wrote, which is ordinary memory rather than a register; it must be
+    // read only after the reads above established that the command is over.
     std::atomic_thread_fence(std::memory_order_seq_cst);
 
     auto *header =
@@ -789,7 +778,7 @@ private:
     complete(completion);
   }
 
-  // Each port with a device on it, said to the manager so that a disk driver can be given one.
+  // Publishes each port with a device to the manager, so a disk driver can take it.
   base::Task enumerate() {
     unsigned published = 0;
     for (auto &port : ports_) {
@@ -805,8 +794,7 @@ private:
           kind = "enclosure processor";
         }
 
-        base::logInfo("%s port %u holds a %s, which nothing here drives.", name_.c_str(),
-                      port->index, kind);
+        base::logInfo("%s port %u has an unsupported %s.", name_.c_str(), port->index, kind);
         continue;
       }
 
@@ -821,9 +809,9 @@ private:
       auto childName = name_ + "/port" + std::to_string(port->index);
       request.setName(capnp::Text::Reader(childName.data(), childName.size()));
 
-      // The command set the device answers, and nothing finer. A disk is a disk whatever is
-      // printed on it: what distinguishes one from another is in its IDENTIFY answer, which is the
-      // disk driver's to read and not this driver's to publish an identifier from.
+      // Only the command set the device implements. Individual disks are distinguished by their
+      // IDENTIFY data, which the disk driver reads; this driver does not publish identifiers from
+      // it.
       std::string identifier = port->atapi ? "ata:packet" : "ata:disk";
       auto names = request.initIdentifiers(1);
       names.set(0, capnp::Text::Reader(identifier.data(), identifier.size()));
@@ -855,7 +843,7 @@ private:
 
     auto finished = co_await manager_->enumeratedRequest().send();
     if (!finished.ok()) {
-      base::logError("Saying %s is enumerated failed with %ld.", name_.c_str(),
+      base::logError("Reporting %s enumeration complete failed with %ld.", name_.c_str(),
                      static_cast<long>(finished.status()));
     }
 
@@ -885,8 +873,8 @@ private:
   bool wide_ = false;
   uint64_t serial_ = 0;
 
-  // Stable addresses, because a port's lock and completion are referred to across suspensions and
-  // a vector that grew would move them out from under one.
+  // Stable addresses, since a port's lock and completion are referenced across suspensions and a
+  // growing vector would move them.
   std::vector<std::unique_ptr<Port>> ports_;
 
   base::Channel told_;
@@ -932,8 +920,8 @@ base::rpc::Handled PortService::command(CommandContext context) {
     co_return;
   }
 
-  // The engine's byte count is one less than the length and has to be even, so an odd length is
-  // not a transfer this can ask for.
+  // The engine's byte count field is length minus one and must be even, so odd lengths are not
+  // supported.
   if (length && (!buffer.valid() || (length & 1))) {
     context.fail(SystemCallError::kInvalid);
     co_return;
@@ -945,8 +933,8 @@ base::rpc::Handled PortService::command(CommandContext context) {
   }
 
   try {
-    // Mapped here and copied there: reaching the caller's pages can fail, and doing it before the
-    // port is claimed keeps a failure off the one path that has to hold the port's lock.
+    // Mapped before claiming the port: mapping the caller's pages can fail, and doing it first
+    // keeps the failure off the path that holds the port's lock.
     std::unique_ptr<Window> window;
     Transfer transfer;
     if (length) {
@@ -990,7 +978,7 @@ base::rpc::Handled PortService::command(CommandContext context) {
   co_return;
 }
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Controller &driver)
@@ -1015,13 +1003,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -1032,6 +1020,6 @@ int main(int, char *[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

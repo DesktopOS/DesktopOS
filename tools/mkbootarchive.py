@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Pack the boot archive -- the single path tree the kernel is handed at boot.
+"""Pack the boot archive: the single path tree the kernel receives at boot.
 
-This replaces the list of separate boot loader modules that used to carry one file each.
-One blob rather than N is what makes the same set of files deliverable on machines whose
-firmware has no concept of multiple modules: the PC's EFI loader reads it off the boot volume,
-ARM board gets it as a ramdisk pointed at by the device tree.
-Only the delivery differs; common/boot_archive.cpp is the reader on both sides of the system.
+One blob rather than separate modules lets the same files be delivered on machines whose firmware
+has no concept of multiple modules: the PC's EFI loader reads it from the boot volume, and the ARM
+board receives it as a ramdisk referenced by the devicetree. Only delivery differs;
+common/boot_archive.cpp is the reader on both sides of the system.
 
 Format (little-endian throughout; common/boot_archive.cpp mirrors it):
 
@@ -24,22 +23,22 @@ Format (little-endian throughout; common/boot_archive.cpp mirrors it):
         uint64   offset              from the start of the archive
         uint64   size                payload bytes, excluding padding
 
-headerSize and entrySize are stored rather than assumed so that a later version can append
-fields to either structure without breaking a reader that steps by them.
+headerSize and entrySize are stored rather than assumed, so a later version can append fields to
+either structure without breaking a reader that steps by them.
 
-Two guarantees the kernel relies on:
+Two guarantees the system relies on:
 
-  * Every payload starts at a multiple of payloadAlignment (4096 by default), so an image
-    can eventually be mapped in place rather than copied out of the archive.
-  * All padding is zero, and every payload is followed by at least one zero byte -- note the
-    `+ 1` in the layout loop below. That is what lets a text payload be handed to a parser as
-    a C string without first copying it somewhere NUL-terminated.
+  * Every payload starts at a multiple of payloadAlignment (4096 by default), so files can be
+    mapped in place rather than copied out of the archive.
+  * All padding is zero, and every payload is followed by at least one zero byte (note the
+    `+ 1` in the layout loop below), so a text payload can be passed to a parser as a C string
+    without copying it.
 
-Directories are implicit in the paths. The reader can enumerate the direct files in one without
-storing directory records, and an empty directory therefore has no representation in this archive.
+Directories are implicit in the paths. The reader enumerates a directory's files without
+directory records, so an empty directory cannot be represented.
 
-Entries are written in the order given on the command line. Nothing here depends on the clock or
-the filesystem beyond file contents, so the output is reproducible.
+Entries are written in command-line order. Nothing depends on the clock or file system metadata,
+so the output is reproducible.
 """
 
 from __future__ import annotations
@@ -67,7 +66,7 @@ def build(entries: list[tuple[str, bytes]], alignment: int) -> bytes:
     table_end = HEADER_SIZE + ENTRY_SIZE * len(entries)
 
     # The +1 is the guaranteed trailing zero byte: a payload that is an exact multiple of the
-    # alignment still gets a full block of padding after it.
+    # alignment still gets a full block of padding.
     offset = align_up(table_end, alignment)
     placed = []
     for _, data in entries:

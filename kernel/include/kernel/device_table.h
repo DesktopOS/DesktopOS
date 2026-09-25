@@ -13,25 +13,22 @@
 
 namespace desktop::kernel {
 
-// The table, kept as a pageset so that user space can read what the kernel found. Machine-specific
-// startup fills this in once there is a heap to build it with and an enumerator has something to
-// say; nothing releases it, because there is no second copy to hand out later.
+// The device table, kept as a pageset so user space can read what the kernel found. Machine startup
+// builds it once there is a heap and an enumerator has results; it is never released, since there
+// is no second copy.
 //
-// Null on a machine whose startup has not been taught to build one, which is answered as kNotFound
-// rather than as an empty table: a program that asks and is told nothing is a program that can say
-// so, where one handed a table with no devices in it cannot tell that apart from a machine that
-// has none.
+// Null on machines whose startup does not build one, which is reported as kNotFound rather than as
+// an empty table, so a program can distinguish "not provided" from "no devices".
 extern PagesetRef DeviceTablePageset;
 
-// One device, as an enumerator accumulates it.
+// One device, as an enumerator collects it.
 //
-// Filled rather than constructed, because that is how both enumerators find one: a devicetree node
-// and an ACPI device both arrive as properties in whatever order the firmware wrote them, and the
-// answer to what the device is is not complete until the node closes.
+// Filled in field by field rather than constructed, because both enumerators discover a device that
+// way: devicetree nodes and ACPI devices arrive as properties in whatever order the firmware wrote
+// them, and the description is only complete when the node closes.
 //
-// Identifiers go in most specific first. Nothing here sorts them -- both firmware descriptions
-// already order them that way, and inventing an order would be inventing a specificity ranking the
-// kernel has no way to know.
+// Identifiers go in most specific first. Nothing sorts them: both firmware formats already order
+// them that way, and the kernel has no basis for any other ranking.
 struct DeviceTableEntry {
   uint32_t parent = DeviceTable::kNoNode;
   std::string name;
@@ -58,27 +55,25 @@ struct DeviceTableEntry {
     framebuffer = {};
   }
 
-  // A device worth writing down is one something could match. A node with no identifiers is a
-  // container the firmware used to organise its own description, and putting it in the table would
-  // be putting a thing no driver can ever claim in front of every driver that looks.
+  // Only devices a driver could match are recorded. A node with no identifiers is a container the
+  // firmware used to organize its description, which no driver can claim.
   bool describesDevice() const { return !identifiers.empty(); }
 };
 
-// Collects devices on the kernel heap and writes the blob out once.
+// Collects devices on the kernel heap and writes the table out once.
 //
-// Two passes over the heap rather than one over a fixed buffer, because nothing knows how large the
-// table is until the enumerator has finished and a cap chosen in advance is either wasteful or the
-// reason a machine's last few devices are missing.
+// Heap storage rather than a fixed buffer, since the table's size is unknown until enumeration
+// finishes, and any fixed cap would either waste memory or drop a machine's last devices.
 class DeviceTableBuilder {
 public:
-  // The index the device was given, which is what a child names as its parent.
+  // Returns the device's index, which children use to name their parent.
   uint32_t add(const DeviceTableEntry &device);
 
   size_t count() const { return devices_.size(); }
 
-  // Writes the table into pages of its own and installs it as DeviceTablePageset. False when there
-  // is no memory for it, which is reported rather than fatal: a machine that boots without a device
-  // table boots without drivers, and saying so is more use than a panic.
+  // Writes the table into its own pages and installs it as DeviceTablePageset. Returns false if
+  // there is no memory, which is reported rather than fatal: a machine without a device table boots
+  // without drivers, and reporting that is more useful than a panic.
   bool build();
 
 private:

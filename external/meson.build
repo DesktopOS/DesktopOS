@@ -1,42 +1,28 @@
 #############################################################
 #   LLVM runtime libraries
 #
-#   libc++, libc++abi and libunwind are consumed straight out of the
-#   llvm-project submodule. Nothing is patched: every knob is set either in the
-#   generated __config_site below or with a -D from the root meson.build. If a
-#   genuine source patch ever becomes unavoidable, add it here as an explicit,
-#   commented step rather than editing the submodule in place -- an in-place
-#   edit is invisible to `git status` at the top level and will be silently
-#   reverted by the next `git submodule update`.
+#   libc++, libc++abi and libunwind are built directly from the llvm-project
+#   submodule, unpatched: every option is set in the generated __config_site
+#   below or with a -D from the root meson.build. If a source patch ever becomes
+#   unavoidable, add it here as an explicit, commented step rather than editing
+#   the submodule in place, since an in-place edit is invisible to `git status`
+#   at the top level and is reverted by the next `git submodule update`.
 #
-#   The private copies these replaced were an LLVM 8 development snapshot from
-#   2018 for libc++ and libc++abi, and a 2016 snapshot for libunwind. Only
-#   libunwind had ever been patched, in two places, and neither patch survives:
-#
-#     assembly.h        undefined __USER_LABEL_PREFIX__ to empty. The clang
-#                       -target x86_64-pc-elf used here already defines it
-#                       empty, so this was a no-op by the time it was removed.
-#     AddressSpace.hpp  deleted the __CloudABI__/__FreeBSD__/__linux__/
-#                       __NetBSD__ gate around the <link.h> and DWARF-index
-#                       block, to reach code the OS check was hiding from a
-#                       bare "elf" triple. Upstream restructured that gate into
-#                       _LIBUNWIND_USE_DL_ITERATE_PHDR, and src/config.h now
-#                       sets it in the catch-all "assume an ELF system with a
-#                       dl_iterate_phdr function" branch -- which is the branch
-#                       this target lands in. The kernel supplies
-#                       dl_iterate_phdr (see kernel/runtime/ElfExecutable.cpp),
-#                       so this is correct rather than merely convenient.
+#   libunwind's DWARF index lookup uses _LIBUNWIND_USE_DL_ITERATE_PHDR, which
+#   src/config.h sets in its catch-all "ELF system with dl_iterate_phdr" branch,
+#   the branch this target uses. The kernel provides dl_iterate_phdr in
+#   kernel/runtime/interop.cpp.
 #############################################################
 
 fs = import('fs')
 
 llvm = meson.current_source_dir() / 'llvm-project'
 
-# A submodule that was never initialised produces an empty directory, and the
-# resulting error is otherwise a wall of "file not found" from files() below.
+# An uninitialized submodule is an empty directory, and the error would otherwise be a flood of
+# "file not found" from files() below.
 #
-# Not --depth 1: the pin is a release tag some way behind the tip of main, and
-# a shallow fetch cannot reach it. This clone is large and slow.
+# Not --depth 1: the pin is a release tag well behind main, which a shallow fetch cannot reach. The
+# clone is large and slow.
 if not fs.exists(llvm / 'libcxx' / 'include' / '__config')
   error(
     'The llvm-project submodule is empty.\n' + 'Populate it with:  git submodule update --init external/llvm-project',
@@ -50,48 +36,41 @@ libunwind_src = llvm / 'libunwind' / 'src'
 libcxx_src = llvm / 'libcxx' / 'src'
 libcxxabi_src = llvm / 'libcxxabi' / 'src'
 
-# Two different include roots, and mixing them up produces a wall of
-# "file not found" from the generated headers.
+# Two different include roots; mixing them up produces a flood of "file not found" from the
+# generated headers.
 #
-# llvm_libc_include is the root llvm-libc's own sources compile against: they
-# spell their includes "src/__support/...", "hdr/..." and
-# "include/llvm-libc-types/...", all relative to the libc directory itself. It
-# is also where libc++ finds the <shared/...> headers it pulls in.
+# llvm_libc_include is the root llvm-libc's own sources compile against: they include
+# "src/__support/...", "hdr/..." and "include/llvm-libc-types/...", relative to the libc directory.
+# libc++ also finds the <shared/...> headers there.
 #
-# llvm_libc_headers_root is what *consumers* need. The generated public headers
-# include "__llvm-libc-common.h" and "llvm-libc-macros/...", which live one
-# level down in include/.
+# llvm_libc_headers_root is what consumers need. The generated public headers include
+# "__llvm-libc-common.h" and "llvm-libc-macros/...", one level down in include/.
 llvm_libc_include = llvm / 'libc'
 llvm_libc_headers_root = llvm / 'libc' / 'include'
 
 #############################################################
 # __config_site
 #
-# libc++ 8 could be configured entirely with -D on the command line. libc++ 22
-# cannot: <__config> includes <__config_site> unconditionally, several knobs
-# are #cmakedefine01 booleans that must be present as 0 or 1 rather than merely
-# absent, and __configuration/hardening.h #errors outright if the hardening and
-# assertion defaults are missing.
+# libc++ cannot be configured with -D flags alone: <__config> includes
+# <__config_site> unconditionally, several options are #cmakedefine01 booleans
+# that must be 0 or 1 rather than absent, and __configuration/hardening.h fails
+# if the hardening and assertion defaults are missing.
 #
-# Upstream's own __config_site.in is used as the template rather than a
-# hand-written header, so that a knob added upstream appears here on the next
-# submodule bump instead of being silently missed. Meson's 'cmake@' format
-# understands both #cmakedefine and #cmakedefine01, and renders anything left
-# unset as 0 or /* #undef */ exactly as CMake would.
+# Upstream's __config_site.in is the template rather than a hand-written header,
+# so an option added upstream appears on the next submodule bump instead of
+# being missed. Meson's 'cmake@' format handles #cmakedefine and
+# #cmakedefine01, rendering unset values as 0 or /* #undef */ as CMake would.
 #############################################################
 
 libcxx_config = configuration_data()
 
-# ABI. Version 1 with namespace __1 is the stable configuration and matches
-# what the 2018 copy produced, so mangled names in existing kernel symbols and
-# in Kernel.dbg do not move.
+# ABI version 1 with namespace __1, the stable configuration.
 libcxx_config.set('_LIBCPP_ABI_VERSION', 1)
 libcxx_config.set('_LIBCPP_ABI_NAMESPACE', '__1')
 libcxx_config.set('_LIBCPP_ABI_FORCE_ITANIUM', 0)
 libcxx_config.set('_LIBCPP_ABI_FORCE_MICROSOFT', 0)
 
-# Threading. kernel/stdc is musl, including its pthread implementation, which
-# is what libc++ drives through the pthread thread API.
+# Threading, through the pthread API, which the kernel implements in kernel/runtime/pthread.cpp.
 libcxx_config.set('_LIBCPP_HAS_THREADS', 1)
 libcxx_config.set('_LIBCPP_HAS_MONOTONIC_CLOCK', 1)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_PTHREAD', 1)
@@ -99,69 +78,54 @@ libcxx_config.set('_LIBCPP_HAS_THREAD_API_EXTERNAL', 0)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_C11', 0)
 
-# C library. Off since the move to llvm-libc: the only things this switch still
-# controls in libc++ 22 are __mbstate_t.h, which reaches for musl's private
-# <bits/alltypes.h>, and config_elast.h. Both have a better answer now --
-# llvm-libc's <wchar.h> provides mbstate_t through the ordinary
-# __has_include_next path, and config_elast.h has an explicit __LLVM_LIBC__
-# branch. That macro comes from __llvm-libc-common.h, which every generated
-# header includes, so libc++ identifies the C library on its own.
+# C library. Off: the musl switch controls __mbstate_t.h, which expects musl's private
+# <bits/alltypes.h>, and config_elast.h; llvm-libc's <wchar.h> provides mbstate_t through the normal
+# __has_include_next path, and config_elast.h has an __LLVM_LIBC__ branch.
 libcxx_config.set('_LIBCPP_HAS_MUSL_LIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_PICOLIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_NEWLIB', 0)
-# On, which is the whole of how libc++ 23 identifies the C library underneath
-# it. It picks the locale backend -- __locale_dir/support/llvm_libc.h, which
-# is setlocale and the no_locale fallbacks rather than the *_l surface no
-# freestanding libc has -- as well as mbstate_t, config_elast.h and the two
-# llvm-libc pthread extensions that common-include/libc/pthread.h answers.
+# The switch libc++ uses to identify the C library. It selects the locale backend
+# (__locale_dir/support/llvm_libc.h, setlocale plus the no_locale fallbacks rather than the *_l
+# functions a freestanding libc lacks), and handles mbstate_t, config_elast.h and the two llvm-libc
+# pthread extensions common-include/libc/pthread.h provides.
 libcxx_config.set('_LIBCPP_LIBC_LLVM_LIBC', 1)
 
-# Pieces a freestanding kernel has no backing for. There is no filesystem and
-# no entropy source behind std::random_device; asking for either should be a
-# compile error rather than a link-time surprise.
+# Features the kernel has nothing to back: no file system and no entropy source for
+# std::random_device. Using either should be a compile error rather than a link failure.
 libcxx_config.set('_LIBCPP_HAS_FILESYSTEM', 0)
 libcxx_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
 libcxx_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
 
-# Localization is kept, because the 2018 configuration had it: locale.cpp and
-# ios.cpp were both in the old source list, and kernel code uses the narrow
-# stream and locale machinery they support -- kernel objects reference
-# basic_istream<char>, std::locale and ios_base::init directly.
+# Localization is enabled: kernel code uses the narrow stream and locale machinery from locale.cpp
+# and ios.cpp, and kernel objects reference basic_istream<char>, std::locale and ios_base::init
+# directly.
 libcxx_config.set('_LIBCPP_HAS_LOCALIZATION', 1)
 libcxx_config.set('_LIBCPP_HAS_UNICODE', 1)
 
-# Wide characters, on the other hand, are used by nothing: there is not a single
-# wchar_t, std::wstring or wide stream anywhere in kernel/ or drivers/. The only
-# thing that wanted them was libc++'s own locale.cpp, whose wide facets pulled in
-# a dozen *_l entry points (iswspace_l, towupper_l, wcscoll_l, wcsxfrm_l,
-# swprintf, ...) that the C library then had to supply. Turning them off costs
-# nothing here and removes that entire demand.
+# Wide characters are unused: no wchar_t, std::wstring or wide stream appears in the kernel. Only
+# libc++'s own locale.cpp would need them, and its wide facets require a dozen *_l functions
+# (iswspace_l, towupper_l, wcscoll_l, wcsxfrm_l, swprintf, ...) the C library would have to supply.
+# Disabling them costs nothing.
 libcxx_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 0)
 
 libcxx_config.set('_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS', 0)
 libcxx_config.set('_LIBCPP_INSTRUMENTED_WITH_ASAN', 0)
 
-# Serial is the only backend that does not want a thread pool underneath it.
+# Serial is the only backend that needs no thread pool.
 libcxx_config.set('_LIBCPP_PSTL_BACKEND_SERIAL', true)
 
-# Hardening off, matching the old build: these checks are on the hot path of
-# every container access, and a kernel that traps inside libc++ before the
-# panic path is initialised reports nothing useful. Revisit once there is a
-# working __libcpp_verbose_abort that can reach the serial console.
+# Hardening off: the checks are on the hot path of every container access, and a kernel trapping
+# inside libc++ before the panic path is initialized reports nothing useful. Revisit once
+# __libcpp_verbose_abort can reach the debug console.
 libcxx_config.set('_LIBCPP_HARDENING_MODE_DEFAULT', '_LIBCPP_HARDENING_MODE_NONE')
 libcxx_config.set('_LIBCPP_ASSERTION_SEMANTIC_DEFAULT', '_LIBCPP_ASSERTION_SEMANTIC_IGNORE')
 
 libcxx_config.set('_LIBCPP_ABI_DEFINES', '')
 
-# std::unary_function was removed in C++17. libc++ 8 still defined it
-# unconditionally, which is why common-include/json (cajun) compiled here for
-# years: Object::Finder derives from it, purely for typedefs nothing reads.
-# json is vendored, so the fix goes here rather than in its source.
-#
-# This is a deprecated escape hatch and upstream will eventually drop it. When
-# that happens the choice is to patch cajun's two `: public std::unary_function`
-# bases away or to replace the library; there is no third option, so do not
-# treat this line as permanent.
+# Re-enables std::unary_function and std::binary_function, removed in C++17. No first-party code
+# uses them now (the vendored JSON library that needed them is gone); removing this needs a full
+# build of every consumer to confirm nothing else does. Upstream will eventually drop the escape
+# hatch.
 libcxx_config.set(
   '_LIBCPP_EXTRA_SITE_DEFINES',
   '#define _LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION',
@@ -174,26 +138,23 @@ configure_file(
   format: 'cmake@',
 )
 
-# <__assert> includes <__assertion_handler>, which does not exist in the source
-# tree under that name: it is a vendor extension point, and upstream's CMake
-# copies whichever file LIBCXX_ASSERTION_HANDLER_FILE names into the generated
-# include directory verbatim (configure_file ... COPYONLY). Take the stock LLVM
-# one. With _LIBCPP_ASSERTION_SEMANTIC_DEFAULT set to IGNORE above it expands
-# to ((void)0), so this costs nothing; replacing it with a handler that reaches
-# kernel/machine is the natural way to turn hardening on later.
+# <__assert> includes <__assertion_handler>, which is not in the source tree under that name: it is
+# a vendor extension point, and upstream's CMake copies the file LIBCXX_ASSERTION_HANDLER_FILE names
+# into the generated include directory (configure_file ... COPYONLY). This takes the stock LLVM one.
+# With _LIBCPP_ASSERTION_SEMANTIC_DEFAULT set to IGNORE above, it expands to ((void)0); replacing it
+# with a handler reaching kernel/machine is how hardening would be enabled.
 configure_file(
   input: 'llvm-project/libcxx/vendor/llvm/default_assertion_handler.in',
   output: '__assertion_handler',
   copy: true,
 )
 
-# <__config_site> is included unqualified, so the directory holding the
-# generated header goes on the include path ahead of nothing in particular --
-# it is the only file there.
+# <__config_site> is included unqualified, so its directory, which contains only that file, goes on
+# the include path.
 libcxx_config_include = meson.current_build_dir()
 
-# User mode's, which is a different configuration of the same library and so
-# needs an include directory of its own. See the header comment there.
+# User space's configuration of the same library, which needs its own include directory. See the
+# header comment there.
 subdir('libcxx-user')
 
 #############################################################
@@ -215,17 +176,15 @@ toml_include = ['-isystem' + toml11 / 'include']
 #############################################################
 # Source lists
 #
-# Deliberately a subset, and the subset both configurations share. Upstream
-# builds 45 libc++ translation units; the ones left out here either need a
-# filesystem, a random_device, or the global iostream objects, none of which the
-# kernel has. User mode has two of the three and adds them back in
-# libcxx_user_sources below. The kernel is linked with --whole-archive, so an
-# unused translation unit is not free: every undefined symbol it names has to
-# resolve.
+# The subset of libc++ both configurations share. The omitted translation units
+# need a file system, random_device or the global iostream objects, none of
+# which the kernel has; user space adds some back in libcxx_user_sources below.
+# The kernel links with --whole-archive, so an unused translation unit is not
+# free: every symbol it references must resolve.
 #
-# Paths are relative to this directory because Meson's files() refuses to
-# escape upward with '..', which is the whole reason this file exists rather
-# than the lists living in kernel/meson.build beside the sources they join.
+# Paths are relative to this directory because Meson's files() cannot reach
+# upward with '..', which is why these lists live here rather than in
+# kernel/meson.build.
 #############################################################
 
 libcxx_sources = files(
@@ -259,9 +218,7 @@ libcxx_sources = files(
   'llvm-project/libcxx/src/ostream.cpp',
   'llvm-project/libcxx/src/random_shuffle.cpp',
   'llvm-project/libcxx/src/regex.cpp',
-  # Ryu is the float-to-chars backend. It lives in its own subdirectory in
-  # libc++ 22 and did not exist at all in the 2018 copy; without it, charconv.cpp
-  # links to nothing.
+  # Ryu is the float-to-chars backend, in its own subdirectory; charconv.cpp needs it.
   'llvm-project/libcxx/src/ryu/d2fixed.cpp',
   'llvm-project/libcxx/src/ryu/d2s.cpp',
   'llvm-project/libcxx/src/ryu/f2s.cpp',
@@ -278,19 +235,18 @@ libcxx_sources = files(
   'llvm-project/libcxx/src/verbose_abort.cpp',
 )
 
-# What user mode adds. The global stream objects are the reason a program wants
-# libc++ at all, and they need a C library with stdio behind them -- which mlibc
-# is and the kernel's freestanding llvm-libc build is not asked to be.
+# What user space adds. The global stream objects are a main reason programs use libc++, and they
+# need a C library with stdio, which mlibc provides and the kernel's freestanding llvm-libc build
+# does not.
 #
-# The filesystem sources go with them because user mode has _LIBCPP_HAS_FILESYSTEM
-# on and the kernel does not; see the comment on that switch in
-# libcxx-user/meson.build for what is and is not behind it. int128_builtins.cpp
-# is left out of the directory: it is a compiler-rt builtin that lives here for
-# historical reasons, and library/compiler-rt already supplies it.
+# The file system sources are included because user space enables _LIBCPP_HAS_FILESYSTEM and the
+# kernel does not; see that switch in libcxx-user/meson.build for what it covers.
+# int128_builtins.cpp is omitted: it is a compiler-rt builtin kept in libc++ for historical reasons,
+# and library/compiler-rt supplies it.
 #
-# random.cpp and print.cpp stay out: random_device has no entropy source, and
-# print needs a terminal to size. fstream.cpp is absent because it holds nothing
-# outside _LIBCPP_WIN32API -- <fstream> itself is entirely inline.
+# random.cpp and print.cpp are not built. print needs a terminal size; random.cpp's
+# std::random_device could now use getentropy, but nothing has needed it. fstream.cpp is omitted
+# because it contains nothing outside _LIBCPP_WIN32API; <fstream> is entirely inline.
 libcxx_user_sources = files(
   'llvm-project/libcxx/src/filesystem/directory_entry.cpp',
   'llvm-project/libcxx/src/filesystem/directory_iterator.cpp',
@@ -301,14 +257,11 @@ libcxx_user_sources = files(
   'llvm-project/libcxx/src/iostream.cpp',
 )
 
-# cxa_noexception.cpp is the -fno-exceptions build of cxa_exception.cpp and is
-# mutually exclusive with it. cxa_unexpected.cpp, present in the 2018 copy, was
-# removed upstream along with std::unexpected.
+# cxa_noexception.cpp is the -fno-exceptions build of cxa_exception.cpp and excludes it.
 #
-# cxa_exception_storage.cpp is absent on purpose: it would store the exception
-# globals in a thread_local, and this kernel has no TLS runtime to back one.
-# kernel/runtime/cxa_exception_storage.cpp provides __cxa_get_globals and
-# __cxa_get_globals_fast instead, and explains itself at length.
+# cxa_exception_storage.cpp is deliberately omitted: it stores the exception globals in a
+# thread_local, and the kernel has no TLS runtime. kernel/runtime/cxa_exception_storage.cpp provides
+# __cxa_get_globals and __cxa_get_globals_fast instead.
 libcxxabi_sources = files(
   'llvm-project/libcxxabi/src/abort_message.cpp',
   'llvm-project/libcxxabi/src/cxa_aux_runtime.cpp',
@@ -329,15 +282,13 @@ libcxxabi_sources = files(
   'llvm-project/libcxxabi/src/stdlib_typeinfo.cpp',
 )
 
-# Upstream's exception globals, which user mode can use and the kernel cannot:
-# they live in a thread_local, and mlibc allocates a thread control block and
-# sets the thread pointer before main. The kernel substitutes
-# kernel/runtime/cxa_exception_storage.cpp for exactly this reason.
+# Upstream's exception globals, usable in user space but not the kernel: they live in a
+# thread_local, and mlibc allocates a thread control block and sets the thread pointer before main.
+# The kernel uses kernel/runtime/cxa_exception_storage.cpp instead.
 libcxxabi_user_sources = files('llvm-project/libcxxabi/src/cxa_exception_storage.cpp')
 
-# Unwind-EHABI is ARM-only and Unwind-sjlj is for setjmp/longjmp exceptions;
-# both were in the old kernel source list and both compile to nothing on this
-# target, so they are kept for parity rather than for effect.
+# Unwind-EHABI is ARM-only and Unwind-sjlj is for setjmp/longjmp exceptions; both compile to nothing
+# on these targets.
 libunwind_cpp_sources = files(
   'llvm-project/libunwind/src/Unwind-EHABI.cpp',
   'llvm-project/libunwind/src/libunwind.cpp',
@@ -357,27 +308,18 @@ libunwind_asm_sources = files(
 #############################################################
 #   llvm-libc
 #
-#   Replaces the vendored musl that used to live in kernel/stdc. That copy was
-#   stock, unmodified musl -- it had never been adapted to run in ring 0, and it
-#   showed: kernel/stdc/internal/syscall.c was a zero-byte stub added only to
-#   satisfy the old wildcard build, and thread/__futex.c issued a real Linux
-#   `syscall` instruction. Nothing ever trapped because nothing ever contended a
-#   lock (musl's __lock returns immediately while libc.threads_minus_1 is 0), so
-#   the whole threading layer worked by luck rather than by design.
+#   The kernel's C library. The split follows llvm-libc's baremetal support:
+#   llvm-libc supplies the pure computation (string, stdlib, ctype, locale,
+#   strtod, printf, time), and the kernel supplies the parts that need an
+#   operating system, in kernel/runtime/, listed in the "not taken" note below.
 #
-#   The split here is the one llvm-libc's baremetal support is built around:
-#   llvm-libc supplies the parts of the C library that are pure computation --
-#   string, stdlib, ctype, locale, strtod, printf, time -- and the kernel
-#   supplies the parts that need an OS underneath them. Those live in
-#   kernel/runtime/ and are listed in the "deliberately not taken" note below.
-#
-#   There is no upstream x86_64 baremetal configuration: libc/config/baremetal
-#   covers arm, aarch64 and riscv only. So this does not go through llvm-libc's
-#   CMake at all. It compiles the sources directly, exactly as the libc++ and
-#   libunwind sections above already do, and sets by hand the few knobs CMake
-#   would otherwise have supplied (LIBC_NAMESPACE, LIBC_COPT_PUBLIC_PACKAGING,
-#   LIBC_ERRNO_MODE). Being an unsupported target combination, a submodule bump
-#   is more likely to break this than the other three libraries.
+#   There is no upstream x86_64 baremetal configuration (libc/config/baremetal
+#   covers arm, aarch64 and riscv only), so this does not use llvm-libc's CMake.
+#   It compiles the sources directly, as the libc++ and libunwind sections above
+#   do, and sets the few options CMake would supply (LIBC_NAMESPACE,
+#   LIBC_COPT_PUBLIC_PACKAGING, LIBC_ERRNO_MODE). As an unsupported target
+#   combination, it is more likely than the other libraries to break on a
+#   submodule bump.
 #############################################################
 
 #############################################################
@@ -405,16 +347,14 @@ libunwind_asm_sources = files(
 # declared but not built is an unresolved symbol at link time, which is a clear
 # enough failure.
 #
-# Generating rather than committing the output is the point: a committed copy
-# would recreate the vendored-and-drifting situation this replaces.
+# The headers are generated rather than committed, so they cannot drift from
+# the submodule.
 #############################################################
 
-# PyYAML is a genuinely new build prerequisite, and on a Homebrew python it
-# cannot simply be pip-installed: that interpreter is PEP 668 externally
-# managed, and there is no python-pyyaml formula. Hence the hdrgen_python
-# option -- point it at any interpreter that has PyYAML, for instance one from
+# hdrgen needs PyYAML, which cannot simply be pip-installed into Homebrew's Python (PEP 668
+# externally managed, with no python-pyyaml formula). The hdrgen_python option points at any
+# interpreter with PyYAML, so the system interpreter need not be modified. For example:
 #   python3 -m venv .venv && .venv/bin/pip install pyyaml
-# rather than being forced to modify the system interpreter.
 python_module = import('python')
 libc_python = python_module.find_installation(
   get_option('hdrgen_python'),
@@ -432,24 +372,19 @@ endif
 
 hdrgen = files('llvm-project/libc/utils/hdrgen/main.py')
 
-# Meson custom_target outputs cannot contain a path separator, so the <sys/...>
-# headers are generated by a nested subdir instead -- see libc-headers/.
-# Three of llvm-libc's headers are deliberately absent, all for the same
-# reason: their types are defined only for Linux and #error out on anything
-# else. This is the sharpest edge of building an unsupported target.
+# Meson custom_target outputs cannot contain a path separator, so the <sys/...> headers are
+# generated by a nested subdir; see libc-headers/. Three llvm-libc headers are deliberately omitted,
+# since their types are defined only for Linux and #error elsewhere:
 #
-#   pthread.h   llvm-libc-types/__mutex_type.h and pthread_once_t.h both
-#               #error "not defined for the target platform". The kernel owns
-#               <pthread.h> outright instead -- common-include/libc/pthread.h.
-#   threads.h   same __mutex_type. Nothing includes it: libc++ only reaches
-#               for <threads.h> under _LIBCPP_HAS_THREAD_API_C11, which is 0.
-#   signal.h    llvm-libc-types/sigset_t.h wants __NSIGSET_WORDS, a Linux
-#               macro. Nothing outside dead boost branches includes it, so
-#               there is nothing to replace it with; a call site that appears
-#               later should fail loudly rather than find a stub.
+#   pthread.h   llvm-libc-types/__mutex_type.h and pthread_once_t.h both #error "not defined for the target
+#               platform". The kernel provides <pthread.h> itself: common-include/libc/pthread.h.
+#   threads.h   the same __mutex_type. Nothing includes it: libc++ only uses <threads.h> when
+#               _LIBCPP_HAS_THREAD_API_C11 is set, which it is not.
+#   signal.h    llvm-libc-types/sigset_t.h needs __NSIGSET_WORDS, a Linux macro. Only dead Boost branches include
+#               it, so there is no replacement; a new call site should fail loudly rather than find a stub.
 #
-# Every other header in this list was verified to preprocess cleanly on its own
-# against the kernel's real flags, which is worth re-checking after a bump.
+# Every other header in this list was verified to preprocess cleanly on its own with the kernel's
+# flags, which is worth rechecking after a submodule bump.
 libc_headers = [
   'assert',
   'complex',
@@ -484,56 +419,49 @@ libc_headers = [
   'wctype',
 ]
 
-# The generation itself happens one directory down. That subdirectory exists
-# for exactly one reason: a custom_target writes into the build directory of the
-# meson.build that declares it, and these headers need a build directory of
-# their own. Left here, <string.h> and <stdio.h> would land next to the
-# generated __config_site -- which is on the include path early, ahead of
-# common-include/libc, so the supplements there could never shadow anything.
+# Generation happens one directory down, since a custom_target writes into its declaring
+# meson.build's build directory and these headers need their own. Here, <string.h> and <stdio.h>
+# would sit beside the generated __config_site, which is early on the include path, ahead of
+# common-include/libc, so the headers there could not override them.
 subdir('libc-headers')
 
 #############################################################
 # Sources
 #
-# One file per entry point, which is llvm-libc's own layout. Deliberately NOT
-# taken, and supplied by kernel/runtime/ instead:
+# One file per entry point, llvm-libc's own layout. Deliberately not taken, and
+# supplied by the kernel instead:
 #
-#   pthread_*     llvm-libc's implementations are futex-based and Linux-only.
-#                 Its portable fallback, LIBC_THREAD_MODE_SINGLE, makes every
-#                 mutex a no-op that guards nothing -- weaker than the musl it
-#                 replaces, and wrong here, because this kernel is genuinely SMP
-#                 with a preemptive scheduler. The kernel's versions are plain
-#                 atomic spin locks, which is what kernel/sync already uses.
-#   sched_yield   only exists as src/sched/linux/, i.e. a syscall.
+#   pthread_*     llvm-libc's implementations are futex-based and Linux-only,
+#                 and its portable fallback, LIBC_THREAD_MODE_SINGLE, makes
+#                 every mutex a no-op, which is wrong on an SMP kernel with a
+#                 preemptive scheduler. See kernel/runtime/pthread.cpp.
+#   sched_yield   only exists as src/sched/linux/, a system call.
 #   sysconf       likewise src/unistd/linux/.
-#   getenv        llvm-libc's reads LIBC_NAMESPACE::app, the state its Linux
-#                 startup code fills in from the process's stack. There is no
-#                 environment here at all.
+#   getenv        reads LIBC_NAMESPACE::app, filled in by Linux startup code
+#                 from the process stack. The kernel has no environment.
+#   fflush        has only generic and GPU implementations, both needing the
+#                 full __support/File machinery. Kernel output is unbuffered,
+#                 so the kernel's is a no-op.
 #
-# nanosleep, abort, clock_gettime and __assert_fail are in the same category but
-# already existed before this migration, in kernel/kernel/interop.cpp.
-#   fflush        has generic and gpu implementations only, both of which want
-#                 the full __support/File machinery. console::write goes straight
-#                 to the framebuffer, so the kernel's is a no-op.
+# nanosleep, abort, clock_gettime and __assert_fail are also the kernel's, in
+# kernel/kernel/interop.cpp.
 #
-# The stdio entries below take the baremetal variants where they exist: those
-# route through __llvm_libc_stdio_write, which kernel/io/interop.cpp points at
-# the console -- the same destination the writev behind musl's stdio wrote to.
-# The generic ones would pull in __support/File instead. stdout and stderr are
-# among them: the streams are the vendor's cookies, and these two files are the
-# FILE * that names each.
+# The stdio entries below use the baremetal variants where they exist, which
+# write through __llvm_libc_stdio_write; kernel/runtime/interop.cpp directs it
+# to the console. The generic variants would pull in __support/File. stdout and
+# stderr are among them: the streams are vendor cookies, and these two files
+# define the FILE * for each.
 #
-# The *_modular.cpp beside them are not alternatives to the entry points above
-# but the other half of them. llvm-libc marks each printf-family declaration
-# with clang's modular_format attribute, so a call the compiler can see uses no
-# floating point conversion is emitted as a call to __xxx_modular -- the same
-# formatter without the float code linked in. Every entry point the generated
-# header marks that way needs both halves present or the link fails.
+# The *_modular.cpp files are not alternatives to the entry points but their
+# other half. llvm-libc marks each printf-family declaration with clang's
+# modular_format attribute, so a call the compiler sees uses no floating-point
+# conversion becomes a call to __xxx_modular, the formatter without float code.
+# Every entry point marked that way needs both halves or the link fails.
 #
-# Three baremetal files call vendor hooks that the kernel has to answer:
-# OSUtil/baremetal/io.cpp wants __llvm_libc_stdio_read/write and the three
-# stream cookies (kernel/io/interop.cpp), OSUtil/baremetal/exit.cpp wants
-# __llvm_libc_exit, and time/baremetal/timespec_get.cpp wants
+# Three baremetal files call vendor hooks the kernel implements:
+# OSUtil/baremetal/io.cpp needs __llvm_libc_stdio_read/write and the three
+# stream cookies (kernel/runtime/interop.cpp), OSUtil/baremetal/exit.cpp needs
+# __llvm_libc_exit, and time/baremetal/timespec_get.cpp needs
 # __llvm_libc_timespec_get_utc (both in kernel/runtime/libc.cpp).
 #############################################################
 
@@ -620,22 +548,20 @@ libc_sources = files(
 # Compile flags
 #
 # LIBC_NAMESPACE and LIBC_COPT_PUBLIC_PACKAGING are what CMake would pass. The
-# first is the internal namespace everything is defined in; the second is what
-# makes LLVM_LIBC_FUNCTION emit the public C symbol as an alias of it. Without
-# the second, nothing in the archive has an external name and every reference
-# from the kernel goes unresolved.
+# first is the internal namespace everything is defined in; the second makes
+# LLVM_LIBC_FUNCTION emit the public C symbol as an alias. Without it, nothing
+# in the archive has an external name and every kernel reference is unresolved.
 #
-# LIBC_ERRNO_MODE_SHARED is the load-bearing one. The default for a full build
-# is LIBC_ERRNO_MODE_THREAD_LOCAL, and this kernel has no TLS runtime -- no
-# PT_TLS, no FS_BASE -- which is the same wall the libc++abi exception globals
-# hit (see kernel/runtime/cxa_exception_storage.cpp). SHARED makes errno a
-# single global int. That is not C-conforming under threads, and it is the
-# honest description of what the musl build did in practice anyway.
+# LIBC_ERRNO_MODE_SHARED is essential. A full build defaults to
+# LIBC_ERRNO_MODE_THREAD_LOCAL, and the kernel has no TLS runtime (no PT_TLS, no
+# FS_BASE), the same limitation the libc++abi exception globals face (see
+# kernel/runtime/cxa_exception_storage.cpp). SHARED makes errno a single global
+# int, which is not conforming under threads.
 #############################################################
 
-# LIBC_FULL_BUILD selects llvm-libc's own types over an assumed host libc's --
-# hdr/types/FILE.h and the rest of hdr/ switch on it. Without it the sources
-# fall into "overlay mode" and try to include a system <stdio.h>.
+# LIBC_FULL_BUILD selects llvm-libc's own types over an assumed host libc's (hdr/types/FILE.h and
+# the rest of hdr/ switch on it). Without it the sources use "overlay mode" and try to include a
+# system <stdio.h>.
 libc_flags = [
   '-DLIBC_NAMESPACE=__llvm_libc',
   '-DLIBC_COPT_PUBLIC_PACKAGING',
@@ -647,32 +573,26 @@ libc_flags = [
 #############################################################
 #   Boost
 #
-#   Header-only, consumed straight out of the boost submodule. The private copy
-#   this replaced was Boost 1.61 (2016), unpacked as a single installed header
-#   tree under common-include/boost.
+#   Header-only, used directly from the boost submodule.
 #
-#   It had been imported verbatim, but it did not stay that way: the tree-wide
-#   camelCase rename reached into smart_ptr/intrusive_ptr.hpp and renamed the
-#   two customization points it calls, so the kernel defined
-#   intrusivePtrAddRef/intrusivePtrRelease. Upstream calls
-#   intrusive_ptr_add_ref/intrusive_ptr_release and finds them by ADL, so those
-#   two names in desktop/object.h are now an interface with Boost rather than a
-#   style choice -- see the naming exceptions in .clang-tidy.
+#   The kernel defines intrusive_ptr_add_ref and intrusive_ptr_release, which
+#   boost::intrusive_ptr finds by ADL, so those two names in desktop/object.h
+#   are an interface with Boost rather than a style choice; see the naming
+#   exceptions in .clang-tidy.
 #
-#   Boost is a superproject: there is no single include/ directory, and every
-#   library is its own git submodule under libs/ with its own include root.
-#   Only the libraries listed below are initialised. That is what
-#   tools/boostdep computes as the closure of what is actually used -- the
-#   kernel's boost::noncopyable, boost::intrusive and boost::intrusive_ptr, and
-#   the Loader's boost::json:
+#   Boost is a superproject: there is no single include/ directory, and each
+#   library is its own git submodule under libs/ with its own include root. Only
+#   the libraries listed below are initialized, the closure tools/boostdep
+#   computes for what is used (the kernel's boost::noncopyable, boost::intrusive
+#   and boost::intrusive_ptr, and boost::json for manifests and settings):
 #
 #       git -C external/boost submodule update --init tools/boostdep
 #       cd external/boost && for lib in core intrusive smart_ptr json; do
 #           python3 tools/boostdep/depinst/depinst.py -X src -X test -u $lib
 #       done
 #
-#   So a new #include <boost/...> does not simply resolve. Re-run the above for
-#   the library it comes from and add whatever it pulls in to the list.
+#   So a new #include <boost/...> will not resolve until the above is rerun for
+#   its library and the result added to the list.
 #############################################################
 
 boost = meson.current_source_dir() / 'boost'
@@ -685,10 +605,9 @@ boost_libs = [
   'move',
   'smart_ptr',
   'throw_exception',
-  # boost::json and what it reaches. Only the Loader compiles against these --
-  # see program_extra_flags in the top-level meson.build -- but the include list is
-  # one list, because which libraries are populated is a property of the
-  # checkout rather than of who is compiling.
+  # boost::json and its dependencies. Only the programs that read manifests or settings JSON compile
+  # against these (see program_extra_flags in the top-level meson.build), but the include list is
+  # shared, since which libraries are populated depends on the checkout, not the consumer.
   'compat',
   'container',
   'container_hash',
@@ -703,21 +622,18 @@ boost_libs = [
   'winapi',
 ]
 
-# -isystem rather than -I, which is what first_party_warning_flags in the top
-# level meson.build is separated out for: boost is header only, so unlike every
-# other submodule it is compiled as part of first party targets and is held to
-# their -Werror. A compiler bump then fails the build over a warning inside
-# boost's headers that nobody here can fix -- clang 23 alone found two. -isystem
-# says what is true of these directories rather than naming each diagnostic they
-# might produce.
+# -isystem rather than -I. Boost is header-only, so unlike other submodules it is compiled as part
+# of first-party targets and would be held to their -Werror (first_party_warning_flags in the
+# top-level meson.build), letting a compiler update fail the build over warnings in Boost's headers
+# that nobody here can fix; clang 23 found two. -isystem states what these directories are rather
+# than listing each diagnostic.
 boost_include = []
 boost_missing = []
 
 foreach lib : boost_libs
   boost_include += '-isystem' + boost / 'libs' / lib / 'include'
-  # An uninitialised submodule is an empty directory, and the resulting error is
-  # otherwise a wall of "file not found" from the first kernel header that
-  # includes boost.
+  # An uninitialized submodule is an empty directory, and the error would otherwise be a flood of
+  # "file not found" from the first kernel header including Boost.
   if not fs.exists(boost / 'libs' / lib / 'include' / 'boost')
     boost_missing += 'libs/' + lib
   endif
@@ -734,16 +650,13 @@ endif
 #############################################################
 #   ACPICA
 #
-#   Consumed straight out of the acpica submodule: the sources below build into
-#   the Acpi service, alongside services/acpi/acpi_os.cpp, which is the operating
-#   system layer for them. Nothing here is in the kernel -- see
-#   services/acpi/acpi.md. The private copy this replaced was ACPICA 20160527,
-#   split across common-include/acpi and drivers/Acpi/components.
+#   Built from the acpica submodule into the Acpi service, alongside
+#   services/acpi/acpi_os.cpp, its operating system layer. None of it is in the
+#   kernel; see services/acpi/acpi.md.
 #
-#   That copy was verbatim upstream apart from one edit, which the generated
-#   acenv.h below carries forward: acenv.h ends its chain of host configuration
-#   headers with "#error Unknown target environment", and ACPICA has no hook for
-#   a platform it does not ship a header for. See tools/patch-acenv.py.
+#   acenv.h ends its chain of host configuration headers with "#error Unknown
+#   target environment", and ACPICA has no hook for an unknown platform, so a
+#   generated acenv.h below adds this system's header. See tools/patch-acenv.py.
 #############################################################
 
 acpica = meson.current_source_dir() / 'acpica'
@@ -763,16 +676,14 @@ acpica_acenv = custom_target(
   command: [acenv_tool, '@INPUT@', '@OUTPUT@'],
 )
 
-# The patched acenv.h is force-included rather than put on the include path
-# ahead of the submodule's: a quoted #include is resolved from the including
-# file's own directory first, so acpi.h always finds the acenv.h sitting beside
-# it and no -I can shadow that. Arriving first, with the same __ACENV_H__
-# guard, is the only way to substitute for it.
+# The patched acenv.h is force-included rather than placed ahead of the submodule's on the include
+# path: a quoted #include resolves from the including file's directory first, so acpi.h always finds
+# the acenv.h beside it, and no -I can override that. Being included first, with the same
+# __ACENV_H__ guard, is the only way to replace it.
 acpica_include = [
   '-I' + acpica / 'source' / 'include',
-  # The generated acenv.h no longer sits beside the headers it includes by bare
-  # name, so the directory it came from has to be on the path: acgcc.h for the
-  # compiler branch of its chain, and everything the other branches name.
+  # The generated acenv.h is not beside the headers it includes by bare name, so their directory
+  # must be on the path: acgcc.h for its compiler branch, and everything the other branches name.
   '-I' + acpica / 'source' / 'include' / 'platform',
   # Where the generated acenv.h finds acdesktop.h.
   '-I' + src_root / 'common-include' / 'acpi',
@@ -780,24 +691,19 @@ acpica_include = [
   meson.current_build_dir() / 'acenv.h',
 ]
 
-# Everything under source/components except debugger/ and disassembler/ -- an
-# interactive AML console the kernel does not expose, and a disassembler only
-# iASL needs -- plus the two files that exist to serve them:
+# Everything under source/components except debugger/ and disassembler/ (an interactive AML console
+# the kernel does not expose, and a disassembler only iASL needs), and the two files serving them:
 #
-#   rsdump.c        resource descriptor dumps, called from the debugger only.
-#   utresdecode.c   the strings those dumps print, compiled out entirely unless
-#                   ACPI_DEBUG_OUTPUT, ACPI_DISASSEMBLER or ACPI_DEBUGGER is
-#                   set. acdesktop.h sets none of the three.
+#   rsdump.c        resource descriptor dumps, called only from the debugger.
+#   utresdecode.c   the strings those dumps print, compiled out unless ACPI_DEBUG_OUTPUT, ACPI_DISASSEMBLER or
+#                   ACPI_DEBUGGER is set. acdesktop.h sets none of them.
 #
-# and utprint.c, which defines snprintf, vsnprintf and sprintf for hosts that
-# have none. acdesktop.h sets ACPI_USE_SYSTEM_CLIBRARY, so those come from mlibc.
-# A duplicate there is silently preferred rather than refused, which is a worse
-# failure than a link error, so the file stays out.
-# Nothing else needs the file: the AcpiUt* helpers it also defines are declared
-# in acclib.h, which accommon.h includes only under
-# #ifndef ACPI_USE_SYSTEM_CLIBRARY -- the same guard utclib.c wraps its entire
-# module in, which is why that one can stay in the list below and compile to
-# nothing.
+# Also utprint.c, which defines snprintf, vsnprintf and sprintf for hosts without them. acdesktop.h
+# sets ACPI_USE_SYSTEM_CLIBRARY, so those come from mlibc, and a duplicate would be silently
+# preferred rather than rejected, worse than a link error. Nothing else needs the file: the AcpiUt*
+# helpers it also defines are declared in acclib.h, which accommon.h includes only under #ifndef
+# ACPI_USE_SYSTEM_CLIBRARY, the same guard wrapping all of utclib.c, which is why that file can stay
+# in the list and compile to nothing.
 #
 # To regenerate after a submodule bump:
 #   cd external/acpica/source/components && find . -name '*.c' | sort
@@ -968,23 +874,20 @@ acpica_sources = files(
 #############################################################
 #   mlibc
 #
-#   User space's C library, consumed straight out of the mlibc submodule. The
-#   kernel's C library is llvm-libc and is unrelated: the two never meet, and a
-#   program sees neither kernel_include nor anything under common-include/libc.
+#   User space's C library, built from the mlibc submodule. The
+#   kernel's C library is llvm-libc, and the two are separate: programs see
+#   neither kernel_include nor common-include/libc.
 #
-#   Built from here rather than from mlibc's own Meson, for two reasons that
-#   are both hard stops rather than preferences. Its meson.build errors out on
-#   meson.is_subproject(), so it cannot be a subproject; and it links, which
-#   nothing in this tree can do (see the comment at the top of
-#   cross/x86_64-elf.ini). What it does with -Ddefault_library=static is
-#   otherwise exactly what happens below, so this is a transcription of its
-#   build rather than a reinterpretation of it.
+#   Built here rather than with mlibc's own Meson, which is not possible: its
+#   meson.build fails under meson.is_subproject(), so it cannot be a
+#   subproject, and it links, which nothing in this tree can do (see the top of
+#   cross/x86_64-elf.ini). Otherwise this reproduces what its build does with
+#   -Ddefault_library=static.
 #
-#   The submodule is never patched. The port lives in library/base/mlibc, in
-#   the shape mlibc expects of a sysdeps directory -- abi-bits, an
-#   mlibc/sysdeps.hpp naming the implemented tags, crt1, the entry point and
-#   the sysdeps themselves -- so that it could be moved into sysdeps/desktop
-#   and upstreamed without being rewritten.
+#   The submodule is unpatched. The port lives in library/base/mlibc, laid out
+#   as mlibc expects a sysdeps directory (abi-bits, an mlibc/sysdeps.hpp naming
+#   the implemented tags, crt1, the entry point and the sysdeps), so it could
+#   move into sysdeps/desktop and be upstreamed unchanged.
 #############################################################
 
 mlibc = meson.current_source_dir() / 'mlibc'
@@ -1009,18 +912,17 @@ mlibc_cpu = host_machine.cpu_family()
 #############################################################
 # mlibc: generated configuration
 #
-# Two headers that mlibc generates from templates in its own tree. Upstream's
-# templates are used rather than hand-written headers, so that an option added
-# in a later release appears here on the next submodule bump instead of being
-# silently missed. Both use #mesondefine, hence format: 'meson'.
+# Two headers mlibc generates from templates in its tree. Upstream's templates
+# are used rather than hand-written headers, so an option added in a later
+# release appears on the next submodule bump instead of being missed. Both use
+# #mesondefine, hence format: 'meson'.
 #############################################################
 
 mlibc_conf = configuration_data()
 
-# POSIX is the only option group this port supports, and is what its
-# sysdep_supported_options equivalent would say. The rest are source
-# compatibility surfaces for other systems: the Linux one additionally requires
-# a set of Linux kernel headers, which do not exist here.
+# POSIX is the only option group this port supports, matching what its sysdep_supported_options
+# would say. The others are source compatibility layers for other systems; the Linux one also
+# requires Linux kernel headers, which are absent.
 mlibc_conf.set10('__MLIBC_POSIX_OPTION', true)
 mlibc_conf.set10('__MLIBC_LINUX_OPTION', false)
 mlibc_conf.set10('__MLIBC_GLIBC_OPTION', false)
@@ -1033,9 +935,9 @@ mlibc_conf.set10('__MLIBC_LINUX_EVENTFD_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_REBOOT_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_WRAPPERS_OPTION', false)
 
-# Whether the port ships a <bits/syscall.h> naming the system calls. This one
-# does not: common-include/desktop/syscall.h is the shared definition, and the
-# stubs that use it stay inside the base library.
+# Whether the port provides a <bits/syscall.h> naming system calls. It does not: the numbers are
+# generated from common-include/base/system (see tools/syscalls.py), and the stubs using them stay
+# inside the base library.
 mlibc_conf.set10('__MLIBC_SYSDEP_HAS_BITS_SYSCALL_H', false)
 
 configure_file(
@@ -1048,33 +950,28 @@ configure_file(
 mlibc_internal_conf = configuration_data()
 mlibc_internal_conf.set_quoted('MLIBC_SYSTEM_NAME', 'desktop')
 
-# Static only. The kernel's loader rejects anything but ET_EXEC and ignores
-# PT_INTERP, so there is nothing to be gained from a shared build yet -- and
-# MLIBC_STATIC_BUILD is what makes __dlapi_enter run the dynamic linker's
-# start-up path in the program itself, which is how a static image gets its
-# thread control block and its .init_array run.
+# Static. mlibc's dynamic linker is not used, since the Loader places and binds every object, and
+# MLIBC_STATIC_BUILD makes __dlapi_enter run the startup path in the program itself, which is how an
+# image gets its thread control block and runs its .init_array.
 mlibc_internal_conf.set10('MLIBC_STATIC_BUILD', true)
 
-# Where the dynamic linker would look for shared objects. Unused in a static
-# build, but the value has to be present: the header declares an array sized by
-# the count below.
+# Where the dynamic linker would look for shared objects. Unused, but required: the header declares
+# an array sized by the count below.
 mlibc_internal_conf.set_quoted('MLIBC_DEFAULT_LIBRARY_PATHS', '/lib')
 mlibc_internal_conf.set('MLIBC_NUM_DEFAULT_LIBRARY_PATHS', 1)
 
-# All three configure mlibc's own dynamic linker, which this system does not use:
-# the Loader places and binds every object, before start-up and after it, and
-# nothing in this tree links mlibc's rtld into a program that has one. See
+# All three configure mlibc's own dynamic linker, which this system does not use: the Loader places
+# and binds every object, before startup and after, and no program links mlibc's rtld. See
 # library/loader.md.
 mlibc_internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', false)
 mlibc_internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
 mlibc_internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', false)
 
-# The debug allocator takes a page per allocation and puts guard pages around
-# it, which the bump allocator behind kSystemCallAllocate cannot sustain.
+# The debug allocator uses a page per allocation surrounded by guard pages, far too costly for
+# general use.
 mlibc_internal_conf.set10('MLIBC_DEBUG_ALLOCATOR', false)
 
-# ifuncs need a resolver run at load time from .rela.iplt, which nothing here
-# processes.
+# ifuncs need a resolver run at load time from .rela.iplt, which nothing here processes.
 mlibc_internal_conf.set10('MLIBC_IFUNCS_SUPPORTED', false)
 
 configure_file(
@@ -1087,15 +984,14 @@ configure_file(
 #############################################################
 # mlibc: include roots
 #
-# Transcribed from libc_include_dirs in mlibc's own meson.build, plus the
-# directories the option subdirectories add to it. The order does not matter --
-# no two of them claim the same header -- except that the port's own directory
-# has to be reachable, since that is where abi-bits and mlibc/sysdeps.hpp live.
+# From libc_include_dirs in mlibc's meson.build, plus the directories the option
+# subdirectories add. Order does not matter, since no two provide the same
+# header; the port's directory must be included, since abi-bits and
+# mlibc/sysdeps.hpp live there.
 #############################################################
 
-# The C headers, which is all a consumer of the C library needs. Programs and
-# the libraries above them get this set; mlibc's own translation units get the
-# larger one below.
+# The C headers, all a C library consumer needs. Programs and the libraries above them get this set;
+# mlibc's own translation units get the larger one below.
 mlibc_c_include = [
   '-I' + src_root / 'library' / 'base' / 'mlibc' / 'include',
   '-I' + mlibc / 'options' / 'internal' / 'include',
@@ -1113,42 +1009,38 @@ mlibc_c_include = [
   '-I' + meson.current_build_dir(),
 ]
 
-# frigg is mlibc's own utility library -- containers, allocators and the
-# logging sink behind mlibc::infoLogger. libsmarter is its reference counted
-# pointer, which the locale objects are held by. Both are header only.
+# frigg is mlibc's utility library: containers, allocators and the logging sink behind
+# mlibc::infoLogger. libsmarter is its reference-counted pointer, used for locale objects. Both are
+# header-only.
 mlibc_include = mlibc_c_include
 mlibc_include += ['-I' + meson.current_source_dir() / 'frigg' / 'include']
 mlibc_include += ['-I' + meson.current_source_dir() / 'libsmarter' / 'include']
 
-# Freestanding C++ headers. -nostdlibinc leaves clang's own C headers
-# reachable, which covers <stddef.h> and friends, but not <type_traits>,
-# <concepts> or <atomic>: those belong to a C++ standard library, and mlibc is
-# compiled without one. This is the same set mlibc pulls in as a subproject when
-# the compiler is not already an OS specific one.
+# Freestanding C++ headers. -nostdlibinc leaves clang's C headers (<stddef.h> and others) reachable,
+# but not <type_traits>, <concepts> or <atomic>, which belong to a C++ standard library, and mlibc
+# is compiled without one. mlibc uses the same set as a subproject when the compiler is not
+# OS-specific.
 #
-# It stops at mlibc. Everything above it gets libc++, whose own <type_traits>
-# would otherwise be shadowed by this one depending on the order of two -I
-# flags -- which is not a way to choose a standard library.
+# Only mlibc uses these. Everything above it uses libc++, whose <type_traits> would otherwise be
+# shadowed by this one depending on -I order.
 mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlibc_cpu / 'include']
 
 #############################################################
 # mlibc: sources
 #
-# Read out of mlibc's own build definition rather than transcribed: the lists
-# run to four hundred files and change with every release. See the docstring in
-# tools/mlibc-sources.py for what it does and does not parse.
+# Read from mlibc's build definition rather than copied, since the lists are
+# hundreds of files long and change with every release. See
+# tools/mlibc-sources.py for what it parses.
 #############################################################
 
 #############################################################
 # compiler-rt: the builtins
 #
-# The runtime the compiler assumes exists. Clang lowers some operations into
-# calls rather than instructions, and those calls have to land somewhere; until
-# this was built, they landed nowhere and __muldc3, __mulsc3 and __mulxc3 were
-# undefined in libbase.so.
+# The runtime the compiler assumes exists: clang lowers some operations to
+# calls, such as __muldc3, __mulsc3 and __mulxc3, which these define.
 #
-# Read out of upstream's CMakeLists for the reason mlibc's lists are read out of
-# its meson.build. See the docstring in tools/compiler-rt-sources.py.
+# Read from upstream's CMakeLists, as mlibc's lists are read from its
+# meson.build. See tools/compiler-rt-sources.py.
 #############################################################
 
 compiler_rt_builtins = llvm / 'compiler-rt' / 'lib' / 'builtins'
@@ -1230,18 +1122,15 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
 
   sources = []
   foreach path : found.stdout().strip().split('\n')
-    # options/internal/gcc-extra/cxxabi.cpp is nothing but placeholder operator
-    # deletes, which abort: mlibc never writes a delete expression and only
-    # needs the symbols to exist for the deleting destructors its own cxxabi
-    # emits. libc++abi is in the same library as mlibc and defines the real
-    # ones, so mlibc's reference resolves without leaving libbase and there is
-    # nothing for a placeholder to stand in for.
+    # options/internal/gcc-extra/cxxabi.cpp contains only placeholder operator deletes that abort:
+    # mlibc never uses a delete expression and only needs the symbols for the deleting destructors
+    # its cxxabi emits. libc++abi, in the same library, defines the real ones, so mlibc's references
+    # resolve within libbase without placeholders.
     #
-    # guard-abi.cpp goes with it. Its whole contribution is __cxa_pure_virtual,
-    # which libc++abi's cxa_virtual.cpp also defines and defines better -- it
-    # reports through abort_message rather than failing an assertion -- and two
-    # definitions of it in one library is a duplicate symbol. The static guards
-    # the file is named for are libc++abi's cxa_guard.cpp now.
+    # guard-abi.cpp is excluded too. It only contributes __cxa_pure_virtual, which libc++abi's
+    # cxa_virtual.cpp also defines, better (it reports through abort_message rather than failing an
+    # assertion), and two definitions in one library would be a duplicate symbol. The static guards
+    # the file is named for come from libc++abi's cxa_guard.cpp.
     if path == 'options/internal/generic/allocator.cpp'
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
     elif path == 'options/ansi/generic/stdlib.cpp'
@@ -1282,82 +1171,68 @@ mimalloc_sources = [
 #############################################################
 # mlibc: compiler flags
 #
-# Transcribed from mlibc_c_args, libc_cpp_args and ld_cpp_args in mlibc's own
-# meson.build. The two C++ groups differ in more than tidiness and must not be
-# merged: MLIBC_BUILDING_RTLD gates whole blocks of sysdep-tags.hpp, so a libc
-# built with it set links and then behaves as though it were the dynamic
-# linker.
+# From mlibc_c_args, libc_cpp_args and ld_cpp_args in mlibc's meson.build. The
+# two C++ groups must not be merged: MLIBC_BUILDING_RTLD gates whole blocks of
+# sysdep-tags.hpp, so a libc built with it set links but behaves as though it
+# were the dynamic linker.
 #
-# These build on user_flags, so mlibc gets the same target, architecture
-# and freestanding settings as everything else in ring three, and is position
-# independent for the reason the libraries above it are.
+# These build on user_flags, so mlibc gets the same target, architecture and
+# freestanding settings as the rest of user space, and is position-independent
+# like the libraries above it.
 #############################################################
 
-# -fno-builtin so that mlibc's own memcpy is not compiled into a call to
-# itself. -D__MLIBC_BUILDING_MLIBC opens the internal declarations its public
-# headers hide from programs.
+# -fno-builtin so mlibc's memcpy is not compiled into a call to itself. -D__MLIBC_BUILDING_MLIBC
+# exposes the internal declarations its public headers hide from programs.
 #
-# _GNU_SOURCE is not here but on the two groups below that need it, and it is
-# not a choice about which interfaces this system offers -- it is applied to
-# mlibc's own sources and not to programs, so a program still sees the plain
-# POSIX surface. mlibc depends on it internally: bits/nl_item.h defines the
-# unprefixed CURRENCY_SYMBOL, MON_DECIMAL_POINT and their kind only under
-# _GNU_SOURCE, and options/internal/generic/locale-defaults.cpp uses those
-# spellings. Upstream never has to ask for it because g++ defines it implicitly
-# everywhere and its ports are built with a cross g++; clang defines it only for
-# GNU targets, and this one is x86_64-pc-elf.
+# _GNU_SOURCE is set only on the two groups below that need it, and only for mlibc's own sources, so
+# programs still see the plain POSIX surface. mlibc depends on it internally: bits/nl_item.h defines
+# the unprefixed CURRENCY_SYMBOL, MON_DECIMAL_POINT and related names only under _GNU_SOURCE, and
+# options/internal/generic/locale-defaults.cpp uses them. Upstream never needs to request it, since
+# g++ defines it everywhere and its ports use a cross g++; clang defines it only for GNU targets,
+# which these are not.
 #
-# The musl group is the exception, and is why this is per group rather than
-# shared: every one of those files opens by defining _GNU_SOURCE itself, so
-# defining it on the command line as well is sixteen -Wmacro-redefined warnings
-# for a macro that would be set either way.
+# The musl group is the exception, and why this is per group: each of those files defines
+# _GNU_SOURCE itself, so defining it on the command line too would produce sixteen -Wmacro-redefined
+# warnings.
 mlibc_common_flags = user_flags + mlibc_include + [
   '-D__MLIBC_BUILDING_MLIBC',
   '-fno-builtin',
   '-fmacro-prefix-map=' + mlibc + '/=',
 ]
 
-# The suppressions, in lists of their own rather than beside the defines above,
-# so that every group below can end with them.
+# The suppressions, in separate lists so every group below can end with them.
 #
-# -Wall switches back on each -Wno- that precedes it, and the C++ groups here
-# end in user_cxx_flags, which carries one. A suppression written into the group
-# itself is therefore a suppression that does not happen -- unused-function,
-# vla-cxx-extension and extern-c-compat below were named here and reported by
-# the compiler anyway.
+# -Wall re-enables any preceding -Wno- option, and the C++ groups here end in user_cxx_flags, which
+# includes -Wall. A suppression placed earlier in a group would have no effect; unused-function,
+# vla-cxx-extension and extern-c-compat were once listed there and reported anyway.
 mlibc_common_warning_flags = ['-Wno-unused-function']
 
-# clang treats a call through a mismatched function pointer type as UB worth
-# trapping, which mlibc's dispatch tables trip over; and it warns about the
-# variable length arrays in C++ that mlibc uses deliberately.
+# clang treats calls through mismatched function pointer types as undefined behavior worth trapping,
+# which mlibc's dispatch tables trigger; and it warns about the variable-length arrays mlibc uses
+# deliberately in C++.
 if meson.get_compiler('c').get_id() == 'clang'
   mlibc_common_flags += ['-fno-sanitize=function']
   mlibc_common_warning_flags += ['-Wno-vla-cxx-extension']
 endif
 
-# Each group comes in two forms because each group contains both languages: the
-# libc group is mostly C++ but the complex maths in options/ansi/generic is C,
-# and the rtld group ends in an assembly file. Meson applies c_args to C and to
-# assembly and cpp_args to C++, and passing -std=gnu++23 to a C file is an error
-# rather than something the driver ignores.
+# Each group has two forms because each contains both languages: the libc group is mostly C++ but
+# options/ansi/generic's complex math is C, and the rtld group includes an assembly file. Meson
+# applies c_args to C and assembly and cpp_args to C++, and passing -std=gnu++23 to a C file is an
+# error.
 #
-# -fno-stack-protector because the canary lives in the thread control block,
-# which these sources are what allocates: the C library cannot read through a
-# thread pointer it has not set up yet.
+# -fno-stack-protector because the canary lives in the thread control block, which these sources
+# allocate; the C library cannot read through a thread pointer it has not yet set up.
 #
-# Each group is built in three pieces for the reason above: what both forms
-# share, then the C++ dialect for the form that needs it, then the suppressions
-# last so that nothing after them puts a warning back.
+# Each group is assembled in three parts: shared flags, the C++ dialect for the C++ form, and the
+# suppressions last so nothing later re-enables a warning.
 #
-# -Wno-unused-template is options/posix/generic/strings.cpp's ffs_generic, the
-# fallback for a target whose __builtin_ffs cannot be used -- RISC-V, where the
-# builtin calls back into ffs. Neither architecture here is that, so the file
-# takes the builtin and nothing instantiates the template.
+# -Wno-unused-template is for ffs_generic in options/posix/generic/strings.cpp, the fallback for
+# targets whose __builtin_ffs calls back into ffs (RISC-V). Neither architecture here is one, so
+# nothing instantiates the template.
 #
-# -Wno-unused-but-set-global is syslog.cpp's log_options, which openlog() assigns
-# and nothing reads: the variable that is actually consulted is log_opt, declared
-# four lines below it. Upstream's file says it is largely taken from musl, and
-# the pair came across with it.
+# -Wno-unused-but-set-global is for log_options in syslog.cpp, which openlog() assigns and nothing
+# reads; the variable actually used is log_opt, four lines below. The file says it is largely taken
+# from musl, which has the same pair.
 mlibc_libc_warning_flags = mlibc_common_warning_flags + [
   '-Wno-unknown-pragmas',
   '-Wno-unused-template',
@@ -1389,9 +1264,8 @@ mlibc_rtld_base_flags = mlibc_common_flags + [
 mlibc_rtld_c_flags = mlibc_rtld_base_flags + mlibc_rtld_warning_flags
 mlibc_rtld_flags = mlibc_rtld_base_flags + user_cxx_flags + mlibc_rtld_warning_flags
 
-# musl's math and regex routines are C rather than C++, so they get none of
-# user_cxx_flags. Upstream turns off the same warnings on them; they are
-# imported code and are not going to be tidied here.
+# musl's math and regex routines are C, so they get none of user_cxx_flags. Upstream disables the
+# same warnings for them; they are imported code and will not be cleaned up here.
 mlibc_musl_flags = mlibc_common_flags + ['-fno-stack-protector'] + mlibc_common_warning_flags + [
   '-Wno-unused',
   '-Wno-implicit',
@@ -1403,13 +1277,11 @@ mlibc_musl_flags = mlibc_common_flags + ['-fno-stack-protector'] + mlibc_common_
   '-Wno-unused-parameter',
 ]
 
-# x86_64 has a hand-written strcmp, and options/ansi/x86_64/meson.build tells
-# the generic code to defer to it. The define has to reach every translation
-# unit rather than just that one, because it is tested in a header.
+# x86_64 has a hand-written strcmp, and options/ansi/x86_64/meson.build tells the generic code to
+# use it. The define must reach every translation unit, since a header tests it.
 #
-# Architecture specific, and not merely redundant elsewhere: options/ansi/ has
-# an x86_64 directory and no other, so on any other architecture this would
-# promise a symbol that nothing defines.
+# It is x86_64-specific: options/ansi/ has only an x86_64 directory, so on other architectures this
+# would promise a symbol nothing defines.
 if arch == 'x86_64'
   mlibc_libc_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
   mlibc_libc_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
@@ -1420,22 +1292,21 @@ endif
 #############################################################
 #   Cap'n Proto
 #
-#   The serialization layer under this tree's RPC. Only that: capnp's own RPC
-#   is not built and not used, because its capabilities are userspace
-#   export/import tables and the kernel's handles are what this system means by
-#   a capability. Two of them would be two answers to who may do a thing, and
-#   only one of them is enforced.
+#   The serialization layer beneath this tree's RPC. Only serialization: capnp's
+#   own RPC is not built, since its capabilities are user-space export/import
+#   tables, while this system's capabilities are kernel handles. Two capability
+#   systems would give two answers to who may do something, with only one
+#   enforced.
 #
-#   Built here rather than from upstream's CMake for the reason mlibc is built
-#   here rather than from its own Meson: everything in this tree is a
-#   static_library and every link is a custom_target, so a dependency that
-#   links cannot be one (see the comment at the top of cross/x86_64-elf.ini).
-#   The host `capnp` compiler is a separate matter and comes from Homebrew;
-#   tools/check-toolchain.py pins its version to the tag below.
+#   Built here rather than with upstream's CMake for the same reason as mlibc:
+#   every target in this tree is a static_library and every link a
+#   custom_target, so a dependency that links cannot be used directly (see the
+#   top of cross/x86_64-elf.ini). The host `capnp` compiler comes from Homebrew,
+#   and tools/check-capnp.py requires its version to match the tag below.
 #
-#   CAPNP_LITE is the profile: no RPC, no dynamic API, no schema loader, and on
-#   the kj side no filesystem and no parser. tools/capnp-sources.py explains
-#   what that leaves and what it drops on top.
+#   The profile is CAPNP_LITE: no RPC, dynamic API or schema loader, and on the
+#   kj side no file system or parser. tools/capnp-sources.py lists what remains
+#   and what else it excludes.
 #############################################################
 
 capnproto = meson.current_source_dir() / 'capnproto'
@@ -1448,10 +1319,9 @@ endif
 
 capnp_src = capnproto / 'c++' / 'src'
 
-# The schemas here are compiled by a tool that runs on the host, and the code it
-# emits is compiled against the runtime below. The two are one library split
-# across a version boundary nothing else guards, so they are checked to be the
-# same version before either is used.
+# The schemas are compiled by a host tool, and its output is compiled against the runtime below.
+# They are one library split across a version boundary nothing else checks, so their versions are
+# compared before either is used.
 capnp_tool = find_program('capnp', required: false)
 
 capnp_check = run_command(
@@ -1463,17 +1333,17 @@ capnp_check = run_command(
   check: false,
 )
 
-# Not check: true, which reports only that the command failed. What this script
-# has to say is the whole point of running it.
+# Not check: true, which would only report that the command failed; the script's own output is the
+# useful part.
 if capnp_check.returncode() != 0
   error('\n' + capnp_check.stderr().strip())
 endif
 
 message(capnp_check.stdout().strip())
 
-# The interface describer runs on the host and reads capnp's own CodeGeneratorRequest, which needs
-# pycapnp. Gated the way llvm-libc's header generator is gated on PyYAML, and for the same reason:
-# Homebrew's python is externally managed, so the fix is a virtualenv rather than a pip install.
+# The interface describer runs on the host and reads capnp's CodeGeneratorRequest, which needs
+# pycapnp. Gated like llvm-libc's header generator is on PyYAML, for the same reason: Homebrew's
+# Python is externally managed, so the fix is a virtualenv rather than a pip install.
 rpc_python = python_module.find_installation(
   get_option('rpc_python'),
   modules: ['capnp'],
@@ -1488,9 +1358,8 @@ if not rpc_python.found()
   )
 endif
 
-# files rather than find_program, the way llvm-libc's hdrgen is named: find_program would bind an
-# interpreter of its own choosing, and the whole point of the option above is that the interpreter
-# is the one with pycapnp in it.
+# files() rather than find_program, as for llvm-libc's hdrgen: find_program would choose its own
+# interpreter, while the point of the option above is to use the one with pycapnp.
 rpc_describe_tool = files(src_root / 'tools' / 'capnpc-desktop.py')
 
 capnp_sources_tool = find_program(src_root / 'tools' / 'capnp-sources.py')
@@ -1520,22 +1389,19 @@ capnp_sources = capnp_source_groups['capnp']
 
 capnp_include = ['-I' + capnp_src]
 
-# CAPNP_LITE is read by upstream's headers and by the code capnp compile emits,
-# so it has to reach every translation unit that touches either -- consumers of
-# the generated code as much as the library itself. It is handed out with
-# capnp_include for that reason rather than being set on the targets alone.
+# CAPNP_LITE is read by upstream's headers and by the code capnp compile generates, so it must reach
+# every translation unit using either, including consumers of generated code. It is therefore
+# distributed with capnp_include rather than set only on these targets.
 capnp_defines = ['-DCAPNP_LITE=1']
 
-# Imported code, and not going to be tidied here. The rest of what these are
-# built with is assembled in library/capnp/meson.build, because user_include is
-# not in scope until after this directory has been read.
+# Imported code, not cleaned up here. The remaining build flags are assembled in
+# library/capnp/meson.build, since user_include is not yet defined when this directory is read.
 #
-# -Wno-nontrivial-memcall is kj/encoding.c++'s coerceTo, which moves a kj::Array
-# to an array of a same-sized element type by copying the object's own bytes and
-# then zeroing the source so its destructor does nothing. It is a hand-rolled
-# move over a type that has a destructor, which is exactly what the warning is
-# for; upstream knows, and suppresses the GCC spelling of it in the file with a
-# pragma guarded by !__clang__, so clang is left to report it here.
+# -Wno-nontrivial-memcall is for kj/encoding.c++'s coerceTo, which moves a kj::Array to an array of
+# a same-sized element type by copying the object's bytes and zeroing the source so its destructor
+# does nothing: a hand-written move of a type with a destructor, exactly what the warning targets.
+# Upstream suppresses the GCC form of it with a pragma guarded by !__clang__, so clang reports it
+# here.
 capnp_warning_flags = [
   '-Wno-unused-parameter',
   '-Wno-deprecated-declarations',
@@ -1546,25 +1412,24 @@ capnp_warning_flags = [
 #############################################################
 #   FreeType
 #
-#   The rasterizer under library/font: a face is opened over the bytes of a
-#   .ttf or .otf, a glyph is hinted and drawn, and what comes back is eight-bit
-#   coverage. Nothing above it draws its own outlines.
+#   The rasterizer beneath library/font: a face is opened over the bytes of a
+#   .ttf or .otf, glyphs are hinted and drawn, and the result is 8-bit coverage.
 #
-#   Configured from two files in ports/freetype and no patch:
+#   Configured by two files in ports/freetype, without patches:
 #
-#     modules.cfg   which modules are compiled and registered. Upstream's own
-#                   configuration file, trimmed to the two outline formats
-#                   anybody still ships. tools/freetype-sources.py reads it for
-#                   the source list and upstream's parse_modules_cfg.py reads it
-#                   for ftmodule.h, so the table and the list are one decision.
+#     modules.cfg   which modules are compiled and registered: upstream's
+#                   configuration file, trimmed to the two outline formats in
+#                   current use. tools/freetype-sources.py reads it for the
+#                   source list and upstream's parse_modules_cfg.py for
+#                   ftmodule.h, so both come from one decision.
 #     ftoption.h    how those modules behave. It includes the stock header and
-#                   undefines three things, rather than being a copy that drifts.
+#                   undefines three options rather than copying it.
 #
-#   Both are reached with the -D hooks upstream provides for exactly this, so
-#   the submodule is compiled as it was cloned.
+#   Both are applied through upstream's -D hooks, so the submodule is compiled
+#   unmodified.
 #
-#   Source lists only. What these are built with is assembled in
-#   library/font/meson.build, because user_include is not in scope here.
+#   Source lists only. Build flags are assembled in library/font/meson.build,
+#   since user_include is not yet defined here.
 #############################################################
 
 freetype = meson.current_source_dir() / 'freetype'
@@ -1578,9 +1443,8 @@ endif
 freetype_port = src_root / 'ports' / 'freetype'
 freetype_modules_cfg = files(freetype_port / 'modules.cfg')
 
-# Upstream's, not this tree's: the same script writes ftmodule.h below and backs
-# tools/freetype-sources.py above. Named without an executable bit of its own,
-# so the interpreter is the one that already generates llvm-libc's headers.
+# Upstream's script: it generates ftmodule.h below and is used by tools/freetype-sources.py above.
+# It is not executable, so it runs with the interpreter that generates llvm-libc's headers.
 freetype_modules_tool = [
   libc_python.full_path(),
   files(freetype / 'builds' / 'meson' / 'parse_modules_cfg.py'),
@@ -1602,9 +1466,8 @@ endforeach
 
 freetype_sources = files(freetype_paths)
 
-# The module table, written by upstream's generator out of the same modules.cfg
-# the sources came from. src/base/ftinit.c walks it, so a module compiled above
-# and missing here is a module nothing can reach.
+# The module table, generated by upstream's script from the same modules.cfg the sources came from.
+# src/base/ftinit.c walks it, so a module compiled above but missing here is unreachable.
 freetype_ftmodule_h = custom_target(
   'ftmodule.h',
   output: 'ftmodule.h',
@@ -1618,25 +1481,23 @@ freetype_ftmodule_h = custom_target(
   ],
 )
 
-# -I on the port comes first so <ftoption.h> and <ftmodule.h> resolve there.
-# Upstream's own copies sit under freetype/config/ and are reached by their full
-# path, so the two never collide.
+# -I on the port comes first so <ftoption.h> and <ftmodule.h> resolve there. Upstream's copies are
+# under freetype/config/ and included by full path, so they do not collide.
 freetype_include = [
   '-I' + freetype_port,
   '-I' + meson.current_build_dir(),
   '-I' + freetype / 'include',
 ]
 
-# FT2_BUILD_LIBRARY opens the internal headers to the library's own translation
-# units. The other two are upstream's hooks for a configuration that lives
-# outside the tree it is configuring; see the port files for what each says.
+# FT2_BUILD_LIBRARY exposes the internal headers to the library's own translation units. The other
+# two are upstream's hooks for configuration living outside its tree; see the port files for each.
 freetype_defines = [
   '-DFT2_BUILD_LIBRARY',
   '-DFT_CONFIG_OPTIONS_H=<ftoption.h>',
   '-DFT_CONFIG_MODULES_H=<ftmodule.h>',
 ]
 
-# Imported code, and not going to be tidied here.
+# Imported code, not cleaned up here.
 freetype_warning_flags = [
   '-Wno-unused-parameter',
   '-fmacro-prefix-map=' + freetype + '/=',

@@ -27,22 +27,20 @@
 #include <utility>
 #include <vector>
 
-// What dlopen and its friends are made of. See user-include/base/objects.h for the split between
-// this and the Loader.
+// The implementation of dlopen and related functions. See user-include/base/objects.h for the split
+// with the Loader.
 //
-// Here rather than in libbase for the reason library/base-cpp/stats.cpp is here: reaching the
-// Loader means a channel, an executor and Cap'n Proto, none of which libbase has. The C library's
-// own entry points are the __dlapi_ hooks in library/base/mlibc/dynamic.cpp, which are in the
-// program rather than in a library and do nothing but call these.
+// In libbase-cpp rather than libbase, like library/base-cpp/stats.cpp, since reaching the Loader
+// needs a channel, an executor and Cap'n Proto. The C library's entry points are the __dlapi_ hooks
+// in library/base/mlibc/dynamic.cpp, which are in the program and only call these.
 namespace desktop::base {
 namespace {
 
-// One object, as this process needs to see it.
+// One object as this process sees it.
 //
-// Everything down to `global` comes from whoever said the object existed -- the Loader's module
-// table at start-up, or its reply to an open afterwards. The rest is read out of the object's own
-// dynamic section on first use, because most objects are never asked for a symbol and parsing one
-// that is never asked is work nothing wanted.
+// Fields up to `global` come from whoever reported the object: the Loader's module table at
+// startup, or its reply to an open. The rest is read from the object's dynamic section on first
+// use, since most objects are never searched for a symbol.
 struct Entry {
   std::string name;
   uintptr_t base = 0;
@@ -50,13 +48,13 @@ struct Entry {
   size_t phdrCount = 0;
   uint64_t tlsIndex = 0;
 
-  // Which load this object arrived in, matching the Loader's own grouping: zero for everything the
-  // process started with, and one per open that placed something. Only two things read it -- which
-  // objects a global lookup may reach, and which of them a handle's own lookup may.
+  // Which load this object arrived in, matching the Loader's grouping: zero for the initial
+  // objects, and one group per open that placed something. Used to determine which objects global
+  // and per-handle lookups may search.
   size_t group = 0;
 
-  // Whether a lookup that named no object may find names here. Everything the process started with
-  // is; an object opened RTLD_LOCAL is not.
+  // Whether lookups naming no object may find symbols here. True for initial objects, false for
+  // objects opened RTLD_LOCAL.
   bool global = true;
 
   bool read = false;
@@ -66,19 +64,18 @@ struct Entry {
   std::vector<std::string> needed;
 };
 
-// Everything above, and the one lock over it.
+// The registry lock.
 //
-// Recursive because an exception can be thrown while this is held: opening an object talks to the
-// Loader, and unwinding out of that walks the objects to find the frame descriptions. A plain mutex
-// would deadlock the throw against the open that caused it.
+// Recursive because an exception can be thrown while it is held: opening an object talks to the
+// Loader, and unwinding walks the objects to find frame descriptions, so a plain mutex would
+// deadlock.
 std::recursive_mutex &registryLock() {
   static std::recursive_mutex lock;
   return lock;
 }
 
-// Held by pointer rather than by value because the pointer is the handle: dlopen answers with one
-// of these and the caller keeps it, so a vector that moved its elements as it grew would hand out
-// handles that a later open invalidated.
+// Stored by pointer because the pointer is the handle dlopen returns; a vector that moved elements
+// while growing would invalidate handles.
 using Registry = std::vector<std::unique_ptr<Entry>>;
 
 Registry &entries() {
@@ -86,17 +83,15 @@ Registry &entries() {
   return loaded;
 }
 
-// Where the Loader's table is, written before the first thread has a control block and read on
-// first use. Not guarded, because the write happens before anything else in the process runs.
+// The Loader's table, set before the first thread has a control block and read on first use.
+// Unguarded, since the write happens before anything else runs.
 const Modules *Initial = nullptr;
 bool Seeded = false;
 
-// What dlopen(nullptr) answers with. Its address is the whole of it: a handle has to be something
-// that is not null and is not any object, and this is both.
+// The handle dlopen(nullptr) returns. Only its address matters: non-null and not any object.
 char GlobalScope = 0;
 
-// What the last failure was, per thread, and whether it is still owed to somebody. dlerror answers
-// once and then answers nothing, which is what the second is for.
+// The last failure, per thread, and whether it is still unreported. dlerror reports it once.
 thread_local char Error[192];
 thread_local bool Pending = false;
 
@@ -110,9 +105,9 @@ void fail(const char *format, ...) {
   Pending = true;
 }
 
-// Whether a link-time address falls inside one of the object's loadable segments. What it is for is
-// reading the dynamic section: an entry there is a link-time address on this system and a runtime
-// one on some others, and this is how the two are told apart.
+// Whether a link-time address lies in one of the object's loadable segments. Used when reading the
+// dynamic section, whose entries are link-time addresses here and runtime addresses on some
+// systems.
 bool covers(const Entry &entry, uintptr_t address) {
   for (size_t i = 0; i < entry.phdrCount; ++i) {
     const auto &phdr = entry.phdrs[i];
@@ -125,15 +120,14 @@ bool covers(const Entry &entry, uintptr_t address) {
   return false;
 }
 
-// One dynamic entry's value, as an address in this process, or zero for one that is neither.
+// One dynamic entry's value as an address in this process, or zero if neither form matches.
 const void *at(const Entry &entry, uintptr_t value) {
   if (covers(entry, value)) {
     return reinterpret_cast<const void *>(entry.base + value);
   }
 
-  // Already biased, which is what a linker that relocated its own dynamic section leaves. Checked
-  // rather than assumed either way, because getting it wrong reads a symbol table twice as far into
-  // memory as it should and answers with rubbish.
+  // Already relocated, as a linker that relocated its own dynamic section leaves it. Checked either
+  // way, since guessing wrong reads the symbol table at twice the address and returns garbage.
   if ((value >= entry.base) && covers(entry, value - entry.base)) {
     return reinterpret_cast<const void *>(value);
   }
@@ -141,8 +135,8 @@ const void *at(const Entry &entry, uintptr_t value) {
   return nullptr;
 }
 
-// Reads the tables a lookup needs out of the object itself. Leaves them null for an object whose
-// dynamic section says nothing useful, which is then simply an object no name is found in.
+// Reads the tables lookups need from the object. They stay null if the dynamic section has nothing
+// useful, and no symbol is then found in it.
 void readDynamic(Entry &entry) {
   if (entry.read) {
     return;
@@ -162,8 +156,7 @@ void readDynamic(Entry &entry) {
     return;
   }
 
-  // Two passes, because DT_NEEDED is an offset into the string table and the tag saying where that
-  // is may come after it.
+  // Two passes, since DT_NEEDED is a string table offset and DT_STRTAB may come after it.
   for (auto cursor = dynamic; cursor->d_tag != DT_NULL; ++cursor) {
     switch (cursor->d_tag) {
     case DT_STRTAB:
@@ -203,8 +196,8 @@ uint32_t hashName(const char *name) {
   return hash;
 }
 
-// Finds a name in one object, or null. The same walk services/loader/dynamic.cpp does, over the
-// same table, read here through the process's own mapping of it.
+// Finds a symbol in one object, or null. The same walk as services/loader/dynamic.cpp, through this
+// process's mapping of the table.
 const Elf64_Sym *lookupIn(const Entry &entry, const char *name, uint32_t hash) {
   if (!entry.hash || !entry.symbols || !entry.strings) {
     return nullptr;
@@ -251,11 +244,10 @@ const Elf64_Sym *lookupIn(const Entry &entry, const char *name, uint32_t hash) {
   }
 }
 
-// How many entries the object's symbol table has.
+// The number of entries in the symbol table.
 //
-// A GNU hash table does not say, so it is worked out: the highest bucket names a chain, and the
-// chain runs to its end marker. Only dladdr needs this -- a lookup by name reaches the table
-// through the hash and never has to know how long it is.
+// A GNU hash table does not record it, so it is computed: the highest bucket names a chain, which
+// runs to its end marker. Only dladdr needs this; lookups by name reach the table through the hash.
 size_t symbolCount(const Entry &entry) {
   auto buckets = entry.hash[0];
   auto firstSymbol = entry.hash[1];
@@ -285,11 +277,10 @@ size_t symbolCount(const Entry &entry) {
   return last + 1;
 }
 
-// The objects a lookup that named none of them may reach, in the order it asks them.
+// The objects a global lookup may search, in search order.
 //
-// The same order the Loader binds against, and for the same reasons: the executable first, then
-// what it was built against, then whatever was opened afterwards in the order it was opened. Each
-// group is walked backwards because a group is held with its dependencies first.
+// The Loader's binding order: the executable, then its dependencies, then later opens in order.
+// Each group is walked backwards because groups are stored dependencies first.
 std::vector<Entry *> globalScope() {
   std::vector<Entry *> scope;
   auto &loaded = entries();
@@ -311,15 +302,15 @@ std::vector<Entry *> globalScope() {
   return scope;
 }
 
-// And the objects one handle stands for: the object itself and everything it needs, breadth first,
-// which is the order dlsym searches.
+// The objects one handle covers: the object and its dependencies, breadth first, dlsym's search
+// order.
 std::vector<Entry *> scopeOf(Entry &root) {
   std::vector<Entry *> scope{&root};
 
   for (size_t i = 0; i < scope.size(); ++i) {
     readDynamic(*scope[i]);
 
-    // By value, because the loop below appends to `scope` and can move what a reference named.
+    // Copied, since the loop below appends to `scope` and could invalidate a reference.
     auto needed = scope[i]->needed;
 
     for (const auto &name : needed) {
@@ -348,7 +339,7 @@ std::vector<Entry *> scopeOf(Entry &root) {
   return scope;
 }
 
-// Which object an address is in, or null.
+// The object containing an address, or null.
 Entry *objectAt(uintptr_t address) {
   for (auto &entry : entries()) {
     for (size_t i = 0; i < entry->phdrCount; ++i) {
@@ -363,9 +354,8 @@ Entry *objectAt(uintptr_t address) {
   return nullptr;
 }
 
-// The Loader's table, turned into records of our own. Done on first use rather than when the table
-// is recorded, because that happens before the first thread has a control block and so before
-// anything may allocate.
+// Converts the Loader's table into our own records. Done on first use rather than when recorded,
+// since that happens before the first thread has a control block, when nothing may allocate.
 void seed() {
   if (Seeded) {
     return;
@@ -412,21 +402,21 @@ Entry *byName(const char *name) {
   return nullptr;
 }
 
-// What the Loader placed, if anything, for one open.
+// What the Loader placed for one open, if anything.
 struct Placed {
   uintptr_t base = 0;
   std::vector<std::unique_ptr<Entry>> objects;
 
-  // What has to run before the object is used, in the order the Loader gave them: a dependency
-  // before whatever needed it. Run by the caller because the Loader cannot call into this process.
+  // Initializers to run before use, in the Loader's order (dependencies first). Run by the caller,
+  // since the Loader cannot call into this process.
   std::vector<std::pair<uintptr_t, uint64_t>> initialisers;
 };
 
-// A channel to the Loader, opened through the service registry every process is created holding.
+// A channel to the Loader, opened through the service registry every process holds.
 //
-// Opened per call rather than kept, because these calls are rare and a channel held open is a
-// channel the Loader has to keep a connection for. What it costs is one extra round trip on a
-// dlopen, against a connection per process that has ever called one.
+// Opened per call rather than kept: these calls are rare, and a kept channel would make the Loader
+// hold a connection for every process that ever called dlopen. The cost is one extra round trip per
+// dlopen.
 Async<ChannelHandle> reachLoader(Executor &executor, SystemCallError &status) {
   auto bootstrap = bootstrapChannel();
   if (!bootstrap.isValid()) {
@@ -516,7 +506,7 @@ Task tellLoader(Executor &executor, uintptr_t base, SystemCallError &status) {
   executor.stop();
 }
 
-// What went wrong, in the words dlerror should say rather than a number.
+// A readable description for dlerror.
 const char *describe(SystemCallError status) {
   switch (status) {
   case SystemCallError::kNotFound:
@@ -566,14 +556,14 @@ void *openObject(const char *name, int flags) {
   std::lock_guard held(registryLock());
   seed();
 
-  // dlopen(nullptr) is a handle on the global scope rather than on any object.
+  // dlopen(nullptr) returns the global scope handle.
   if (!name) {
     return &GlobalScope;
   }
 
-  // RTLD_NOLOAD asks only whether it is already there. The call still goes to the Loader when it
-  // is, so that the reference it takes is one a close can give back; what the test above stops is
-  // the Loader placing anything.
+  // RTLD_NOLOAD only succeeds if the object is already loaded. The Loader is still called in that
+  // case, so the reference taken can be released by a close; this check only prevents the Loader
+  // placing anything.
   if ((flags & RTLD_NOLOAD) && !byName(name)) {
     fail("%s is not already loaded", name);
     return nullptr;
@@ -595,8 +585,8 @@ void *openObject(const char *name, int flags) {
     return nullptr;
   }
 
-  // One group per open, matching what the Loader gave the same objects. Empty when the name was
-  // already loaded, which leaves the group it already had.
+  // One group per open, matching the Loader's grouping. Empty if the name was already loaded, which
+  // keeps its existing group.
   if (!placed.objects.empty()) {
     auto &loaded = entries();
 
@@ -613,8 +603,8 @@ void *openObject(const char *name, int flags) {
       loaded.push_back(std::move(entry));
     }
 
-    // And only now, because a constructor may call dlsym or throw, and either walks what was just
-    // added. Dependencies first, which is the order they arrived in.
+    // Only now, since a constructor may call dlsym or throw, both of which walk what was just
+    // added. Dependencies first, the order they arrived in.
     for (const auto &[array, count] : placed.initialisers) {
       auto functions = reinterpret_cast<void (**)()>(array);
       for (uint64_t i = 0; array && (i < count); ++i) {
@@ -629,10 +619,9 @@ void *openObject(const char *name, int flags) {
     return nullptr;
   }
 
-  // An object already loaded and now asked for globally joins the scope a lookup that names no
-  // object searches, along with everything that came in with it. The Loader does the same to its
-  // own copy of the graph, so that what a later open binds against and what a later dlsym finds
-  // stay the same set.
+  // An already loaded object requested with RTLD_GLOBAL joins the global scope, with everything
+  // loaded alongside it. The Loader does the same to its copy of the graph, so later opens bind
+  // against the same set later dlsyms search.
   if (flags & RTLD_GLOBAL) {
     for (auto &entry : entries()) {
       entry->global = entry->global || (entry->group == root->group);
@@ -655,8 +644,8 @@ void *resolveSymbol(void *handle, const char *name, const void *caller, const ch
   std::vector<Entry *> scope;
 
   if (handle == RTLD_NEXT) {
-    // Everything after the object the call came from, in the global order. What it is for is a
-    // wrapper calling the function it wraps.
+    // Everything after the calling object in global order, for a wrapper calling the function it
+    // wraps.
     auto *from = objectAt(reinterpret_cast<uintptr_t>(caller));
     if (!from) {
       fail("RTLD_NEXT was used from an address in no loaded object");
@@ -724,9 +713,9 @@ int describeAddress(const void *address, ObjectSymbol &into) {
     return 0;
   }
 
-  // The defined symbol that begins nearest below the address, and covers it where it says how far
-  // it reaches. A symbol of no size says nothing about where it ends, so the nearest one below is
-  // the whole of what can be claimed about it.
+  // The nearest defined symbol at or below the address, and covering it where the symbol has a
+  // size. A symbol with no size says nothing about where it ends, so being nearest below is all
+  // that can be said.
   const Elf64_Sym *best = nullptr;
   auto count = symbolCount(*entry);
   for (size_t i = 0; i < count; ++i) {

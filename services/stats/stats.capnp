@@ -5,79 +5,76 @@
 # device and volume membership watches remain in their respective registries.
 # See services/stats.md for accounting semantics.
 interface Stats {
-  # What the machine has and what is left of it.
+  # Total memory and what remains.
   memory @0 () -> (memory :MemoryInfo);
 
-  # What each processor has done with the time since boot, and how long that is.
+  # Each processor's time use since boot, and the uptime.
   processors @1 () -> (upMicroseconds :UInt64, processors :List(ProcessorInfo));
 
-  # Every process on the machine, oldest first.
+  # Every process, oldest first.
   #
-  # A batch at a time, the way a directory is listed: the list is larger than one message should be,
-  # and a caller that wanted a consistent whole could not have one -- processes start and end while
-  # it reads. `cursor` is zero to begin and afterwards whatever the last answer's `next` was.
+  # Returned in batches, like a directory listing: the list may not fit in one message, and a
+  # consistent snapshot is impossible anyway, since processes start and end during the read.
+  # `cursor` starts at zero and is then the previous reply's `next`.
   processes @2 (cursor :UInt64) -> (processes :List(ProcessInfo), next :UInt64, more :Bool);
 
-  # Every mount the namespace has made, in the order it made them. Relayed from Vfs, which is where
-  # the table is.
+  # Every mount the namespace has made, in order. Relayed from Vfs, which owns the table.
   mounts @3 () -> (mounts :List(MountInfo));
 
-  # Every device the Device Manager has bound, and what each is. An empty class names all of them.
+  # Every device the Device Manager has bound, with details. An empty class lists all devices.
   devices @4 (class :Text) -> (devices :List(DeviceInfo));
 
-  # Where the page allocator's and the kernel pool's memory has gone.
+  # Where the page allocator's and kernel pool's memory has gone.
   allocator @5 () -> (allocator :AllocatorInfo);
 
   # The threads of one process, oldest first.
   #
-  # A call of its own rather than a field of ProcessInfo, because a process list is a screen and a
-  # thread list is a detail somebody asked for: a listing that carried every thread of every process
-  # would be one message per screen either way and most of it thrown away.
+  # A separate call rather than a ProcessInfo field, since a process list fills a screen while a
+  # thread list is a requested detail; including every thread of every process would mostly be
+  # discarded.
   #
-  # kNotFound is an identity no live process has, which includes one that ended since the caller
-  # listed it -- so a caller walking a process list has to expect it.
+  # kNotFound for an identity no live process has, including one that exited since the caller listed
+  # it, so callers walking a process list must expect it.
   threads @6 (process :UInt64, cursor :UInt64) ->
       (threads :List(ThreadInfo), next :UInt64, more :Bool);
 
-  # How much room the volume mounted at `target` has.
+  # Free space on the volume mounted at `target`.
   #
-  # A call of its own rather than a field of MountInfo, because on some formats it costs a scan of
-  # the whole allocation table -- and listing the mounts should not pay for a question only df asks.
+  # A separate call rather than a MountInfo field, since some formats must scan the whole allocation
+  # table, and listing mounts should not pay for a question only df asks.
   #
-  # **Read the note on SpaceInfo before printing a percentage.** kNotFound is a target nothing is
-  # mounted at, kNoCall a format that cannot say.
+  # Read the note on SpaceInfo before printing a percentage. kNotFound if nothing is mounted at
+  # `target`; kNoCall if the format cannot report it.
   space @7 (target :Text) -> (space :SpaceInfo);
 }
 
-# How much room the machine has left. Pages, in units of pageSize, as the kernel counts them.
+# Remaining memory, in pages of pageSize, as the kernel counts them.
 struct MemoryInfo {
   totalPages @0 :UInt64;
 
-  # A moment and not a promise. The system overcommits, so this is what is left rather than what is
-  # unclaimed, and it can be lower a moment later without anything having gone wrong.
+  # A snapshot, not a guarantee. The system overcommits, so this is what remains rather than what is
+  # unclaimed, and it may drop immediately without anything being wrong.
   freePages @1 :UInt64;
 
-  # What the file cache is holding, which is what the machine can take back without asking anybody.
+  # The file cache's size, which the machine can reclaim without asking anyone.
   cachedPages @2 :UInt64;
 
-  # What the kernel holds behind its own address space, which no pressure can recover.
+  # Memory the kernel holds for its own address space, which memory pressure cannot recover.
   kernelPages @3 :UInt64;
   pageSize @4 :UInt64;
   pressure @5 :PressureLevel;
 
-  # Page faults that had to give the cache back before they could be answered, since boot. A machine
-  # that never wants for memory leaves this at zero; one working out of its cache raises it steadily,
-  # which is the difference between comfortable and coping.
+  # Page faults since boot that had to reclaim cache before completing. Zero on a machine that never
+  # runs short; steadily rising on one running out of its cache.
   faultReclaims @6 :UInt64;
 
-  # Anonymous memory the machine is holding compressed rather than as pages, and the pages it is
-  # holding it in. The ratio between the two is what says whether that is paying for itself; below
-  # about two to one it is not, and a page of it costs a decompression every time it is touched.
+  # Anonymous memory held compressed, and the pages holding it. Their ratio shows whether
+  # compression is worthwhile: below about 2:1 it is not, since every access costs a decompression.
   compressedPages @7 :UInt64;
   storePages @8 :UInt64;
 
-  # Pages expanded back out of the store since boot. The counterpart of faultReclaims: a machine
-  # expanding as fast as it compresses is paying for the same pages twice.
+  # Pages decompressed since boot, the counterpart of faultReclaims: a machine decompressing as fast
+  # as it compresses is paying for the same pages twice.
   decompressions @9 :UInt64;
 }
 
@@ -93,22 +90,21 @@ struct ProcessInfo {
   name @2 :Text;
   state @3 :Lifecycle;
 
-  # As the kernel numbers them: idle is zero and critical is eight.
+  # Kernel numbering: idle is zero and critical is eight.
   priority @4 :UInt8;
 
-  # Whether this is the kernel, which is identity zero.
+  # Whether this is the kernel, identity zero.
   system @5 :Bool;
   threads @6 :UInt32;
 
-  # Microseconds this process's threads have had a processor, threads that have since ended
-  # included, and **corrected for the quantum it is in the middle of**. The kernel charges a thread
-  # where it gives a processor up, so a program alone on a machine with nothing to preempt it is
-  # charged nothing however long it runs; this service adds what the processors say is in flight, so
-  # that a caller does not have to know that.
+  # Microseconds this process's threads have run, including threads that have ended, corrected for
+  # quanta in progress. The kernel charges a thread when it gives up a processor, so a program
+  # running unpreempted on an idle machine would show no time; this service adds each processor's
+  # in-flight time so callers need not.
   processorMicroseconds @7 :UInt64;
 
   # As processMemoryInfo reports them, and zero for a process far enough through exiting to have
-  # given its address space back.
+  # released its address space.
   residentPages @8 :UInt64;
   privatePages @9 :UInt64;
   tablePages @10 :UInt64;
@@ -120,37 +116,36 @@ struct ProcessInfo {
   }
 }
 
-# What one processor has done with the time since boot.
+# One processor's time use since boot.
 struct ProcessorInfo {
   number @0 :UInt32;
 
-  # Microseconds spent in the idle thread, corrected for the quantum in flight when this processor
-  # is idle now. What is left of the uptime is what it did instead, so utilisation is a
-  # subtraction rather than a second counter.
+  # Microseconds in the idle thread, corrected for the quantum in progress if the processor is idle
+  # now. The rest of the uptime is busy time, so utilization is a subtraction rather than a second
+  # counter.
   idleMicroseconds @1 :UInt64;
 
-  # The process whose thread it is running. Zero is the kernel's own identity and is what a
-  # processor running a kernel thread reports; `idle` is what separates that from a processor
-  # running nothing.
+  # The process whose thread is running. Zero is the kernel's identity, reported for a kernel
+  # thread; `idle` distinguishes that from a processor running nothing.
   runningProcessId @2 :UInt64;
   idle @3 :Bool;
 }
 
-# One mount, as services/vfs/vfs.capnp reports it. Said again here rather than shared, because a
-# caller of this service should not have to name the namespace's schema to read the one answer it
-# relays -- and because what a mount is called here is this interface's business.
+# One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not
+# import the namespace's schema to read what this relays, and so this interface controls its own
+# naming.
 struct MountInfo {
   # An absolute path: "/Desktop", "/Volumes/Work".
   target @0 :Text;
 
-  # The volume, as the partition layer names it, or the literal "archive".
+  # The volume, as the partition layer names it, or "archive".
   source @1 :Text;
 
-  # What the format calls itself, and the service that answered for it.
+  # The format's name, and the service that serves it.
   format @2 :Text;
   service @3 :Text;
 
-  # The st_dev half of the pair stat() reports.
+  # The st_dev half of stat()'s identity.
   device @4 :UInt64;
   readOnly @5 :Bool;
   label @6 :Text;
@@ -159,11 +154,11 @@ struct MountInfo {
 
 # One device, as the Device Manager describes it.
 struct DeviceInfo {
-  # What the manager calls it, which is what opening one takes: "block/0", "keyboard/0".
+  # The manager's name for it, which opening it takes: "block/0", "keyboard/0".
   name @0 :Text;
   class @1 :Text;
 
-  # What the firmware called it, which means nothing to a match and is what a diagnostic says.
+  # The firmware's name for the device, for diagnostics; it does not affect matching.
   firmwareName @2 :Text;
   identifiers @3 :List(Text);
 
@@ -176,22 +171,21 @@ struct DeviceInfo {
   hasInterrupt @8 :Bool;
 }
 
-# Where memory has gone, at the two levels that have an allocator.
+# Memory use at the two levels with an allocator.
 struct AllocatorInfo {
   pageSize @0 :UInt64;
 
-  # Physical memory, a region at a time.
+  # Physical memory, one region at a time.
   regions @1 :List(RegionInfo);
 
-  # The kernel's own address space, which is a buddy allocator over addresses rather than over
-  # memory: a block of it is a range nothing has reserved, and committing one is what takes pages.
+  # The kernel's address space, managed by a buddy allocator over addresses rather than memory: a
+  # block is an unreserved range, and committing it takes pages.
   pool @2 :PoolInfo;
 
-  # Pages taken from the page allocator and parked in a processor's magazine.
+  # Pages taken from the page allocator and held in a processor's magazine.
   #
-  # **This is why the regions' free pages and what memory() reports do not agree.** A parked page is
-  # spent as far as the free count is concerned and available in fact, so a caller adding the
-  # regions up needs this to explain the difference rather than to be nearly right.
+  # This is why the regions' free pages and memory() disagree: a held page counts as allocated but
+  # is available, so a caller summing the regions needs this to account for the difference.
   magazinePages @3 :UInt64;
 }
 
@@ -200,15 +194,15 @@ struct RegionInfo {
   pages @1 :UInt64;
   freePages @2 :UInt64;
 
-  # Pages inside this region that were never the allocator's: what firmware claimed, and the page
-  # database's own metadata.
+  # Pages in this region the allocator never managed: firmware reservations and the page database's
+  # metadata.
   reservedPages @3 :UInt64;
 
-  # Free blocks of each order, index zero being one page.
+  # Free blocks of each order; index zero is one page.
   #
-  # What tells a machine that is short of memory from one that is merely fragmented. A third of the
-  # pages free with nothing above order two is a machine whose next large allocation fails, and the
-  # free page count alone says nothing about it.
+  # This distinguishes a machine short of memory from a fragmented one. With a third of pages free
+  # but nothing above order two, the next large allocation fails, which the free page count alone
+  # does not show.
   freeBlocks @4 :List(UInt32);
 }
 
@@ -221,25 +215,25 @@ struct PoolInfo {
 
 # One thread of one process.
 struct ThreadInfo {
-  # Comes off the same counter process identities do, so a thread and a process never share one.
+  # Drawn from the same counter as process identities, so a thread and a process never share one.
   id @0 :UInt64;
 
-  # Microseconds it has had a processor, corrected for the quantum in flight the way a process's is.
+  # Microseconds it has run, corrected for the quantum in progress, as for a process.
   processorMicroseconds @1 :UInt64;
 
   state @2 :ThreadState;
 
-  # As the kernel numbers them, which is signed: idle is -8 and critical is 8. `absolutePriority` is
-  # what the scheduler actually runs it at, being this adjusted by its process's.
+  # Kernel numbering, signed: idle is -8 and critical is 8. `absolutePriority` is what the scheduler
+  # actually uses, this value adjusted by its process's priority.
   priority @3 :Int32;
   absolutePriority @4 :UInt8;
 
-  # Whether it is answering a pager request, which is the one thing a thread must not wait for.
+  # Whether it is servicing a pager request, the one thing a thread must never wait on.
   servicingPager @5 :Bool;
 }
 
-# Collapsed from the scheduler's ten, because the differences between most of them are its own
-# business: three of them are ways of being about to stop running.
+# The scheduler's ten states collapsed to the distinctions callers need; three of them are variants
+# of being about to stop running.
 enum ThreadState {
   starting @0;
   ready @1;
@@ -248,26 +242,25 @@ enum ThreadState {
   ending @4;
 }
 
-# How much room a volume has, in the format's own blocks.
+# Volume space, in the format's own blocks.
 struct SpaceInfo {
-  # The format's own block, which is not the device's: a FAT volume reports clusters.
+  # The format's block, not the device's: FAT reports clusters.
   blockSize @0 :UInt64;
   totalBlocks @1 :UInt64;
 
-  # Blocks nothing currently reachable points at.
+  # Blocks nothing reachable references.
   #
-  # **This is not how many bytes can be written, and on a copy-on-write volume it is not close.**
-  # Writing one byte of an existing file spends a new block for the data, one for every pointer node
-  # on the path down to it, and one for a page of the object table -- so a df reporting a hundred
-  # megabytes free followed by a write of a hundred megabytes failing is the ordinary case rather
-  # than a bug. A block a snapshot still points at is not free after the file that used it is
-  # deleted, either.
+  # This is not how many bytes can be written, and on a copy-on-write volume it is far from it.
+  # Writing one byte of an existing file uses a new block for the data, one for each pointer node on
+  # the path to it, and one for an object table page, so df showing 100 MB free and a 100 MB write
+  # then failing is expected. Blocks a snapshot still references are not freed when the file using
+  # them is deleted either.
   #
-  # It is reported anyway because "how full is this volume" is a real question and this is the
-  # honest answer to it. What it is not is a promise about the next write. See services/storage.md.
+  # It is reported because how full a volume is remains a real question, and this answers it
+  # accurately. It is not a guarantee about the next write. See services/storage.md.
   freeBlocks @2 :UInt64;
 
-  # Objects in use, and zero for a format that does not count them. FAT counts nothing: a directory
-  # is a chain of records like any other file, so counting would mean walking the whole tree.
+  # Objects in use, or zero for formats that do not count them. FAT has no file table (a directory
+  # is a chain of records like any file), so counting would mean walking the whole tree.
   files @3 :UInt64;
 }

@@ -137,7 +137,7 @@ HeaderFilterRegex: 'DesktopOS/(apps|common|kernel|library|user-include|common-in
 # clang-tidy 19+ -- subtracts the vendored trees that sit underneath the
 # directories matched above. POSIX ERE has no negative lookahead, so the
 # exclusion has to be a separate pattern rather than part of HeaderFilterRegex.
-ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|stdc)|library/(stdc|base/mlibc/include/abi-bits))/|kernel/machine/pc/include/machine/multiboot2\.h|kernel/include/(unwind|libunwind|__libunwind_config)\.h|kernel/include/mach-o/compact_unwind_encoding\.h|library/crt/defs\.h'
+ExcludeHeaderFilterRegex: '(external|library/base/mlibc/include/abi-bits)/'
 
 # Every enabled check is enforced. Intentional ABI spellings and external
 # protocol types are excluded above, so any new diagnostic is a regression.

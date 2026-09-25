@@ -10,9 +10,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <exception>
-// std::enable_if / std::underlying_type, for the bitmask operators below. Under
-// C++17 libc++ pulled this in transitively via <exception>; C++23 trimmed those
-// transitive includes, so it has to be named.
+// For std::enable_if and std::underlying_type, used by the bitmask operators below.
 #include <type_traits>
 
 #define Aligned(x) __attribute__((aligned(x)))
@@ -107,39 +105,35 @@ enum class MemoryCache {
 
 enum class MemoryPermissions { kNoAccess, kRead, kReadWrite, kReadExecute, kReadWriteExecute };
 
-// How much room the machine has left, as a level rather than a number.
+// Memory pressure as a level rather than a number.
 //
-// Measured against free memory plus the file cache, because the cache is memory the system can have
-// back: a machine whose memory is all cache is not short of any. Here rather than beside the system
-// call that reports it, so that the kernel and the programs it tells can name the same thing.
+// Measured against free memory plus the file cache, since the cache can be reclaimed: a machine
+// whose memory is all cache is not short. Defined here so the kernel and programs share the type.
 //
-// What a program should do about each is a matter for the program. The levels are named for what
-// they say about the machine and not for what to do, because a compositor holding scaled bitmaps
-// and a file system holding a block cache should not answer the same way.
+// Levels describe the machine, not a response: a compositor holding scaled bitmaps and a file
+// system holding a block cache should react differently.
 enum class MemoryPressure {
-  // Room to spare. Nothing is being asked of anybody.
+  // Plenty of free memory.
   kNormal,
 
-  // The machine is beginning to work out of its cache. Anything a program is holding only because
-  // it was cheaper to keep than to rebuild is worth giving back now, while giving it back is still
-  // cheap.
+  // The machine is starting to use its cache. Release anything kept only because it was cheaper
+  // than rebuilding, while that is still cheap.
   kWarning,
 
-  // What is left is what the cache can give, and a program that goes on growing will start taking
-  // memory from what everything else is running out of. Give back everything that can be rebuilt.
+  // Only the cache is left, and growing further takes memory everything else needs. Release
+  // everything that can be rebuilt.
   kCritical,
 };
 
-// How a failure is reported on either side of the system call boundary. The kernel throws these and
-// kernel/syscall/error.cpp turns whichever one escaped into the errno a call returns; user space
-// does the same in reverse, base::raise in <base/error.h> throwing the one that errno stands for.
-// So a catch clause reads the same in a driver as it does in the kernel that answers it.
+// Exceptions used on both sides of the system call boundary. The kernel throws these and
+// kernel/syscall/error.cpp converts an escaping one into the call's errno; user space does the
+// reverse, with base::raise in <base/error.h> throwing the exception for an errno. So catch clauses
+// read the same in drivers and in the kernel.
 //
-// Export because what() is each class's key function: the vtable and the typeinfo are emitted where
-// it is defined, which for user space is library/base-cpp/exception.cpp inside libbase-cpp.so. A
-// catch clause compares typeinfo by address, so a program left to resolve its own copy is a program
-// whose catch matches nothing. It costs the kernel nothing, which is one image and does not hide
-// its symbols.
+// Export because what() is each class's key function: the vtable and typeinfo are emitted where it
+// is defined, which in user space is library/base-cpp/exception.cpp in libbase-cpp.so. Catch
+// clauses compare typeinfo by address, so a program with its own copy would match nothing. No cost
+// to the kernel, which is one image.
 
 class Export AccessViolationException : public std::exception {
 public:
@@ -151,14 +145,14 @@ public:
   const char *what() const throw() override;
 };
 
-// A handle that named nothing: never opened, closed already, or naming an object of another kind.
+// A handle that refers to nothing: never opened, already closed, or of another kind.
 class Export BadHandleException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-// What was being waited for was taken away rather than answered, which is what closing a handle
-// does to a binding made through it.
+// The wait was cancelled rather than satisfied, as when a handle's binding is released by closing
+// the handle.
 class Export CanceledException : public std::exception {
 public:
   const char *what() const throw() override;
@@ -184,8 +178,8 @@ public:
   const char *what() const throw() override;
 };
 
-// The object an argument named does not exist. Distinct from BadHandleException: the name was well
-// formed and there is nothing it refers to, which is what a channel whose far end has closed says.
+// The named object does not exist. Unlike BadHandleException, the name was valid but refers to
+// nothing, as with a channel whose far end has closed.
 class Export NotFoundException : public std::exception {
 public:
   const char *what() const throw() override;
@@ -216,14 +210,14 @@ public:
   const char *what() const throw() override;
 };
 
-// A wait reached the time it was given with nothing to hand back. Not NotReadyException: that says
-// there was nothing there when asked, and this says the asking is over.
+// A wait timed out. Unlike NotReadyException (nothing was available when asked), this means the
+// wait is over.
 class Export TimedOutException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-// A failure with no better name, which is what an unrecognised errno becomes.
+// A failure with no more specific type, such as an unrecognized errno.
 class Export UnexpectedException : public std::exception {
 public:
   const char *what() const throw() override;

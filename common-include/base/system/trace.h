@@ -16,13 +16,12 @@ namespace desktop::base {
 // See library/trace.md for record formats and capture tools.
 SystemCall SystemCallError traceControl(uint64_t categories, uint64_t *previous);
 
-// Writes every processor's buffer to the debug port and empties them. Named apart from
-// base::traceFlush, which drains the calling program's own records and never enters the kernel.
+// Writes every processor's buffer to the debug port and empties them. Distinct from
+// base::traceFlush, which drains the calling program's own records without entering the kernel.
 //
-// Nothing on a kernel trace path flushes: a flush takes the port's lock and writes kilobytes
-// through an emulated device, and doing that from inside the scheduler would distort what is being
-// measured. So the buffers are large and they drain when a caller asks -- at the end of whatever it
-// was measuring. What did not fit is counted and reported rather than passed over.
+// Kernel trace paths never flush: a flush takes the port lock and writes kilobytes through an
+// emulated device, which inside the scheduler would distort the measurement. So the buffers are
+// large and drain on request, at the end of a measurement, and overflow is counted and reported.
 SystemCall SystemCallError traceFlushKernel();
 } // namespace desktop::base
 

@@ -9,7 +9,7 @@
 
 namespace desktop::console {
 namespace {
-// Large enough for any screen and small enough that nothing overflows on the way to one.
+// Large enough for any screen, small enough that nothing overflows on the way to one.
 constexpr unsigned kMaximumParameter = 9999;
 
 Erase eraseFor(unsigned parameter) {
@@ -23,11 +23,10 @@ Erase eraseFor(unsigned parameter) {
   }
 }
 
-// The control characters a screen has no cell for. Newline, carriage return, tab and backspace are
-// the four it draws with, and escape starts a sequence rather than a character; everything else
-// below a space, and delete, is consumed. A bell is the one that matters: it is what a line editor
-// sends when a completion has nothing to offer, and drawing it puts the font's missing-glyph box on
-// the line where a terminal has always shown nothing.
+// Control characters with no cell. Newline, carriage return, tab and backspace are drawn, and
+// escape starts a sequence; everything else below space, and delete, is consumed. The bell matters
+// most: line editors send it when completion has nothing to offer, and drawing it would put the
+// font's missing-glyph box on the line.
 bool isDiscarded(char byte) {
   auto value = static_cast<unsigned char>(byte);
   if (value == 0x7f) {
@@ -154,9 +153,8 @@ void Escape::dispatch(char final) {
     return;
   }
   default:
-    // A sequence the screen does not implement is consumed and dropped. There is nothing sensible
-    // to draw for one, and drawing its bytes is what a terminal that did not understand it would
-    // spray across the line.
+    // An unimplemented sequence is consumed and dropped, rather than having its bytes sprayed
+    // across the line.
     return;
   }
 }
@@ -186,8 +184,8 @@ void Escape::write(char byte) {
       return;
     }
 
-    // Everything else is a two-character sequence nothing here implements, including a second
-    // escape: the byte after it is what the sequence was, and the sequence is over.
+    // Any other two-character sequence is unimplemented, including a second escape: the following
+    // byte completes the sequence.
     state_ = State::kText;
     return;
 
@@ -220,8 +218,8 @@ void Escape::write(char byte) {
       return;
     }
 
-    // A private marker or an intermediate byte. Nothing here has one, so the sequence is consumed
-    // for its shape and dropped for its meaning.
+    // A private marker or intermediate byte. No supported sequence has one, so the sequence is
+    // consumed and ignored.
     if ((byte >= 0x20) && (byte < 0x40)) {
       understood_ = false;
       return;

@@ -14,14 +14,14 @@ namespace desktop::base::rpc {
 Client::~Client() {
   stop();
 
-  // Last, so that anything stop() woke was woken by a client that still existed. What reads this is
-  // the reader, where it next wakes.
+  // Last, so anything stop() woke was woken while the client still existed. The reader checks this
+  // when it next wakes.
   *alive_ = false;
 }
 
 uint32_t Client::nextTxid() {
-  // Zero is what a message with no transaction carries, so a call never has it. Wrapping is fine:
-  // a transaction only has to be unique among what is outstanding, which is a handful.
+  // Zero marks a message with no transaction, so calls never use it. Wrapping is fine: a
+  // transaction ID only has to be unique among the few outstanding calls.
   do {
     ++txid_;
   } while (txid_ == 0);
@@ -40,10 +40,10 @@ Client::Pending *Client::find(uint32_t txid) {
 }
 
 void Client::release(Pending *pending) {
-  // Where the round trip's span closes, because this is the one place every call passes through:
-  // await_resume releases, and a client that stopped resumes its waiters with an error so that they
-  // reach that same point. A pending nobody ever awaited is the exception, and the report says a
-  // span never ended rather than inventing a time for it.
+  // The round trip's span ends here, since every call passes through: await_resume releases, and a
+  // stopped client resumes its waiters with an error so they reach this point too. A pending call
+  // that was never awaited is the exception; the report shows a span that never ended rather than
+  // inventing a duration.
   traceAsyncEnd(TraceCategory::kRpc, pending->traceName, pending->traceSpan);
   pending->traceSpan = 0;
 
@@ -66,8 +66,8 @@ void Client::start() {
 void Client::stop() {
   running_ = false;
 
-  // Everything still waiting is waiting for a reply that is not coming. Resuming each with an
-  // error is what lets those coroutines finish rather than leak their frames.
+  // Every remaining waiter expects a reply that will not come. Resuming each with an error lets
+  // those coroutines finish rather than leak their frames.
   for (auto &pending : pending_) {
     if (!pending->done) {
       pending->done = true;
@@ -92,8 +92,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
   auto *pending = pending_.back().get();
   pending->txid = nextTxid();
 
-  // Opened before the write, so the span covers encoding and the channel write as well as the
-  // wait. What a caller wants to know about a round trip is what the whole of it cost.
+  // Opened before the write, so the span covers encoding and the channel write as well as the wait.
   pending->traceName = name ? name : "rpc call";
   pending->traceSpan = traceAsyncBegin(TraceCategory::kRpc, pending->traceName);
 
@@ -107,8 +106,8 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 
   if (auto status = send(channel_, header, request, handles, handleCount);
       status != SystemCallError::kSuccess) {
-    // Nothing is going to answer a call that was never written, so this is finished before it is
-    // awaited and await_ready says so.
+    // A call that was never written will not be answered, so it is complete before it is awaited
+    // and await_ready says so.
     pending->status = status;
     pending->done = true;
   }
@@ -130,8 +129,7 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
 }
 
 Task Client::reader() {
-  // Copied into the frame before anything can suspend, because after a suspension there may be no
-  // client left to read it from.
+  // Copied into the frame before anything can suspend, since the client may be gone afterward.
   auto alive = alive_;
 
   while (running_) {
@@ -142,8 +140,8 @@ Task Client::reader() {
       // A channel is a counting source, so this binding repeats and the wait can be made again.
       co_await Awaitable(executor_, channel_);
 
-      // Everything below this line touches the client, and this is the one place the client can
-      // have gone while this frame was suspended.
+      // Everything below touches the client, and this is the only point where it can have been
+      // destroyed while this frame was suspended.
       if (!*alive) {
         co_return;
       }
@@ -155,8 +153,8 @@ Task Client::reader() {
       break;
     }
 
-    // A reply that is not for this interface, or is not a reply at all, is dropped rather than
-    // matched. Its handles go with it: nothing else is going to close them.
+    // A message that is not a reply for this interface is dropped, along with its handles, since
+    // nothing else will close them.
     if (message.validate(interfaceId_) != HeaderError::kValid) {
       message.closeHandles();
       continue;
@@ -169,8 +167,8 @@ Task Client::reader() {
 
     auto *pending = find(message.header().txid);
     if (pending == nullptr) {
-      // Nobody is waiting for this transaction: a reply to a call that was abandoned, or a
-      // transaction the far end made up.
+      // No one is waiting for this transaction: a reply to an abandoned call, or a transaction the
+      // far end made up.
       message.closeHandles();
       continue;
     }
@@ -191,10 +189,9 @@ Task Client::reader() {
 
   stop();
 
-  // After stop() rather than instead of it, because the two say different things: that one says
-  // nothing is left waiting for a reply, and this one says the reader itself is gone. Nothing
-  // suspends between here and the frame destroying itself, so whoever sees this has a client
-  // nothing can reach.
+  // Set after stop(), since they mean different things: stop() means no one is waiting for a reply,
+  // this means the reader itself is gone. Nothing suspends between here and the frame destroying
+  // itself, so an observer of this flag holds a client nothing can reach.
   finished_ = true;
 }
 } // namespace desktop::base::rpc

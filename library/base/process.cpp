@@ -7,16 +7,15 @@
  **********************************************************/
 #include <base/process.h>
 
-// The handles the loader put on the initial stack, and where the rest of the system reads them.
+// The handles the loader placed on the initial stack, and their accessors.
 //
-// Here rather than in the start-up archive that finds them, for two reasons. The first is that the
-// two start-up paths -- library/base/mlibc/entry.cpp for a static image and mlibc/dynamic.cpp for a
-// bound one -- would otherwise each carry a copy of the same six accessors, which they did. The
-// second is that libbase.so has to export them: the descriptor table and the log client in
-// libbase-cpp reach the bootstrap channel, and a definition that only ever existed inside the
-// program image is not one a shared object can resolve.
+// Defined here rather than in the startup archive so the two startup paths
+// (library/base/mlibc/entry.cpp for static images and mlibc/dynamic.cpp for dynamic ones) share one
+// copy, and so libbase.so can export them: the descriptor table and log client in libbase-cpp need
+// the bootstrap channel, and a shared object cannot resolve a definition that exists only in the
+// program image.
 //
-// Written once, before anything else in the process runs, and only ever read afterwards.
+// Written once before anything else in the process runs, and read-only afterward.
 namespace desktop::base {
 namespace {
 
@@ -28,24 +27,22 @@ uint64_t StandardOutValue;
 uint64_t StandardErrorValue;
 } // namespace
 
-// The layout is the System V one the loader wrote and crt1.S passed on untouched: the count, that
-// many argument pointers, a null, the environment pointers, a null, then tag and value pairs ending
-// in a tag of zero.
+// The System V layout the loader wrote and crt1.S passes on: the count, that many argument
+// pointers, a null, the environment pointers, a null, then tag/value pairs ending with a zero tag.
 //
-// mlibc parses this stack too, but only as far as the three vectors: exec_stack_data holds the
-// argument count, the arguments and the environment and nothing after them. So the walk to the
-// auxiliary vector is ours.
+// mlibc parses only the argument and environment vectors (exec_stack_data), so the walk to the
+// auxiliary vector is done here.
 uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
   auto cursor = entryStack;
 
-  // The count itself, then one pointer each and the null that ends them.
+  // The count, one pointer per argument, and the terminating null.
   cursor += 1 + static_cast<size_t>(*cursor) + 1;
 
   while (*cursor) {
     ++cursor;
   }
 
-  // The null that ended the environment. The pairs begin after it.
+  // The null that ends the environment; the pairs follow.
   ++cursor;
 
   for (; *cursor; cursor += 2) {
@@ -57,9 +54,8 @@ uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
   return 0;
 }
 
-// Called before __dlapi_enter rather than after, because what it finds is a handle -- and a C
-// library that has begun starting up has already made calls that a handle table this process was
-// given could be the subject of.
+// Called before __dlapi_enter, since C library initialization already makes calls that may involve
+// the handles this records.
 void recordProcessHandles(uintptr_t *entryStack) {
   BootstrapValue = auxiliaryValue(entryStack, kAuxBootstrap);
   ProviderValue = auxiliaryValue(entryStack, kAuxProvider);

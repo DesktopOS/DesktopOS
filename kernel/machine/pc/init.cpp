@@ -10,13 +10,12 @@
 
 namespace desktop::kernel::boot {
 
-// The firmware's scanout, which the console has been drawing into through a boot page table since
-// kernel entry. Remapped here, before the switch to the kernel's own address space, because the
-// boot tables go with it.
+// Remaps the firmware scanout, which the console has used through a boot page table since kernel
+// entry, before switching to the kernel's own address space and discarding the boot tables.
 //
-// Write combining rather than uncached: every glyph is a run of stores to consecutive addresses,
-// and uncached makes each of them a separate bus transaction. Small pages, so unlike the boot
-// mapping this can express it. Program PAT before the page table entry selects its WC slot.
+// Write-combining rather than uncached: each glyph is a run of consecutive stores, and uncached
+// makes each a separate bus transaction. Small pages can express WC, unlike the boot mapping. PAT
+// must be programmed before the entry selects its WC slot.
 void machineMapEarlyDevices() {
   physaddr_t framebuffer = 0;
   uint64_t extent = 0;
@@ -33,8 +32,7 @@ void machineMapEarlyDevices() {
   consoleInitialize(address, layout);
 }
 
-// The debug port needs no preparation at all: QEMU's debug console has no divisor, no FIFO and no
-// modem control register, which is most of why it is what this machine uses. The hook stays because
-// a board with a real UART on it -- the virt board -- still has one to program.
+// Nothing to prepare: QEMU's debug console has no divisor, FIFO or modem control. The hook exists
+// for boards with a real UART, such as the virt board.
 void initializeDebugging() {}
 } // namespace desktop::kernel::boot

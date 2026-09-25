@@ -23,23 +23,22 @@ struct WaitBlock;
 
 typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
-// What watches an object's signal. Doubly linked because a registration is taken out of the middle
-// of it by whoever gives that binding up, with nothing but the registration itself to name it.
+// Watchers of an object's signal. Doubly linked because a registration is removed from the middle
+// by whoever releases it, with only the registration to go on.
 typedef boost::intrusive::list<Observer, boost::intrusive::base_hook<ObserverHook>> Observers;
 
 struct WaiterTag;
 
-// A block's place in the waiter list of the object it is queued on. Intrusive because linking one
-// in must not be able to fail: by then a counting object's count has already been taken, and an
-// allocation that threw there would lose that count for good.
+// A wait block's link in its object's waiter list. Intrusive so linking cannot fail: by then a
+// counting object's count has been taken, and a failed allocation would lose it.
 typedef boost::intrusive::list_base_hook<boost::intrusive::tag<WaiterTag>> WaiterHook;
 
-// What a thread waiting on an object is registered in its waiter list as. One per object per wait,
-// so a thread inside waitMultiple holds several and the first to be signalled wakes it.
+// A thread's registration in an object's waiter list: one per object per wait, so a thread in
+// waitMultiple holds several and the first signalled wakes it.
 //
-// The waiting thread owns these; an object's list below only borrows. A block is taken off its
-// object under that object's lock, and the thread that owns it cannot reach the point where it lets
-// go without taking the same lock -- so a block on a waiter list is one that is still there.
+// Owned by the waiting thread; the object's list only borrows it. A block is removed under its
+// object's lock, and the owning thread cannot release it without taking that lock, so a block on a
+// waiter list is always valid.
 struct WaitBlock : public WaiterHook {
   WaitBlock(ObjectRef object, Thread *thread, int number);
 
@@ -49,7 +48,7 @@ struct WaitBlock : public WaiterHook {
   bool signalled;
 };
 
-// The threads blocked on an object, oldest first, which is the order wake hands the signal out in.
+// Threads blocked on an object, oldest first, the order wake delivers in.
 typedef boost::intrusive::list<WaitBlock, boost::intrusive::base_hook<WaiterHook>> Waiters;
 
 class Object : private boost::noncopyable {
@@ -61,11 +60,11 @@ public:
   public:
     ~Notifications();
 
-    // Delivers everything collected, and everything collected by delivering it. No lock may be
+    // Delivers everything collected, including anything collected while delivering. No lock may be
     // held.
     void flush();
 
-    // Takes over a reference to the observer, which whoever adds it must already hold.
+    // Takes over a reference to the observer, which the caller must already hold.
     void add(Observer &observer);
 
   private:
@@ -76,22 +75,19 @@ public:
 
   virtual ~Object() = default;
 
-  // Gives up one reference, and destroys the object with the last of them.
+  // Drops one reference, destroying the object with the last.
   //
-  // Cannot throw, and does not merely happen not to: every intrusive_ptr going out of scope ends
-  // here, including the ones inside destructors, so an exception leaving this is std::terminate by
-  // another name. Destroying an object is also the kernel giving memory back, which can need a
-  // little of its own first -- so it runs inside a MemoryReserve::Region, which is what makes those
-  // allocations succeed on a machine that has just run out.
+  // noexcept by design: every intrusive_ptr going out of scope ends here, including inside
+  // destructors, so an exception leaving this would terminate. Destroying an object returns memory
+  // but can first need a little, so it runs inside a MemoryReserve::Region to succeed when memory
+  // has just run out.
   void close() noexcept;
 
-  // What this is, for a receiver that was handed a handle to it by another process and has no other
-  // way to ask. Pure rather than answering kNone by default, so that a kind added later is one the
-  // compiler asks about rather than one that quietly reports being nothing.
+  // The object's type, for a process given a handle by another and with no other way to ask. Pure
+  // virtual so a new kind must answer rather than silently reporting kNone.
   virtual ObjectType type() const = 0;
 
-  // Named by boost::intrusive_ptr, which finds them by ADL. The spelling is an
-  // interface with boost rather than a style choice, so it stays snake_case.
+  // Found by boost::intrusive_ptr through ADL, so the snake_case names are required.
   friend void intrusive_ptr_add_ref(Object *p);
   friend void intrusive_ptr_release(Object *p);
 
@@ -99,12 +95,11 @@ public:
   bool wait(int64_t timeout = -1);
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
 
-  // Registers something that watches the signal rather than taking it, and fires it at once if
-  // there is already something to see.
+  // Registers a watcher of the signal (which does not consume it), firing it immediately if already
+  // signalled.
   //
-  // Public where signalling is not, because this is what objectWaitAsync does to an object it was
-  // handed without being told what kind it is. Whether the object can be waited on at all is asked
-  // here rather than there for the same reason.
+  // Public, unlike signalling, because objectWaitAsync calls it on objects of unknown type. Whether
+  // the object can be waited on at all is checked here for the same reason.
   //
   // The object lock must not be held.
   void observe(Observer &observer);
@@ -112,27 +107,26 @@ public:
   friend class Thread;
 
 protected:
-  // What kind of readiness this object has, decided when it is built and never after.
+  // The object's readiness semantics, fixed at construction.
   enum class Kind {
-    // Nothing to wait for. Most objects are a handle to something and never become ready at all.
+    // Nothing to wait for. Most objects never become ready.
     kNone,
 
-    // Signalled once and then signalled for good: every waiter wakes, and a wait made afterwards
-    // does not block. A process or a thread that has ended, a timer that has expired.
+    // Signalled once and permanently: every waiter wakes and later waits do not block. An exited
+    // process or thread, an expired timer.
     kBroadcast,
 
-    // A count of arrivals, one of which each waiter takes. A channel holding messages, a port
-    // holding packets, a semaphore.
+    // A count of arrivals, each consumed by one waiter. A channel with messages, a port with
+    // packets, a semaphore.
     kCounting,
 
-    // A state that changes, and that is read rather than taken. Every waiter and every watcher is
-    // told each time it moves, and no one of them consumes the telling: what a packet from one of
-    // these means is "this is not what it was", and the answer to what it is now is somewhere else.
+    // A state that changes and is read rather than consumed. Every waiter and watcher is notified
+    // at each change; a packet means only "this changed", and the new state must be read elsewhere.
     //
-    // Neither of the two above says that. A broadcast is signalled once and for good, and its
-    // registrations are finished with the packet that reports it, so a state that moves twice needs
-    // a watcher to register twice. A counting one is arrivals, and nothing drains a state -- the
-    // count would climb for as long as the system ran and mean nothing when it got there.
+    // Neither of the other kinds fits. A broadcast is signalled once and its registrations finish
+    // with the first packet, so a watcher would have to re-register for every change. A counting
+    // object counts arrivals, and nothing drains a state, so the count would grow forever and mean
+    // nothing.
     kLevel,
   };
 
@@ -144,21 +138,20 @@ protected:
 
   void signal(int count = 1, int maxCount = INT_MAX);
 
-  // The same, for a caller holding a lock of its own that the delivery must not run inside.
-  // Channel::send is the one: it signals the far end through a bare pointer that only its core lock
-  // makes safe to follow, so the signal has to happen in there and the delivery cannot.
+  // Like signal(), for a caller holding its own lock that delivery must not run under.
+  // Channel::send signals the far end through a pointer only its core lock makes safe, so the
+  // signal must happen under that lock but delivery cannot.
   void signal(int count, int maxCount, Notifications &pending);
 
-  // Clears the flag of a broadcast or a level object. A level that has been read is a level nothing
-  // is owed a packet about, which is what makes this worth having on one.
+  // Clears a broadcast or level object's flag. Clearing a level after reading it means no watcher
+  // is owed a packet for it.
   void unsignal();
 
-  // Takes up to max of what is signalled, and says how much it took. The counting form of a wait
-  // with no timeout: a caller that can use several of whatever the count stands for asks once
-  // rather than once per item, paying for the lock a single time.
+  // Takes up to max of the signal count and returns how many it took: a wait with no timeout for
+  // callers that can use several items at once, taking the lock once.
   //
-  // A count below zero is the waiters blocked on this and is never anybody's to take, which is why
-  // this reads the count rather than decrementing and seeing where it landed.
+  // A negative count is the number of blocked waiters and cannot be taken, so this reads the count
+  // rather than decrementing and checking.
   int claimSignals(int max);
 
   Spinlock lock_;
@@ -166,23 +159,21 @@ protected:
   friend class Observer;
 
 private:
-  // What signal() does once it holds the lock, for a caller that is already inside its own critical
-  // section on this object. The lock is not recursive, so reaching signal() from in there spins on
-  // a lock this processor is holding and never comes back.
+  // signal() for a caller already inside its own critical section on this object. The lock is not
+  // recursive, so calling signal() there would deadlock.
   //
   // The object lock must already be held.
   void signalLocked(int count, int maxCount, Notifications &pending);
 
-  // Whether there is something for a watcher to see. For a broadcast object that is the whole of
-  // the question, since it is signalled or it is not; for a counting one it is whether anything is
-  // left over, because a count below zero is the waiters blocked on it rather than anything to
-  // take.
+  // Whether a watcher has anything to see: for a broadcast object, whether it is signalled; for a
+  // counting one, whether any count is left over (a negative count is blocked waiters, not
+  // something to take).
   //
   // The object lock must already be held.
   bool isSignalledLocked() const;
 
-  // What a watcher reports as the count: what is left over for a counting object, and one for a
-  // broadcast object, which has no count and is simply signalled.
+  // The count a watcher reports: what is left over for a counting object, and one for a signalled
+  // broadcast object.
   //
   // The object lock must already be held.
   uint64_t signalCountLocked() const;
@@ -195,11 +186,9 @@ private:
   int signal_;
   Waiters waiters_;
 
-  // Watchers, kept apart from the waiters above because the two have nothing in common at the point
-  // of use: waking a thread is a lock-free handshake on a state word that must touch nothing else,
-  // and firing a watcher is a splice. Keeping them in separate containers is also what leaves the
-  // thread path exactly as quick as it was, since it walks its list until its count is spent and
-  // never sees one of these.
+  // Watchers, kept separately from waiters: waking a thread is a lock-free handshake on its state
+  // word, while firing a watcher is a splice. Separate lists also keep the thread wake path as fast
+  // as it was, since it never walks watchers.
   Observers observers_;
 };
 } // namespace desktop::kernel

@@ -18,47 +18,43 @@ namespace desktop::base {
 
 template <typename Ref> class Owned;
 
-// The reference half. Tag is the handle's kind and Self is the reference deriving from this, which
-// is what lets duplicate() hand back the derived type rather than something a caller has to cast.
+// The non-owning reference. Tag is the handle kind and Self the deriving class, so duplicate()
+// returns the derived type.
 template <typename Tag, typename Self> class ObjectRef {
 public:
   using HandleType = TypedHandle<Tag>;
   using Rights = typename RightsOf<Tag>::Type;
 
-  // What a handle of this kind names, for checking against the type a HandleInfo carried back from
-  // a channel.
+  // The object type for this handle kind, to check against the type a HandleInfo reports for a
+  // received handle.
   static constexpr ObjectType kType = ObjectTypeOf<Tag>::kValue;
 
   // ObjectRef is itself the public value wrapper; direct construction is intentional despite CRTP.
   constexpr ObjectRef() = default; // NOLINT(bugprone-crtp-constructor-accessibility)
 
-  // Implicit, because a reference is a handle and nothing else: making one is naming what is
-  // already there, and the reserved handles in <base/system/handle.h> are constants of the handle
-  // type that every call taking a reference should accept as they are. Owned's constructor is
-  // explicit for the opposite reason -- it is the point where something becomes responsible for
-  // closing what the handle names.
+  // Implicit: a reference is only a handle, and the reserved handles in <base/system/handle.h>
+  // should be accepted as-is wherever a reference is. Owned's constructor is explicit because it
+  // takes responsibility for closing.
   constexpr ObjectRef(HandleType handle) // NOLINT(bugprone-crtp-constructor-accessibility)
       : handle_(handle) {}
 
   constexpr HandleType handle() const { return handle_; }
 
-  // Implicit, so that every wrapper is an argument to the system call it wraps and to any call this
-  // layer has not grown a member for yet. It is not the erasure the typed handles exist to prevent
-  // -- the kind is kept -- and the price is that handleClose(vmar) compiles for an owning wrapper,
-  // whose destructor then answers kBadFile for a handle it no longer names.
+  // Implicit, so a wrapper can be passed to the system call it wraps and to calls this layer does
+  // not wrap yet. The kind is kept, so this is not the erasure the typed handles prevent. The cost
+  // is that handleClose(vmar) compiles for an owning wrapper, whose destructor then gets kBadFile.
   constexpr operator HandleType() const { return handle_; }
 
-  // Necessary rather than sufficient, exactly as Handle::isValid is.
+  // Necessary but not sufficient, as with Handle::isValid.
   constexpr bool valid() const { return handle_.isValid(); }
 
-  // Another handle naming the same object, carrying `rights`, which must be rights this one has.
+  // Another handle to the same object with `rights`, which must be a subset of this one's.
   Owned<Self> duplicate(Rights rights) const {
     HandleType duplicated;
     check(handleDuplicate(handle_, rights, &duplicated));
 
-    // Built from a copy of this rather than from the handle alone, so that whatever the derived
-    // reference carries beside the handle -- a reservation's extent, a pageset's size -- comes with
-    // it. The two handles name one object, so they describe the same one.
+    // Built from a copy of this rather than the handle alone, so anything the derived reference
+    // holds besides the handle (a reservation's extent, a pageset's size) is kept.
     Owned<Self> result;
     static_cast<Self &>(result) = static_cast<const Self &>(*this);
     result.handle_ = duplicated;
@@ -66,16 +62,15 @@ public:
     return result;
   }
 
-  // Asks to be told on `port`, under `key`, when this becomes ready. The packet's status is what
-  // says whether it became ready or was taken away; see <base/system/object.h> for what ready means
-  // for each kind of object.
+  // Requests a packet on `port` with `key` when this becomes ready. The packet's status says
+  // whether it became ready or was cancelled; see <base/system/object.h> for what ready means per
+  // object type.
   void waitAsync(PortHandle port, uintptr_t key, long options = 0) const {
     check(objectWaitAsync(handle_, port, key, options));
   }
 
-  // Takes the binding back, naming it the way it was made. True when it was removed before it
-  // produced anything, false when a packet of it is already on its way -- which nothing can recall,
-  // so a caller tearing something down still has one more packet to expect on that key.
+  // Cancels the binding. True if removed before producing anything; false if a packet is already on
+  // its way, which cannot be recalled, so one more packet should be expected on that key.
   bool waitCancel(PortHandle port, uintptr_t key) const {
     auto error = objectWaitCancel(handle_, port, key);
     if (error == SystemCallError::kNotReady) {
@@ -90,21 +85,20 @@ protected:
   HandleType handle_;
 };
 
-// Ownership, added to any of the references. Move only: two of these naming one handle would be two
-// closes, and the second is a slot the kernel may have handed out again.
+// Adds ownership to a reference. Move-only: two owners of one handle would close it twice, and the
+// second close could hit a reused slot.
 template <typename Ref> class Owned : public Ref {
 public:
   using HandleType = typename Ref::HandleType;
 
   Owned() = default;
 
-  // Takes ownership of a handle that is already open, which is what a handle arriving in a channel
-  // message or coming back from a call this layer does not wrap yet needs.
+  // Takes ownership of an already open handle, such as one received in a channel message or
+  // returned by a call this layer does not wrap.
   explicit Owned(HandleType handle) : Ref(handle) {}
 
-  // The same for a reference, taking on whatever it describes beside the handle as well -- a
-  // reservation's extent, a pageset's size. It is how the factories below hand back what they made,
-  // being the only callers that know both.
+  // Takes ownership from a reference, including what it holds besides the handle (a reservation's
+  // extent, a pageset's size). Used by the factories below, the only callers that know both.
   explicit Owned(const Ref &reference) : Ref(reference) {}
 
   Owned(Owned &&other) noexcept : Ref(other) { other.handle_ = HandleType(); }
@@ -124,8 +118,8 @@ public:
 
   ~Owned() { discard(); }
 
-  // Gives up ownership without closing, for a handle being handed to something that will close it:
-  // channelWrite and processCreate both move what they are given.
+  // Releases ownership without closing, for handles passed to something that takes ownership
+  // (channelWrite and processCreate both do).
   HandleType release() {
     auto handle = this->handle_;
     this->handle_ = HandleType();
@@ -133,19 +127,19 @@ public:
     return handle;
   }
 
-  // Closes early and reports, which the destructor cannot. Closing an invalid handle does nothing
-  // rather than raising, so this is safe to call twice and safe to call on a moved-from wrapper.
+  // Closes now and reports errors, which the destructor cannot. Closing an invalid handle does
+  // nothing, so this is safe to call twice and on a moved-from wrapper.
   void close() {
     if (this->handle_.isValid()) {
       auto handle = this->handle_;
 
-      // Cleared first, so that a close this reports on is not one the destructor tries again.
+      // Cleared first, so the destructor does not close again.
       this->handle_ = HandleType();
       check(handleClose(handle));
     }
   }
 
-  // Closes what is held and takes the given handle instead.
+  // Closes the current handle and takes ownership of `handle`.
   void reset(HandleType handle = HandleType()) {
     if (!(this->handle_ == handle)) {
       discard();
@@ -154,9 +148,8 @@ public:
   }
 
 private:
-  // What the destructor does. A destructor that throws while an exception is already unwinding is
-  // std::terminate, and there is nobody to tell in any case: whoever is leaving the scope is
-  // leaving it either way. close() is the form for a caller that wants to hear about it.
+  // The destructor's close. Throwing from a destructor during unwinding would terminate, and there
+  // is nobody to report to; close() is for callers who want the error.
   void discard() {
     if (this->handle_.isValid()) {
       handleClose(this->handle_);

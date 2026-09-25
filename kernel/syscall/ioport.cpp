@@ -24,15 +24,13 @@ SystemCallError ioPortsGrant(SystemHandle system, uint32_t base, uint32_t count)
     return SystemCallError::kAccess;
   }
 
-  // An I/O address is sixteen bits, so a range that does not fit is a caller describing ports no
-  // machine has rather than a number to clamp.
+  // I/O addresses are 16 bits, so a range that does not fit is refused rather than clamped.
   if (!count || (uint64_t{base} + count > 0x10000)) {
     return SystemCallError::kInvalid;
   }
 
-  // What the caller asked for is answered before what the machine can do, so that a program gets
-  // the same answer to a bad handle or a bad range wherever it runs. Only the grant itself needs an
-  // I/O space to mean anything.
+  // Validate the request before checking what the machine supports, so a bad handle or range gets
+  // the same error on every architecture. Only the grant itself needs an I/O space.
 #ifndef __x86_64__
   return SystemCallError::kNoCall;
 #else

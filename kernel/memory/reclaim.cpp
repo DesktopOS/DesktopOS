@@ -22,8 +22,7 @@
 // Fixed physical pagesets are excluded. See memory.md and compression.md.
 namespace desktop::kernel {
 
-// Declared here rather than in a header: the list they work on is pageset.cpp's, and nothing but
-// this file has any business reaching it.
+// Declared here rather than in a header, since only this file should reach pageset.cpp's list.
 size_t reclaimableCopy(std::vector<PagesetRef> &into);
 void reclaimableRotate(Pageset &pageset);
 size_t compressibleCopy(std::vector<PagesetRef> &into);
@@ -31,68 +30,60 @@ void compressibleRotate(Pageset &pageset);
 
 namespace {
 
-// How often the sweep looks, and how far below which it acts.
+// Sweep interval, in microseconds.
 //
-// It looks rather than being told, which is the honest version of a watermark for now: telling it
-// means signalling from inside the allocator, and the allocator is reached from under the innermost
-// lock a page fault takes. A wakeup every quarter second that finds nothing to do costs less than
-// getting that wrong.
+// The sweep polls rather than being signalled: signalling would have to come from inside the
+// allocator, which runs under the fault path's innermost lock. A wakeup every quarter second that
+// finds nothing to do is cheaper than getting that wrong.
 constexpr uint64_t kSweepInterval = 250000;
 
-// A sixteenth of what the machine started with, which on the boards this runs on is a few thousand
-// pages: enough that the sweep has time to work before an allocation fails, and little enough that
-// a system with memory to spare never pays for the cache being large.
+// The low-water mark is 1/16 of the machine's memory at boot, a few thousand pages on the boards we
+// run: enough for the sweep to act before allocations fail, but low enough that a machine with
+// spare memory never pays for a large cache.
 constexpr uint64_t kLowWaterFraction = 16;
 
-// The mark itself, in pages. What one sweep asks for is the whole of the shortfall below it: the
-// cache is given back only as far as the mark, so a system that is barely under pays barely
-// anything, and there is no second policy hiding in how much of the gap to close.
+// The low-water mark in pages. A sweep asks for the whole shortfall below it, so a machine just
+// under the mark gives back very little.
 uint64_t LowWater = 0;
 
-// Which process the next sweep of anonymous memory starts after.
+// The process after which the next anonymous memory sweep starts.
 //
-// No lock: the sweep is one thread and nothing else reads or writes this. A process that went away
-// between two sweeps leaves an identity nothing matches, which nextRunning answers by giving back
-// whatever is above it -- the cursor names a position in an ordering and not a process.
+// No lock: only the sweep thread uses it. If that process exits between sweeps, nextRunning returns
+// the next one above its ID, so the cursor is a position in an ordering rather than a process.
 uint64_t CompressCursor = 0;
 
-// How many faults have had to give the file cache back before they could be answered.
+// Number of faults that had to reclaim from the file cache before they could be satisfied.
 //
-// Kept because it is the only way to see that path run. A fault that reclaims and carries on looks
-// exactly like one that never wanted for memory, and the sweep below would have freed the same
-// pages a quarter second later -- so without a count there is nothing to tell a system whose faults
-// are rescuing themselves from one that is comfortable.
+// Otherwise invisible: a fault that reclaims and continues looks exactly like one that never lacked
+// memory, and the sweep would have freed the same pages a quarter second later.
 std::atomic<uint64_t> FaultReclaims;
 
-// Where the levels sit, as a divisor of the memory the machine has.
+// Pressure level thresholds, as divisors of total memory.
 //
-// Two thresholds each rather than one, because a level that is decided by a single number flaps: a
-// machine sitting exactly on the mark would announce a change every time the sweep looked, and a
-// program that answers by giving memory back would be told to do it again the moment it had. So a
-// level is entered at one point and left at a looser one, and the gap between them is what a
-// program's answer has room to land in.
+// Each level has separate enter and leave thresholds to avoid flapping: with a single threshold, a
+// machine sitting on it would report a change at every sweep, and a program that frees memory in
+// response would be told to do so again immediately. The gap gives the program's response room to
+// land.
 constexpr uint64_t kWarningEnter = 8;
 constexpr uint64_t kWarningLeave = 6;
 constexpr uint64_t kCriticalEnter = 32;
 constexpr uint64_t kCriticalLeave = 16;
 
-// How long a fault waits for the process it ended to actually be gone. Long enough for the reaper
-// to run, which is a scheduling decision and not a piece of work; short enough that a victim wedged
-// somewhere does not hold the faulter for ever, and the fault fails the way it used to instead.
+// How long a fault waits for the process it ended to exit, in microseconds. Long enough for the
+// reaper to be scheduled, short enough that a stuck victim does not hold the faulting thread
+// forever; the fault then fails as it would have otherwise.
 constexpr int64_t kKillTimeout = 2000000;
 
 std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
 
-// How many pages to pretend are gone. See setSimulatedShortage in memory.h for what it is for.
+// Pages to pretend are unavailable; see setSimulatedShortage in memory.h.
 //
-// Subtracted wherever a shortage is decided and nowhere else, so that it moves the level and drives
-// the sweep without a single allocation being refused. Zero on a machine nobody is testing, which
-// is every production machine: nothing sets this but the system call, and that call is not built
-// into a production kernel.
+// Subtracted wherever a shortage is measured, so it moves the pressure level and drives the sweep
+// without refusing any allocation. Always zero in production: only the system call sets it, and
+// that call is not built into production kernels.
 std::atomic<uint64_t> SimulatedShortage;
 
-// Free pages as the reclaimer is to believe them, which is the real count less what is being
-// pretended away, floored at zero.
+// Free pages minus the simulated shortage, floored at zero.
 uint64_t shortOf(uint64_t pages) {
   auto pretended = SimulatedShortage.load(std::memory_order_relaxed);
   return (pages > pretended) ? (pages - pretended) : 0;
@@ -111,16 +102,14 @@ const char *pressureName(MemoryPressure level) {
   }
 }
 
-// What the level would be, given where it already is.
+// Computes the pressure level given the current one.
 //
-// Free memory plus the cache, because the cache is memory the system can have back and a machine
-// whose memory is all cache is not short of any. It is an upper bound -- a dirty page is counted
-// and cannot be recovered until the pager collects it -- which is the same direction
-// cachedPageCount is wrong in and is why the thresholds are as early as they are. Rising is
-// immediate and falling has to clear the looser mark of the level being left, but a level that
-// clears both marks at once falls all the way. Memory comes back in the lump a program gives it
-// back in, and stepping down a level at a time would report a machine as short a quarter of a
-// second after it had stopped being short, and tell every watcher twice.
+// Uses free memory plus the cache, since the cache can be reclaimed and a machine whose memory is
+// all cache is not short. This is an upper bound (dirty pages are counted but cannot be reclaimed
+// until collected), which is why the thresholds are set early. Rising is immediate; falling must
+// clear the current level's leave threshold, but a level that clears both thresholds at once falls
+// all the way. Memory comes back in large chunks, and stepping down one level at a time would
+// report pressure a quarter second after it ended and notify every watcher twice.
 MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t total) {
   if (available < total / kCriticalEnter) {
     return MemoryPressure::kCritical;
@@ -141,10 +130,10 @@ MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t tot
   return MemoryPressure::kNormal;
 }
 
-// Moves the level if it has changed, and says so once rather than at every look.
+// Updates the level if it changed, and reports it once.
 //
-// Called from the sweep and from a fault that had to reclaim, both of which hold nothing -- which
-// is what lets this read three counts and write one without ordering itself against anything.
+// Called from the sweep and from faults that had to reclaim, neither holding any lock, so it can
+// read three counts and write one without ordering against anything.
 void evaluatePressure() {
   auto total = totalPageCount();
   if (!total) {
@@ -158,14 +147,12 @@ void evaluatePressure() {
     return;
   }
 
-  // Whoever wins the exchange is the one that reports it. A loser has been overtaken by a level
-  // worked out later, which is the one worth having.
+  // Whoever wins the exchange reports the change. A loser was overtaken by a more recent level.
   if (Level.compare_exchange_strong(current, next, std::memory_order_relaxed)) {
     DbgPrintf("Memory pressure is %s: %llu of %llu page(s) available", pressureName(next),
               static_cast<unsigned long long>(available), static_cast<unsigned long long>(total));
 
-    // Told after the level is written, so that a watcher woken by this reads the level that woke it
-    // rather than the one before.
+    // Notify after writing the level, so woken watchers read the new level.
     Pressure::moved();
   }
 }
@@ -174,8 +161,8 @@ int reclaimThread(void *) {
 #ifdef DBG
   memoryReserveSelfTest();
 
-  // Here because this is the thread that would use the answer, and early because it wants to be the
-  // largest thing on the machine while it asks.
+  // Runs here because this thread uses the answer, and early so it is the largest thing on the
+  // machine while it checks.
   processLargestSelfTest();
 #endif
 
@@ -184,9 +171,8 @@ int reclaimThread(void *) {
 
     evaluatePressure();
 
-    // Counters rather than a span, because what they answer is "how is this trending" and not "how
-    // long did that take". Emitted every sweep so that two runs compare, which is what --mode
-    // compare needs of them.
+    // Counters rather than spans, since they show trends rather than durations. Emitted every sweep
+    // so runs can be compared with --mode compare.
     traceCounter(TraceCategory::kCompress, "compressedPages", compressedPageCount());
     traceCounter(TraceCategory::kCompress, "storePages", compressedStorePages());
 
@@ -197,16 +183,14 @@ int reclaimThread(void *) {
 
     auto wanted = static_cast<size_t>(LowWater - free);
 
-    // Compression before the cache, and what is left of the shortfall is what the cache is asked
-    // for. A sweep that compressed everything it could and still came up short is one the cache
-    // then answers, so the two rungs share one number rather than each having a policy about how
-    // much of the gap to close.
+    // Compress first, then ask the cache for what is left of the shortfall. Both share one target
+    // rather than each deciding how much to free.
     size_t shared = 0;
     auto squeezed = compressPages(wanted, shared);
     auto freed = reclaimPages(wanted - squeezed);
     if (squeezed || freed) {
-      DbgPrintf("Compressed %llu page(s) of anonymous memory and %llu of pagesets, and reclaimed "
-                "%llu of the file cache; %llu were free against a mark of %llu",
+      DbgPrintf("Compressed %llu anonymous page(s) and %llu pageset page(s), reclaimed %llu cache "
+                "page(s); %llu free, low-water mark %llu",
                 static_cast<unsigned long long>(squeezed - shared),
                 static_cast<unsigned long long>(shared), static_cast<unsigned long long>(freed),
                 static_cast<unsigned long long>(free), static_cast<unsigned long long>(LowWater));
@@ -218,9 +202,9 @@ int reclaimThread(void *) {
 void countFaultReclaim() {
   FaultReclaims.fetch_add(1, std::memory_order_relaxed);
 
-  // A fault that had to reclaim is the earliest and least ambiguous evidence there is that the
-  // machine is short, and it arrives with no lock held. Waiting for the sweep to notice would mean
-  // announcing a quarter of a second after the fact, which for a burst is after it is over.
+  // A fault that had to reclaim is the earliest and clearest sign of a shortage, and arrives with
+  // no lock held. Waiting for the sweep would report it up to a quarter second late, after a burst
+  // is over.
   evaluatePressure();
 }
 
@@ -229,9 +213,8 @@ uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relax
 uint64_t setSimulatedShortage(uint64_t pages) {
   auto previous = SimulatedShortage.exchange(pages, std::memory_order_relaxed);
 
-  // Told rather than waited for. The sweep looks every 250 ms and would find this on its own, but a
-  // caller that has just asked for a shortage is about to wait for the level to move, and the wait
-  // it writes should be for the level and not for the tick.
+  // Evaluate now rather than waiting for the next sweep, since the caller is about to wait for the
+  // level to change.
   evaluatePressure();
   return previous;
 }
@@ -239,17 +222,14 @@ uint64_t setSimulatedShortage(uint64_t pages) {
 MemoryPressure memoryPressure() { return Level.load(std::memory_order_relaxed); }
 
 bool endOverLimitProcess() {
-  // The same reserve killLargestProcess opens, and for the same reason: this is reached from a
-  // fault, the teardown below allocates, and an allocation that fails inside a destructor has
-  // nothing between it and std::terminate. See the reserve in memory.md.
+  // The same reserve as killLargestProcess, for the same reason: this runs from a fault, the
+  // teardown allocates, and an allocation failing inside a destructor terminates. See memory.md.
   MemoryReserve::Region reserve;
 
   auto process = currentProcess();
 
-  // Already ending, and the fault it is taking on the way to its trap return is not a reason to end
-  // it again -- nor to refuse, which is what a false here spares it. exit() on a process in that
-  // state is harmless but the line below is not: it would say the same thing once per fault for as
-  // long as the unwind took.
+  // Already exiting, and its faults on the way to its trap return are no reason to end it again or
+  // refuse them. exit() would be harmless, but the log line would repeat for every fault.
   if (process->getState() != Process::State::kRunning) {
     return false;
   }
@@ -261,25 +241,22 @@ bool endOverLimitProcess() {
             static_cast<unsigned long long>(space.privatePages() + space.compressedPages()),
             static_cast<unsigned long long>(space.pageLimit()));
 
-  // Nothing waits for this one. It is the faulting process itself, which cannot wait for itself to
-  // finish dying: the fault fails, the handler ends the thread, and the reaper does the rest.
+  // Not waited for: it is the faulting process itself. The fault fails, the handler ends the
+  // thread, and the reaper does the rest.
   process->exit(-1);
   return true;
 }
 
 bool killLargestProcess() {
-  // Ending a process needs memory: the snapshot Process::exit takes, the blocks of the wait below,
-  // and every destructor the teardown runs. This is reached only from a fault that has already been
-  // refused the memory it wanted, so none of it would succeed without the reserve.
+  // Ending a process needs memory (the snapshot in Process::exit, the wait blocks below, and every
+  // destructor in teardown), and this only runs after a fault was refused memory, so it needs the
+  // reserve.
   MemoryReserve::Region reserve;
 
-  // A process that is already ending has no use for memory another process would give up: it is
-  // running to its trap return, and will not be here to spend it. Its threads do fault on the way
-  // out -- the victim of the last kill faults on its own code page as often as not -- and each of
-  // those faults reaches here, where largest() skips the victim itself because it is no longer
-  // running and picks whatever is next. That is how a kill ends a service: not because the policy
-  // chose one over the runaway, but because the runaway's own dying fault asked for a second kill
-  // nobody needed.
+  // A process that is already exiting will not use freed memory. Its threads still fault on the way
+  // out (the previous kill's victim often faults on its own code page), and without this check each
+  // such fault would reach largest(), which skips the exiting victim and picks the next process.
+  // That is how a runaway's dying faults used to end an unrelated service.
   if (currentProcess()->getState() != Process::State::kRunning) {
     return false;
   }
@@ -295,16 +272,15 @@ bool killLargestProcess() {
 
   victim->exit(-1);
 
-  // The one that faulted, which cannot wait for itself to finish dying. Its caller rethrows and the
-  // fault handler does the rest, which is the same end by a shorter road.
+  // The faulting process itself cannot wait for its own exit. The caller rethrows and the fault
+  // handler ends it.
   if (victim.get() == currentProcess()) {
     return false;
   }
 
-  // Asking is not enough. exit() only tells the threads to unwind; the pages come back when the
-  // reaper has torn the address space down, and a caller that retried before then would find the
-  // machine exactly as short as it was. A bound rather than a plain wait, so that a victim that
-  // cannot finish does not take the faulter with it.
+  // exit() only asks the threads to unwind; the pages come back once the reaper tears down the
+  // address space, and retrying earlier would find the machine just as short. Bounded so a victim
+  // that cannot finish does not take the faulting thread with it.
   victim->wait(kKillTimeout);
   return true;
 }
@@ -330,8 +306,8 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
     uint64_t next = 0;
     auto space = Process::nextRunningSpace(CompressCursor, next);
     if (!space) {
-      // Round again from the start, once. A cursor past the last process would otherwise sweep
-      // nothing for ever.
+      // Wrap around to the start, once. Otherwise a cursor past the last process would never sweep
+      // anything.
       if (!CompressCursor) {
         break;
       }
@@ -344,9 +320,8 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
     freed += space->compressSome(wanted - freed);
   }
 
-  // Then the pagesets. Copied out and let go of, for the reason reclaimPages does it: compressSome
-  // reaches address spaces to take the right to write away, and the list's lock must not be held
-  // while it does.
+  // Then the pagesets. The list is copied and its lock released, as in reclaimPages, because
+  // compressSome takes address space locks to write-protect pages.
   std::vector<PagesetRef> anonymous;
   compressibleCopy(anonymous);
 
@@ -370,13 +345,12 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
 }
 
 size_t reclaimPages(size_t wanted) {
-  // The rung below the kill, and short of memory for the same reason: the vector this needs is one
-  // allocation between the machine and a sweep that would have freed thousands of pages.
+  // The step before killing, so memory is short here too: the vector below is one allocation
+  // standing between the machine and a sweep that would free thousands of pages.
   MemoryReserve::Region reserve;
 
-  // Copied out and let go of, because reclaimSome reaches address spaces and the list's lock must
-  // not be held while it does. Sized outside the lock and filled inside it, there being no
-  // allocating under a spinlock.
+  // Copied and the lock released, because reclaimSome takes address space locks. Sized outside the
+  // lock since a spinlock allows no allocation.
   std::vector<PagesetRef> cached;
   reclaimableCopy(cached);
 
@@ -393,9 +367,8 @@ size_t reclaimPages(size_t wanted) {
 
     freed += took;
 
-    // To the back, so the next sweep starts somewhere else. A sweep stops as soon as it has what it
-    // asked for, so without this the front of the list would be the only part of the cache that was
-    // ever given back.
+    // Move it to the back so the next sweep starts elsewhere. A sweep stops once satisfied, so
+    // otherwise only the front of the list would ever be reclaimed.
     reclaimableRotate(*pageset);
   }
 
@@ -407,9 +380,8 @@ void createReclaimer() {
 
   auto sweep = Thread::create(reclaimThread);
 
-  // Below everything that runs because somebody asked for something. Giving memory back is work the
-  // system does when it is otherwise idle, and a sweep that preempted a fault would be taking the
-  // time of the thread it is trying to help.
+  // Below all request-driven work: reclaiming is background work, and a sweep that preempted a
+  // fault would steal time from the thread it is trying to help.
   sweep->setPriority(Thread::Priority::kLow);
   sweep->start();
 }

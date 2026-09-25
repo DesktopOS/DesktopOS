@@ -46,9 +46,8 @@ namespace {
 
 using desktop::console::Screen;
 
-// One caller's stream. Every caller writes to the same screen, because there is one screen -- what
-// a caller has of its own is a channel, which is what will make redirection mean something when a
-// process is handed one that is not this.
+// One caller's stream. All callers write to the same screen; each has its own channel, which is
+// what makes redirection possible when a process is given a different one.
 class StreamService : public desktop::rpc::Stream::Service {
   struct ForegroundConnection {
     desktop::base::Channel channel;
@@ -63,15 +62,14 @@ public:
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
 
-    // Through the parser rather than straight at the screen: what a caller writes is a stream of
-    // bytes in which some of them mean where to put the next one. See services/terminal.md.
+    // Through the escape parser rather than directly to the screen, since some bytes position the
+    // next. See services/terminal.md.
     escape_.write(reinterpret_cast<const char *>(data.begin()), data.size());
 
-    // One flush for the whole write rather than one per character, which is what makes a line of
-    // text a single round trip to the device. A device that refused has already been reported;
-    // the bytes were still written, so the caller is told so.
-    // show() places the cursor whenever there was drawing to put it after, so a write needs no
-    // second message to say where it ended up.
+    // One flush for the whole write rather than one per character, so a line of text is a single
+    // round trip to the device. A device failure has already been reported, and the bytes were
+    // written, so the caller is told they were. show() also places the cursor after any drawing, so
+    // no second message is needed.
     (void)co_await screen_.show();
 
     context.results().setWritten(data.size());
@@ -96,8 +94,8 @@ public:
       co_return;
     }
 
-    // The context owns the call's message and reply target, so keeping it is keeping the read
-    // pending. It is answered in FIFO order when Enter commits a line.
+    // The context owns the call's message and reply target, so keeping it keeps the read pending.
+    // Readers are answered in FIFO order when Enter commits a line.
     readers_.push_back(std::move(context));
     (void)co_await settle();
     co_return;
@@ -119,15 +117,14 @@ public:
     mode.minimum = wanted.getMinimum();
     input_.setMode(mode);
 
-    // Whose it is, so that the console goes back to editing lines when they go away. A shell that
-    // exited without putting the terminal back is otherwise a terminal nobody can type at.
+    // Records the owner, so the console returns to line editing when it goes away. Otherwise a
+    // shell that exited without restoring the terminal would leave it unusable.
     owner_ = context.replyTarget().server;
 
     context.results().setAccepted(true);
     context.reply();
 
-    // A discipline that carried a typed-ahead line over is one a pending reader can now be
-    // answered from.
+    // The discipline may have carried over a typed-ahead line that can answer a pending reader.
     answerReaders();
     co_return;
   }
@@ -180,8 +177,8 @@ public:
     co_return;
   }
 
-  // Said when a caller's channel has closed. The mode belongs to the terminal, but it does not
-  // outlive the caller that asked for it.
+  // Called when a caller's channel closes. The mode belongs to the terminal, but does not outlive
+  // the caller that set it.
   void forget(const desktop::base::rpc::Server *server) {
     if (server == foregroundOwner_) {
       clearForeground();
@@ -194,12 +191,12 @@ public:
     }
   }
 
-  // Said when the screen has changed size.
+  // Called when the screen changes size.
   //
-  // Every reader waiting for a key receives a window-change event. A program blocked on the
-  // terminal is the one place a console can reach a program that is not asking it anything.
-  // Nothing typed is lost -- the line discipline's buffer is in Input and not in the pending call
-  // -- so a caller that reads again gets what it would have got.
+  // Every reader waiting for a key receives a window-change event; a program blocked on a terminal
+  // read is the only kind the console can notify. No typed input is lost, since the line
+  // discipline's buffer is in Input, not in the pending call, so a caller that reads again gets the
+  // same result.
   desktop::base::Async<bool> resized() {
     auto waiting = std::move(readers_);
     readers_.clear();
@@ -211,18 +208,18 @@ public:
     co_return co_await screen_.show();
   }
 
-  // What the compositor sent this window. Only the keys are read: the console has nothing to do
-  // with a pointer yet, and a window that is not being typed at is sent no keys at all -- which is
-  // what the focus is for and why there is nothing here that asks about it.
+  // Events the compositor sent this window. Only keys are handled, since the console does not use
+  // the pointer; the compositor sends keys only to the focused window, so focus needs no handling
+  // here.
   desktop::base::Async<bool> keys(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
       if (event.kind != desktop::window::Input::kKey) {
         continue;
       }
 
-      // The one place the window library's numbers become drivers/keyboard.capnp's enums again.
-      // The library carries ordinals so that a program drawing into a window needs no schema; this
-      // one has the schema, because a line discipline is written in terms of named keys.
+      // Converts the window library's ordinals back to drivers/keyboard.capnp's enums. The library
+      // uses ordinals so programs drawing into windows need no schema; this program uses the
+      // schema, since the line discipline works with named keys.
       auto echo =
           input_.accept(static_cast<::Key>(event.key), static_cast<::KeyAction>(event.keyAction));
       escape_.write(echo.data(), echo.size());
@@ -238,11 +235,10 @@ public:
   }
 
 private:
-  // Where the cursor belongs is where somebody is about to type, which is exactly when a read is
-  // waiting and nothing can answer it. Putting it on at every flush instead leaves one wherever a
-  // write happened to stop: a program draws a frame in several writes -- vi sends the sequence for
-  // the top left in a write of its own before the rest of one -- and the cursor would sit at each
-  // of those places until the next write arrived.
+  // The cursor is shown where input is expected, which is when a read is waiting unanswered.
+  // Showing it at every flush would leave it wherever a write stopped: programs draw a frame in
+  // several writes (vi sends the home sequence in its own write), and the cursor would sit at each
+  // of those positions until the next write.
   desktop::base::Async<bool> settle() {
     if (readers_.empty()) {
       co_return true;
@@ -274,8 +270,8 @@ private:
     context.reply();
   }
 
-  // With no foreground controller yet, Ctrl-C is an answer to a terminal read. If the shell is
-  // between reads, remember one event so that it is not turned into an invisible key press.
+  // With no foreground controller yet, Ctrl-C answers a terminal read. If the shell is between
+  // reads, one event is remembered so it is not turned into an invisible key press.
   desktop::base::Async<bool> interrupted() {
     if (foreground_) {
       auto answered = co_await foreground_->client->interruptRequest().send();
@@ -307,8 +303,7 @@ private:
     }
 
     // A Client's reader is a detached coroutine. Keep the object until that reader has observed
-    // stop and ended; in particular, a claim can be replaced before its newly spawned reader has
-    // had its first turn on the executor.
+    // stop and ended; a claim can be replaced before its newly spawned reader has run.
     std::erase_if(retiredForegrounds_,
                   [](const auto &connection) { return connection->transport->finished(); });
   }
@@ -359,10 +354,9 @@ public:
     return pair.second.release();
   }
 
-  // Drops the callers whose channels have closed, which is what a process exiting does to the one
-  // it was created holding. Nothing here is a subscription, so it is swept rather than notified:
-  // when somebody connects, and before the next key is handled -- which is where a mode left behind
-  // would otherwise still be in force.
+  // Drops callers whose channels have closed, as happens when a process exits. There are no
+  // subscriptions, so this sweeps rather than being notified: when a caller connects, and before
+  // the next key is handled, where a mode left behind would otherwise still apply.
   void reap() {
     for (auto caller = callers_.begin(); caller != callers_.end();) {
       if ((*caller)->finished()) {
@@ -380,26 +374,25 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Stream::Server>> callers_;
 };
 
-// Follows the window's configuration for as long as the console runs.
+// Follows the window's configuration while the console runs.
 //
-// A long-pending call and not a poll, exactly as readKeyboard is: the generation the console is
-// laid out for goes out with the request, and the answer comes back when the compositor has put the
-// window on a different one -- so a change that happened while this was busy repainting is one it
-// still hears about. A screen somebody resized and a layout that moved the window are the same
-// event here, which is the point of there being one call for both.
+// A long-pending call rather than a poll: the request carries the generation the console is laid
+// out for, and the reply arrives when the compositor moves the window to another, so changes made
+// while the console was repainting are still seen. A screen resize and a layout change arrive as
+// the same event.
 desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                 Screen &screen, StreamService &streams, const bool &stopping) {
   for (;;) {
     if (!co_await window.reconfigured()) {
       if (!stopping) {
-        desktop::base::logError("The compositor stopped saying what this window should be.");
+        desktop::base::logError("Watching the window configuration failed.");
       }
       executor.stop();
       co_return;
     }
 
     if (!screen.resize()) {
-      desktop::base::logDebug("Could not lay the console out on a %u by %u window.",
+      desktop::base::logDebug("Could not lay out the console in a %ux%u window.",
                               window.configuration().width, window.configuration().height);
       executor.stop();
       co_return;
@@ -412,19 +405,18 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
   }
 }
 
-// Asks the compositor for a window, and stops the executor so that main can go on.
+// Asks the compositor for a window, then stops the executor so main can continue.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                bool &opened) {
   opened = co_await window.open("Console");
   executor.stop();
 }
 
-// What the compositor sends this window, for as long as the console runs.
+// Reads this window's events while the console runs.
 //
-// The keyboard is not opened here any more. There is one keyboard and more than one window could
-// want it, so which of them is being typed at is the compositor's to decide -- and a console that
-// read the device directly would be a console that went on receiving keys after something else had
-// the focus.
+// Keys come from the compositor rather than the keyboard device, since the compositor decides which
+// window has focus; reading the device directly would keep receiving keys after another window took
+// focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
                               StreamService &streams, ProviderImplementation &callers) {
   std::vector<desktop::window::Event> events;
@@ -438,7 +430,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
     // Closing this window ends this Console instance and its stream connections.
     for (const auto &event : events) {
       if (event.kind == desktop::window::Input::kClose) {
-        desktop::base::logInfo("The window was closed, so the console is going.");
+        desktop::base::logInfo("The window was closed; exiting.");
         executor.stop();
         co_return;
       }
@@ -523,25 +515,25 @@ int main(int argc, char *argv[], char *envp[]) {
 
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
-    desktop::base::logWarning("Created holding no channel, so there is no compositor to reach.");
+    desktop::base::logWarning("No bootstrap channel; cannot reach the compositor.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
-  // Held for as long as this program runs: every frame is committed through it, and the memory the
-  // console draws into is the window's.
+  // Kept for the program's lifetime: every frame is committed through it, and the console draws
+  // into the window's memory.
   desktop::window::Window window(executor);
   auto opened = false;
   executor.spawn(openWindow(executor, window, opened));
   executor.run();
 
   if (!opened) {
-    desktop::base::logError("There is no window to be a console in.");
+    desktop::base::logError("Could not open a console window.");
     return 1;
   }
 
@@ -572,13 +564,12 @@ int main(int argc, char *argv[], char *envp[]) {
   executor.spawn(readInput(executor, window, streams, answering));
   executor.run();
 
-  // The loop ends when the window does -- because somebody closed it, or because the compositor
-  // went away. Either way there is nowhere left to draw, and a console with nowhere to draw is a
-  // process holding a port for nothing.
+  // The loop ends when the window does, because it was closed or the compositor went away. Either
+  // way there is nowhere to draw, so the console exits.
   //
-  // Let go of the compositor before anything is destroyed. Whichever of the two loops above is
-  // still suspended in a call is resumed by the run below, with everything it names still here; a
-  // window destroyed first would be one they were resumed into after it had gone.
+  // Release the compositor before destroying anything. The run below resumes whichever of the two
+  // loops above is suspended in a call, with everything it references still alive; destroying the
+  // window first would resume them into freed memory.
   stopping = true;
   if (child.valid()) {
     (void)desktop::base::processTerminate(child.handle(), 0);

@@ -31,32 +31,30 @@ constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 constexpr uint32_t kStreamBatch = 32;
 
-// What Identify answers past its acknowledgement. One byte, which is the protocol the device is
-// speaking: zero for the three-byte packet every pointer starts in, three once it has been talked
-// into sending a wheel, four for the five-button version of that. A keyboard answers 0xab here and
-// is what this driver declines.
+// The Identify reply after its acknowledgement: one byte giving the protocol in use. Zero for the
+// three-byte packet every pointer starts with, three once a wheel is enabled, four for the
+// five-button variant. Keyboards reply 0xab and are declined.
 constexpr uint32_t kIdentifyResponses = 1;
 constexpr uint8_t kStandardIdentity = 0x00;
 constexpr uint8_t kWheelIdentity = 0x03;
 constexpr uint8_t kFiveButtonIdentity = 0x04;
 
-// What Reset answers past its acknowledgement: the self test result and the identity it volunteers.
+// The Reset reply after its acknowledgement: the self test result and the device's identity.
 constexpr uint32_t kResetResponses = 2;
 
-// The sample rates that are not a sample rate. Setting these three in this order is how a pointer
-// is asked whether it has a wheel; a device that has one answers the Identify that follows with
-// three instead of zero, and one that has not is left at eighty samples a second.
+// The magic sample-rate sequence. Setting these three rates in order asks a pointer whether it has
+// a wheel; one with a wheel then answers Identify with three instead of zero, and one without is
+// left at 80 samples per second.
 constexpr uint8_t kWheelKnock[] = {200, 100, 80};
 
-// Reports a second, and the resolution in counts per millimetre as a power of two. Eight counts is
-// what a PC has used since the device was new.
+// Samples per second, and resolution in counts per millimeter as a power of two. Eight counts per
+// millimeter is the long-standing PC default.
 constexpr uint8_t kSampleRate = 100;
 constexpr uint8_t kSetResolution = 0xe8;
 constexpr uint8_t kResolutionEightCounts = 0x03;
 
-// The first byte of a packet. Bit three is always set, which is the only thing in a packet that
-// says where a packet begins: a stream read part way through one is resynchronised by dropping
-// bytes until one with it arrives.
+// A packet's first byte. Bit 3 is always set, the only marker of a packet boundary, so a stream
+// read mid-packet is resynchronized by dropping bytes until one with it arrives.
 constexpr uint8_t kPacketLeft = 1u << 0;
 constexpr uint8_t kPacketRight = 1u << 1;
 constexpr uint8_t kPacketMiddle = 1u << 2;
@@ -69,8 +67,8 @@ constexpr uint8_t kPacketOverflowY = 1u << 7;
 constexpr size_t kPacketBytes = 3;
 constexpr size_t kWheelPacketBytes = 4;
 
-// The wheel field of a four-byte packet is four bits wide and signed. The upper bits carry the
-// fourth and fifth buttons, which this does not report: Button names three.
+// A four-byte packet's wheel field is four bits wide and signed. The upper bits carry the fourth
+// and fifth buttons, which are not reported, since Button names only three.
 constexpr uint8_t kWheelMask = 0x0f;
 constexpr int32_t kWheelSignBit = 0x08;
 
@@ -118,17 +116,15 @@ void push(BoundDevice &device, const BufferedEvent &event) {
   device.events.push_back(event);
 }
 
-// One complete packet, turned into the reports it stands for.
+// Converts one complete packet into reports.
 //
-// The motion and the wheel travel in the first, and each button that changed in one of its own,
-// which is what pointer.capnp asks for: a report that changes two buttons at once is two of these
-// and only the first carries the motion.
+// Motion and wheel go in the first report, and each changed button gets its own, as pointer.capnp
+// requires: a packet changing two buttons produces two reports, with motion only in the first.
 void accept(BoundDevice &device) {
   auto flags = device.packet[0];
 
-  // An overflowed axis is a count the device could not fit in its byte, and there is no way to know
-  // what it was. Reported as no movement rather than as the truncated number, which would be a jump
-  // in whichever direction the low bits happened to hold.
+  // An overflowed axis is a count too large for its byte, and its true value is unknown. Reported
+  // as no movement rather than the truncated value, which would jump in an arbitrary direction.
   auto overflowed = (flags & (kPacketOverflowX | kPacketOverflowY)) != 0;
 
   int32_t x = device.packet[1];
@@ -154,13 +150,13 @@ void accept(BoundDevice &device) {
     report.motion = ::Motion::RELATIVE;
     report.x = x;
 
-    // The device counts upwards away from the user and a screen counts downwards, so the sign is
-    // turned here rather than left for whoever draws a cursor to remember.
+    // The device counts upward away from the user while screens count downward, so the sign is
+    // flipped here.
     report.y = -y;
   }
 
-  // Positive away from the user, which is the opposite of what the device counts: its wheel field
-  // is positive when the wheel is rolled towards the user.
+  // Positive away from the user, the opposite of the device: its wheel field is positive when
+  // rolled toward the user.
   report.scrollVertical = -scroll;
 
   auto changed =
@@ -207,9 +203,9 @@ base::Task pump(BoundDevice &device) {
 
     auto before = device.events.size();
     for (auto byte : bytes) {
-      // Resynchronisation, and the only thing in the protocol that can do it. A stream that begins
-      // part way through a packet -- which is what a driver taking over a device that was already
-      // reporting sees -- is dropped a byte at a time until a first byte turns up.
+      // Resynchronization, which only this marker bit allows. A stream starting mid-packet (as a
+      // driver taking over an already-reporting device sees) is dropped a byte at a time until a
+      // first byte arrives.
       if (!device.filled && !(byte & kPacketAlways)) {
         continue;
       }
@@ -234,8 +230,8 @@ public:
       : executor_(executor), device_(device) {}
 
   base::rpc::Handled axes(AxesContext context) override {
-    // A mouse says how far it moved and not where it is, so there is no range to report. What a
-    // cursor does with that is the compositor's; see drivers/pointer.capnp.
+    // A mouse reports distance moved, not position, so it has no range. The compositor decides what
+    // the cursor does with it; see drivers/pointer.capnp.
     context.results().setAbsolute(false);
     context.results().setWidth(0);
     context.results().setHeight(0);
@@ -276,7 +272,7 @@ public:
       }
     }
 
-    // The signal for reports that were already here when this call began.
+    // Consume the signal for reports already present when this call began.
     size_t bytes = 0;
     size_t handles = 0;
     (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
@@ -352,8 +348,8 @@ public:
       co_return;
     }
 
-    // What makes this a pointer is what it says it is. The keyboard that shares these ports answers
-    // 0xab and declines this driver's list for the mirror of this reason.
+    // A pointer is identified by what it reports itself as. The keyboard sharing these ports
+    // answers 0xab and declines this driver's device list for the mirror-image reason.
     if (identity.empty() || !pointer(identity.front())) {
       device->port.detach();
       context.fail(SystemCallError::kNotFound);
@@ -392,10 +388,9 @@ private:
            (identity == kFiveButtonIdentity);
   }
 
-  // Reset, then the wheel, then the rest of the settings, then reporting. The reset is first
-  // because it puts the device back to its own defaults and would undo everything after it, and
-  // reporting is last because a device that has been told to report can interleave a packet with
-  // the answer to whatever is asked next.
+  // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
+  // it restores defaults and would undo everything after it; reporting comes last since a reporting
+  // device can interleave packets with replies to later commands.
   base::Async<bool> start(BoundDevice &device) {
     if (!(co_await device.port.reset(kResetResponses))) {
       co_return false;
@@ -413,9 +408,9 @@ private:
     co_return co_await device.port.command(kEnableReporting);
   }
 
-  // Asks for a wheel, and answers whether there is one. A device that does not understand the
-  // question acknowledges each of the three rates and goes on reporting three-byte packets, so
-  // failing this is not a failure to drive the device.
+  // Enables the wheel if present, and returns whether it is. A device that does not understand the
+  // sequence acknowledges each rate and keeps sending three-byte packets, so failure here does not
+  // stop the device from being driven.
   base::Async<bool> knock(BoundDevice &device) {
     for (auto rate : kWheelKnock) {
       if (!(co_await device.port.command(kSetSampleRate)) ||
@@ -462,13 +457,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -477,6 +472,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

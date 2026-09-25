@@ -48,72 +48,69 @@ namespace {
 constexpr const char *kSystemMount = "Desktop";
 constexpr const char *kVolumesMount = "Volumes";
 
-// And the link beside them, and what it points at on the home volume. Where user state lives: the
-// system install cannot be written to, so a shell that had nowhere else to put a history file put
-// it nowhere.
+// The /Home link and its target directory on the home volume, where user state lives, since the
+// system install cannot be written.
 constexpr const char *kHomeMount = "Home";
 constexpr const char *kHomeDirectory = "Home";
 
-// Device zero means "inherit the current mount" in Directory replies, so real devices begin at
-// one. The namespace itself is one device and every mounted volume receives the next one while the
-// fixed tree is assembled.
+// Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
+// The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
+// assembled.
 constexpr uint64_t kNamespaceDevice = 1;
 
-// Where the package manifests are, which is where what a program may do is declared.
+// Where the package manifests are, which declare what programs may do.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
-// The private archive says which stable file system identity is the system install. Labels are
-// display names and enumeration order belongs to hardware, so neither is an identity.
+// The private archive names the stable file system identity of the system install. Labels are
+// display names and enumeration order depends on hardware, so neither identifies a volume.
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
 class Namespace;
 
-// A directory of mount points, and nothing else.
-//
-// It holds no files -- open() can only ever fail -- because a mount point is where another file
-// system begins and this layer has nothing of its own to put beside them. Opening one mounts its
-// source again, which the file system service answers out of what it read the first time, so a
-// second opening costs a message rather than a disk.
-// The inode numbers the namespace hands out for the directories it makes up itself. They only have
-// to be unique on kNamespaceDevice: a mounted volume is allowed to use the same number, because
-// the (device, inode) pair is the identity stat() reports.
+// Inode numbers for the directories the namespace creates itself. They need only be unique on
+// kNamespaceDevice; a mounted volume may reuse a number, since stat() identifies files by (device,
+// inode).
 constexpr uint64_t kNamespaceInode = 1;
 
+// A directory of mount points and nothing else.
+//
+// It holds no files, so open() always fails: a mount point is where another file system begins, and
+// this layer has nothing of its own to put beside them. Opening one mounts its source again, which
+// the file system service answers from what it already read, so reopening costs a message rather
+// than a disk read.
 class Mounts : public rpc::Directory::Service {
 public:
   struct Point {
     std::string name;
     std::string source;
 
-    // Which file system recognised it, so that opening the mount point again asks the same one. A
-    // second file system asked for a source it does not read would answer nothing.
+    // The file system that recognized it, so reopening the mount point asks the same one; another
+    // file system would not read the source.
     size_t format = 0;
 
-    // Zero for a directory the namespace serves itself; otherwise the device of this mount.
+    // Zero for a directory the namespace serves itself; otherwise the mount's device.
     uint64_t device = 0;
 
-    // Whether this is mounted so that nothing can change it.
+    // Whether this is mounted read-only.
     //
     // True for the system volume, and for the boot partition when the configuration names one.
-    // /Desktop is the install this machine is running out of -- its own programs, libraries and
-    // manifests -- and a system that can overwrite the binary it is executing while it executes it
-    // is one bad program away from not booting. The boot partition is the same argument one step
-    // earlier: it holds the kernel and the archive firmware started this machine from. Every other
-    // volume is ordinary storage and is mounted as writable as its device allows.
+    // /Desktop is the running install (its programs, libraries and manifests), and a system that
+    // can overwrite the binaries it is executing is one bad program away from not booting. The boot
+    // partition holds the kernel and archive the firmware started, so the same applies. Other
+    // volumes are mounted as writable as their device allows.
     bool readOnly = false;
 
-    // What this is a link to, and empty for everything that is not one. A point with a target is
-    // not mounted and has no device: it is a name and the text it stands for, which is the whole of
-    // what a symbolic link is.
+    // The link target, or empty if this is not a link. A point with a target is not mounted and has
+    // no device: it is a name and the text it stands for, which is all a symbolic link is.
     std::string target;
 
-    // Synthetic identities are allocated once and never derived from a vector position, because
-    // points can now disappear while their old handles remain alive.
+    // Synthetic identities are allocated once rather than derived from vector positions, since
+    // points can disappear while old handles to them remain open.
     uint64_t inode = 0;
     bool active = true;
 
-    // What the volume said about itself when it was recognised, kept so that the mount table can be
-    // answered without mounting anything again. Empty for a directory the namespace serves itself.
+    // What the volume reported when recognized, kept so the mount table can be answered without
+    // mounting again. Empty for a directory the namespace serves itself.
     std::string formatName;
     std::string label;
     std::string identifier;
@@ -123,9 +120,9 @@ public:
       : owner_(owner), points_(std::move(points)), inode_(inode) {}
 
   base::rpc::Handled open(OpenContext context) override {
-    // Every name here is a directory or a link, and neither is a file. Saying so, rather than
-    // kNotFound, is the difference between "there is no such thing" and "there is, and it is not a
-    // file" -- and for a link it is what sends the walker on to readLink.
+    // Every name here is a directory or a link, not a file. Returning this rather than kNotFound
+    // distinguishes "not a file" from "does not exist", and for a link it sends the walker to
+    // readLink.
     if (find(context.params().getName().cStr())) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -135,8 +132,8 @@ public:
     co_return;
   }
 
-  // What a link here stands for. kInvalid is a name that is a mount point rather than a link, which
-  // is the same answer a volume gives for a name that is not one.
+  // A link's target. kInvalid for a mount point, the same answer a volume gives for a name that is
+  // not a link.
   base::rpc::Handled readLink(ReadLinkContext context) override {
     const auto *point = find(context.params().getName().cStr());
     if (!point) {
@@ -166,10 +163,9 @@ public:
     co_return;
   }
 
-  // The namespace's own directories are made up rather than read off a volume -- there is nothing
-  // that records when "/Volumes" was last written, because nothing ever wrote it. Zero is what
-  // that is, and answering it is what stops a caller reading a failure as a missing directory. The
-  // inode is not zero, for the reason kNamespaceInode gives.
+  // The namespace's own directories are synthetic, so nothing records when "/Volumes" was last
+  // written. Zero is the true answer, and returning it keeps callers from reading a failure as a
+  // missing directory. The inode is nonzero, as kNamespaceInode explains.
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(inode_);
     context.results().setChanges(changes_.count());
@@ -177,10 +173,10 @@ public:
     co_return;
   }
 
-  // Points come and go as volumes are attached and removed, and /Home appears when its volume does.
+  // Points change as volumes attach and detach, and /Home appears when its volume does.
   base::rpc::Handled watch(WatchContext context) override;
 
-  // Wakes the watches a caller whose channel closed left parked.
+  // Wakes watches left waiting by a caller whose channel closed.
   void release(const void *caller) { changes_.release(caller); }
 
   base::rpc::Handled list(ListContext context) override {
@@ -202,13 +198,12 @@ public:
       const auto &point = *active[index];
       listed[index].setName(point.name.c_str());
 
-      // A link's size is the length of what it names, which is what a volume reports for one. A
-      // mount point has no size at all.
+      // A link's size is the length of its target, as a volume reports. A mount point has no size.
       listed[index].setSize(point.target.size());
       listed[index].setKind(point.target.empty() ? ::Kind::DIRECTORY : ::Kind::SYMLINK);
 
-      // One apiece, and stable for as long as the namespace is: a mount point is at a fixed
-      // position in this list, and the list is built once.
+      // One each, stable for the life of the namespace: a mount point keeps its position in this
+      // list, which is built once.
       listed[index].setInode(point.inode);
     }
 
@@ -223,8 +218,8 @@ public:
     points_.push_back(std::move(point));
   }
 
-  // What is here, including the withdrawn: a caller building a mount table filters, and a caller
-  // asking whether a name is taken has usedNames() below.
+  // Everything here, including withdrawn points: a caller building a mount table filters them, and
+  // usedNames() below answers whether a name is taken.
   const std::vector<Point> &points() const { return points_; }
 
   const Point *bySource(const std::string &source) const {
@@ -247,10 +242,10 @@ public:
     return false;
   }
 
-  // What is mounted now, and not what has ever been mounted. A withdrawn point stays in the vector
-  // so that handles opened before it went keep answering, but its name is not spoken for: nothing
-  // reaches an inactive point by name, so a volume arriving afterwards takes the plain name rather
-  // than a numbered one. Numbering is for volumes that are mounted at the same time.
+  // Names currently mounted, not every name ever mounted. A withdrawn point stays in the vector so
+  // handles opened before it went keep working, but its name is released: nothing reaches an
+  // inactive point by name, so a later volume gets the plain name rather than a numbered one.
+  // Numbering is only for volumes mounted at the same time.
   std::vector<std::string> usedNames() const {
     std::vector<std::string> names;
     names.reserve(points_.size());
@@ -290,9 +285,8 @@ public:
 
   base::Executor &executor() { return executor_; }
 
-  // Mounts a source again and answers with the fresh root. Sending a handle gives it away, so the
-  // one this holds cannot be handed out; asking for another is what the file system service's own
-  // caching is there for.
+  // Mounts a source again and returns a fresh root. Sending a handle transfers it, so the held one
+  // cannot be handed out; the file system service's caching makes remounting cheap.
   base::Async<ChannelHandle> remount(const std::string &source, size_t format, bool readOnly) {
     if (format >= formats_.size()) {
       co_return ChannelHandle();
@@ -312,7 +306,7 @@ public:
     co_return mounted.handles.root;
   }
 
-  // Builds the tree, before anyone can ask for it.
+  // Builds the tree before anyone can request it.
   base::Task assemble() {
     if (!co_await reachFormats() || formats_.empty()) {
       desktop::base::logWarning(
@@ -321,15 +315,13 @@ public:
       co_return;
     }
 
-    // Probe every partition before choosing one. A system identity that appears twice is no more
-    // useful than one that appears nowhere: neither says which bytes this boot was configured to
-    // use.
+    // Probe every partition before choosing one. A system identity appearing twice is as useless as
+    // one appearing nowhere: neither says which volume this boot was configured to use.
     std::vector<Mounts::Point> volumes;
     Mounts::Point system;
     size_t systemMatches = 0;
-    // Where /Home ends up pointing, remembered as the volume it names goes by. The mount point name
-    // is what mountPointName settled on rather than the label, so a second volume calling itself
-    // the same thing leaves the link naming the right one of the two.
+    // Where /Home will point, recorded under the volume's mount point name as mountPointName chose
+    // it, not its label, so a second volume with the same label does not confuse the link.
     std::string homeName;
     std::string homeSource;
     size_t homeFormat = 0;
@@ -337,12 +329,12 @@ public:
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
       if (found.format == kNoFormat) {
-        desktop::base::logWarning("%s holds no file system anything here can read.", name.c_str());
+        desktop::base::logWarning("%s holds no recognized file system.", name.c_str());
         continue;
       }
 
       if (found.identifier == systemVolume_) {
-        // Read-only, always. See the note on Point::readOnly.
+        // Always read-only. See Point::readOnly.
         system = {kSystemMount, name, found.format, nextDevice_++, true};
         system.formatName = found.formatName;
         system.label = found.label;
@@ -389,16 +381,15 @@ public:
                            system.source.c_str(), systemVolume_.c_str());
     roots.push_back(std::move(system));
 
-    // The link is published only once the place it names is there, so that /Home is either
-    // somewhere to write or nothing at all. A link to a directory that does not exist would fail
-    // one component further along and say so about the wrong name.
+    // The link is published only once its target exists, so /Home is either writable or absent. A
+    // link to a missing directory would fail one component later and report the wrong name.
     if (!homeSource.empty() && co_await ensureHome(homeSource, homeFormat)) {
       auto target = std::string("/") + kVolumesMount + "/" + homeName + "/" + kHomeDirectory;
       desktop::base::logInfo("/%s is %s.", kHomeMount, target.c_str());
       roots.push_back({kHomeMount, std::string(), 0, 0, false, std::move(target)});
       homeSource_ = homeSource;
     } else if (!homeVolume_.empty()) {
-      desktop::base::logWarning("No volume answered to the configured home %s, so there is no /%s.",
+      desktop::base::logWarning("No volume matches the configured home %s; /%s is unavailable.",
                                 homeVolume_.c_str(), kHomeMount);
     }
 
@@ -421,7 +412,7 @@ public:
   ChannelHandle serve(Mounts &directory) {
     auto pair = base::Channel::create();
 
-    // One Mounts answers every channel to it, so what a caller parked is found by its server.
+    // One Mounts serves every channel to it, so waiting callers are found by their server.
     auto caller = std::make_unique<Caller>();
     caller->directory = &directory;
     caller->server =
@@ -440,9 +431,8 @@ public:
     return pair.first.release();
   }
 
-  // The mount table. Built from what recognition already found rather than by asking anything
-  // again: a mount table should cost nothing, and a volume that had to be re-probed to be listed
-  // would be a volume read twice to answer a question about names.
+  // The mount table, built from what recognition already found rather than probing again, so
+  // listing mounts costs no disk reads.
   base::rpc::Handled mounts(MountsContext context) override {
     if (!root_ || !volumes_) {
       context.fail(SystemCallError::kNotFound);
@@ -451,9 +441,8 @@ public:
 
     std::vector<const Mounts::Point *> listed;
     for (const auto &point : root_->points()) {
-      // A link is not a mount, and neither is /Volumes: the first is a second name for a place and
-      // the second is a directory this service serves itself. Both have no source, which is what
-      // says so.
+      // Links and /Volumes are not mounts: a link is a second name for a place, and /Volumes is
+      // served here. Neither has a source.
       if (point.active && !point.source.empty()) {
         listed.push_back(&point);
       }
@@ -470,8 +459,8 @@ public:
     for (uint32_t index = 0; index < listed.size(); ++index) {
       const auto &point = *listed[index];
 
-      // The path is built here because this is where it is known: a point carries the name it was
-      // given and the directory that holds it is whichever of the two lists it came from.
+      // The path is built here, where it is known: a point carries its name, and its parent is
+      // whichever list it came from.
       auto target = (index < rootCount) ? ("/" + point.name)
                                         : (std::string("/") + kVolumesMount + "/" + point.name);
 
@@ -498,10 +487,9 @@ public:
       co_return;
     }
 
-    // The sources are collected before any of them is asked, because asking suspends and a mount
-    // can be removed while this waits: a pointer into either list would not survive the first
-    // await. A source that has gone by the time its turn comes answers kNotFound and is counted as
-    // a failure, which is the truth -- it was not flushed.
+    // Sources are collected before any is asked, since asking suspends and a mount can be removed
+    // meanwhile, so pointers into either list would not survive the first await. A source gone by
+    // its turn returns kNotFound and counts as a failure, which is accurate: it was not flushed.
     std::vector<std::pair<std::string, size_t>> wanted;
     for (const auto *list : {root_.get(), volumes_.get()}) {
       for (const auto &point : list->points()) {
@@ -541,9 +529,9 @@ public:
       co_return;
     }
 
-    // The mount whose target this is, found the way mounts() builds them. A path deeper than a
-    // mount point is not accepted: what a caller has is a mount, and answering for the nearest one
-    // above an arbitrary path would be guessing at which of two nested mounts was meant.
+    // The mount whose target this is, found as mounts() builds them. Paths below a mount point are
+    // not accepted: the caller has a mount, and choosing the nearest ancestor of an arbitrary path
+    // would guess between nested mounts.
     std::string source;
     size_t format = kNoFormat;
 
@@ -606,7 +594,7 @@ private:
   base::Async<bool> addVolume(const std::string &source) {
     auto found = co_await recognise(source);
     if (found.format == kNoFormat) {
-      desktop::base::logWarning("%s holds no file system anything here can read.", source.c_str());
+      desktop::base::logWarning("%s holds no recognized file system.", source.c_str());
       co_return false;
     }
 
@@ -710,14 +698,13 @@ private:
     }
   }
 
-  // Makes sure the home volume holds the directory /Home names, and answers whether it does.
+  // Ensures the home volume has the directory /Home names, and returns whether it does.
   //
-  // Mounted writable, which settles the volume that way for everything after it: Mounter::restrict
-  // narrows and never widens, so the first mount is the one that decides. That is what the home
-  // volume wants in any case -- a home nothing can write to is not one.
+  // Mounted writable, which fixes the volume's mode for everything after it, since
+  // Mounter::restrict only narrows: the first mount decides. A home volume must be writable anyway.
   //
-  // A name that is already there is the ordinary case and not a failure. Anything else is, and
-  // answering false is what leaves the link unpublished rather than dangling.
+  // An existing directory is the normal case, not a failure. Anything else is a failure, and
+  // returning false leaves the link unpublished rather than dangling.
   base::Async<bool> ensureHome(const std::string &source, size_t format) {
     auto root = co_await remount(source, format, false);
     if (!root.isValid()) {
@@ -760,7 +747,7 @@ private:
     co_return opened.handles.service;
   }
 
-  // Every volume the partition layer found. An empty list cannot produce the configured system
+  // Every volume the partition layer found. An empty list cannot contain the configured system
   // root, and assemble() reports that as a missing match.
   base::Async<std::vector<std::string>> volumeNames() {
     std::vector<std::string> names;
@@ -793,7 +780,7 @@ private:
     co_return names;
   }
 
-  // One file system service, opened.
+  // One opened file system service.
   struct Format {
     std::string service;
     std::unique_ptr<base::rpc::Client> transport;
@@ -807,18 +794,17 @@ private:
     std::string label;
     std::string identifier;
 
-    // What the format calls itself, which is what `mount` prints. Kept beside the index into
-    // formats_ rather than derived from it: that index names the service that answered, and the
-    // service name is a second name for the same thing and the wrong one to show a person.
+    // The format's name, which `mount` prints. Stored beside the formats_ index rather than derived
+    // from it, since the index identifies the answering service, whose name is not what should be
+    // shown.
     std::string formatName;
   };
 
-  // Every program whose manifest declares a file system, opened by the first service name it
-  // provides.
+  // Every program whose manifest declares a file system, opened by its first service name.
   //
-  // Read out of the boot archive here rather than asked of the Loader, the way the Device Manager
-  // reads the same manifests to match drivers: what a program may do is declared in one file, and
-  // each reader takes the keys it cares about.
+  // Read from the boot archive rather than requested from the Loader, as the Device Manager reads
+  // the same manifests to match drivers: permissions are declared in one file, and each reader
+  // takes the keys it needs.
   base::Async<bool> reachFormats() {
     try {
       auto pages = base::PagesetRef::bootArchive();
@@ -857,16 +843,16 @@ private:
       }
       systemVolume_ = configured->get_string().c_str();
 
-      // Optional, and named the same way the system volume is: what a mount may do is a decision
-      // the machine's configuration makes rather than one a disk makes about itself.
+      // Optional, and named like the system volume, since whether a mount is read-only is decided
+      // by the machine's configuration, not by the disk.
       auto boot = settings.if_contains("bootVolume");
       if (boot && boot->is_string()) {
         bootVolume_ = boot->get_string().c_str();
       }
 
-      // And where user state goes, which is the same kind of decision: which of several writable
-      // volumes is *this machine's* home is not something a disk can say about itself. A
-      // configuration that names none simply has no /Home.
+      // Where user state goes, also a configuration decision: which of several writable volumes is
+      // this machine's home is not something a disk can say. A configuration naming none has no
+      // /Home.
       auto home = settings.if_contains("homeVolume");
       if (home && home->is_string()) {
         homeVolume_ = home->get_string().c_str();
@@ -892,7 +878,7 @@ private:
         names_.push_back(declaration.services.front());
       }
     } catch (const std::exception &thrown) {
-      desktop::base::logError("The namespace could not read the manifests: %s.", thrown.what());
+      desktop::base::logError("Reading the manifests failed: %s.", thrown.what());
       co_return false;
     }
 
@@ -914,11 +900,10 @@ private:
     co_return true;
   }
 
-  // Which file system reads `source`, and what it calls itself.
+  // The file system that reads `source`, and its name.
   //
-  // Every one of them is asked, in the order the manifests were read, and the first that says yes
-  // is the answer. There is no table mapping a volume to a format: a volume says what it is in its
-  // first block, and asking is what reads it.
+  // Each is asked in manifest order, and the first to accept is used. There is no volume-to-format
+  // table: a volume identifies itself in its first block, and asking reads it.
   base::Async<Recognised> recognise(const std::string &source) {
     Recognised found;
 
@@ -947,13 +932,12 @@ private:
   std::vector<std::string> names_;
   std::string systemVolume_;
 
-  // The volume firmware read to start this machine, if the configuration names one. It holds the
-  // kernel that is running and the archive it started from, so it is mounted the way /Desktop is
-  // and for the same reason -- see the note on Point::readOnly.
+  // The volume firmware booted from, if the configuration names one. It holds the running kernel
+  // and its archive, so it is mounted read-only like /Desktop; see Point::readOnly.
   std::string bootVolume_;
 
-  // The volume /Home is a link into, if the configuration names one. It is an ordinary entry under
-  // /Volumes as well -- the link is a second name for a place, not a second mount of it.
+  // The volume /Home links into, if the configuration names one. It also appears under /Volumes;
+  // the link is a second name, not a second mount.
   std::string homeVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
@@ -983,16 +967,15 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
     co_return;
   }
 
-  // A link is not a directory, however much what it names is one. kInvalid is what tells the walker
-  // to ask readLink and go on from there, and it is the answer library/filesystem gives for a link
-  // on a volume.
+  // A link is not a directory even if its target is. kInvalid tells the walker to call readLink and
+  // continue, the same answer library/filesystem gives for a link on a volume.
   if (!point->target.empty()) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
 
-  // The one mount point this layer serves itself rather than mounting: /Volumes holds mount points
-  // and nothing else, so there is nothing to ask a file system for.
+  // The one mount point this layer serves itself: /Volumes holds only mount points, so there is no
+  // file system to ask.
   if (point->source.empty()) {
     context.handles.directory = owner_.serve(*owner_.volumes());
     context.reply();
@@ -1021,7 +1004,7 @@ base::rpc::Handled Mounts::watch(WatchContext context) {
     auto parked = changes_.park(caller);
     (void)co_await base::Awaitable(owner_.executor(), parked.handle());
 
-    // Woken with nothing new, which is the caller having gone.
+    // Woken with nothing new, meaning the caller has gone.
     if (changes_.count() == seen) {
       co_return;
     }
@@ -1059,22 +1042,22 @@ int main(int, char *argv[], char *[]) {
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
   desktop::vfs::Namespace tree(executor, bootstrap);
 
   try {
-    // Assembling first and answering afterwards, on the one executor, as every service below this
-    // one does. The Loader is inside the open() that started this process and is waiting for the
-    // connect below, so nothing can ask for a root until there is a tree to hand out.
+    // Assemble first, then serve, on the one executor, as every service below this one does. The
+    // Loader is inside the open() that started this process, waiting for the connect below, so no
+    // root can be requested until the tree exists.
     desktop::vfs::ProviderImplementation answering(executor, tree);
     desktop::rpc::Provider::Server server(executor, provider, answering);
 
@@ -1094,6 +1077,6 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::base::logError("The namespace's loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -104,7 +104,7 @@ bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address,
   // also the form xHCI and modern virtio implementations normally provide.
   if (msixCapability_) {
     if (!bars || !bars[msixBar_]) {
-      reason = "the function's MSI-X table BAR was not mapped";
+      reason = "MSI-X table BAR was not mapped";
       return false;
     }
 
@@ -128,12 +128,12 @@ bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address,
     auto control = read16(capability, kMsiControl);
     auto is64Bit = (control & kMsi64Bit) != 0;
     if (!is64Bit && (address >> 32)) {
-      reason = "the function has only 32-bit MSI but the interrupt target is above 4 GiB";
+      reason = "only 32-bit MSI, but the interrupt target is above 4 GiB";
       return false;
     }
 
-    // Disable while changing the message and request exactly one vector regardless of how many the
-    // function says it can support.
+    // Disable while changing the message, and request exactly one vector regardless of how many the
+    // function supports.
     write16(capability, kMsiControl,
             static_cast<uint16_t>(control & ~(kMsiEnable | kMsiMultipleEnableMask)));
     write32(capability, kMsiAddressLow, static_cast<uint32_t>(address));
@@ -155,7 +155,7 @@ bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address,
     return true;
   }
 
-  reason = "the function has neither MSI-X nor MSI capability";
+  reason = "no MSI-X or MSI capability";
   return false;
 }
 } // namespace desktop::pci

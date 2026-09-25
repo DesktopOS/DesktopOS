@@ -11,30 +11,26 @@
 
 namespace desktop::kernel {
 
-// What the boot loader was told to hand this kernel: a line of whitespace separated words, chosen
-// at the moment of booting rather than at the moment of building.
+// The boot command line: whitespace-separated words chosen at boot rather than build time.
 //
-// The kernel gives meaning to one word of it, `smp=`, because how many processors to start is
-// decided before there is a program to ask. Everything else is captured and passed on: this is the
-// only place the line passes through -- a file on the boot volume on the PC, /chosen/bootargs on a
-// devicetree, both of them in memory that is unmapped long before any program runs -- and it is
-// answered to user space by systemCommandLine, where the words are given their meaning. See
-// library/commandline.md.
+// The kernel interprets one word, `smp=`, since the processor count is decided before any program
+// runs. Everything else is stored and passed on: the line arrives in memory that is unmapped long
+// before any program runs (a file on the boot volume on the PC, /chosen/bootargs on a devicetree),
+// and user space reads it through systemCommandLine. See library/commandline.md.
 //
-// Never null. A machine booted without one has an empty line.
+// Never null; empty if the machine was booted without one.
 const char *commandLine();
 
-// The decimal value of `key=` in the line, or `fallback` where no word names the key, the value is
-// empty, or it is not a number. For the handful of options the kernel has to read for itself before
-// user space exists; see library/commandline.md for what a program's options go through instead.
+// The decimal value of `key=`, or `fallback` if no word has the key, the value is empty, or it is
+// not a number. For the few options the kernel must read before user space exists; see
+// library/commandline.md for program options.
 uint64_t commandLineNumber(const char *key, uint64_t fallback);
 
-// Copies at most `bound` bytes, stopping at the first zero byte, which is what lets a caller pass
-// the size of the field the line arrived in rather than measuring it first.
+// Copies at most `bound` bytes, stopping at the first zero byte, so callers can pass the size of
+// the field the line arrived in.
 //
-// Copied rather than pointed at, and into a fixed buffer: this runs during machine startup, before
-// there is an allocator and before the firmware's handoff is taken apart. A line longer than the
-// buffer is kept as much of as fits, because a truncated line is more use to whoever typed it than
-// none at all.
+// Copied into a fixed buffer because this runs during machine startup, before there is an allocator
+// and before the firmware handoff is released. A longer line is truncated, which is more useful to
+// whoever typed it than dropping it.
 void setCommandLine(const char *text, size_t bound);
 } // namespace desktop::kernel

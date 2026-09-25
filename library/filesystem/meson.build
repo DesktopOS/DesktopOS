@@ -26,10 +26,9 @@ filesystem_library = static_library(
   pic: true,
 )
 
-# Two of the four interfaces are taken whole, and the other two are not named:
-# filesystem and service_registry are inside libbase-cpp.so, which every program
-# that loads this one also loads. What is left is the two this library is alone
-# in speaking -- the partition layer it mounts from and the device underneath it.
+# Two of the four interfaces are linked whole. The other two, filesystem and service_registry, are
+# in libbase-cpp.so, which every program loading this one also loads. The two linked here are used
+# only by this library: the partition layer it mounts from and the block device beneath it.
 filesystem_shared_library = custom_target(
   'libfilesystem.so',
   output: ['libfilesystem.so', 'libfilesystem.so.dbg'],

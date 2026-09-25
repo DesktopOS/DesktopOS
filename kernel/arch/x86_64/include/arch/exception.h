@@ -12,14 +12,14 @@
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
 
-// The entry points the IDT is filled with. Each is a stub in arch/x86_64/kernel.S that builds a
-// TrapFrame and calls into C++, so none of them is callable as an ordinary function.
+// IDT entry points. Each is a stub in arch/x86_64/kernel.S that builds a TrapFrame and calls into
+// C++, so none can be called as a normal function.
 namespace desktop::kernel {
-// One registration on an interrupt line. Several may share a line, and each is asked in turn until
-// one says it recognised the interrupt.
+// One handler registration on an interrupt line. Several may share a line; each is called in turn
+// until one recognizes the interrupt.
 //
-// Named for what it holds rather than for the line, because Interrupt is the kernel object a
-// program holds a handle to -- see <kernel/interrupt.h>.
+// Named for what it holds rather than the line, since Interrupt is the kernel object programs hold
+// handles to (see <kernel/interrupt.h>).
 struct Isr : public boost::intrusive::slist_base_hook<> {
   void *context;
   IsrFunction isr;
@@ -30,8 +30,8 @@ struct Isr : public boost::intrusive::slist_base_hook<> {
 #include <arch/traps.inc>
 #undef TRAP
 
-// One entry stub per interrupt line, in line order from kIrq0Vector. Both the stubs and this table
-// of them are generated in kernel.S, because they differ only in the vector they carry.
+// One entry stub per interrupt line, in order from kIrq0Vector. The stubs and this table are both
+// generated in kernel.S, since they differ only in vector.
 extern "C" const InterruptHandler InterruptLineStubs[kInterruptLineCount];
 
 void dpcInterrupt();
@@ -47,8 +47,7 @@ void capturePanicIpiState(TrapFrame *frame);
 #endif
 void systemCallHandler(TrapFrame *frame);
 
-// What std::terminate is set to, which is not an entry stub: it reports the exception that was not
-// caught and panics.
+// The std::terminate handler (not an entry stub): reports the uncaught exception and panics.
 void terminateHandler();
 
 extern Spinlock IsrListLock[kInterruptLineCount];

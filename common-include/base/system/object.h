@@ -25,13 +25,11 @@ namespace desktop::base {
 SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key,
                                            long options);
 
-// Takes back a binding made by objectWaitAsync, naming it the way it was made: the object, the port
-// and the key together.
+// Cancels a binding made by objectWaitAsync, identified by object, port and key.
 //
-// kSuccess when the binding was removed before it produced anything. kNotReady when a packet of it
-// is already on its way, which nothing can recall -- it may already be in a waiter's buffer -- so a
-// caller that is tearing something down has to expect one more packet on that key. kNotFound when
-// there was no such binding.
+// kSuccess if the binding was removed before producing anything. kNotReady if a packet is already
+// on its way, which cannot be recalled (it may already be in a waiter's buffer), so a caller
+// tearing down must expect one more packet with that key. kNotFound if there was no such binding.
 SystemCall SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key);
 } // namespace desktop::base
 

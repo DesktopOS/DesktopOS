@@ -20,8 +20,7 @@ constexpr char foldName(char character) {
 }
 
 constexpr bool sameName(std::string_view left, std::string_view right) {
-  // Folding an ASCII letter does not change how many bytes it takes, so a difference in length is a
-  // difference in name and there is nothing to compare.
+  // Folding ASCII letters does not change byte length, so different lengths mean different names.
   if (left.size() != right.size()) {
     return false;
   }

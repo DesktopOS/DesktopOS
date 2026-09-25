@@ -22,19 +22,19 @@ public:
   using Frame = std::coroutine_handle<promise_type>;
 
   struct promise_type {
-    // The names below are the language's rather than a style choice.
+    // These names are required by the language.
     T value{};
     std::exception_ptr thrown;
     std::coroutine_handle<> waiter;
 
     Async get_return_object() noexcept { return Async(Frame::from_promise(*this)); }
 
-    // Eager, unlike Task: this was called to get an answer, so running until it first has to wait
-    // is what was asked for rather than a trip through the ready queue first.
+    // Eager, unlike Task: the caller wants the answer, so it runs until it must wait instead of
+    // going through the ready queue first.
     std::suspend_never initial_suspend() const noexcept { return {}; }
 
-    // Suspends rather than destroying, so the value survives to be taken, and hands control
-    // straight to whoever was waiting rather than going back through the loop.
+    // Suspends rather than destroying the frame, so the value survives to be taken, and transfers
+    // control directly to the awaiting coroutine rather than through the loop.
     struct Finish {
       bool await_ready() const noexcept { return false; }
 

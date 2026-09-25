@@ -12,9 +12,10 @@
 
 namespace desktop::pci {
 
-// The small part every bus-mastering PCI driver otherwise gets subtly differently wrong: enable
-// memory and DMA, discover MSI-X/MSI, name any BAR containing an MSI-X table, and program one
-// vector. Firmware routes neither pins nor messages here; it only assigns the function's windows.
+// The common setup every bus-mastering PCI driver needs and is easy to get subtly wrong: enabling
+// memory and DMA, discovering MSI-X/MSI, identifying any BAR containing an MSI-X table, and
+// programming one vector. Firmware routes neither pins nor messages here; it only assigns the
+// function's windows.
 class Export Function {
 public:
   void probe(volatile void *configuration);

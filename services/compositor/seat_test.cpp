@@ -12,8 +12,8 @@
 #include <stdio.h>
 #include <vector>
 
-// Who an event goes to and what coordinates it arrives in are rules, and a rule is testable on the
-// build machine. Exactly the arrangement services/console/input.cpp has, for the same reason.
+// Event routing and coordinates are rules, so they are tested on the build machine, as
+// services/console/input.cpp is.
 namespace {
 
 int failures = 0;
@@ -78,7 +78,7 @@ void checkDelivery(const char *what, const std::vector<Delivery> &got, size_t in
   }
 }
 
-// The ordinals drivers/pointer.capnp declares.
+// In drivers/pointer.capnp's declaration order.
 constexpr uint8_t kNone = 0;
 constexpr uint8_t kAbsolute = 1;
 constexpr uint8_t kRelative = 2;
@@ -115,13 +115,13 @@ int main() {
     checkValue("the end of it is the last pixel", seat.x(), 2559);
     checkValue("in both axes", seat.y(), 1919);
 
-    // A device that reports past its own range is clamped rather than believed.
+    // A device reporting past its range is clamped.
     seat.pointer(kAbsolute, 100000, 100000, 0, 0, 0, 0, out);
     checkValue("past the end of the range", seat.x(), 2559);
     checkValue("in both axes", seat.y(), 1919);
   }
 
-  // A relative device moves the cursor by what it says, and stops at the edges.
+  // A relative device moves the cursor by its deltas and stops at the edges.
   {
     Seat seat;
     seat.attach(100, 100, 120);
@@ -145,7 +145,7 @@ int main() {
     checkValue("in both axes", seat.y(), 99);
   }
 
-  // The keyboard is asked for and then stays where it was put.
+  // Keyboard focus is requested and then stays put.
   {
     Seat seat;
     seat.attach(100, 100, 120);
@@ -155,15 +155,14 @@ int main() {
     checkValue("nobody is typed at when there is nobody", seat.focus(), 0);
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
-    // The first window into an empty layout takes it without being asked, because a screen with a
-    // window on it and nothing being typed at swallows every key.
+    // The first window in an empty layout takes focus automatically, since windows on screen with
+    // none focused would swallow every key.
     seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
     checkValue("the first window is typed at", seat.focus(), 1);
     checkValue("and is told", static_cast<long>(out.size()), 1);
     checkDelivery("the first window", out, 0, 1, Input::kFocused);
 
-    // A second window arriving does not take it. Laying the windows out again is not somebody
-    // choosing a different one.
+    // A second window arriving does not take it; re-laying out windows is not a user choosing one.
     out.clear();
     seat.place({Placement{1, {0, 0, 50, 100}, {0, 0, 50, 100}, 120},
                 Placement{2, {50, 0, 50, 100}, {50, 0, 50, 100}, 120}},
@@ -171,26 +170,26 @@ int main() {
     checkValue("a newer window does not take it", seat.focus(), 1);
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
-    // Being asked for it does, which is what a window arriving costs its caller.
+    // Requesting it does, as when a window is created.
     seat.focusOn(2, out);
     checkValue("the window that was asked for has it", seat.focus(), 2);
     checkDelivery("the one that had it", out, 0, 1, Input::kUnfocused);
     checkDelivery("and the one that takes it", out, 1, 2, Input::kFocused);
 
-    // A window nothing has placed cannot be typed at.
+    // An unplaced window cannot receive keys.
     out.clear();
     seat.focusOn(3, out);
     checkValue("a window that is not here is not focused", seat.focus(), 2);
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
-    // Keys go to that one and nowhere else.
+    // Keys go only to the focused window.
     seat.key(7, kPress, out);
     checkValue("one key, one delivery", static_cast<long>(out.size()), 1);
     checkDelivery("to the focused window", out, 0, 2, Input::kKey);
     checkValue("carrying the key", out[0].event.code, 7);
     checkValue("and what it did", out[0].event.action, kPress);
 
-    // The window being typed at going away hands it to the newest of what is left.
+    // When the focused window goes away, focus moves to the newest remaining one.
     out.clear();
     seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
     checkValue("losing the focused window passes it on", seat.focus(), 1);
@@ -207,7 +206,7 @@ int main() {
     checkValue("and a key with nobody to read it goes nowhere", static_cast<long>(out.size()), 0);
   }
 
-  // A press on a window is how one is chosen, wherever on it the press landed.
+  // Pressing anywhere on a window focuses it.
   {
     using desktop::compositor::Frame;
 
@@ -233,7 +232,7 @@ int main() {
     checkValue("pressing a window makes it the one typed at", seat.focus(), 1);
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
 
-    // And on the other one's caption, which is chrome and reaches no client.
+    // Including its caption, which is chrome and reaches no client.
     out.clear();
     auto caption = chrome.captionOf(right);
     seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4),
@@ -244,14 +243,14 @@ int main() {
     checkDelivery("and then the one that takes it", out, 2, 2, Input::kFocused);
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
 
-    // Merely crossing a window is not choosing it.
+    // Crossing a window does not focus it.
     out.clear();
     seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
                  static_cast<int32_t>(content.y + 10), 0, 0, 0, 0, out);
     checkValue("but pointing at one is not", seat.focus(), 2);
   }
 
-  // The pointer follows the pointer, and entering and leaving are its own events.
+  // Pointer focus follows the pointer, with separate enter and leave events.
   {
     Seat seat;
     seat.attach(100, 100, 120);
@@ -282,8 +281,8 @@ int main() {
     checkValue("in its own coordinates", out[0].event.x, 10);
     checkValue("in both axes", out[0].event.y, 10);
 
-    // A window that goes away from under the pointer is a leave, though nothing moved. It arrives
-    // among the focus changes the same call makes, so what matters is that it arrives at all.
+    // A window disappearing from under the pointer produces a leave though nothing moved. It
+    // arrives among the focus changes from the same call; what matters is that it arrives.
     out.clear();
     seat.place({Placement{1, {0, 0, 40, 40}, {0, 0, 40, 40}, 120}}, out);
     checkValue("the window under the pointer went", seat.over(), 0);
@@ -295,7 +294,7 @@ int main() {
     check("and it was told it lost the pointer", told);
   }
 
-  // A window at a scale is pointed at in its own logical units, not the screen's pixels.
+  // A scaled window receives positions in its own logical units, not screen pixels.
   {
     Seat seat;
     seat.attach(200, 200, 120);
@@ -311,7 +310,7 @@ int main() {
     checkValue("and so is forty down", out[0].event.y, 20);
   }
 
-  // A button before the pointer has ever said where it is has nowhere to go.
+  // A button event before the pointer has reported a position has nowhere to go.
   {
     Seat seat;
     seat.attach(100, 100, 120);
@@ -331,7 +330,7 @@ int main() {
     checkValue("which says which button", out[2].event.code, kLeft);
     checkValue("and carries the place it happened", out[2].event.x, 30);
 
-    // A press that did not move the pointer is one event, not two.
+    // A press without movement is one event, not two.
     out.clear();
     seat.pointer(kNone, 0, 0, kLeft, 0, 0, 0, out);
     checkValue("a release where the pointer already was", static_cast<long>(out.size()), 1);
@@ -344,8 +343,8 @@ int main() {
     checkValue("carrying how far it turned", out[0].event.scrollVertical, -2);
   }
 
-  // A decorated window is two rectangles to a pointer. The frame is what it is over; the content is
-  // the only part of it a client ever hears from.
+  // A decorated window presents two rectangles to the pointer: the frame decides which window is
+  // under it, and only the content delivers events to the client.
   {
     using desktop::compositor::Frame;
     using desktop::compositor::Gesture;
@@ -362,7 +361,7 @@ int main() {
     seat.place({Placement{1, frame, content, 120}}, out);
     out.clear();
 
-    // Over the caption is over the window and inside nothing.
+    // Over the caption is over the window but inside no content.
     auto caption = chrome.captionOf(frame);
     seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4),
                  static_cast<int32_t>(caption.y + 2), 0, 0, 0, 0, out);
@@ -371,7 +370,7 @@ int main() {
     checkValue("but the client is not being pointed at", seat.over(), 0);
     checkValue("and hears nothing about it", static_cast<long>(out.size()), 0);
 
-    // And inside the content is both.
+    // Inside the content is both.
     seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
                  static_cast<int32_t>(content.y + 10), 0, 0, 0, 0, out);
     checkValue("inside is that window", seat.under(), 1);
@@ -380,7 +379,7 @@ int main() {
     checkDelivery("which is told it was entered", out, 0, 1, Input::kEnter);
     checkValue("at its own origin plus ten", out[0].event.x, 10);
 
-    // A press on the border reaches nobody, and takes the pointer.
+    // A press on the border reaches no client and grabs the pointer.
     out.clear();
     auto gesture = seat.pointer(kAbsolute, static_cast<int32_t>(frame.right() - 1),
                                 static_cast<int32_t>(frame.bottom() - 1), kLeft, kPress, 0, 0, out);
@@ -389,8 +388,8 @@ int main() {
     checkDelivery("beyond that it lost the pointer", out, 0, 1, Input::kLeave);
     checkValue("and the gesture is that window's", gesture.window, 1);
 
-    // Dragging that corner reports where the two edges it moves have reached, and says nothing
-    // about the ones it does not. Where the window ends up is the layout's, not this class's.
+    // Dragging that corner reports where its two edges have reached, and nothing about the others.
+    // Where the window ends up is the layout's decision, not this class's.
     out.clear();
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(frame.right() + 49),
                            static_cast<int32_t>(frame.bottom() + 29), 0, 0, 0, 0, out);
@@ -403,15 +402,15 @@ int main() {
     checkValue("and the bottom by thirty", gesture.y, static_cast<int32_t>(frame.bottom() + 30));
     checkValue("and the client hears none of it", static_cast<long>(out.size()), 0);
 
-    // The edge keeps the offset it was taken hold of at rather than jumping to the pointer: the
-    // press was one pixel inside the corner, so the edge stays one pixel ahead of it.
+    // The edge keeps the offset at which it was grabbed rather than jumping to the pointer: the
+    // press was one pixel inside the corner, so the edge stays one pixel ahead.
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(frame.x), static_cast<int32_t>(frame.y),
                            0, 0, 0, 0, out);
     checkValue("an edge dragged inwards carries its offset", gesture.x,
                static_cast<int32_t>(frame.x + 1));
     checkValue("in both directions", gesture.y, static_cast<int32_t>(frame.y + 1));
 
-    // The grab holds until the button comes up, wherever the pointer has got to.
+    // The grab holds until release, wherever the pointer goes.
     gesture = seat.pointer(kAbsolute, 0, 0, 0, 0, 0, 0, out);
     check("a drag off the window is still that window's", gesture.dragged);
     checkValue("and still that window", gesture.window, 1);
@@ -422,8 +421,7 @@ int main() {
     check("and off every window is no part", seat.part() == Part::kNone);
   }
 
-  // The caption moves nothing -- a tiled window has nowhere to be moved to -- and the buttons are
-  // clicks.
+  // The caption moves nothing (tiled windows cannot be moved), and its buttons are clicked.
   {
     using desktop::compositor::Frame;
     using desktop::compositor::Part;
@@ -450,12 +448,12 @@ int main() {
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     out.clear();
 
-    // A press on the close button says so, and a release on it is the click.
+    // Pressing the close button reports it, and releasing on it is the click.
     auto close = chrome.buttonOf(frame, Part::kClose);
     auto closeX = static_cast<int32_t>(close.x + 2);
     auto closeY = static_cast<int32_t>(close.y + 2);
 
-    // Merely reaching it raises it, which is what a frame draws before anything is held down.
+    // Hovering raises it, before anything is pressed.
     seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
     check("the pointer raises the button it reaches", seat.pointing().hovered == Part::kClose);
     check("and nothing is held down", seat.pointing().pressed == desktop::compositor::Part::kNone);
@@ -478,12 +476,12 @@ int main() {
     check("and is raised again, because the pointer is still on it",
           seat.pointing().hovered == Part::kClose);
 
-    // A press taken back somewhere else does nothing, which is what a button is for.
+    // Releasing elsewhere cancels the press.
     seat.pointer(kAbsolute, closeX, closeY, kLeft, kPress, 0, 0, out);
     check("pressed again", seat.pointing().pressed == Part::kClose);
 
-    // And it is seen to be taken back on the way, so the button comes up under a pointer dragged
-    // off it and goes down again when the pointer comes back.
+    // The cancellation is visible: the button releases when the pointer is dragged off and presses
+    // again when it returns.
     gesture = seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4), closeY, 0, 0, 0, 0, out);
     check("dragging off a held button lets it up",
           seat.pointing().pressed == desktop::compositor::Part::kNone);
@@ -498,8 +496,8 @@ int main() {
                            0, 0, out);
     check("a release away from it closes nothing", !gesture.closed);
 
-    // Laying the windows out again moves the buttons, so what the pointer is on has to be worked
-    // out afresh rather than waiting for the next report to move it.
+    // Re-laying out moves the buttons, so what is under the pointer is recomputed immediately
+    // rather than at the next report.
     auto minimize = chrome.buttonOf(frame, Part::kMinimize);
     seat.pointer(kAbsolute, static_cast<int32_t>(minimize.x + 2),
                  static_cast<int32_t>(minimize.y + 2), 0, 0, 0, 0, out);
@@ -510,8 +508,8 @@ int main() {
           seat.pointing().hovered == desktop::compositor::Part::kNone);
   }
 
-  // A press inside a window keeps the pointer there until it comes up, so a drag that leaves the
-  // window is still that window's drag.
+  // A press inside a window keeps the pointer there until release, so a drag leaving the window
+  // remains that window's drag.
   {
     using desktop::compositor::Frame;
 
@@ -557,8 +555,8 @@ int main() {
     check("panel receives its launcher press", button);
   }
 
-  // Which cursor a part of a frame shows: a resize arrow along the edges it moves, the client's
-  // over the content, and the arrow everywhere else.
+  // The cursor for each frame part: a resize arrow along edges it moves, the client's cursor over
+  // the content, and the arrow elsewhere.
   {
     using desktop::compositor::cursorFor;
     using desktop::compositor::Part;

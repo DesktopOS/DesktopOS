@@ -12,12 +12,11 @@
 namespace desktop::kernel::syscall {
 namespace {
 
-// How many times a wait that lost the word's page between touching it and locking it starts over.
+// How many times a wait restarts after losing the word's page between touching it and locking it.
 //
-// More than one because reclamation taking a page away is ordinary and the page has to be produced
-// again before the word can be read. A bound because a page that keeps going away is one something
-// is taking apart as fast as this puts it back, and reporting the pointer is then the honest
-// answer. The same shape as AddressSpace::copyIn's retry, for the same reason.
+// More than once, since reclaim removing a page is normal and the page must be produced again.
+// Bounded, since a page that keeps disappearing is being torn down as fast as it is restored, and
+// reporting a bad pointer is then correct. Same approach as AddressSpace::copyIn's retry.
 constexpr unsigned kResolveAttempts = 4;
 } // namespace
 
@@ -31,9 +30,8 @@ SystemCallError futexWait(int *address, int expected, int64_t timeout) {
   auto queued = false;
 
   for (unsigned attempt = 0; !queued && (attempt < kResolveAttempts); ++attempt) {
-    // Outside the lock the word is read under, because producing the page takes that same lock.
-    // Asking also produces the page a reservation promised, which is what makes the word below one
-    // that exists.
+    // Outside the lock the word is read under, since producing the page takes the same lock. This
+    // also produces a page the reservation promised but had not yet provided.
     if (!isWritable(space, address)) {
       return SystemCallError::kAccess;
     }
@@ -55,9 +53,8 @@ SystemCallError futexWait(int *address, int expected, int64_t timeout) {
     return SystemCallError::kAccess;
   }
 
-  // Parked with the region lock given up: the page the word is on matters only until the word has
-  // been read, and the key the waiter carries names the word rather than the frame it was read
-  // from.
+  // Parked with the region lock released: the page only matters until the word is read, and the key
+  // identifies the word rather than its frame.
   return futexPark(waiter, timeout);
 }
 

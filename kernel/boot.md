@@ -1,7 +1,7 @@
 # Boot
 
-One boot protocol per architecture, chosen by what the real hardware behind each
-architecture requires rather than by what is convenient under emulation.
+One boot protocol per architecture, chosen to match what the real hardware
+requires rather than what is convenient under emulation.
 
 | Machine | Firmware | Protocol |
 |---|---|---|

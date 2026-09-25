@@ -16,9 +16,9 @@ using namespace desktop::base;
 // Default reservation for libc allocations. Programs can reserve additional VMARs directly.
 constexpr size_t kProcessVmarSize = 0x10000000000;
 
-// The reservation, or zero before there is one. Written once, by whichever caller wins the exchange
-// below; read without a lock, which is the whole reason it is the handle's value rather than a
-// VmarHandle -- there is nothing to load atomically out of a class.
+// The reservation, or zero before one exists. Written once by whichever caller wins the exchange
+// below and read without a lock, which is why it holds the raw handle value rather than a
+// VmarHandle.
 uint64_t ProcessVmarValue;
 
 bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
@@ -29,8 +29,8 @@ SystemCallError reserve(VmarHandle *vmar) {
     return SystemCallError::kSuccess;
   }
 
-  // Zero, because start says where to reserve on the way in as well as where it was reserved on the
-  // way out, and this has nowhere it has to be. Anywhere with room for a terabyte will do.
+  // Zero: start is both the requested and the returned address, and this reservation can go
+  // anywhere with room for a terabyte.
   uintptr_t start = 0;
   VmarHandle reserved;
   auto result = vmarReserve(kCurrentAddressSpace, kProcessVmarSize, &start, &reserved);
@@ -45,9 +45,8 @@ SystemCallError reserve(VmarHandle *vmar) {
     return SystemCallError::kSuccess;
   }
 
-  // Another thread reached here first and its reservation is the one the process uses. Releasing
-  // this one matters: it is otherwise a terabyte of addresses nothing can reach and nothing will
-  // close.
+  // Another thread won, and its reservation is the one the process uses. This one must be released,
+  // or a terabyte of address space would be left unreachable and never closed.
   handleClose(reserved);
   *vmar = VmarHandle(expected);
   return SystemCallError::kSuccess;

@@ -12,13 +12,12 @@
 namespace desktop::kernel {
 typedef void (*InterruptHandler)();
 
-// Segment selectors, matching the GDT built in arch/x86_64/descriptor.cpp. The kernel ones are also
-// spelled numerically in boot.S and startup.S, which run before any of this is reachable.
+// Segment selectors, matching the GDT in arch/x86_64/descriptor.cpp. boot.S and startup.S also use
+// the kernel values numerically, since they run before this is reachable.
 //
-// The user selectors carry RPL 3 because the only thing that ever loads them is an iretq into ring
-// three, which requires the requested privilege level to match the descriptor privilege level.
-// kUserCode32Selector does not, because nothing loads it: it is what sysretq counts its own user cs
-// and ss from, and the selectors it forms carry RPL 3 whatever the base holds.
+// User selectors carry RPL 3 because they are only loaded by an iretq to ring three, which requires
+// RPL to match DPL. kUserCode32Selector does not: nothing loads it; sysretq computes its user cs
+// and ss from it, with RPL 3 regardless.
 constexpr uint16_t kKernelCodeSelector = 0x08;
 constexpr uint16_t kKernelDataSelector = 0x10;
 constexpr uint16_t kTssSelector = 0x20;
@@ -57,7 +56,7 @@ private:
 } Packed(4);
 #pragma clang diagnostic pop
 
-// How many ports the permission bitmap below covers, which is the whole of the x86 I/O space.
+// Ports covered by the permission bitmap: the whole x86 I/O space.
 inline constexpr size_t kIoPortCount = 0x10000;
 
 struct Tss {
@@ -76,28 +75,27 @@ struct Tss {
   uint64_t reserved3;
   uint16_t reserved4;
 
-  // Where `ioMap` begins, measured from the start of this structure. The processor treats a base at
-  // or past the segment limit as no map at all, so this and the descriptor's limit have to agree:
-  // the limit in GdtBsp covers everything below, and startProcessor uses the same number.
+  // Offset of `ioMap` from the start of this structure. A base at or past the segment limit means
+  // no map, so this must agree with the descriptor's limit: GdtBsp's limit covers everything below,
+  // and startProcessor uses the same value.
   uint16_t ioMapAddress;
 
-  // One bit per port, set to deny. The processor consults the bit for every port an `in` or an
-  // `out` names whenever the current privilege level is above IOPL, which in ring three it always
-  // is, IOPL being zero for every thread. Each processor has its own, holding whatever the process
-  // running there was granted; see setIoPortPermissions.
+  // One bit per port, set to deny. The processor checks the bits for every port an `in` or `out`
+  // names whenever CPL is above IOPL, which in ring three is always (IOPL is zero for every
+  // thread). Each processor has its own, holding the running process's grants; see
+  // setIoPortPermissions.
   uint8_t ioMap[kIoPortCount / 8];
 
-  // The all-ones byte the specification requires past the end of the map. A four-byte access to
-  // port 0xffff reads two bytes of the bitmap, and this is the second of them.
+  // The all-ones byte the specification requires after the map: a four-byte access to port 0xffff
+  // reads two bytes of the bitmap, and this is the second.
   uint8_t ioMapTerminator;
 } Packed(4);
 
-// Fills a task state segment's bitmap in, denying every port, and points ioMapAddress at it. Both
-// the boot processor's segment and each one startProcessor allocates go through here.
+// Fills a TSS's bitmap to deny every port and points ioMapAddress at it. Used for the boot
+// processor's TSS and each one startProcessor allocates.
 void initializeIoMap(Tss &tss);
 
-// The limit the TSS descriptor carries, which must reach the last byte of the segment for the
-// permission bitmap to be consulted at all.
+// The TSS descriptor limit, which must include the segment's last byte for the bitmap to be used.
 inline constexpr uint32_t kTssLimit = sizeof(Tss) - 1;
 
 extern uint32_t GdtBsp[18] Aligned(16);

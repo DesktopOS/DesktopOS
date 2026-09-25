@@ -11,13 +11,12 @@
 
 namespace desktop::kernel {
 
-// Intrusive, so that handing a thread over allocates nothing. completeSwitch reaches here from the
-// incoming thread's stack, immediately after the switch stub, and there is nothing there to unwind
-// an exception to -- nor anything that has opened a memory reserve region, the incoming thread
-// being whichever one the scheduler happened to pick.
+// Intrusive, so handing a thread over allocates nothing. completeSwitch reaches here on the
+// incoming thread's stack right after the switch stub, where an exception has nowhere to go and no
+// memory reserve region is open (the incoming thread is whichever the scheduler picked).
 //
-// The list holds the reference the caller transfers. There is no ThreadRef in it to say so, which
-// is what the take below is careful about.
+// The list holds the reference the caller transferred, with no ThreadRef to represent it, so the
+// take below adopts it carefully.
 static boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadReapHook>> DeadThreads;
 static Spinlock DeadThreadsLock;
 static SemaphoreRef ReaperSemaphore;
@@ -33,9 +32,8 @@ void reapThread(Thread *thread) {
 
 int reaperThread(void *context) {
   for (;;) {
-    // The whole loop, and not only the release below it. This thread exists to give memory back, so
-    // it is the last thing that should be stopped by there being none -- and even the wait at the
-    // top of the loop allocates, having a wait block to build.
+    // Cover the whole loop, not just the release. This thread exists to free memory, so running out
+    // must not stop it, and even the wait at the top allocates a wait block.
     MemoryReserve::Region reserve;
 
     ReaperSemaphore->wait();
@@ -48,40 +46,36 @@ int reaperThread(void *context) {
       auto &dead = DeadThreads.front();
       DeadThreads.pop_front();
 
-      // The reference the list was holding, taken over rather than added to. Raising the count and
-      // lowering it again around a value that may already be the last one would destroy the thread
-      // here, under this lock.
+      // Adopt the list's reference instead of adding one: incrementing and decrementing around what
+      // may be the last reference would destroy the thread here, under this lock.
       thread = ThreadRef(&dead, false);
     }
 
-    // Nothing here waits for the thread to finish with itself, because nothing reaches this list
-    // until it has. A thread that ended itself is handed over by Thread::completeSwitch, which runs
-    // on the incoming thread's stack and so is the first moment no processor is standing on the
-    // outgoing one; a thread that never ran is handed over by requestTerminate, already in this
-    // state. Both arrive Terminated.
+    // No waiting for the thread to finish with itself: nothing reaches this list until it has. A
+    // thread that ended itself is handed over by Thread::completeSwitch, which runs on the incoming
+    // stack, the first moment no processor is on the outgoing one; a thread that never ran is
+    // handed over by requestTerminate. Both arrive Terminated.
     assert(thread->getState() == Thread::State::kTerminated);
 
     auto process = thread->getProcess();
 
-    // Out of the process's list here rather than where the thread asked to die, because a thread
-    // still has work to do between the two: it runs to the end of terminateSelf and is descheduled,
-    // and the scheduler loads its process's page directory to get it there. Removing it earlier
-    // would let the last thread to reach this point tear the process down while another one was
-    // still on a run queue, waiting to be resumed in the address space being released.
+    // Removed from the process's list here rather than when the thread asked to exit, because it
+    // still has work between the two: it runs to the end of terminateSelf and is descheduled, and
+    // the scheduler loads its process's page directory to do that. Removing it earlier would let
+    // the last thread to arrive here tear down the process while another was still on a run queue
+    // in the address space being released.
     //
-    // The reference this holds is what makes it safe: a thread found in the list always names a
-    // live object, and this one is not given up until it has been taken out.
+    // The reference held here makes this safe: every thread in the list is live, and this one is
+    // only released after removal.
     process->removeThread(thread.get());
 
-    // The last reference, ordinarily. ~Thread gives back the kernel stack, which is an unmap like
-    // any other now that it is not the one under this stack pointer.
+    // Normally the last reference. ~Thread frees the kernel stack, an ordinary unmap now that it is
+    // not under this stack pointer.
     thread = nullptr;
 
-    // Asked of every process whose thread has just gone, and answered by the process itself: it is
-    // teardown that decides whether this was the last one, under the lock that a thread being
-    // created would take. Nothing of the process is left to run when it was, so this is where it
-    // gives up its handles and its address space -- and the reaper is a thread of the system
-    // process, not running in the address space it is releasing, which is why the work is here.
+    // The process decides, under the lock thread creation takes, whether this was its last thread.
+    // If so, nothing of it is left running, and it releases its handles and address space here; the
+    // reaper belongs to the system process, so it is not running in the address space it releases.
     process->teardown();
   }
 }
@@ -91,8 +85,8 @@ void createReaper() {
 
   auto reaper = Thread::create(reaperThread);
 
-  // Above everything that can produce work for it, so that the memory a dead thread and a dead
-  // process are holding comes back before whatever asked for their death runs again.
+  // Above everything that can create work for it, so memory held by dead threads and processes
+  // returns before whatever requested their deaths runs again.
   reaper->setPriority(Thread::Priority::kHigh);
   reaper->start();
 }

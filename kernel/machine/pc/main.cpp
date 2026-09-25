@@ -14,9 +14,8 @@ char **__environ;
 
 namespace desktop::kernel::boot {
 
-// What the EFI loader left behind, copied out of the loader's page rather than read in place: the
-// block is a couple of kilobytes, and the copy is what lets the pages holding it go back to the
-// allocator with the rest of what the loader used.
+// The EFI loader's BootInfo, copied rather than read in place. It is only a couple of kilobytes,
+// and copying lets the page holding it be freed with the rest of the loader's memory.
 static BootInfo Boot;
 
 static void clearRandomSeed(volatile uint8_t *seed) {
@@ -50,13 +49,12 @@ static_assert(sizeof(BootRange) == sizeof(MemoryRange) &&
 static_assert(kBootInfoMaxRanges == kMaxMemoryRanges,
               "The loader and the page database have to agree on how many ranges fit");
 
-// The loader's own allocations. They are in its memory map as usable, because the kernel image and
-// the boot archive are among them and the page database has to know about a page before anything
-// can reserve it -- so what must not be handed out is named here instead. The image and the archive
-// are absent: each is marked from what describes it, the program headers and BootInfo::archiveBase,
-// which is where their extents are known exactly. The application processor trampoline is absent
-// for the same reason -- archReserveBootPages marks it -- though the loader does have to allocate
-// it, so that these pages reach the database at all.
+// Reserves the loader's own allocations. They are reported as usable because the kernel image and
+// boot archive are among them, and the page database must know about a page before it can be
+// reserved, so the ones that must not be handed out are listed here. The image and archive are not:
+// each is reserved from its exact extent (the program headers and BootInfo::archiveBase). Nor is
+// the AP trampoline, which archReserveBootPages reserves, although the loader must allocate it so
+// its pages reach the database.
 static void markLoaderPages() {
   for (uint32_t i = 0; i < Boot.reservedCount; ++i) {
     DbgPrintf("Marking loader allocation at %llx, size %llx",
@@ -68,8 +66,8 @@ static void markLoaderPages() {
 
 static void markBootArchivePages() { markPageRangeInUse(Boot.archiveBase, Boot.archiveSize); }
 
-// The loader process's initial thread, suspended. Holding the thread holds the process, which holds
-// its address space, so this is the only reference boot has to keep.
+// The loader process's initial thread, suspended. The thread holds the process, which holds its
+// address space, so this is the only reference boot needs.
 static ThreadRef LoaderThread;
 
 static void loadBootArchive() {
@@ -85,16 +83,15 @@ static void loadBootArchive() {
     panic("The boot archive does not contain /Desktop/Services/Loader");
   }
 
-  // Build the process here rather than remembering the image: loading copies every segment into
-  // the new address space, so the archive can be released below as usual. The thread comes back
-  // suspended and is started once the rest of the machine is up.
+  // Build the process now rather than keeping the image: loading copies every segment into the new
+  // address space, so the archive mapping can be released below. The thread starts suspended and is
+  // started once the rest of the machine is up.
   LoaderThread =
       loadInitialProcess(std::string(loader.name.data(), loader.name.size()), loader.data);
 
-  // Unmap the kernel's own view of the archive. The pages stay where they are and stay in use: they
-  // become a pageset, so that a program can read what the system booted from rather than the kernel
-  // having to hand out one file at a time. It costs the archive's own size and nothing else, since
-  // this is the copy the boot loader already placed rather than a second one.
+  // Unmap the kernel's view of the archive. The pages stay in use: they become a pageset so
+  // programs can read what the system booted from. This costs only the archive's size, since it is
+  // the copy the boot loader already placed.
   unmapIoSpace(address);
   BootArchivePageset =
       Pageset::createPhysical(Boot.archiveBase, alignUp(Boot.archiveSize, kPageSize));
@@ -113,10 +110,9 @@ static void markKernelPages() {
   }
 }
 
-// The ACPI root system description pointer, which the firmware published in its configuration
-// table and the loader carried across. Answered here rather than searched for: AcpiFindRootPointer
-// reads the BIOS data area and the read-only region below a megabyte, and UEFI firmware is not
-// obliged to have left a copy in either.
+// The ACPI root system description pointer, from the firmware's configuration table via the loader.
+// Not searched for: AcpiFindRootPointer reads the BIOS data area and the region below 1 MiB, and
+// UEFI firmware need not leave a copy in either.
 physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 
 bool bootFramebuffer(physaddr_t &base, uint64_t &size, FramebufferLayout &layout) {
@@ -140,30 +136,24 @@ static void describeMemory() {
   }
 #endif
 
-  // Everything the firmware did not describe as memory the kernel may use is simply not in a
-  // range, so there is nothing left to say about it.
+  // Anything the firmware did not describe as usable memory is simply not in a range.
   initializePageDatabase(reinterpret_cast<const MemoryRange *>(Boot.ranges), Boot.rangeCount);
 }
 
-// What the machine has, out of the namespace the firmware describes it with, written where user
-// space can read it. The builder collects on the kernel heap, which is why this is here and not in
-// startup().
-// What the machine has, out of what the firmware left where the kernel can read it. Two entries:
-// the scanout the loader kept running, and the ACPI service, which owns the namespace and publishes
-// everything in it. The builder collects on the kernel heap, which is why this is here and not in
-// startup().
+// Builds the device table for user space from what the firmware provided: the scanout the loader
+// left running, and the ACPI service, which owns the namespace and publishes everything in it. The
+// builder uses the kernel heap, which is why this is here rather than in startup().
 void buildDeviceTable() {
   DeviceTableBuilder builder;
 
-  // What the Acpi service is bound to. It is a device in the sense that matters here: it is
-  // matched, bound and handed its authority the way every other device is, and what it carries is
-  // the two things the service cannot find out for itself. The register is the page the root
-  // pointer is on, so that the Device Manager mints the mapping rather than the service going
-  // looking; the interrupt is the line the firmware raises its own events on, so that the Device
-  // Manager mints that too and the service needs no right to claim one.
+  // The Acpi service's device entry. It is matched, bound and given its authority like any device,
+  // and carries the two things the service cannot discover itself: the page holding the root
+  // pointer (so the Device Manager creates the mapping), and the interrupt line the firmware raises
+  // its events on (so the Device Manager grants that too, and the service needs no right to claim
+  // one).
   //
-  // Absent on a machine that publishes no root pointer, which is then a machine with no devices at
-  // all -- everything else comes out of the namespace this reaches.
+  // Absent when there is no root pointer, in which case there are no devices at all, since
+  // everything else comes from the namespace.
   const auto &tables = firmware::readTables();
   if (Boot.acpiRsdp && tables.valid) {
     DeviceTableEntry acpi;
@@ -176,7 +166,7 @@ void buildDeviceTable() {
 
     builder.add(acpi);
   } else {
-    DbgPrintf("No ACPI root pointer, so nothing will own the namespace");
+    DbgPrintf("No ACPI root pointer; no ACPI namespace");
   }
 
   if (Boot.framebufferBase && Boot.framebuffer.valid(Boot.framebufferSize)) {
@@ -192,7 +182,7 @@ void buildDeviceTable() {
   }
 
   if (!builder.build()) {
-    DbgPrintf("This machine boots without a device table, and so without drivers");
+    DbgPrintf("No device table; no drivers will start");
   }
 }
 
@@ -202,9 +192,8 @@ int initializationThread(void *context) {
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
-  // Start additional processors, from the MADT. The tables are read on the way in and stay read,
-  // which is also where buildDeviceTable below gets the interrupt the firmware raises its own
-  // events on.
+  // Start the other processors from the MADT. The tables read here also give buildDeviceTable below
+  // the firmware's event interrupt.
   initializeProcessors();
 
   buildDeviceTable();
@@ -223,10 +212,9 @@ int initializationThread(void *context) {
     DbgPrintf("Starting the loader process");
     LoaderThread->start();
 
-    // Released once it is running, because start takes a reference of its own. Holding this one
-    // would keep the thread and, through it, the whole loader process alive after it exits: the
-    // kernel stack, the handle table and every page of the address space, none of which boot has
-    // any further use for.
+    // Drop this reference once it is running, since start took its own. Keeping it would keep the
+    // whole loader process alive after it exits (its kernel stack, handle table and address space),
+    // none of which boot needs.
     LoaderThread = nullptr;
   }
 
@@ -241,17 +229,17 @@ void startup(const BootInfo *bootInfo) {
     panic("Desktop must be loaded by the boot loader that was built with it");
   }
 
-  // Copied whole, and before anything else reads it: everything below either reserves memory or
-  // hands it to the allocator, and the block itself is in the memory being handed over.
+  // Copied first, since everything below reserves memory or hands it to the allocator, and the
+  // block itself lives in that memory.
   memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
   if (Boot.size >= offsetof(BootInfo, randomSeed) + sizeof(Boot.randomSeed)) {
     clearRandomSeed(const_cast<uint8_t *>(bootInfo->randomSeed));
   }
   setCommandLine(Boot.commandLine, sizeof(Boot.commandLine));
 
-  // Before anything that can fail. A real PC decodes nothing at the debug port, so until this runs
-  // the kernel has no way to say anything at all -- and what it has to say most is why it stopped
-  // between here and a display driver, which is a long way further on.
+  // Set up the framebuffer console before anything that can fail. A real PC has no debug port, so
+  // until this runs the kernel cannot report anything, and the most likely report is why it stopped
+  // before a display driver started.
   physaddr_t framebuffer = 0;
   uint64_t extent = 0;
   FramebufferLayout layout{};

@@ -21,25 +21,25 @@
 #include <usb.rpc.h>
 
 namespace desktop::usb_hid {
-// The keyboard and the pointer driver share everything up to the meaning of a report: both take one
-// HID interface from the Device Manager, read what it says it sends, and then read reports off its
+// The keyboard and pointer drivers share everything except report interpretation: each takes one
+// HID interface from the Device Manager, reads its report descriptor, then reads reports from its
 // interrupt endpoint until the device goes away.
 class Interface {
 public:
   explicit Interface(base::Executor &executor) : executor_(executor) {}
 
-  // Takes what the Device Manager handed over: opens the transport, checks this is a HID interface
-  // with an interrupt IN endpoint, reads and parses its report descriptor, and asks the device to
-  // report only when something changes. False is a device this driver cannot drive, which is a
-  // decline and not a failure.
+  // Takes what the Device Manager provided: opens the transport, checks for a HID interface with an
+  // interrupt IN endpoint, reads and parses its report descriptor, and asks the device to report
+  // only on change. False for a device this driver cannot drive, which is a decline rather than a
+  // failure.
   base::Async<bool> open(std::string name, ChannelHandle transport);
 
-  // One report, however many bytes arrived, and zero once the device is gone. Stays pending for as
-  // long as the device has nothing to say.
+  // One report, however many bytes arrived; zero once the device is gone. Pending while the device
+  // has nothing to report.
   base::Async<size_t> read();
 
-  // The report the last read returned, which is the report body: the id, where the descriptor
-  // declares ids, is `identifier`.
+  // The report body the last read returned; the report ID, where the descriptor declares IDs, is
+  // `identifier`.
   const uint8_t *report() const;
   uint8_t identifier() const { return identifier_; }
 
@@ -49,7 +49,7 @@ public:
   uint16_t product() const { return product_; }
   bool online() const { return online_; }
 
-  // The device is gone, or this driver is being taken off it. Ends a pending read.
+  // The device is gone, or this driver is being detached. Ends a pending read.
   void detach();
 
 private:
@@ -64,8 +64,8 @@ private:
   base::Async<Io> transfer(uint8_t endpoint, size_t offset, size_t length);
   base::Async<bool> clearHalt();
 
-  // How long this interface's report descriptor is, out of the configuration descriptor the device
-  // is asked for. Zero where the interface has no HID descriptor naming one.
+  // The length of this interface's report descriptor, from the configuration descriptor. Zero if
+  // the interface has no HID descriptor naming one.
   base::Async<size_t> reportDescriptorLength();
   base::Async<bool> readReportDescriptor(size_t length);
 

@@ -15,32 +15,30 @@ namespace desktop::kernel {
 class Pressure;
 using PressureRef = boost::intrusive_ptr<Pressure>;
 
-// How much room the machine has left, as something a program can be told about rather than have to
-// ask for. See kernel/memory/memory.md.
+// Notifies programs of memory pressure changes so they need not poll. See kernel/memory/memory.md.
 //
-// One object for the whole system, because there is one machine and one answer. Every process that
-// asks is given a handle to the same one, which is what makes a level change one signal rather than
-// one for each watcher.
+// One object for the whole system: every process gets a handle to the same one, so a level change
+// is one signal rather than one per watcher.
 //
-// It carries no level of its own. What it says is that the level has moved, and systemMemoryInfo is
-// where the level itself is read -- so a watcher woken late reads what is true when it looks rather
-// than a queue of what was true before. That is also why it is a level object and not a counting
-// one: nothing takes a change, and everybody watching gets every one.
+// It carries no level itself. It signals that the level changed, and systemMemoryInfo reports the
+// level, so a watcher woken late reads the current state rather than a backlog. That is also why it
+// is a level object rather than a counting one: nothing consumes a change, and every watcher sees
+// each one.
 class Pressure : public Object {
 public:
   using Rights = PressureRights;
 
   ObjectType type() const override { return ObjectType::kPressure; }
 
-  // The one there is, made on the first call and the same one after that. A reference rather than
-  // the object, because a handle is what a caller wants and the singleton keeps its own.
+  // The singleton, created on first call. Returns a reference because callers want a handle, and
+  // the singleton keeps its own reference.
   static PressureRef instance();
 
-  // Says the level has moved. Called from the sweep and from a fault that had to reclaim, neither
-  // of which holds a lock -- which is what lets this wake threads.
+  // Signals that the level changed. Called from the sweep and from faults that had to reclaim,
+  // neither of which holds a lock, so this can wake threads.
   //
-  // Static and quiet when nothing has ever asked for a handle, so that a machine whose programs do
-  // not watch pressure never builds the object at all.
+  // Does nothing if no one has ever requested a handle, so machines whose programs do not watch
+  // pressure never create the object.
   static void moved();
 
 private:

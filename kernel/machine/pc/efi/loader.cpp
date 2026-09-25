@@ -10,12 +10,12 @@
 #include <machine/boot_info.h>
 #include <stddef.h>
 
-// The EFI application the firmware runs: it reads the kernel and the boot archive off the volume it
-// was itself loaded from, describes the machine in a BootInfo, leaves boot services and enters the
-// kernel. It is the whole of what used to be GRUB plus a Multiboot2 header.
+// The EFI application the firmware runs. It reads the kernel and boot archive from the volume it
+// was loaded from, describes the machine in a BootInfo, exits boot services and enters the kernel.
+// It replaces GRUB and the Multiboot2 header.
 //
-// This is a separate program from the kernel, built for a different target by tools/link-efi.py,
-// and shares its handoff through <machine/boot_info.h>. See kernel/boot.md.
+// A separate program from the kernel, built for a different target by tools/link-efi.py, sharing
+// the handoff structure in <machine/boot_info.h>. See kernel/boot.md.
 namespace desktop::efi {
 namespace {
 
@@ -29,25 +29,24 @@ using kernel::boot::kBootInfoVersion;
 
 constexpr uint64_t kPageSize = 0x1000;
 
-// Where the kernel reads its BootInfo from: the block is reached as `physical | 0xffffffff80000000`
-// through the boot page tables, whose one identity entry is a single gigabyte large page. A block
-// above this is a fault on the kernel's first instruction that touches it.
-// See kernel/arch/x86_64/boot_tables.cpp.
+// The kernel reads its BootInfo as `physical | 0xffffffff80000000` through the boot page tables,
+// whose only identity entry is one 1 GiB large page. A block above this faults on the kernel's
+// first access to it. See kernel/arch/x86_64/boot_tables.cpp.
 constexpr uint64_t kBootInfoAddressLimit = 0x40000000;
 
-// Paths on the EFI system partition, laid down by the boot_disk target in the root meson.build.
+// Paths on the EFI system partition, written by the boot_disk target in the root meson.build.
 constexpr const char16_t *kKernelPath = u"\\Desktop\\System\\Kernel";
 constexpr const char16_t *kArchivePath = u"\\Desktop\\System\\Boot.img";
 constexpr const char16_t *kCommandLinePath = u"\\Desktop\\System\\CommandLine.txt";
 
-// Where this loader says what it found, for a machine with no other way to be asked. Written before
-// boot services go, read by pulling the stick and opening it: the EFI system partition is FAT, so
-// the host mounts it without help. tools/deploy.py reads it back.
+// The loader's own log, for machines with no other way to see it. Written before exiting boot
+// services; read by removing the drive and mounting it (the EFI system partition is FAT).
+// tools/deploy.py reads it back.
 constexpr const char16_t *kBootLogPath = u"\\Desktop\\System\\BootLog.txt";
 
-// QEMU's debug console, which is where the kernel's own output goes -- see
-// kernel/machine/pc/debugcon.cpp. Writes to it are harmless on a machine that has no such port,
-// which is what makes it usable after boot services are gone and ConOut with them.
+// QEMU's debug console, where the kernel's own output goes (see kernel/machine/pc/debugcon.cpp).
+// Writing to it is harmless on machines without the port, so it remains usable after boot services
+// and ConOut are gone.
 constexpr uint16_t kDebugPort = 0xe9;
 
 SystemTable *System;
@@ -85,10 +84,7 @@ struct Elf64ProgramHeader {
 constexpr uint32_t kProgramTypeLoad = 1;
 constexpr uint32_t kProgramFlagExecute = 1;
 
-// The second argument is the framebuffer, which the BootInfo carries as well. It is passed in a
-// register because the kernel paints with it before it has established that it can read anything:
-// a marker that depends on a memory read cannot distinguish a fetch that faulted from a read that
-// did. A kernel with nothing to paint ignores it.
+// The kernel entry point, called with the System V ABI and a pointer to the BootInfo.
 typedef void(__attribute__((sysv_abi)) * KernelEntry)(const BootInfo *);
 
 uint64_t pagesFor(uint64_t bytes) { return (bytes + kPageSize - 1) / kPageSize; }
@@ -123,9 +119,8 @@ void debugHex(const char *label, uint64_t value) {
   debugPut('\n');
 }
 
-// What this loader has to say about the machine, kept until there is somewhere to put it. A fixed
-// buffer rather than an allocation: this has to work when the reason for writing it is that an
-// allocation failed.
+// The loader's log, kept until it can be written out. A fixed buffer rather than an allocation, so
+// it still works when the reason for logging is a failed allocation.
 char BootLog[8192];
 uint64_t BootLogUsed;
 
@@ -152,8 +147,8 @@ void recordHex(const char *label, uint64_t value) {
   record("\r\n");
 }
 
-// Writes what was recorded to the boot volume. Called last, because everything worth saying has to
-// have happened, and before ExitBootServices, because afterwards there is no file system.
+// Writes the log to the boot volume. Called last so everything has been recorded, and before
+// ExitBootServices, after which there is no file system.
 void writeBootLog(FileProtocol *root) {
   FileProtocol *file = nullptr;
   if (root->open(root, &file, kBootLogPath, kFileModeRead | kFileModeWrite | kFileModeCreate, 0) !=
@@ -168,11 +163,7 @@ void writeBootLog(FileProtocol *root) {
   file->close(file);
 }
 
-// Page table entry bits, for the tables built below. The kernel's own are built out of Pte, which
-// this loader does not link against.
-
-// Says what went wrong on whatever is still able to say it, and stops. Nothing here is recoverable:
-// every caller has already failed to produce a machine the kernel could run on.
+// Reports the failure wherever it can still be seen, and halts. Nothing here is recoverable.
 [[noreturn]] void fail(const char16_t *message, const char *debugMessage) {
   debug(debugMessage);
   if (BootServicesLive && System->consoleOut) {
@@ -186,11 +177,11 @@ void writeBootLog(FileProtocol *root) {
   }
 }
 
-// Everything the loader reads is a file on the EFI system partition, and every read is the same
-// three steps: ask how big it is, find room, fill it. `address` is an in/out page allocation
-// constraint when `pages` is set -- the caller's limit going in, where it landed coming out.
+// Every file the loader reads is on the EFI system partition, and reading one is the same three
+// steps: get its size, allocate, read. When `pages` is set, `address` is an in/out page allocation
+// limit: the caller's limit going in, the allocated address coming out.
 uint64_t fileSize(FileProtocol *file) {
-  // Room for the fixed part and a name; the firmware sizes its answer to include both.
+  // Room for the fixed part of the info and a name; the firmware sizes its reply to include both.
   uint8_t buffer[512];
   uint64_t size = sizeof(buffer);
   if (file->getInfo(file, &kFileInfo, &size, buffer) != kSuccess) {
@@ -226,8 +217,8 @@ FileProtocol *openFile(FileProtocol *root, const char16_t *path) {
   return file;
 }
 
-// The volume this loader was loaded from, which is where everything else it needs is: the machine
-// may have several EFI system partitions, and the one that started us is the one that meant to.
+// The volume this loader was loaded from, which holds everything else it needs. A machine may have
+// several EFI system partitions; the one that started this loader is the intended one.
 FileProtocol *openBootVolume(Handle image) {
   LoadedImageProtocol *loaded = nullptr;
   if (Boot->handleProtocol(image, &kLoadedImageProtocol, reinterpret_cast<void **>(&loaded)) !=
@@ -250,11 +241,11 @@ FileProtocol *openBootVolume(Handle image) {
   return root;
 }
 
-// What the firmware says owns a range it would not give us. The kernel is linked non-PIC at
-// physical_load_addr, so a refusal here is only recoverable by relinking it somewhere else -- and
-// which address to choose, or whether the conflict is something stranger than a reserved region,
-// is a question only the map answers. Boot services are still live, so this can still allocate and
-// still reach the screen through fail().
+// Reports what the firmware says owns a range it refused to allocate. The kernel is linked non-PIC
+// at physical_load_addr, so the only fix is to relink it elsewhere, and the memory map is the only
+// way to decide where (or to see whether the conflict is something other than a reserved region).
+// Boot services are still available, so this can still allocate and fail() can still reach the
+// screen.
 void describeConflict(uint64_t start, uint64_t size) {
   uint64_t mapSize = 0;
   uint64_t mapKey = 0;
@@ -319,13 +310,13 @@ uint64_t loadKernel(const uint8_t *image) {
     fail(u"the kernel on the boot volume has nothing to load", "boot: no PT_LOAD segments");
   }
 
-  // One allocation per segment, in the memory type that says what the segment is for. Firmware
-  // implementing the UEFI memory protection policy makes data non-executable and code read only, so
-  // a kernel in one span of either type faults the moment it does the other thing -- and this one
-  // does both immediately, executing .text while it writes the page tables in .bss.
+  // One allocation per segment, with a memory type matching its purpose. Firmware implementing the
+  // UEFI memory protection policy makes data non-executable and code read-only, so putting the
+  // whole kernel in one type would fault immediately: it executes .text while writing page tables
+  // in .bss.
   //
-  // Segments are page aligned and do not share a page, which is what makes this possible; if a
-  // later linker script changes that, the overlap is refused below rather than silently mistyped.
+  // This requires page-aligned segments that do not share a page; if a linker script change breaks
+  // that, the overlap is refused below rather than mistyped.
   PhysicalAddress base = lowest & ~(kPageSize - 1);
   auto pages = pagesFor(highest - base);
   PhysicalAddress allocated = base;
@@ -376,7 +367,7 @@ uint64_t loadKernel(const uint8_t *image) {
     }
   }
 
-  // The entry is a virtual address; the segment holding it says what that is physically.
+  // The entry point is a virtual address; find its physical address from the segment containing it.
   for (unsigned i = 0; i < header->programHeaderCount; ++i) {
     const auto &segment = headers[i];
     if (segment.type == kProgramTypeLoad && header->entry >= segment.virtualAddress &&
@@ -482,10 +473,9 @@ void readFramebuffer(BootInfo *info) {
   info->framebuffer = layout;
 }
 
-// Memory the kernel may hand out. Everything the firmware still owns after ExitBootServices is
-// left out: runtime services, the ACPI tables ACPICA is about to read, and anything mapped rather
-// than backed by RAM. What the loader itself allocated stays in, and BootInfo::reserved names the
-// part of it that must not be handed out.
+// Memory the kernel may use. Excludes everything the firmware still owns after ExitBootServices:
+// runtime services, the ACPI tables ACPICA will read, and anything that is not RAM. Memory the
+// loader allocated is included, and BootInfo::reserved names the part that must not be handed out.
 bool usable(MemoryType type) {
   switch (type) {
   case MemoryType::kConventional:
@@ -500,8 +490,8 @@ bool usable(MemoryType type) {
   }
 }
 
-// This runs after ExitBootServices, so ConOut is gone and fail() reaches nothing but the debug
-// port -- which a real PC decodes as nothing. Whatever happens here has to be survivable.
+// Runs after ExitBootServices, so ConOut is gone and fail() only reaches the debug port, which a
+// real PC does not have. Everything here must be survivable.
 void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64_t descriptorSize) {
   uint64_t droppedRanges = 0;
   uint64_t droppedBytes = 0;
@@ -518,9 +508,9 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
       }
     }
 
-    // Full. Refusing to boot over a fragmented memory map is worse than booting with less of it,
-    // so the smallest range loses: keeping the largest is what keeps the most memory. Compacting
-    // preserves the ascending order the coalescing above depends on.
+    // Full. Booting with less memory is better than refusing to boot over a fragmented map, so the
+    // smallest range is dropped. Compacting preserves the ascending order the coalescing above
+    // depends on.
     if (info->rangeCount == kBootInfoMaxRanges) {
       uint32_t smallest = 0;
       for (uint32_t i = 1; i < info->rangeCount; ++i) {
@@ -550,11 +540,10 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
   auto scanoutEnd =
       (info->framebufferBase + info->framebufferSize + kPageSize - 1) & ~(kPageSize - 1);
 
-  // In ascending order, which UEFI does not promise. append() only coalesces with the range it
-  // added last, so one descriptor out of order splits what is really one run into two entries and
-  // every later one counts against the cap. Selecting the next smallest start costs a second pass
-  // over the map per range and needs no memory, which after ExitBootServices there is no way to
-  // obtain.
+  // Emit ranges in ascending order, which UEFI does not guarantee. append() only coalesces with the
+  // last range added, so one out-of-order descriptor would split a run into two entries, each
+  // counting against the cap. Selecting the next smallest start costs one pass over the map per
+  // range and needs no memory, which cannot be allocated after ExitBootServices.
   uint64_t previous = 0;
   bool first = true;
   for (;;) {
@@ -601,10 +590,9 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
   }
 }
 
-// Leaves boot services and fills in the memory map in one step, because the two cannot be
-// separated: the key GetMemoryMap returns is only valid until the next allocation, and
-// ExitBootServices is the call that checks it. The buffer is taken first and sized with slack for
-// exactly that reason.
+// Exits boot services and fills in the memory map together, since they cannot be separated: the key
+// GetMemoryMap returns is only valid until the next allocation, and ExitBootServices checks it. So
+// the buffer is allocated first, with slack.
 void exitBootServices(Handle image, BootInfo *info) {
   uint64_t mapSize = 0;
   uint64_t mapKey = 0;
@@ -616,10 +604,8 @@ void exitBootServices(Handle image, BootInfo *info) {
          "boot: GetMemoryMap did not report a size");
   }
 
-  // Room for the descriptors this call is about to add, since taking the buffer changes the map.
-  // Generous, because the retry below runs with whatever this took and has nothing left to
-  // allocate: AllocatePool can split a descriptor of its own, and firmware is free to add more
-  // between the two calls.
+  // Room for descriptors this allocation adds to the map. Generous, because the retry below cannot
+  // allocate: AllocatePool can split a descriptor, and firmware may add more between the two calls.
   mapSize += 16 * descriptorSize + kPageSize;
   uint8_t *map = nullptr;
   if (Boot->allocatePool(MemoryType::kLoaderData, mapSize, reinterpret_cast<void **>(&map)) !=
@@ -627,8 +613,8 @@ void exitBootServices(Handle image, BootInfo *info) {
     fail(u"cannot allocate room for the memory map", "boot: AllocatePool failed");
   }
 
-  // Twice at most: the first attempt can lose the race with a firmware event, and the retry runs
-  // with a buffer that is already large enough and nothing left to allocate.
+  // At most twice: the first attempt can race a firmware event, and the retry has a large enough
+  // buffer and nothing left to allocate.
   for (unsigned attempt = 0; attempt < 2; ++attempt) {
     auto size = mapSize;
     if (Boot->getMemoryMap(&size, reinterpret_cast<MemoryDescriptor *>(map), &mapKey,
@@ -637,8 +623,8 @@ void exitBootServices(Handle image, BootInfo *info) {
     }
 
     if (Boot->exitBootServices(image, mapKey) == kSuccess) {
-      // Nothing is allowed to call a boot service from here on, and the firmware's interrupt
-      // handlers are gone whether or not it masked them on the way out.
+      // No boot service may be called from here on, and the firmware's interrupt handlers are gone
+      // whether or not it masked them.
       asm volatile("cli");
       BootServicesLive = false;
       describeMemory(info, map, size, descriptorSize);
@@ -659,16 +645,16 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   Boot = systemTable->bootServices;
   BootServicesLive = true;
 
-  // Otherwise the firmware resets the machine five minutes after it started this loader, which on
-  // a slow disk is a reboot in the middle of a boot.
+  // Disable the watchdog, which otherwise resets the machine five minutes after the loader starts;
+  // on a slow disk that could interrupt boot.
   Boot->setWatchdogTimer(0, 0, 0, nullptr);
   debug("boot: Desktop EFI loader");
 
-  // Before anything else is allocated, because this address is not ours to choose: the kernel
-  // starts its application processors on a trampoline that must live where startup.S was
-  // assembled to run. Claiming it as loader data is what puts it in the memory map as usable, and
-  // so in the page database that boot reserves it out of. QEMU describes low memory as
-  // conventional and this always held; real firmware is under no such obligation.
+  // Allocated first because the address is fixed: the kernel starts application processors on a
+  // trampoline that must be where startup.S was assembled to run. Allocating it as loader data
+  // makes it appear in the memory map as usable, so boot can reserve it from the page database.
+  // QEMU describes low memory as conventional so this always succeeds there; real firmware might
+  // not.
   PhysicalAddress trampoline = kApTrampolineBase;
   if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, kApTrampolinePages,
                           &trampoline) != kSuccess) {
@@ -677,9 +663,9 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
          "boot: AllocatePages(AllocateAddress) failed for the AP trampoline");
   }
 
-  // Not named in BootInfo::reserved. The pages have to be in the database for anything to reserve
-  // them, and archReserveBootPages is what does that -- before publishFreePages, so nothing can
-  // take them in between.
+  // Not listed in BootInfo::reserved: the pages must be in the database before they can be
+  // reserved, and archReserveBootPages does that before publishFreePages, so nothing can take them
+  // first.
 
   PhysicalAddress infoAddress = kBootInfoAddressLimit - 1;
   if (Boot->allocatePages(AllocateType::kMaxAddress, MemoryType::kLoaderData,
@@ -735,8 +721,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   archiveFile->close(archiveFile);
   debugHex("boot: boot archive", archive);
 
-  // Optional, and empty when the file is absent or blank: a machine with nothing to say boots with
-  // the log level and trace mask the build was configured with.
+  // Optional; absent or empty means the log level and trace mask the build was configured with.
   if (auto *commandLineFile = openFile(root, kCommandLinePath)) {
     auto size = fileSize(commandLineFile);
     if (size > sizeof(info->commandLine) - 1) {
@@ -746,8 +731,8 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
     readFully(commandLineFile, info->commandLine, size);
     commandLineFile->close(commandLineFile);
 
-    // The file is written by a text editor or by tools/run.py, so it may end in a newline that is
-    // no part of the line.
+    // Written by a text editor or tools/run.py, so it may end in a newline that is not part of the
+    // line.
     for (uint64_t at = 0; at < size; ++at) {
       if (info->commandLine[at] == '\r' || info->commandLine[at] == '\n') {
         info->commandLine[at] = '\0';
@@ -782,13 +767,8 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   recordHex("acpi.rsdp", info->acpiRsdp);
   recordHex("bootinfo.at", infoAddress);
 
-  // The tests that painted into the aperture are gone. They answered what they were built to ask --
-  // one of them by killing the machine outright, which is how the global bit on a level 4 entry was
-  // found -- and the aperture is the only thing the kernel has to report with, so anything of this
-  // loader's left on the screen reads as one of the kernel's own markers.
-
-  // Last, because everything worth saying has to have happened first, and here rather than later
-  // because after ExitBootServices there is no file system to say it to.
+  // Written last so everything has been recorded, and here because there is no file system after
+  // ExitBootServices.
   writeBootLog(root);
   root->close(root);
 
@@ -797,8 +777,8 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   fail(u"the kernel returned", "boot: the kernel returned");
 }
 
-// Clang emits calls to these for structure copies and initialization whatever the source says, and
-// /nodefaultlib means there is no library to resolve them against.
+// Clang emits calls to these for structure copies and initialization regardless of the source, and
+// /nodefaultlib means no library provides them.
 extern "C" void *memcpy(void *to, const void *from, size_t size) {
   auto *out = static_cast<uint8_t *>(to);
   const auto *in = static_cast<const uint8_t *>(from);

@@ -13,7 +13,7 @@
 namespace desktop::kernel::syscall {
 namespace {
 
-// Bytes handled per pass. The buffer is on the kernel stack, as debugWrite's is.
+// Bytes handled per pass. The buffer is on the kernel stack, as in debugWrite.
 constexpr size_t kChunk = 256;
 } // namespace
 
@@ -52,8 +52,8 @@ SystemCallError randomRead(void *buffer, size_t length, int64_t timeout) {
     done += chunk;
   }
 
-  // Overwritten rather than zeroed: a store of zeroes to a dead local may be dropped, and this one
-  // is another request's worth of output that nobody receives.
+  // Overwritten rather than zeroed: a store of zeroes to a dead local may be optimized away, and
+  // this buffer held another request's output.
   kernel::randomRead(local, sizeof(local));
   return SystemCallError::kSuccess;
 }

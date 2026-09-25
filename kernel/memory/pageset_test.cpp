@@ -13,9 +13,8 @@
 namespace desktop::kernel {
 namespace {
 
-// An address no machine this runs on has memory at. Sixteen terabytes: past anything the page
-// database covers, and inside the physical address width of both architectures, so it is a hole
-// rather than a value the arithmetic below would refuse.
+// An address with no memory on any machine we run on: 16 TiB, beyond the page database and within
+// both architectures' physical address width, so it is a hole rather than an invalid value.
 constexpr physaddr_t kNotMemory = physaddr_t{1} << 44;
 
 uint64_t freePages() {
@@ -27,8 +26,8 @@ uint64_t freePages() {
   return total;
 }
 
-// One contiguous pageset, checked for the three things a device needs of it: the pages are where it
-// was told, they follow one another, and they are aligned to their own extent.
+// Checks a contiguous pageset for what a device needs: pages at the reported address, consecutive,
+// and aligned to the pageset's size.
 void checkContiguous(size_t size, physaddr_t limit) {
   auto pageset = Pageset::createContiguous(size, limit);
   auto base = pageset->address();
@@ -46,9 +45,9 @@ void checkContiguous(size_t size, physaddr_t limit) {
     panic("A contiguous pageset says the direct map does not reach it");
   }
 
-  // Every page, not just the first and last: a producePage that lost its index would still get
-  // both ends right. Written through as well as read, because pages that overlap another
-  // allocation is the failure this is here to catch.
+  // Check every page, not just the ends: a producePage that lost its index would still get both
+  // ends right. Pages are written as well as read, since overlapping another allocation is the
+  // failure this catches.
   for (uint64_t offset = 0; offset < extent; offset += kPageSize) {
     auto fault = pageset->fault(offset, false);
     if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != base + offset)) {
@@ -64,9 +63,8 @@ void checkContiguous(size_t size, physaddr_t limit) {
   }
 }
 
-// A scattered pageset is one ordinary allocation per logical page. The list a driver receives has
-// to describe the same order faulting the pageset sees, and sorting that order must not lose or
-// duplicate a frame.
+// A scattered pageset is one allocation per logical page. The list a driver receives must describe
+// the same order faulting sees, and sorting must not lose or duplicate a frame.
 void checkScatter(size_t size, physaddr_t limit) {
   std::vector<physaddr_t> addresses;
   auto pageset = Pageset::createScatter(size, limit, addresses);
@@ -86,9 +84,9 @@ void checkScatter(size_t size, physaddr_t limit) {
 
     auto fault = pageset->fault(i * kPageSize, false);
     if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != address)) {
-      // Both addresses, because which bits differ is the whole diagnosis: a frame that comes back
-      // with its top half missing is a mask that was built from a 32-bit type, which is what this
-      // test found in frameOf. The message alone does not distinguish that from a lost page.
+      // Print both addresses, since which bits differ is the diagnosis: a frame missing its top
+      // half means a mask built from a 32-bit type (as this test once found in frameOf), which the
+      // message alone does not distinguish from a lost page.
       DbgPrintf("Page %zu of %zu is listed at %012lx and faults to %012lx", i, addresses.size(),
                 address, fault.physical);
       panic("A scattered pageset's physical list does not match its logical pages");
@@ -103,41 +101,39 @@ void checkScatter(size_t size, physaddr_t limit) {
 }
 } // namespace
 
-// What user mode cannot reach, checked here instead.
+// Checks what user mode cannot reach.
 //
-// pagesetCreateContiguous stands behind the same gate pagesetCreatePhysical does, and a pageset
-// over memory that is not RAM cannot be made by an ordinary program at all -- so neither the
-// allocation below nor the answer directMapped gives for a device aperture has a caller in
-// apps/testsuite that could ask for it. What the suite does check is the other side: that a
-// mapping asking for a cache attribute over pages the direct map reaches is refused.
+// pagesetCreateContiguous is behind the same gate as pagesetCreatePhysical, and ordinary programs
+// cannot create pagesets over non-RAM memory, so apps/testsuite can test neither the allocation
+// below nor directMapped for a device aperture. The suite does check the other side: that a mapping
+// requesting a cache attribute over direct-mapped pages is refused.
 void pagesetSelfTest() {
-  // One before the count is taken, because making the first pageset can grow the kernel's own pool
-  // by a page that is never given back -- which is the pool doing its job and not a leak, but is
-  // indistinguishable from one in a count of free pages.
+  // Warm up before counting: the first pageset can grow the kernel pool by a page that is never
+  // returned, which is correct behavior but would look like a leak in a free page count.
   checkContiguous(kPageSize, kNoAddressLimit);
   checkScatter(kPageSize, kNoAddressLimit);
 
   auto before = freePages();
 
-  // One page, a size that rounds up to a block larger than it asked for, and the largest block the
-  // allocator will hand out in one piece.
+  // One page, a size that rounds up to a larger block, and the largest block the allocator
+  // provides.
   checkContiguous(kPageSize, kNoAddressLimit);
   checkContiguous(size_t{5} * kPageSize, kNoAddressLimit);
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
   checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit);
 
-  // Below four gigabytes, which is where the regions are cut so that this bound is exact rather
-  // than a search.
+  // Below 4 GiB, where the regions are split so the limit is exact.
   checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
   checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);
 
-  // Every one of those went out of scope with its last reference, so the allocator has all of it
-  // back. This is the check that says the destructor gives up the whole block and not one page.
+  // All of those were destroyed with their last reference, so the allocator should have everything
+  // back, proving the destructor frees the whole block and not one page.
   if (freePages() != before) {
     panic("A device pageset did not give its pages back");
   }
 
-  // Past the allocator's largest block is refused rather than a panic from inside it.
+  // A request larger than the allocator's largest block must be refused, not panic inside the
+  // allocator.
   auto refused = false;
   try {
     Pageset::createContiguous(bytesInOrder(kMaxAllocationOrder) + kPageSize, kNoAddressLimit);
@@ -149,15 +145,15 @@ void pagesetSelfTest() {
     panic("A contiguous pageset larger than one block was not refused");
   }
 
-  // And the discriminator the mapping rules are built on. An anonymous pageset is RAM, a physical
-  // pageset over RAM is RAM whatever it is called, and one over an address the page database does
-  // not cover is the only kind a mapping may name a cache attribute for.
+  // The distinction the mapping rules depend on: anonymous pagesets are RAM, physical pagesets over
+  // RAM are RAM, and only a pageset over an address the page database does not cover may be mapped
+  // with a cache attribute.
   if (!Pageset::createAnonymous(kPageSize)->directMapped()) {
     panic("An anonymous pageset says the direct map does not reach it");
   }
 
-  // A page from the allocator, which is RAM by definition. Freed after the pageset is gone, because
-  // a physical pageset does not own what it describes and would not have released it.
+  // An allocator page, which is RAM. Freed after the pageset, since a physical pageset does not own
+  // what it describes.
   auto page = allocatePage(false);
   auto reachable = Pageset::createPhysical(page, kPageSize)->directMapped();
   freePage(page);

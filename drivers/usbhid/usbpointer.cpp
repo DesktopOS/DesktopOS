@@ -32,11 +32,11 @@ namespace {
 constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 
-// How many button changes one report may carry before the rest are dropped. Three, because three is
-// how many this interface names.
+// How many button changes one report may carry before the rest are dropped: three, the number of
+// buttons this interface defines.
 constexpr size_t kMaximumButtons = 3;
 
-// The buttons on the button page, in the order the specification numbers them.
+// The button page's buttons, in the specification's numbering.
 constexpr uint32_t kUsageButtonLeft = 1;
 constexpr uint32_t kUsageButtonRight = 2;
 constexpr uint32_t kUsageButtonMiddle = 3;
@@ -55,9 +55,9 @@ struct BufferedEvent {
   }
 };
 
-// What one report said. A report and not an event, for the reason pointer.capnp gives: a movement
-// and the button that went down during it happened together, and splitting them would invent an
-// order the device did not have.
+// One report's contents. A report rather than an event, for the reason pointer.capnp gives: a
+// movement and a button press in the same report happened together, and splitting them would invent
+// an order.
 struct Report {
   ::Motion motion = ::Motion::NONE;
   int32_t x = 0;
@@ -74,8 +74,8 @@ struct Report {
   }
 };
 
-// Which fields of a report this driver reads. Copies rather than pointers into the descriptor,
-// because what is wanted is a handful of runs of bits out of however many the device described.
+// The report fields this driver reads. Copies rather than pointers into the descriptor, since only
+// a few bit ranges are needed.
 struct Layout {
   uint8_t reportId = 0;
   bool hasX = false;
@@ -101,9 +101,9 @@ struct Layout {
   }
 }
 
-// Picks out the pointing controls of the report that carries a position. A device with several
-// reports is read by the one that moves: what a mouse with a second report for its extra keys says
-// there is not a pointer's business.
+// Finds the pointing controls in the report that carries a position. A device with several reports
+// is read through the one that moves; other reports, such as a mouse's extra keys, are not the
+// pointer's concern.
 bool describe(const ReportMap &reports, Layout &layout) {
   for (const auto &field : reports.fields()) {
     if (!field.variable || (field.usagePage != kPageGenericDesktop)) {
@@ -154,9 +154,8 @@ bool describe(const ReportMap &reports, Layout &layout) {
     }
   }
 
-  // Two axes and a button. The button is what says it points at something, and it is what keeps a
-  // keyboard's interface from being published as a pointer -- the mirror of the keys the keyboard
-  // driver looks for to keep a tablet out of its own list.
+  // Two axes and a button. The button indicates a pointer and keeps keyboard interfaces from being
+  // published as pointers, the mirror of the keys the keyboard driver checks to exclude tablets.
   return layout.hasX && layout.hasY && layout.hasButton[0];
 }
 
@@ -169,14 +168,14 @@ struct BoundDevice {
   base::Channel readyRead;
   base::Channel readyWrite;
 
-  // What the device reports in. An absolute device counts in its own units and the compositor
-  // scales them onto whatever screen it has, so the range is answered rather than a size in pixels.
+  // The device's coordinate range. An absolute device reports in its own units and the compositor
+  // scales them to its screen, so the range is reported rather than a pixel size.
   bool absolute = false;
   uint32_t axisWidth = 0;
   uint32_t axisHeight = 0;
 
-  // Where an absolute device last said it was, and whether it has said so at all. Held across
-  // reports so that a report which moved nothing can be told from one that moved back.
+  // The absolute device's last position, and whether it has reported one. Kept across reports so a
+  // report with no movement can be told from one that moved back.
   int32_t absoluteX = 0;
   int32_t absoluteY = 0;
   bool positioned = false;
@@ -191,15 +190,15 @@ struct BoundDevice {
 void signalEvents(BoundDevice &device) {
   auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
   if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s could not signal pointer input: %ld.", device.interface.name().c_str(),
+    base::logWarning("%s failed to signal pointer input: %ld.", device.interface.name().c_str(),
                      static_cast<long>(status));
   }
 }
 
 void push(BoundDevice &device, const BufferedEvent &event) {
-  // Where the pointer is now is the whole of what a reader wants, so a position that nobody has
-  // read yet is replaced rather than queued behind. Only an absolute one: a relative report is a
-  // distance, and dropping one moves the pointer somewhere it was never told to go.
+  // A reader only wants the current position, so an unread absolute position is replaced rather
+  // than queued. Only absolute: a relative report is a distance, and dropping one would move the
+  // pointer incorrectly.
   if (event.motion == ::Motion::ABSOLUTE && event.motionOnly() && !device.events.empty() &&
       device.events.back().motion == ::Motion::ABSOLUTE && device.events.back().motionOnly()) {
     device.events.back() = event;
@@ -213,8 +212,8 @@ void push(BoundDevice &device, const BufferedEvent &event) {
   device.events.push_back(event);
 }
 
-// One event, unless the report changed more than one button -- and then the motion goes with the
-// first, because it happened once.
+// One report, unless several buttons changed; then the motion goes with the first, since it
+// happened once.
 void flush(BoundDevice &device, const Report &report) {
   if (report.empty()) {
     return;
@@ -242,13 +241,13 @@ void flush(BoundDevice &device, const Report &report) {
   signalEvents(device);
 }
 
-// Turns one HID report into the report this interface reports in.
+// Converts one HID report into this interface's report.
 void accept(BoundDevice &device, const uint8_t *bytes, size_t length) {
   const auto &layout = device.layout;
 
-  // A device with more than one report sends the others too, and they are not laid out like this
-  // one: reading a keypad's report as a position would move the pointer somewhere arbitrary. A
-  // report shorter than the descriptor says is the same problem, an unread axis reading as zero.
+  // A device with several reports sends the others too, with different layouts: reading a keypad's
+  // report as a position would move the pointer arbitrarily. A report shorter than the descriptor
+  // says has the same problem, with unread axes reading as zero.
   if ((device.interface.identifier() != layout.reportId) ||
       (length < device.interface.reports().length(layout.reportId))) {
     return;
@@ -259,8 +258,8 @@ void accept(BoundDevice &device, const uint8_t *bytes, size_t length) {
   auto y = fieldValue(layout.y, bytes, length);
 
   if (device.absolute) {
-    // Counted from the axis minimum, since what this interface answers with is a range starting at
-    // zero and the device is free to count from wherever it likes.
+    // Offset from the axis minimum, since this interface reports a range starting at zero and the
+    // device may start anywhere.
     auto placeX =
         std::clamp(x - layout.x.logicalMinimum, 0, static_cast<int32_t>(device.axisWidth) - 1);
     auto placeY =
@@ -314,8 +313,8 @@ base::Task pump(BoundDevice &device) {
     }
   }
 
-  // Nothing more will arrive, so a button held is held no longer: a reader that saw the press must
-  // see the release, or it is down for as long as this runs.
+  // Nothing more will arrive, so held buttons are released: a reader that saw a press must see its
+  // release, or the button stays down indefinitely.
   Report report;
   for (size_t i = 0; i < kMaximumButtons; ++i) {
     if (device.down[i]) {
@@ -446,8 +445,8 @@ public:
       co_return;
     }
 
-    // Absolute is what the axis says it is, and not whether the device reports anything relative: a
-    // tablet sends its wheel as a relative field while its position is absolute.
+    // Absolute is decided by the axis, not by whether the device reports anything relative: a
+    // tablet reports its wheel as relative while its position is absolute.
     device->absolute = !device->layout.x.relative;
     if (device->absolute) {
       auto width = static_cast<int64_t>(device->layout.x.logicalMaximum) -
@@ -455,8 +454,8 @@ public:
       auto height = static_cast<int64_t>(device->layout.y.logicalMaximum) -
                     device->layout.y.logicalMinimum + 1;
 
-      // An absolute device whose axes describe no range is one nothing could scale onto a screen,
-      // so it is declined rather than guessed at.
+      // An absolute device whose axes describe no range cannot be scaled to a screen, so it is
+      // declined rather than guessed.
       if ((width < 2) || (height < 2) || (width > 0xffffffff) || (height > 0xffffffff)) {
         device->interface.detach();
         context.fail(SystemCallError::kNotFound);
@@ -522,13 +521,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -537,6 +536,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -6,30 +6,21 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 /*
- * llvm-libc supplies no usable threading for this target -- its pthread types
- * #error on anything that is not Linux, and its portable fallback makes every
- * mutex a no-op. common-include/libc/pthread.h explains that in full. This is
- * the implementation behind the interface declared there.
+ * The kernel's pthread implementation, behind the interface declared in
+ * common-include/libc/pthread.h. llvm-libc provides no usable threading for this target: its
+ * pthread types #error on anything but Linux, and its portable fallback makes every mutex a no-op
+ * (see that header).
  *
- * What replaced what: the vendored musl provided these through futexes, which
- * meant thread/__futex.c issuing a real `syscall` instruction. In ring 0 that
- * would have trapped. It never did, because musl's fast paths never reach the
- * futex while libc.threads_minus_1 is 0 -- the whole layer was correct only for
- * as long as nothing contended. These versions block properly instead.
+ * Two rules shape this file:
  *
- * Two rules shape everything below:
+ *   No allocation, no exceptions, no kernel Objects. kernel::Semaphore is a heap-allocated,
+ * reference counted Object, so using one here would make libc++'s static initialization depend on
+ * libc++ being initialized. Everything is a plain word plus atomic builtins, which also keeps the
+ *   PTHREAD_*_INITIALIZER aggregates valid.
  *
- *   No allocation, no exceptions, no kernel Objects. kernel::Semaphore is a
- *   heap-allocated, refcounted Object, so reaching for one here would make
- *   libc++'s static initialisation depend on libc++ being initialised.
- *   Everything is therefore a plain word plus atomic builtins, which is also
- *   what makes the PTHREAD_*_INITIALIZER aggregates valid.
- *
- *   Contended waits yield to the scheduler rather than spin. Sleep(0) sets a
- *   zero-length timer and waits on it, which deschedules the caller and puts it
- *   back on the run queue -- the cheapest real block this kernel has. A pure
- *   spin would livelock a uniprocessor boot, where the thread holding the lock
- *   cannot run until the spinner gives up the CPU.
+ *   Contended waits yield to the scheduler rather than spin. sleep(0) waits on a zero-length timer,
+ *   which deschedules the caller and requeues it, the cheapest real block available. Spinning would
+ *   livelock a uniprocessor boot, where the lock holder cannot run until the spinner yields.
  */
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -41,10 +32,8 @@ namespace {
 void yield() { desktop::kernel::sleep(0); }
 
 unsigned long currentThreadId() {
-  // Thread::Current() is null before the process manager is up -- static
-  // initialisers run in that window and do take locks. Zero is fine as an
-  // owner id there: it is single-threaded by construction, so no two callers
-  // can disagree about it.
+  // Thread::current() is null before the process manager starts, and static initializers that take
+  // locks run then. Zero is a safe owner ID there, since that period is single-threaded.
   auto thread = desktop::kernel::Thread::current();
   return thread ? thread->getId() : 0;
 }
@@ -120,8 +109,8 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
   return 0;
 }
 
-// Condition variables use a sequence counter and polling, without a wait queue.
-// A signal increments the counter and can wake multiple waiters.
+// Condition variables use a sequence counter and polling, with no wait queue. A signal increments
+// the counter and may wake several waiters.
 
 int pthread_cond_init(pthread_cond_t *__restrict cond, const pthread_condattr_t *__restrict) {
   cond->__sequence = 0;
@@ -151,10 +140,8 @@ int pthread_cond_wait(pthread_cond_t *__restrict cond, pthread_mutex_t *__restri
 
 int pthread_cond_timedwait(pthread_cond_t *__restrict cond, pthread_mutex_t *__restrict mutex,
                            const struct timespec *__restrict) {
-  // The timeout is ignored: honouring it needs a deadline comparison against a
-  // clock this layer does not otherwise depend on, and no caller exists to need
-  // it. Waiting longer than asked is at least not a correctness failure for the
-  // predicate-loop callers libc++ generates.
+  // The timeout is ignored: honoring it needs a clock this layer does not otherwise use, and
+  // nothing needs it. Waiting too long does not break the predicate loops libc++ generates.
   return pthread_cond_wait(cond, mutex);
 }
 
@@ -167,10 +154,9 @@ int pthread_cond_broadcast(pthread_cond_t *cond) { return pthread_cond_signal(co
 
 // Reader/writer locks
 //
-// __state is 0 when free, -1 when held for writing, and n when held by n
-// readers. Writers are not given priority, so a steady stream of readers can
-// starve one; libc++ uses these only for std::shared_mutex, which nothing here
-// instantiates.
+// __state is 0 when free, -1 when held for writing, and n when held by n readers. Writers get no
+// priority, so a steady stream of readers can starve one; libc++ only uses these for
+// std::shared_mutex, which nothing here instantiates.
 
 int pthread_rwlock_rdlock(pthread_rwlock_t *lock) {
   for (;;) {
@@ -207,10 +193,10 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock) {
   return 0;
 }
 
-// One-time initialisation
+// One-time initialization
 //
-// This is what libc++ drives std::call_once with, and it is the one primitive
-// here that genuinely runs during boot.
+// libc++ implements std::call_once with this, and it is the one primitive here that actually runs
+// during boot.
 
 // clang-tidy does not recognize that the atomic builtins below write through control.
 int pthread_once(pthread_once_t *control, // NOLINT(readability-non-const-parameter)
@@ -234,11 +220,9 @@ int pthread_once(pthread_once_t *control, // NOLINT(readability-non-const-parame
 
 // Thread identity and lifetime
 //
-// pthread_create is deliberately absent. musl never provided it here either --
-// its pthread_create.c was not in the old source list -- so nothing has ever
-// been able to call it, and libc++'s std::thread constructor is a template that
-// is never instantiated. Adding it means deciding how a libc++ thread maps onto
-// kernel::Thread, which is a real design question and not a shim.
+// pthread_create is deliberately absent: nothing in the kernel calls it, and libc++'s std::thread
+// constructor is a template that is never instantiated. Adding it would require deciding how a
+// libc++ thread maps onto kernel::Thread.
 
 pthread_t pthread_self(void) { return currentThreadId(); }
 
@@ -255,15 +239,12 @@ int pthread_getunique_np(const pthread_t *__restrict thread, pthread_id_np_t *__
 
 // Thread-specific storage
 //
-// This kernel has no TLS runtime at all: no PT_TLS segment, no FS_BASE setup.
-// That is the same wall the libc++abi exception globals hit, and the reason
-// kernel/runtime/cxa_exception_storage.cpp exists. So "thread-specific" data is
-// process-wide here. libc++ uses a key for exactly one thing -- the
-// thread_local destructor list behind __cxa_thread_atexit -- and with a single
-// kernel-wide value that behaves the way a single-threaded program expects.
+// The kernel has no TLS runtime (no PT_TLS segment, no FS_BASE setup), which is also why
+// kernel/runtime/cxa_exception_storage.cpp exists. So thread-specific data is process-wide here.
+// libc++ uses a key for one thing, the thread_local destructor list behind __cxa_thread_atexit, and
+// a single kernel-wide value behaves as a single-threaded program expects.
 //
-// If kernel TLS is ever implemented, this and cxa_exception_storage.cpp are the
-// two places that have to change together.
+// If kernel TLS is ever implemented, this file and cxa_exception_storage.cpp must change together.
 
 namespace {
 

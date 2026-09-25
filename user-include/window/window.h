@@ -17,24 +17,23 @@
 #include <vector>
 #include <window/geometry.h>
 
-// The client half of services/compositor/window.capnp: opening the compositor, making a window,
-// holding memory to draw into, and saying what changed in it.
+// The client side of services/compositor/window.capnp: connecting to the compositor, creating
+// windows, holding memory to draw into, and reporting damage.
 //
-// libwindow.so, which a program that draws links. The interface it speaks is inside that object, so
-// a client needs the generated schema only if it means to speak it directly.
+// Built as libwindow.so, which drawing programs link. The protocol is internal to it, so clients
+// only need the generated schema to speak it directly.
 namespace desktop::window {
 
-// Which kind of window to open. The same three services/compositor/window.capnp names, spelled here
-// so that a client need not include the schema to ask for one.
+// Window kinds, matching services/compositor/window.capnp, so clients need not include the schema.
 enum class Role : uint8_t {
   kTiled,
   kPanel,
   kOverlay,
 };
 
-// What a window is told about the keyboard and the pointer. The same set
-// services/compositor/window.capnp carries, named again so that a program drawing into a window
-// does not have to have the generated schema -- the arrangement every other library here has.
+// Keyboard and pointer events delivered to a window. Matches services/compositor/window.capnp,
+// redefined so drawing programs need not include the generated schema, as with the other libraries
+// here.
 enum class Input {
   kKey,
   kMotion,
@@ -45,20 +44,19 @@ enum class Input {
   kFocused,
   kUnfocused,
 
-  // Somebody pressed close on the frame the compositor draws around this window. A request and not
-  // an order: a client that ignores it keeps its window, and one that means to go closes its own
-  // channel, which is what destroys the window.
+  // The close button on the compositor-drawn frame was pressed. A request, not an order: a client
+  // that ignores it keeps its window, and one that wants to close does so by closing its channel.
   kClose,
 
   // Queued input was lost; clear held keys, buttons and transient interaction.
   kReset,
 };
 
-// One of them, in this window's own logical units.
+// One event, in this window's logical units.
 //
-// `key` and `button` are the ordinals of the enums drivers/keyboard.capnp and drivers/pointer.capnp
-// declare, carried as numbers for the reason above. A program that already has those schemas casts
-// them back; one that does not can still tell a press from a release.
+// `key` and `button` are the ordinals of the enums in drivers/keyboard.capnp and
+// drivers/pointer.capnp, as numbers for the reason above. Programs with those schemas can cast them
+// back; others can still distinguish press from release.
 struct Event {
   Input kind = Input::kMotion;
   int32_t x = 0;
@@ -71,8 +69,8 @@ struct Event {
   int32_t scrollHorizontal = 0;
 };
 
-// What the compositor said this window is. Logical units and a scale, never pixels -- how big a
-// window is and how many pixels it is made of are two different questions.
+// The window's configuration from the compositor: logical units and a scale, never pixels, since a
+// window's size and its pixel count are different things.
 struct Configuration {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -83,7 +81,7 @@ struct Configuration {
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }
 };
 
-// The memory this window draws into, mapped and the size the configuration asks for.
+// The memory this window draws into, mapped and sized to the configuration.
 struct Surface {
   uint32_t *pixels = nullptr;
   uint32_t width = 0;
@@ -132,32 +130,32 @@ public:
   explicit Window(base::Executor &executor);
   ~Window();
 
-  // Stop, Executor::drain, then close. Keep the Window
-  // and everything those coroutines reference alive until draining finishes.
+  // Call stop, then Executor::drain, then close. Keep the Window and everything its coroutines
+  // reference alive until draining finishes.
   void stop();
   void close();
 
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;
 
-  // Opens a window of one of the three kinds services/compositor/window.capnp describes: a tiled
-  // application window, the singleton undecorated desktop panel, or an overlay a client places
-  // itself. An overlay starts a single logical unit across at the top left and goes where
-  // setGeometry says; nothing else may call that.
+  // Opens a window of one of the kinds in services/compositor/window.capnp: a tiled application
+  // window, the single undecorated desktop panel, or an overlay the client positions. An overlay
+  // starts one logical unit wide at the top left and is placed with setGeometry, which only
+  // overlays may call.
   base::Async<bool> open(const char *title, Role role = Role::kTiled);
 
-  // Where this overlay goes, in logical units, and where the compositor put it -- which may be
-  // smaller or further in, because the rectangle is held inside the screen. False for a window that
-  // is not an overlay, and for one the compositor refused.
+  // Requests an overlay's position and size in logical units, and returns where the compositor put
+  // it, which may be smaller or moved in to keep it on screen. False for a non-overlay window or a
+  // refused request.
   //
-  // The size to draw into arrives through the ordinary configuration path afterwards, so a caller
-  // that moved a window waits on reconfigured() before acquiring a frame for the new size.
+  // The new size arrives through the normal configuration path, so after moving a window wait on
+  // reconfigured() before acquiring a frame.
   base::Async<bool> setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                 Rectangle *granted = nullptr);
 
-  // The cursor shown while the pointer is over this window's content, by its name in the Cursors
-  // icon set -- the constants in <icons/cursors.h>, such as icons::cursors::kText. Empty is the
-  // arrow. False for a name the compositor has no cursor for, which leaves the last one in place.
+  // Sets the cursor shown over this window's content, by name in the Cursors icon set (the
+  // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
+  // the compositor has no cursor by that name, leaving the previous one.
   base::Async<bool> setCursor(std::string_view name);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);

@@ -15,39 +15,36 @@
 namespace desktop::kernel {
 namespace {
 
-// More lines than either controller has: sixteen on the PC and ninety-six on the virt board. A
-// bound rather than the real count because everything below is a static table, and the real count
-// is not known until the controller has been found.
+// More lines than either controller has (16 on the PC, 96 on the virt board). A fixed bound because
+// the tables below are static and the real count is unknown until the controller is found.
 constexpr unsigned kMaxLines = 384;
 
-// Who holds each line, or null. Raw pointers rather than references, because the registry is what
-// an object is found through and not what keeps it alive -- a reference here would be one nothing
-// ever gives up, and the object would never be destroyed at all.
+// The holder of each line, or null. Raw pointers because the registry is for lookup, not ownership;
+// a reference here would never be released, so the object would never be destroyed.
 //
-// Read and written only under the lock, which the destructor takes as well: a deferred call either
-// sees the object before the destructor clears the slot, in which case the destructor is waiting on
-// the lock and the object is alive, or it sees null and has nothing to do.
+// Accessed only under the lock, which the destructor also takes: a deferred call either sees the
+// object before the destructor clears the slot (and the destructor waits on the lock, so the object
+// is alive) or sees null and does nothing.
 Interrupt *Owners[kMaxLines];
 Spinlock OwnersLock;
 
-// What an arrival is counted in, and what queues the work. Both are per line and static, so both
-// outlive every object that ever holds that line. That is what makes it safe for a handler that was
-// already running when the last handle closed to go on and finish.
+// Per-line arrival count and the DPC that queues the work. Both are static per line, so they
+// outlive every object that holds the line, which lets a handler already running when the last
+// handle closed finish safely.
 //
-// The deferred calls are made on first use and never freed. A line is a bounded resource and there
-// are at most as many of these as the machine has lines, which is a cost worth paying to have
-// nothing in interrupt context whose lifetime is anybody's to get wrong.
+// The DPCs are created on first use and never freed. Lines are bounded, so this costs little and
+// leaves nothing in interrupt context whose lifetime can be gotten wrong.
 std::atomic<unsigned> Pending[kMaxLines];
 Dpc *Deferred[kMaxLines];
 } // namespace
 
 Interrupt::Interrupt(unsigned number) : Object(Kind::kCounting, 0), number_(number) {}
 
-// Masks the line and nothing else that could wait.
+// Masks the line; nothing else here can wait.
 //
-// End of interrupt is written by the vector on the way out whether a handler ran or not, so a level
-// triggered device that nobody has quieted yet would raise the line again the instant this returns.
-// The mask is what stops that, and the driver's acknowledgement is what lifts it.
+// The vector writes end of interrupt on the way out whether or not a handler ran, so a
+// level-triggered device that has not been quieted would raise the line again immediately. The mask
+// prevents that, and the driver's acknowledgement lifts it.
 bool Interrupt::handler(void *context) {
   auto number = static_cast<unsigned>(reinterpret_cast<uintptr_t>(context));
 
@@ -60,8 +57,8 @@ bool Interrupt::handler(void *context) {
 void Interrupt::deliver(void *context) {
   auto number = static_cast<unsigned>(reinterpret_cast<uintptr_t>(context));
 
-  // Collected inside the registry lock and delivered outside it. A delivery signals a port, which
-  // takes that port's lock, and no object's lock is ever held while another object's is taken.
+  // Collected under the registry lock and delivered outside it. Delivery signals a port, taking its
+  // lock, and no object's lock is held while another's is taken.
   Notifications notifications;
   {
     Spinlock::Region lock(OwnersLock);
@@ -69,9 +66,8 @@ void Interrupt::deliver(void *context) {
     if (owner) {
       auto count = Pending[number].exchange(0, std::memory_order_relaxed);
       if (count) {
-        // The form that takes the object's own lock and hands back what the signal produced,
-        // rather than delivering it here: a delivery signals a port, and no object's lock is ever
-        // held while another object's is taken.
+        // Collect the notifications rather than delivering them here: delivery signals a port, and
+        // no object's lock is held while another's is taken.
         owner->signal(static_cast<int>(count), INT_MAX, notifications);
       }
     }
@@ -103,10 +99,9 @@ InterruptRef Interrupt::createMessage(uint32_t requester, uint64_t &address, uin
 }
 
 InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
-  // The wired half only. A number past it names a message vector, which has no redirection entry to
-  // configure and no mask to lift, and which allocateMessageInterrupt is free to hand to a device
-  // that asks for one -- so claiming it by number would take a line two holders both believe is
-  // theirs, silently, with the firmware description saying the first of them was right.
+  // Wired lines only. Numbers beyond them are message vectors, which have no redirection entry or
+  // mask, and allocateMessageInterrupt may give them to devices; claiming one by number could
+  // silently give two holders the same line.
   if (number >= wiredInterruptLineCount()) {
     throw InvalidParameterException();
   }
@@ -119,16 +114,14 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
     throw InvalidParameterException();
   }
 
-  // Both allocations before the lock is taken, because the lock is a spinlock and a spinlock is not
-  // somewhere to be asking the heap for memory. The deferred call may turn out to be one somebody
-  // else installed first, in which case this one is thrown away rather than raced over -- there is
-  // at most one per line and it is never freed once installed.
+  // Allocate both before taking the lock, since heap allocation is not allowed under a spinlock. If
+  // another holder installed the DPC first, this one is discarded; there is at most one per line
+  // and it is never freed.
   auto object = (new Interrupt(number))->makeShared<Interrupt>();
   auto deferred = std::make_unique<Dpc>(deliver, reinterpret_cast<void *>(uintptr_t{number}));
 
-  // The registry before the handler, and the handler before the line is enabled. Nothing can arrive
-  // until the last of those, and by then both of the things an arrival needs are in place: the
-  // deferred call has somewhere to look, and the dispatcher has something to call.
+  // Register, then install the handler, then enable the line. Nothing can arrive until the last
+  // step, and by then the DPC can find the owner and the dispatcher has a handler to call.
   {
     Spinlock::Region lock(OwnersLock);
     if (Owners[number]) {
@@ -139,7 +132,7 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
       Deferred[number] = deferred.release();
     }
 
-    // Whatever the last holder left behind. An arrival it never collected is not this holder's.
+    // Clear any arrival the previous holder never collected.
     Pending[number].store(0, std::memory_order_relaxed);
     Owners[number] = object.get();
   }
@@ -154,9 +147,9 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
     configureInterrupt(static_cast<int>(number), (flags & kInterruptLevel) != 0,
                        (flags & kInterruptActiveLow) != 0, Irql::kDevice);
   } catch (...) {
-    // Undone here rather than left to the destructor, which does nothing for an object that never
-    // finished taking the line -- it cannot tell this apart from the object that lost a race for a
-    // line somebody else holds, and must not tear down what that somebody else installed.
+    // Undone here rather than in the destructor, which does nothing for an object that never
+    // finished taking the line: it cannot distinguish this from an object that lost the race for a
+    // line someone else holds, and must not remove that holder's handler.
     if (installed) {
       maskInterrupt(static_cast<int>(number));
       removeInterruptHandler(static_cast<int>(number), handler, context);
@@ -171,10 +164,9 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
 }
 
 Interrupt::~Interrupt() {
-  // An object that never took the line has nothing to give back. create builds one before it can
-  // know whether the line is free, so the one that loses that race is destroyed here having
-  // installed nothing -- and tearing down on its way out would take the line away from whoever
-  // actually holds it.
+  // An object that never took the line has nothing to release. create builds one before knowing
+  // whether the line is free, so the loser of that race is destroyed here, and tearing down would
+  // take the line from its actual holder.
   {
     Spinlock::Region lock(OwnersLock);
     if (Owners[number_] != this) {
@@ -182,10 +174,9 @@ Interrupt::~Interrupt() {
     }
   }
 
-  // Masked first, so nothing new is delivered, and then the handler is taken off -- which waits for
-  // any handler already running on this line, because removing one takes the same lock the
-  // dispatcher holds while it calls them. After this returns, no handler for this line is running
-  // or can start.
+  // Mask first so nothing new is delivered, then remove the handler. Removal takes the lock the
+  // dispatcher holds while calling handlers, so it waits for any handler already running;
+  // afterwards no handler for this line is running or can start.
   maskInterrupt(static_cast<int>(number_));
   removeInterruptHandler(static_cast<int>(number_), handler,
                          reinterpret_cast<void *>(uintptr_t{number_}));
@@ -194,20 +185,20 @@ Interrupt::~Interrupt() {
     releaseMessageInterrupt(messageRequester_, number_);
   }
 
-  // A deferred call queued by one of those handlers may still be on its way. It reads the registry
-  // under this lock, so clearing the slot here is what tells it there is nobody left to signal.
+  // A DPC queued by one of those handlers may still be pending. It reads the registry under this
+  // lock, so clearing the slot tells it there is no one to signal.
   //
-  // Nothing can have taken the line in the meantime: a create for it sees this object still in the
-  // slot and is refused, which is the answer it would have got a moment earlier anyway.
+  // Nothing can have taken the line meanwhile: a create sees this object still in the slot and is
+  // refused.
   Spinlock::Region lock(OwnersLock);
   Owners[number_] = nullptr;
 }
 
 void Interrupt::acknowledge() {
-  // A driver handles everything its device has ready before it acknowledges, so every arrival
-  // accumulated behind the notification it received is settled now. Leaving the count in place
-  // would make an asynchronous observer re-report the same interrupt as soon as it was rearmed,
-  // keeping the driver's executor awake forever without another arrival from the device.
+  // A driver handles everything its device has ready before acknowledging, so every arrival
+  // accumulated behind its notification is now handled. Leaving the count would make an
+  // asynchronous observer report the same interrupt again as soon as it is rearmed, keeping the
+  // driver awake forever.
   claimSignals(INT_MAX);
   unmaskInterrupt(static_cast<int>(number_));
 }

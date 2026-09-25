@@ -28,17 +28,17 @@
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// Configuration space, memory mapped: four kilobytes per function, eight functions per device,
-// thirty-two devices per bus. So a function's registers are at
-// (bus << 20) | (device << 15) | (function << 12) from the base of the window.
+// Memory-mapped configuration space: 4 KiB per function, 8 functions per device, 32 devices per
+// bus, so a function's registers are at (bus << 20) | (device << 15) | (function << 12) from the
+// window base.
 constexpr unsigned kFunctionShift = 12;
 constexpr unsigned kDeviceShift = 15;
 constexpr unsigned kBusShift = 20;
 constexpr unsigned kFunctionsPerDevice = 8;
 constexpr unsigned kDevicesPerBus = 32;
 
-// The header fields this reads. Everything else in the first sixty-four bytes is either written by
-// firmware or means nothing to enumeration.
+// The header fields used. Everything else in the first 64 bytes is written by firmware or
+// irrelevant to enumeration.
 constexpr size_t kVendorId = 0x00;
 constexpr size_t kDeviceId = 0x02;
 constexpr size_t kCommand = 0x04;
@@ -55,8 +55,8 @@ constexpr uint8_t kHeaderTypeMask = 0x7f;
 constexpr uint8_t kHeaderTypeBridge = 1;
 constexpr uint8_t kHeaderMultiFunction = 0x80;
 
-// A base address register that is memory rather than I/O, and how wide it is. An I/O register is
-// not something this can publish: a program cannot touch a port at all.
+// A memory (rather than I/O) base address register, and its width. I/O registers cannot be
+// published, since programs cannot access ports this way.
 constexpr uint32_t kBaseAddressIo = 1;
 constexpr uint32_t kBaseAddressTypeMask = 6;
 constexpr uint32_t kBaseAddressType64 = 4;
@@ -91,8 +91,8 @@ struct ResourceWindow {
   uint64_t next;
 };
 
-// Configuration space is device memory: every access has to be exactly as wide as it is declared,
-// and none of them may be merged or reordered with another.
+// Configuration space is device memory: every access must be exactly its declared width, and none
+// may be merged or reordered.
 class Configuration {
 public:
   void attach(volatile uint8_t *base, size_t extent, uint8_t firstBus) {
@@ -134,7 +134,7 @@ private:
   uint8_t firstBus_ = 0;
 };
 
-// Two digits of hexadecimal, and four, without pulling a formatting library into a driver.
+// Two and four hex digits, without a formatting library.
 std::string hex(uint64_t value, int digits) {
   static const char kDigits[] = "0123456789abcdef";
   std::string text(static_cast<size_t>(digits), '0');
@@ -147,9 +147,8 @@ std::string hex(uint64_t value, int digits) {
 }
 } // namespace
 
-// A bus has nothing to say to a caller, and still has to take one: every bound device is reachable
-// by the name the manager gave it. What is worth talking to on a PCI bus is the functions on it,
-// and each of those is a device of its own.
+// A bus has nothing to say to callers but must accept them, since every bound device is reachable
+// by its manager-assigned name. The functions on a PCI bus are each devices of their own.
 class Callers : public desktop::rpc::DeviceProvider::Service {
 public:
   desktop::base::rpc::Handled connect(ConnectContext context) override {
@@ -162,12 +161,11 @@ private:
   std::vector<desktop::base::Channel> held_;
 };
 
-// What a PCI bus is: a window onto configuration space, and everything findable through it.
+// A PCI bus: a window onto configuration space, and everything found through it.
 //
-// This is the one driver that tells the Device Manager things rather than being told them. Nothing
-// outside it can see a PCI function -- configuration space is reachable only through this window,
-// and a program cannot reach the I/O ports that are the other way to it -- so a function nobody
-// publishes is a function no driver can ever be given.
+// The one driver that informs the Device Manager rather than being informed. Nothing else can see a
+// PCI function (configuration space is only reachable through this window, and programs cannot use
+// the I/O port mechanism), so an unpublished function can never be given to a driver.
 class PciBus : public desktop::rpc::DriverProvider::Service {
 public:
   explicit PciBus(desktop::base::Executor &executor) : executor_(executor) {}
@@ -237,8 +235,8 @@ public:
       }
     }
 
-    // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
-    // the name the manager gave it.
+    // A bus has nothing to open but must accept callers, since every bound device is reachable by
+    // its manager-assigned name.
     auto pair = desktop::base::Channel::create();
     provider_ = std::move(pair.first);
     providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
@@ -246,19 +244,18 @@ public:
     providerServer_->start();
     context.handles.provider = pair.second.release();
 
-    // Answered before anything is enumerated. The manager is inside the bind that is waiting for
-    // this reply and cannot take a published device until it comes back, so a bus that enumerated
-    // first would be one talking to somebody who is not listening.
+    // Replied before enumerating. The manager is inside the bind waiting for this reply and cannot
+    // accept published devices until it returns.
     context.reply();
 
-    // Spawned rather than awaited: Task carries nothing back, and there is nothing to carry. The
-    // manager hears about what is on this bus through publish, not through this reply.
+    // Spawned rather than awaited: the manager learns about the bus's devices through publish, not
+    // this reply.
     executor_.spawn(enumerate());
     co_return;
   }
 
 private:
-  // The root bus, and every bus a bridge on it leads to.
+  // The root bus and every bus its bridges lead to.
   desktop::base::Task enumerate() {
     auto located = discover();
     auto claimed = claimedFunctions(located);
@@ -280,20 +277,20 @@ private:
     desktop::base::logInfo("Published %llu function(s).",
                            static_cast<unsigned long long>(published_));
 
-    // The manager is walking its list waiting for this. Everything above arrived after it had gone
-    // past the bus that produced it, so until this is said it has no way to know whether more is
-    // coming -- and on this machine every disk is one of the functions above.
+    // The manager is waiting for this. It already walked past this bus when the devices above
+    // arrived, so until this call it cannot know whether more are coming; on QEMU, every disk is
+    // one of these functions.
     auto finished = co_await manager_->enumeratedRequest().send();
     if (!finished.ok()) {
-      desktop::base::logError("Saying the bus is enumerated failed with %ld.",
+      desktop::base::logError("Reporting enumeration complete failed with %ld.",
                               static_cast<long>(finished.status()));
     }
 
     co_return;
   }
 
-  // Every function on the root bus and the buses its bridges lead to. Reads configuration space
-  // and writes none of it.
+  // Every function on the root bus and the buses behind its bridges. Reads configuration space
+  // without writing it.
   std::vector<Located> discover() {
     std::vector<Located> located;
     std::vector<uint8_t> buses{firstBus_};
@@ -310,8 +307,8 @@ private:
           continue;
         }
 
-        // Only a multi-function device has functions past the first, and probing the rest of one
-        // that is not is reading registers that alias function zero.
+        // Only multi-function devices have functions past zero; probing the others reads registers
+        // that alias function zero.
         auto functions = (Configuration::read8(header, kHeaderType) & kHeaderMultiFunction)
                              ? kFunctionsPerDevice
                              : 1;
@@ -336,9 +333,8 @@ private:
 
           auto type = Configuration::read8(space, kHeaderType) & kHeaderTypeMask;
           if (type == kHeaderTypeBridge) {
-            // A bridge is not published as a device: what is behind it is, and this walks there.
-            // Its own registers are how firmware told it which buses it forwards, and firmware has
-            // already numbered them.
+            // Bridges are not published; the devices behind them are, and this walks there. The
+            // bridge's registers say which buses it forwards, already numbered by firmware.
             auto secondary = Configuration::read8(space, kSecondaryBus);
             if (secondary && (secondary != bus)) {
               buses.push_back(secondary);
@@ -355,15 +351,16 @@ private:
     return located;
   }
 
-  // Which functions decode a range the device table gives to another device, such as the firmware
-  // framebuffer the kernel console and FirmwareFb draw into. Those are published without sizing: it
-  // stops the function decoding for the duration. On a Ryzen 5 Pro 3500U, a kernel console write
-  // meanwhile left the writing processor unresponsive, and the next TLB shootdown timed out.
+  // Functions decoding a range the device table assigns to another device, such as the firmware
+  // framebuffer the kernel console and FirmwareFb draw into. These are published without BAR
+  // sizing, since sizing stops the function decoding for the duration. On a Ryzen 5 Pro 3500U, a
+  // kernel console write during sizing hung the writing processor, and the next TLB shootdown timed
+  // out.
   //
-  // Registers are read and never written here. Base address ranges do not overlap, so a range that
-  // is inside any of them is inside the one with the highest base at or below its start. That
-  // register's size is unknown without sizing it, but it is at most the alignment of
-  // its base, which bounds the answer when the range is in no register at all.
+  // Registers are only read here. Base address ranges do not overlap, so a range inside any of them
+  // is inside the one with the highest base at or below its start. That register's size is unknown
+  // without sizing, but is at most its base's alignment, which bounds the answer when the range is
+  // in no register.
   std::vector<bool> claimedFunctions(const std::vector<Located> &located) {
     std::vector<bool> claimed(located.size(), false);
 
@@ -390,8 +387,8 @@ private:
     return claimed;
   }
 
-  // The start of every register range in the device table that falls in one of this bus's windows,
-  // leaving out this bus's own.
+  // The start of every device table register range inside one of this bus's windows, excluding the
+  // bus's own.
   std::vector<uint64_t> claimedRanges() const {
     std::vector<uint64_t> starts;
 
@@ -455,7 +452,7 @@ private:
     return bases;
   }
 
-  // Where the processor reaches a bus address, through whichever window holds it.
+  // The processor address for a bus address, through whichever window contains it.
   uint64_t cpuAddress(uint64_t busAddress) const {
     for (const auto &window : windows_) {
       if ((busAddress >= window.busAddress) && (busAddress - window.busAddress < window.size)) {
@@ -466,16 +463,16 @@ private:
     return busAddress;
   }
 
-  // Sizes every memory base address register, stopping the function decoding memory while it does.
-  // Not every machine's firmware enumerates PCI -- the ARM board's does not -- so a zero register
-  // is assigned from a host-bridge window; firmware-assigned registers keep their addresses.
-  // Indexes are those of describe's vectors.
+  // Sizes every memory base address register, disabling the function's memory decoding meanwhile.
+  // Not all firmware enumerates PCI (the ARM board's does not), so a zero register is assigned from
+  // a host-bridge window; firmware-assigned registers keep their addresses. Indexes match
+  // describe's vectors.
   void sizeBaseAddresses(volatile uint8_t *space, std::vector<uint64_t> &addresses,
                          std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) {
-    // A BAR pair describes one value. Disable memory decoding while asking it for its mask, and
-    // write every half of a 64-bit BAR before reading either half back. Restoring the low half
-    // before probing the high half can make hardware return the address rather than the mask,
-    // turning a small window above 4 GiB into an almost address-space-sized one.
+    // A BAR pair describes one value. Disable memory decoding while probing its mask, and write
+    // both halves of a 64-bit BAR before reading either back. Restoring the low half before probing
+    // the high half can make hardware return the address rather than the mask, turning a small
+    // window above 4 GiB into one nearly the size of the address space.
     auto command = Configuration::read16(space, kCommand);
     Configuration::write16(space, kCommand, static_cast<uint16_t>(command & ~kCommandMemory));
 
@@ -548,8 +545,8 @@ private:
     Configuration::write16(space, kCommand, command);
   }
 
-  // One function, said to the manager in the terms everything else is said in. Returns the name it
-  // gave the function, for the diagnostic if the call fails.
+  // Publishes one function to the manager. Returns the name it used, for the diagnostic if the call
+  // fails.
   std::string describe(desktop::rpc::DeviceManager::PublishRequest &request, const Function &found,
                        volatile uint8_t *space, bool claimed) {
     request.setParent(node_);
@@ -558,9 +555,9 @@ private:
                 std::to_string(found.function);
     request.setName(capnp::Text::Reader(name.data(), name.size()));
 
-    // Most specific first, which is the order everything downstream depends on: the device this
-    // particular vendor made, then that device fitted into a subsystem, then anything of its class.
-    // A driver for one card claims the first; a driver for every card of a kind claims the last.
+    // Most specific first, the order everything downstream relies on: this vendor's device, then
+    // the device in a subsystem, then its class. A driver for one card matches the first; a driver
+    // for every card of a kind matches the last.
     std::vector<std::string> identifiers;
     identifiers.push_back("pci:" + hex(found.vendor, 4) + ":" + hex(found.identifier, 4));
     if (found.subsystemVendor && (found.subsystemVendor != kNoVendor)) {
@@ -576,10 +573,10 @@ private:
       names.set(i, capnp::Text::Reader(identifiers[i].data(), identifiers[i].size()));
     }
 
-    // Configuration space first, which is the same rule a host bridge's own registers follow: what
-    // a driver maps first is what tells it what it has. A virtio function's capabilities are in
-    // here, and so is the MSI-X capability it programs to be interrupted at all -- neither is in a
-    // base address register, and a driver given only those could not start.
+    // Configuration space first, as for a host bridge's registers: the first window a driver maps
+    // tells it what it has. A virtio function's capabilities are here, as is the MSI-X capability
+    // it needs for interrupts; neither is in a base address register, so a driver given only those
+    // could not start.
     std::vector<uint64_t> addresses;
     std::vector<uint64_t> busAddresses;
     std::vector<uint64_t> sizes;
@@ -590,16 +587,15 @@ private:
     busAddresses.push_back(addresses.back());
     sizes.push_back(uint64_t{1} << kFunctionShift);
 
-    // One slot per base address register, empty ones included, so that a register's number is its
-    // index here. A driver reads which register a structure is in out of a capability, and that
-    // number has to mean something without it having to know which of them this driver decided to
-    // leave out.
+    // One slot per base address register, including empty ones, so a register's number is its
+    // index. Drivers read register numbers from capabilities, and those must be valid without
+    // knowing which were omitted.
     addresses.resize(1 + kBaseAddressCount, 0);
     busAddresses.resize(1 + kBaseAddressCount, 0);
     sizes.resize(1 + kBaseAddressCount, 0);
 
-    // A claimed function keeps decoding throughout and is published with configuration space alone:
-    // its registers' sizes cannot be learned without moving them. See claimedFunctions.
+    // A claimed function keeps decoding and is published with configuration space only, since its
+    // register sizes cannot be learned without moving them. See claimedFunctions.
     if (claimed) {
       desktop::base::logInfo("Not sizing %s's base address registers: another device is using "
                              "a range it decodes.",
@@ -615,10 +611,9 @@ private:
       regions[i].setBusAddress(busAddresses[i]);
     }
 
-    // No interrupt yet. A function's line is either a message it sends, which needs a vector this
-    // driver cannot allocate, or a pin routed through tables neither firmware description puts in
-    // the device table -- and publishing a number that is not the one the device raises would be
-    // worse than publishing none.
+    // No interrupt yet. A function's interrupt is either a message, which needs a vector this
+    // driver cannot allocate, or a pin routed through tables the device table does not include, and
+    // publishing a number the device does not raise would be worse than none.
     request.setInterruptNumber(0);
     request.setInterruptFlags(0);
     request.setMessageRequester((uint32_t{segment_} << 16) | (uint32_t{found.bus} << 8) |
@@ -645,7 +640,7 @@ private:
   size_t published_ = 0;
 };
 
-// What the Loader says to this process when the Device Manager opened the name it declared.
+// Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, PciBus &driver)
@@ -670,13 +665,13 @@ private:
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -687,6 +682,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

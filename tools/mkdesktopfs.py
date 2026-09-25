@@ -65,18 +65,18 @@ from mkdisk import SECTOR, sector
 
 DEFAULT_SIZE = 64 * 1024 * 1024
 
-# Where the volume begins when this writes a whole disk, which is where every partitioning tool has
-# put one since about 2009: aligned to any erase block a device is likely to have, and with room in
-# front of it for a boot loader. tools/mkfatimage.py says the same at more length.
+# The volume's starting offset when writing a whole disk, where partitioning tools have placed the first partition since
+# about 2009: aligned to any likely erase block, with room before it for a boot loader. tools/mkfatimage.py explains
+# further.
 DEFAULT_PARTITION_OFFSET = 1024 * 1024
 
-# 2000-01-01 UTC, for the reason tools/mkfatimage.py gives at length: a fixed instant, so that
-# copying a rebuilt binary in does not change the bytes around it.
+# 2000-01-01 UTC, for the reason tools/mkfatimage.py gives: a fixed instant, so copying in a rebuilt binary does not
+# change the surrounding bytes.
 FIXED_TIMESTAMP = 946684800
 
 
 class Entry:
-    """One thing in the tree being built. A directory holds children; anything else holds bytes."""
+    """One node in the tree being built. A directory holds children; anything else holds bytes."""
 
     def __init__(self, kind: int, executable: bool = False) -> None:
         self.kind = kind
@@ -107,20 +107,19 @@ _FOLD = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
 
 
 def fold(name: str) -> str:
-    """A name as the runtime compares it: ASCII letters upper cased, any other byte unchanged.
+    """A name as the runtime compares it: ASCII letters uppercased, other bytes unchanged.
 
-    The same rule as desktop::filesystem::foldName in user-include/filesystem/name.h, which is
-    deliberately not Unicode case folding.
+    The same rule as desktop::filesystem::foldName in user-include/filesystem/name.h, which is deliberately not Unicode
+    case folding.
     """
     return name.translate(_FOLD)
 
 
 def matching(children: dict[str, Entry], name: str) -> str | None:
-    """The child that `name` names, in whatever case it was written down, or None.
+    """The child named `name`, in any case, or None.
 
-    Names are matched the way the runtime matches them, so a directory may not hold two that
-    differ only in case. Nothing on a sealed volume goes through the create path that enforces
-    this at run time, so this tool is where it is enforced instead.
+    Names match as the runtime matches them, so a directory cannot hold two differing only in case. Nothing on a sealed
+    volume goes through the runtime's create path that enforces this, so this tool enforces it.
     """
     folded = fold(name)
     for existing in children:
@@ -131,7 +130,7 @@ def matching(children: dict[str, Entry], name: str) -> str | None:
 
 
 def place(root: Entry, path: str, entry: Entry) -> str | None:
-    """Puts `entry` at `path`, making the directories above it."""
+    """Puts `entry` at `path`, creating the directories above it."""
     components = path.split("/")[1:]
     at = root
     walked = ""
@@ -164,11 +163,10 @@ def place(root: Entry, path: str, entry: Entry) -> str | None:
 class Builder:
     """Lays a tree out in blocks.
 
-    Run twice. The free map is an object of the volume, so its contents depend on where everything
-    ended up -- including on where the map itself ended up. Nothing about the *sizes* depends on the
-    map's contents, though, so a second pass over the same tree with the first pass's map allocates
-    every block at the same number and simply writes the right bytes into it. The fixed point is
-    reached in one step and the second pass asserts that it was.
+    Run twice. The free map is an object on the volume, so its contents depend on where everything was placed, including
+    the map itself. No sizes depend on the map's contents, so a second pass over the same tree with the first pass's map
+    allocates every block at the same number and writes the correct bytes. The fixed point is reached in one step, which
+    the second pass asserts.
     """
 
     def __init__(self, blocks: int, occupancy: bytearray | None) -> None:
@@ -180,7 +178,7 @@ class Builder:
         for block in range(FIRST_FREE_BLOCK):
             self.used[block] = 1
 
-        # The map as the previous pass left it, or nothing on the first pass.
+        # The map from the previous pass, or nothing on the first pass.
         self.occupancy = occupancy
 
     def allocate(self, count: int) -> int:
@@ -205,7 +203,7 @@ class Builder:
         return self.write(self.allocate(1), data)
 
     def store(self, data: bytes) -> tuple[int, tuple[int, int]]:
-        """Writes an object's bytes and builds its pointer tree. Answers levels and the root."""
+        """Writes an object's bytes and builds its pointer tree. Returns the depth and the root."""
         count = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
             return 0, (0, 0)
@@ -248,9 +246,8 @@ class Builder:
 def compressed_stream(data: bytes) -> bytes | None:
     """A compressed object's bytes: a table of chunk lengths, then the chunks.
 
-    None when compressing would not be worth it, which is the honest answer for anything already
-    compressed or too small to have any redundancy in it -- a chunk that grew is stored as it was,
-    and a whole object that grew is not compressed at all.
+    None when compression is not worthwhile, as for already-compressed or very small data: a chunk that grew is stored
+    uncompressed, and an object that grew overall is not compressed at all.
     """
     chunks = [lz4.compress(data[at : at + CHUNK_SIZE]) for at in range(0, len(data), CHUNK_SIZE)]
 
@@ -260,8 +257,7 @@ def compressed_stream(data: bytes) -> bytes | None:
 
     stream = table + b"".join(chunks)
 
-    # Only if it actually saves a block. Compressing a file into the same number of blocks costs a
-    # decompression per read and buys nothing.
+    # Only if it saves a block. Compressing into the same number of blocks costs a decompression per read for nothing.
     if len(stream) // BLOCK_SIZE >= (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE:
         return None
 
@@ -302,7 +298,7 @@ def directory_bytes(entry: Entry, order: list[str]) -> bytes:
 
 
 def number_objects(root: Entry) -> list[Entry]:
-    """Object numbers, breadth first from the root, so that a listing reads roughly in order."""
+    """Object numbers, breadth first from the root, so a listing reads roughly in order."""
     root.object = OBJECT_ROOT
     objects = [root]
     next_object = FIRST_OBJECT
@@ -353,8 +349,8 @@ def build(
             bytes(8),
         )
 
-    # Files and symlinks first, so that their bytes land contiguously and in the order they were
-    # named; then the directories, whose records need every object number to be settled.
+    # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
+    # every object number settled.
     for entry in objects:
         if entry.kind != TYPE_DIRECTORY:
             stream = None
@@ -374,8 +370,7 @@ def build(
             levels, pointer = builder.store(data)
             headers[entry.object] = header(entry, levels, pointer, len(data))
 
-    # The free map, whose contents are the previous pass's answer and whose size never depends on
-    # them.
+    # The free map, whose contents come from the previous pass and whose size never depends on them.
     map_data = builder.free_map()
     map_levels, map_pointer = builder.store(map_data)
     map_entry = Entry(TYPE_FILE)
@@ -426,14 +421,13 @@ def build(
     digest = checksum(bytes(checkpoint))
     checkpoint[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
 
-    # Generation one goes in slot one, which is what `generation mod CHECKPOINT_COUNT` says. The
-    # other three stay zero, which is a slot that was never written.
+    # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`). The other three stay zero, meaning never
+    # written.
     slot = CHECKPOINT_FIRST + (1 % CHECKPOINT_COUNT)
     builder.image[slot * BLOCK_SIZE : (slot + 1) * BLOCK_SIZE] = checkpoint
 
-    # And the seal, last, because it covers everything above it. Written into the superblock, whose
-    # own checksum is then recomputed -- the digest is taken with both of those fields read as
-    # zeroes, so neither has to be settled before it is computed.
+    # The seal, last, since it covers everything above. Written into the superblock, whose checksum is then recomputed;
+    # the digest treats both fields as zero, so neither must be final before it is computed.
     if sealed:
         bits = builder.occupancy_now()
         digest = seal(bytes(builder.image), blocks, lambda block: bits[block // 8] & (1 << (block % 8)))
@@ -448,11 +442,10 @@ def build(
 
 
 class Volume:
-    """Reading an image back, the way the running system reads one.
+    """Reads an image back as the running system does.
 
-    Deliberately independent of the builder above: it starts from the superblock and follows only
-    what it finds, so a checker that agrees with the writer because it shares the writer's opinion
-    is not a thing this can accidentally become.
+    Deliberately independent of the builder: it starts from the superblock and follows only what it finds, so it cannot
+    agree with the writer merely by sharing its assumptions.
     """
 
     def __init__(self, image: bytes) -> None:
@@ -460,9 +453,8 @@ class Volume:
         self.faults: list[str] = []
         self.seen_faults: set[str] = set()
 
-        # A checkpoint slot that does not match its checksum is not damage. It is what a machine
-        # that stopped in the middle of writing one leaves behind, and falling back to the
-        # generation before it is what a mount is meant to do -- so it is said and not counted.
+        # A checkpoint slot failing its checksum is not damage: it is what an interrupted write leaves, and falling back
+        # to the previous generation is what a mount should do. So it is reported but not counted as an error.
         self.notes: list[str] = []
 
         if len(image) < BLOCK_SIZE * FIRST_FREE_BLOCK:
@@ -504,7 +496,7 @@ class Volume:
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
     def newest(self) -> tuple[int, bytes, int, int, int]:
-        """The highest generation whose checksum validates, which is what a mount takes."""
+        """The highest generation whose checksum validates, which is what a mount uses."""
         best = None
         for slot in range(self.checkpoint_count):
             data = self.block(self.checkpoint_first + slot)
@@ -535,7 +527,7 @@ class Volume:
         """Every data block of an object, in order, checking every pointer on the way down."""
         (_, flags, levels, size, _, _, block, digest, stored, _) = OBJECT_HEADER.unpack(header)
 
-        # What the tree holds, which for a compressed object is the stream and not the file.
+        # What the tree holds, which for a compressed object is the stream, not the file.
         held = stored if flags & FLAG_COMPRESSED else size
         count = (held + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
@@ -571,8 +563,8 @@ class Volume:
         (_, flags, _, size, _, _, _, _, stored, _) = OBJECT_HEADER.unpack(header)
         data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen))
 
-        # Nothing here expands a compressed object: the checker's business is that the blocks are
-        # where they say they are, and what they hold is the running system's to make sense of.
+        # Compressed objects are not decompressed here: the checker verifies block placement, and interpreting contents
+        # is the running system's job.
         return data[: stored if flags & FLAG_COMPRESSED else size]
 
     def header(self, number: int) -> bytes:
@@ -604,7 +596,7 @@ class Volume:
         return found
 
     def snapshots(self) -> list[tuple[str, int, bytes]]:
-        """What the volume has been kept as: a name, a generation, and the root it names."""
+        """The volume's snapshots: a name, a generation, and the root it refers to."""
         if not self.snapshot_table:
             return []
 
@@ -625,7 +617,7 @@ class Volume:
         return found
 
     def reachable(self, table: bytes, seen: set[int]) -> None:
-        """Everything one root can reach: its object table, every object in it, and their trees."""
+        """Everything one root reaches: its object table, every object in it, and their trees."""
         table_data = self.read(table, seen)
 
         for number in range(len(table_data) // OBJECT_HEADER_SIZE):
@@ -645,8 +637,8 @@ class Volume:
         if self.snapshot_table:
             self.walk(self.header(self.snapshot_table), seen)
 
-        # Every object a name reaches, so that one no name reaches can be told apart below. The
-        # three at the bottom belong to the volume rather than to a directory in it.
+        # Every object reachable by name, so unreachable ones can be found below. The three lowest numbers belong to the
+        # volume rather than to a directory.
         named: set[int] = {OBJECT_FREE_MAP, OBJECT_ROOT}
         if self.snapshot_table:
             named.add(self.snapshot_table)
@@ -656,9 +648,9 @@ class Volume:
                 self.complain(f"{path} is nested deeper than this will follow")
                 return
 
-            # Two names in one directory that differ only in case. The runtime matches names case
-            # insensitively, so the second is unreachable: every lookup answers with the first
-            # record that folds to what was asked for. See user-include/filesystem/entry.h.
+            # Two names in one directory differing only in case. The runtime matches names case-insensitively, so the
+            # second is unreachable: every lookup returns the first record that folds to the requested name. See
+            # user-include/filesystem/entry.h.
             spelled: dict[str, str] = {}
 
             for name, obj, kind, _ in self.entries(number, seen):
@@ -683,18 +675,16 @@ class Volume:
         descend(OBJECT_ROOT, "", 0)
         self.walk(self.header(OBJECT_FREE_MAP), seen)
 
-        # An object with a type that no name reaches. Its blocks stay allocated and its number
-        # stays out of the free list, so it holds the object table at its length for ever. The
-        # shape an interrupted write leaves behind.
+        # An object with a type that no name reaches. Its blocks stay allocated and its number stays off the free list,
+        # so it keeps the object table at its length forever. This is what an interrupted write leaves.
         for number in range(len(self.table_data) // OBJECT_HEADER_SIZE):
             at = number * OBJECT_HEADER_SIZE
             (kind, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.table_data[at : at + OBJECT_HEADER_SIZE])
             if (kind != TYPE_NONE) and (number not in named):
                 self.complain(f"object {number} is type {kind} and no name reaches it")
 
-        # What only a kept root reaches, counted apart from what the newest checkpoint reaches.
-        # The two are both marked used and are not the same thing: one is what a snapshot is
-        # holding on to, and the rest is what no root reaches and a sweep has yet to take back.
+        # Blocks reachable only from a kept root, counted separately from those the newest checkpoint reaches. Both are
+        # marked used but differ: one is what snapshots hold, the rest is unreachable and awaiting a sweep.
         current = set(seen)
         for name, generation, table in self.snapshots():
             del name, generation
@@ -727,8 +717,8 @@ class Volume:
                 for block in spare[:8]:
                     self.complain(f"block {block} is marked in use and nothing refers to it")
             elif spare:
-                # Said apart from `retained` above, because a reader who sees one number for both
-                # cannot tell a volume keeping a root from one whose frees are all still waiting.
+                # Reported separately from `retained` above, since one combined number could not distinguish a volume
+                # keeping a root from one with pending frees.
                 self.notes.append(
                     f"{len(retained)} block(s) are reached only by a kept root, and {len(spare)} "
                     f"more are reached by nothing and wait for a sweep"
@@ -845,8 +835,8 @@ def main() -> int:
         with open(name, "rb") as handle:
             data = handle.read()
 
-        # Where the caller said, or -- for a disk this wrote itself, which has one volume at a
-        # known place -- where that one is. Being told beats guessing when the disk holds several.
+        # Where the caller specified, or, for a disk this tool wrote with one volume at a known offset, there. An
+        # explicit offset is better than guessing when the disk holds several volumes.
         if options.offset is not None:
             data = data[options.offset :]
         elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
@@ -927,7 +917,7 @@ def main() -> int:
 
     blocks = options.size // BLOCK_SIZE
 
-    # Twice, for the reason Builder gives: the free map describes the volume it is part of.
+    # Twice, for the reason Builder gives: the free map describes the volume containing it.
     _, occupancy = build(blocks, root, options.label, identity, when, None, options.seal, options.compress)
     image, settled = build(blocks, root, options.label, identity, when, occupancy, options.seal, options.compress)
     if settled != occupancy:
@@ -939,10 +929,9 @@ def main() -> int:
         os.makedirs(directory, exist_ok=True)
 
     with open(options.output, "wb") as handle:
-        # A bare volume, or a disk with the volume as its one partition. The volume's own block
-        # numbers are relative to where it begins either way, which is what the partition layer
-        # makes true: whatever reads a file system off a volume reads one off a whole disk
-        # unchanged, except in where block zero is.
+        # A bare volume, or a disk with the volume as its only partition. Block numbers are relative to the volume start
+        # either way, as the partition layer ensures, so a file system reads the same from a volume or a whole disk
+        # apart from where block zero is.
         if options.partition_offset is not None:
             handle.write(
                 master_boot_record(

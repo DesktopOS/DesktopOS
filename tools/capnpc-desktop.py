@@ -11,21 +11,19 @@ import os
 import subprocess
 import sys
 
-# The schema that declares the annotation, and the name it declares. Looked up in the request by
-# name rather than hardcoded by id, so that regenerating desktop.capnp's id does not silently stop
-# every handle field from being recognised.
+# The schema declaring the annotation, and its name. Looked up by name rather than hardcoded by ID, so regenerating
+# desktop.capnp's ID does not silently stop handle fields from being recognized.
 ANNOTATION_NAME = "handle"
 
-# The method annotation that makes a call fire and forget. Looked up by name for the same reason.
+# The method annotation marking a call fire-and-forget, also looked up by name.
 ONE_WAY_ANNOTATION_NAME = "oneWay"
 
-# $Cxx.namespace, declared by capnp's own c++.capnp. Its id is fixed by that file rather than by
-# anything here, which is why this one is a constant and the handle annotation's is looked up.
+# $Cxx.namespace, declared by capnp's own c++.capnp. Its ID is fixed by that file, so it is a constant, unlike the
+# handle annotation's.
 CXX_NAMESPACE_ANNOTATION = 0xB9C6F99EBF805F2C
 
-# What each HandleType enumerant means on this side: the typed handle a caller holds, and the kind
-# a receiver checks an arriving handle against. `any` has no kind to check, which is the whole
-# difference between it and the rest.
+# What each HandleType enumerant means here: the typed handle a caller holds, and the kind a receiver checks an arriving
+# handle against. `any` has no kind to check, which is its only difference.
 HANDLE_KINDS = {
     "any": ("desktop::Handle", None),
     "addressSpace": ("desktop::AddressSpaceHandle", "kAddressSpace"),
@@ -44,11 +42,11 @@ LINE_LENGTH = 120
 
 
 class GenerateError(Exception):
-    """Something in the schema this cannot describe. Carries what and why."""
+    """Something in the schema this cannot express. Carries what and why."""
 
 
 def load_schema_module():
-    """pycapnp's own schema.capnp, which is what a CodeGeneratorRequest is written in."""
+    """pycapnp's own schema.capnp, the schema a CodeGeneratorRequest is written in."""
     try:
         import capnp
     except ImportError as error:
@@ -60,13 +58,13 @@ def load_schema_module():
     capnp.remove_import_hook()
     package = os.path.dirname(capnp.__file__)
 
-    # schema.capnp imports "/capnp/c++.capnp", so the root it resolves against is the directory
-    # holding the package rather than the package itself.
+    # schema.capnp imports "/capnp/c++.capnp", so imports resolve against the directory containing the package, not the
+    # package itself.
     return capnp.load(os.path.join(package, "schema.capnp"), imports=[os.path.dirname(package)])
 
 
 def request_for(schema, capnp_tool: str, import_paths: list[str], sources: list[str]):
-    """Run capnp compile and read back the request it would hand a plugin."""
+    """Runs capnp compile and reads back the request it would give a plugin."""
     command = [capnp_tool, "compile", "-o-"]
     for path in import_paths:
         command += ["--import-path=" + path]
@@ -76,14 +74,13 @@ def request_for(schema, capnp_tool: str, import_paths: list[str], sources: list[
     if result.returncode != 0:
         raise GenerateError("capnp compile failed:\n" + result.stderr.decode(errors="replace").rstrip())
 
-    # A context manager rather than a value, which is pycapnp's way of saying the reader owns the
-    # buffer the message is read out of. The default traversal limit is meant for untrusted input;
-    # this came out of a compiler that was just run, and a large schema exceeds it.
+    # A context manager, since pycapnp's reader owns the buffer the message is read from. The default traversal limit is
+    # for untrusted input; this comes from a compiler just run, and large schemas exceed it.
     return schema.CodeGeneratorRequest.from_bytes(result.stdout, traversal_limit_in_words=2**30)
 
 
 def enumerant_names(request, node_id: int) -> dict[int, str]:
-    """value -> name for an enum node, so an annotation's number can be read as what it was written as."""
+    """Maps value to name for an enum node, so an annotation's number can be read as written."""
     for node in request.nodes:
         if node.id == node_id and node.which() == "enum":
             return {index: enumerant.name for index, enumerant in enumerate(node.enum.enumerants)}
@@ -92,14 +89,12 @@ def enumerant_names(request, node_id: int) -> dict[int, str]:
 
 
 def find_annotation(request) -> tuple[int | None, dict[int, str]]:
-    """The $handle annotation's id, and the names of the HandleType values it takes.
+    """The $handle annotation's ID, and the names of its HandleType values.
 
-    None when no node in the request declares it, which means no field in this schema is a handle.
-    That is an ordinary schema and not a mistake: a class interface can be all data. capnp only puts
-    an imported node in the request when something references it, so a schema that imports the
-    annotation and never uses it looks exactly the same as one that never imported it -- there is no
-    way from here to tell a class with no handles from a schema that forgot the import, and refusing
-    both would refuse the wrong one.
+    None if no node in the request declares it, meaning no field in this schema is a handle. That is a normal schema,
+    not an error: a class interface can be all data. capnp only includes an imported node in the request when something
+    references it, so a schema importing the annotation without using it is indistinguishable from one that never
+    imported it, and refusing both would refuse the wrong one.
     """
     for node in request.nodes:
         if node.which() != "annotation":
@@ -136,13 +131,13 @@ def find_one_way_annotation(request) -> int | None:
 
 
 def returns_nothing(by_id, struct_id: int) -> bool:
-    """Whether a method's result struct has no fields, which is what `-> ()` compiles to."""
+    """Whether a method's result struct has no fields, which `-> ()` compiles to."""
     node = by_id.get(struct_id)
     return node is None or not list(node.struct.fields)
 
 
 def capitalise(name: str) -> str:
-    """A field's capnp accessor suffix: `channel` is reached through getChannel and setChannel."""
+    """A field's capnp accessor suffix: `channel` is accessed through getChannel and setChannel."""
     return name[:1].upper() + name[1:]
 
 
@@ -193,7 +188,7 @@ class Method:
         self.params = params
         self.results = results
 
-        # Fire and forget: sent as MessageKind::kOneWay, answered by nothing. See $oneWay in
+        # Fire-and-forget: sent as MessageKind::kOneWay, with no reply. See $oneWay in
         # user-include/base/rpc/desktop.capnp.
         self.one_way = one_way
 
@@ -204,13 +199,13 @@ class Interface:
         self.id = type_id
         self.methods = methods
 
-        # Where capnp put its own generated types for this file, which is what the emitted code
-        # names to reach a parameter or result struct.
+        # Where capnp put its generated types for this file, which the emitted code uses to reach parameter and result
+        # structs.
         self.scope = scope
 
 
 def capnp_scope(request, file_id: int) -> str:
-    """The C++ scope capnp generates into: $Cxx.namespace moves it, and otherwise it is the global one."""
+    """The C++ scope capnp generates into: $Cxx.namespace if set, otherwise global."""
     for node in request.nodes:
         if node.id != file_id:
             continue
@@ -237,12 +232,12 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
         name = node.displayName[node.displayNamePrefixLength :]
 
         methods = []
-        # A method's ordinal is its index here. codeOrder is the order it was written in, which is
-        # allowed to differ once a schema has been rearranged, and is not what goes on the wire.
+        # A method's ordinal is its index here. codeOrder is the order it was written in, which may differ after a
+        # schema is rearranged and is not what goes on the wire.
         for ordinal, method in enumerate(node.interface.methods):
             one_way = one_way_id is not None and any(a.id == one_way_id for a in method.annotations)
 
-            # Refused here rather than left to produce a caller that waits for what cannot arrive.
+            # Rejected here rather than generating a caller that waits for a reply that cannot arrive.
             if one_way and not returns_nothing(by_id, method.resultStructType):
                 raise GenerateError(f"{name}.{method.name} is ${ONE_WAY_ANNOTATION_NAME} and declares results")
 
@@ -262,7 +257,7 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
 
 
 def emit_handles(out: list[str], interface: Interface, method: Method, which: str, handles: list[Handle]) -> None:
-    """The struct that moves one method's handles between the payload's markers and the channel's array."""
+    """The struct that moves one method's handles between the payload's markers and the channel's handle array."""
     struct = f"{interface.scope}{interface.name}::{capitalise(method.name)}{which}"
     name = f"{capitalise(method.name)}{which}Handles"
 
@@ -275,8 +270,8 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
         out.append(f"    {handle.type} {handle.name};")
 
     out.append("")
-    out.append("    // Writes each field's marker and appends the handles it claims to `handles`, which must have")
-    out.append("    // room for kCount more. `count` moves on by however many were appended.")
+    out.append("    // Writes each field's marker and appends its handles to `handles`, which must have room for")
+    out.append("    // kCount more. `count` advances by the number appended.")
     out.append(f"    void put({struct}::Builder builder, desktop::Handle *handles, size_t &count) const {{")
 
     for handle in handles:
@@ -289,8 +284,8 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
 
     out.append("    }")
     out.append("")
-    out.append("    // Reads the markers, takes a handle per claim in declaration order, and checks each against")
-    out.append("    // the kind the schema gave it. Nothing is filled in unless every one of them holds.")
+    out.append("    // Reads the markers, takes one handle per claim in declaration order, and checks each")
+    out.append("    // against the kind the schema declares. Nothing is filled in unless every check passes.")
     out.append(f"    ::desktop::base::rpc::HandleError take({struct}::Reader reader,")
     out.append("                                           const desktop::HandleInfo *delivered, size_t count) {")
     out.append("      using ::desktop::base::rpc::HandleError;")
@@ -318,8 +313,8 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
         out.append("      }")
 
     out.append("")
-    out.append("      // Handles nobody claimed are a disagreement about the method rather than something spare,")
-    out.append("      // and letting them through would leak a handle nothing closes.")
+    out.append("      // Unclaimed handles mean the two sides disagree about the method, and accepting them")
+    out.append("      // would leak handles nothing closes.")
     out.append("      if (next != count) {")
     out.append("        return HandleError::kSurplus;")
     out.append("      }")
@@ -333,7 +328,7 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
 def claim(
     out: list[str], indent: str, holder: str, message: str, reader: str, struct: str, handles: list[Handle]
 ) -> None:
-    """Take the handles a message carried, or refuse it. Shared by the caller's side and the service's."""
+    """Claims the handles a message carried, or refuses it. Shared by the caller's and service's sides."""
     if handles:
         out.append(f"{indent}auto taken = {holder}.take({reader}->getRoot<{struct}>(),")
         out.append(f"{indent}                          {message}.handles(), {message}.handleCount());")
@@ -360,9 +355,9 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
 
     out.append(f"  // What a {method.name} call comes back as.")
     out.append("  //")
-    out.append("  // Decoding and claiming the handles happen once, where the call resolves, so ok() means the")
-    out.append("  // payload read and every handle was of the kind the schema declared. There is no way to")
-    out.append("  // forget to check, which is the whole reason this is generated rather than written.")
+    out.append("  // Decoding and claiming handles happen once, when the call resolves, so ok() means the")
+    out.append("  // payload decoded and every handle had the declared kind. Generating this means the")
+    out.append("  // check cannot be forgotten.")
     out.append(f"  class {name}Response {{")
     out.append("  public:")
     out.append(f"    {name}Response() = default;")
@@ -370,12 +365,12 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    bool ok() const { return status_ == ::desktop::SystemCallError::kSuccess; }")
     out.append("    ::desktop::SystemCallError status() const { return status_; }")
     out.append("")
-    out.append("    // Only when ok(). A call that failed decoded nothing.")
+    out.append("    // Only valid when ok(); a failed call decoded nothing.")
     out.append(f"    {results}::Reader results() const {{ return reader_->getRoot<{results}>(); }}")
 
     if method.results:
         out.append("")
-        out.append("    // Already taken and kind checked, and the caller's to close.")
+        out.append("    // Already claimed and kind-checked; the caller closes them.")
         out.append(f"    {name}ResultsHandles handles;")
 
     out.append("")
@@ -398,8 +393,8 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
     out.append("    response.message_ = std::move(result.reply());")
     out.append("")
-    out.append("    // The message keeps its handles until they are claimed, so every path out of here that")
-    out.append("    // does not claim them leaves them to be closed with it.")
+    out.append("    // The message owns its handles until they are claimed, so any path that does not claim")
+    out.append("    // them closes them with the message.")
     out.append(f"    auto refuse = [&]() -> {name}Response && {{")
     out.append("      response.status_ = ::desktop::SystemCallError::kInvalid;")
     out.append("      return std::move(response);")
@@ -411,8 +406,8 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
     claim(out, "      ", "response.handles", "response.message_", "response.reader_", results, method.results)
     out.append("    } catch (const kj::Exception &) {")
-    out.append("      // A reply that will not decode. The service is not owed anything for it, and the caller")
-    out.append("      // is told the call did not answer rather than being handed a reader that throws.")
+    out.append("      // A reply that fails to decode. The caller is told the call failed rather than being")
+    out.append("      // given a reader that throws.")
     out.append("      return refuse();")
     out.append("    }")
     out.append("")
@@ -447,8 +442,8 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
 
     out.append(f"  // A {method.name} call being built.")
     out.append("  //")
-    out.append("  // It is the parameter builder, rather than holding one, so setting a field is what it looks")
-    out.append("  // like in the schema. That is Cap'n Proto's own arrangement for the same reason.")
+    out.append("  // It is the parameter builder rather than holding one, so fields are set as the schema")
+    out.append("  // names them, as in Cap'n Proto's own generated code.")
     out.append(f"  class {name}Request : public {params}::Builder {{")
     out.append("  public:")
     out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
@@ -468,9 +463,8 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
         out.append("      handles.put(*this, carried, count);")
 
     out.append("")
-    # The name a round trip is traced under. Spelled here because this is the only place both
-    # halves of it are known at compile time: the transport has the interface and the caller has
-    # the method, and neither has the other.
+    # The name a round trip is traced under, written here since this is the only place both halves are known at compile
+    # time: the transport knows the interface and the caller knows the method.
     out.append(
         f"      return {name}Send(client_->call({method.ordinal}, *builder_, carried, count,"
         f' "{interface.name}.{method.name}"));'
@@ -478,8 +472,8 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    }")
     out.append("")
     out.append("  private:")
-    out.append("    // The builder is a parameter here so that the base can be initialised from it before this")
-    out.append("    // takes ownership: a member would not exist yet where the base needs it.")
+    out.append("    // The builder is a parameter so the base can be initialized from it before this takes")
+    out.append("    // ownership; a member would not yet exist when the base needs it.")
     out.append(f"    {name}Request(::desktop::base::rpc::Client &client,")
     out.append("                   std::unique_ptr<capnp::MallocMessageBuilder> builder)")
     out.append(f"        : {params}::Builder(builder->initRoot<{params}>()), client_(&client),")
@@ -492,14 +486,13 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
 
 
 def emit_one_way_request(out: list[str], interface: Interface, method: Method) -> None:
-    """A $oneWay call: written and let go of. There is no response class because nothing answers."""
+    """A $oneWay call: written and forgotten. There is no response class, since nothing replies."""
     name = capitalise(method.name)
     params = f"{interface.scope}{interface.name}::{name}Params"
     room = max(len(method.params), 1)
 
-    out.append(f"  // A {method.name} call being built. It is $oneWay, so sending it is not a coroutine and")
-    out.append("  // there is nothing to wait for: what comes back says whether the message was written, and")
-    out.append("  // a full channel means it was dropped.")
+    out.append(f"  // A {method.name} call being built. It is $oneWay, so sending is synchronous with nothing to")
+    out.append("  // wait for: the result says whether the message was written, and a full channel drops it.")
     out.append(f"  class {name}Request : public {params}::Builder {{")
     out.append("  public:")
     out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
@@ -535,20 +528,19 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
 
 
 def emit_one_way_context(out: list[str], interface: Interface, method: Method) -> None:
-    """A $oneWay call as the service sees it: the parameters, and nothing to answer with."""
+    """A $oneWay call as the service sees it: the parameters, with no way to reply."""
     name = capitalise(method.name)
     scope = f"{interface.scope}{interface.name}"
     params = f"{scope}::{name}Params"
 
-    out.append(f"  // One {method.name} call, as the service sees it. It is $oneWay, so there is no reply(), no")
-    out.append("  // fail() and no reply target -- an exception escaping the handler has nowhere to be")
-    out.append("  // reported, which is what Handled's empty bind() already means.")
+    out.append(f"  // One {method.name} call, as the service sees it. It is $oneWay, so there is no reply(),")
+    out.append("  // fail() or reply target; an exception escaping the handler cannot be reported, as")
+    out.append("  // Handled's empty bind() reflects.")
     out.append(f"  class {name}Context {{")
     out.append("  public:")
     out.append(f"    {name}Context(::desktop::base::rpc::Server &server, ::desktop::base::rpc::Message message)")
     out.append("        : message_(std::move(message)) {")
-    out.append("      // Nothing is kept of it. A one-way call has no transaction to answer on, so the server is")
-    out.append("      // not something this needs to remember.")
+    out.append("      // Not stored: a one-way call has no transaction to answer, so the server is not needed.")
     out.append("      (void)server;")
     out.append("    }")
     out.append("")
@@ -556,12 +548,12 @@ def emit_one_way_context(out: list[str], interface: Interface, method: Method) -
 
     if method.params:
         out.append("")
-        out.append("    // What the caller sent, already taken and kind checked.")
+        out.append("    // The caller's handles, already claimed and kind-checked.")
         out.append(f"    {name}ParamsHandles paramHandles;")
 
     out.append("")
-    out.append("    // Builds the reader and claims the parameter handles. A message that does not survive this")
-    out.append("    // is dropped rather than refused, there being no transaction to refuse it on.")
+    out.append("    // Builds the reader and claims the parameter handles. A message failing this is dropped,")
+    out.append("    // since there is no transaction to send a refusal on.")
     out.append("    ::desktop::SystemCallError decode() {")
     out.append("      auto refuse = [] { return ::desktop::SystemCallError::kInvalid; };")
     out.append("")
@@ -602,7 +594,7 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
     out.append(f"    {params}::Reader params() const {{ return reader_->getRoot<{params}>(); }}")
     out.append("")
-    out.append("    // Built on first use, so a method that only fails never allocates one.")
+    out.append("    // Created on first use, so a method that only fails never allocates one.")
     out.append(f"    {results}::Builder results() {{")
     out.append("      if (!response_) {")
     out.append("        response_ = std::make_unique<capnp::MallocMessageBuilder>();")
@@ -614,12 +606,12 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
 
     if method.params:
         out.append("")
-        out.append("    // What the caller sent, already taken and kind checked.")
+        out.append("    // The caller's handles, already claimed and kind-checked.")
         out.append(f"    {name}ParamsHandles paramHandles;")
 
     if method.results:
         out.append("")
-        out.append("    // What to send back. Set these rather than the marker fields.")
+        out.append("    // The results to send. Set these rather than the marker fields.")
         out.append(f"    {name}ResultsHandles handles;")
 
     out.append("")
@@ -641,13 +633,13 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("      return server_->fail(message_.header(), status);")
     out.append("    }")
     out.append("")
-    out.append("    // Where an exception escaping the handler is answered. See Handled.")
+    out.append("    // Reports an exception escaping the handler. See Handled.")
     out.append("    ::desktop::base::rpc::ReplyTarget replyTarget() const {")
     out.append("      return {server_, message_.header().txid, message_.header().ordinal};")
     out.append("    }")
     out.append("")
-    out.append("    // Builds the reader and claims the parameter handles. Anything wrong here is the caller's")
-    out.append("    // doing, and the dispatcher answers it before the service is asked anything.")
+    out.append("    // Builds the reader and claims the parameter handles. A failure here is the caller's")
+    out.append("    // error, and the dispatcher answers it before the service is called.")
     out.append("    ::desktop::SystemCallError decode() {")
     out.append("      auto refuse = [] { return ::desktop::SystemCallError::kInvalid; };")
     out.append("")
@@ -690,14 +682,14 @@ def emit_client(out: list[str], interface: Interface) -> None:
 
 
 def emit_service(out: list[str], interface: Interface) -> None:
-    out.append("  // The service's side. Override what this one answers; the rest say so honestly.")
+    out.append("  // The service's side. Override the methods it implements; others fail with kNotFound.")
     out.append("  class Service {")
     out.append("  public:")
     out.append("    virtual ~Service() = default;")
     out.append("")
-    out.append("    // Named again here so an override can spell them plainly. Looking up a name in a base")
-    out.append("    // class does not look into the scope that base was declared in, so a class deriving from")
-    out.append("    // this one would otherwise have to qualify every parameter it takes.")
+    out.append("    // Redeclared so overrides can name them unqualified: name lookup in a base class does not")
+    out.append("    // search the scope the base was declared in, so derived classes would otherwise have to")
+    out.append("    // qualify every parameter type.")
 
     for method in interface.methods:
         name = capitalise(method.name)
@@ -709,7 +701,7 @@ def emit_service(out: list[str], interface: Interface) -> None:
         out.append(f"    virtual ::desktop::base::rpc::Handled {method.name}({name}Context context) {{")
 
         if method.one_way:
-            out.append("      // Nowhere to say it was not implemented, so it is dropped. That is what $oneWay means.")
+            out.append("      // $oneWay: there is no way to report it unimplemented, so it is dropped.")
             out.append("      (void)context;")
         else:
             out.append("      context.fail(::desktop::SystemCallError::kNotFound);")
@@ -722,8 +714,8 @@ def emit_service(out: list[str], interface: Interface) -> None:
 
 
 def emit_server(out: list[str], interface: Interface) -> None:
-    out.append("  // Reads the channel and routes each call to the service. The interface identifier is this")
-    out.append("  // one's, so a channel speaking something else is refused by the transport before it arrives.")
+    out.append("  // Reads the channel and dispatches each call to the service. The transport checks the")
+    out.append("  // interface identifier, so messages for another interface are refused before dispatch.")
     out.append("  class Server {")
     out.append("  public:")
     out.append("    Server(::desktop::base::Executor &executor, ::desktop::ChannelHandle channel,")
@@ -733,20 +725,18 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("    void start() { transport_.start(); }")
     out.append("    void stop() { transport_.stop(); }")
     out.append("")
-    out.append("    // Whether the loop has ended, which is what makes destroying this safe.")
-    out.append("    // Having asked it to stop is not the same as it having stopped; only this")
-    out.append("    // says the second. See base/rpc/server.h.")
+    out.append("    // Whether the loop has ended, which makes destroying this safe. Requesting a stop")
+    out.append("    // does not mean it has stopped; only this reports that. See base/rpc/server.h.")
     out.append("    bool finished() const { return transport_.finished(); }")
     out.append("")
-    out.append("    // Told when the loop ends rather than asked afterwards, for a service whose")
-    out.append("    // work is driven by its callers and so has nothing to ask from. See")
-    out.append("    // base/rpc/server.h; it must not destroy this server.")
+    out.append("    // Called when the loop ends, for a service driven entirely by its callers with")
+    out.append("    // nowhere to poll from. See base/rpc/server.h; it must not destroy this server.")
     out.append("    void onEnded(::desktop::base::rpc::Server::Ended ended, void *state) {")
     out.append("      transport_.onEnded(ended, state);")
     out.append("    }")
     out.append("")
-    out.append("    // The transport underneath, which is what a context's reply target names. A")
-    out.append("    // service that keeps something per caller matches the two against each other.")
+    out.append("    // The underlying transport, which a context's reply target refers to. A service")
+    out.append("    // keeping per-caller state matches the two.")
     out.append("    const ::desktop::base::rpc::Server &transport() const { return transport_; }")
     out.append("")
     out.append("  private:")
@@ -756,7 +746,7 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("                                                  void *state) {")
     out.append("      auto &service = *static_cast<Service *>(state);")
     out.append("")
-    out.append("      // Read before the message is moved out from under it.")
+    out.append("      // Read before the message is moved.")
     out.append("      auto header = message.header();")
     out.append("")
     out.append("      switch (header.ordinal) {")
@@ -892,8 +882,8 @@ def main() -> int:
 
             interfaces = []
             for requested in request.requestedFiles:
-                # capnp reports the name as it resolved it, which is relative to whichever import
-                # path found it rather than to anything this was given.
+                # capnp reports the name as it resolved it, relative to whichever import path found it rather than to
+                # anything given here.
                 if os.path.basename(requested.filename) in wanted:
                     interfaces += interfaces_in(request, requested.id)
 

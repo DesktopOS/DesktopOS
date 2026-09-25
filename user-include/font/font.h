@@ -17,9 +17,8 @@
 // rendering. See library/font/README.md.
 namespace desktop::font {
 
-// Font data somebody else owns. A Face reads through this and never copies it, so whatever the
-// bytes are in has to outlive the face: catalog.cpp's mapping is one, and a test's array is
-// another.
+// Font data owned elsewhere. A Face reads it without copying, so it must outlive the face (for
+// example catalog.cpp's mapping, or a test's array).
 struct Bytes {
   const uint8_t *data = nullptr;
   size_t size = 0;
@@ -51,9 +50,8 @@ struct Glyph {
 // Use a separate Face for each size.
 class Export Face {
 public:
-  // Over font data the caller keeps. `pixels` is the em size, which is the size a font is spoken of
-  // in; the ascent above it is what a line actually takes. Empty for data that is not a font this
-  // build reads, or a size the face cannot be set to.
+  // Opens a face over caller-owned data. `pixels` is the em size; a line's height is the ascent
+  // above that. Empty if the data is not a supported font or the size cannot be set.
   static std::unique_ptr<Face> open(Bytes data, uint32_t pixels);
 
   ~Face();
@@ -62,9 +60,8 @@ public:
 
   const Metrics &metrics() const { return metrics_; }
 
-  // The glyph for a codepoint, rasterized and kept. Null only for a face that cannot be rendered
-  // from at all; a codepoint the face has no outline for gives the glyph at index zero, which is
-  // the marked box every font puts there for exactly this.
+  // The rasterized glyph for a codepoint, cached. Null only if the face cannot render at all; a
+  // codepoint without an outline gets glyph zero, the replacement box every font provides.
   const Glyph *glyph(char32_t codepoint);
 
   uint32_t advance(char32_t codepoint);
@@ -82,9 +79,9 @@ private:
 // can also be shared across processes.
 class Export Font {
 public:
-  // By the name of the file under /Desktop/Fonts, without the extension: "NotoSans-Bold". Null for
-  // a font that is not installed, which a caller has to survive -- the system volume is the only
-  // place these come from and a program that cannot draw text is still a program.
+  // Opens a font by its file name under /Desktop/Fonts, without extension: "NotoSans-Bold". Null if
+  // not installed, which callers must handle, since a program that cannot draw text is still a
+  // program.
   static std::unique_ptr<Font> open(std::string_view name);
 
   ~Font();
@@ -93,7 +90,7 @@ public:
 
   Bytes bytes() const { return bytes_; }
 
-  // A face at an em size in pixels. Null for a size this font cannot be set to.
+  // A face at an em size in pixels. Null if the font cannot be set to that size.
   std::unique_ptr<Face> at(uint32_t pixels) const { return Face::open(bytes_, pixels); }
 
 private:
@@ -101,15 +98,14 @@ private:
 
   Bytes bytes_;
 
-  // What to unmap, which is the mapping rounded up to whole pages and so is not bytes_.size.
+  // The mapping length to unmap: the mapping rounded up to whole pages, not bytes_.size.
   size_t length_ = 0;
 };
 
-// How wide `text` is, in pixels, laid out one glyph per codepoint.
+// The width of `text` in pixels, one glyph per codepoint.
 Export uint32_t measure(Face &face, std::string_view text);
 
-// And what it would be with `codepoint` on the end, which is what a caller fitting a string into a
-// width asks repeatedly.
+// The width with `codepoint` appended, as callers fitting text into a width ask repeatedly.
 Export uint32_t measure(Face &face, char32_t codepoint);
 
 } // namespace desktop::font

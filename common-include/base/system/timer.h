@@ -24,31 +24,28 @@ enum SystemCallTimerType {
 
 namespace desktop::base {
 
-// Creates a timer, which is a waitable object that becomes signalled when its deadline passes. The
-// handle carries every right a timer handle can; handleDuplicate is how a weaker one is made.
+// Creates a timer, a waitable object signalled when its deadline passes. The handle has every timer
+// right; handleDuplicate makes weaker ones.
 //
-// A timer is what gives a program a sleep, a deadline on anything it is waiting for, and a clock
-// that reports on a port -- there being no call that waits for time to pass on its own.
+// Timers provide sleeping, deadlines on waits, and periodic notification on a port; no call just
+// waits for time to pass.
 SystemCall SystemCallError timerCreate(TimerHandle *timer);
 
-// Arms the timer, which the handle must carry kSet for. Deadlines are in microseconds against the
-// monotonic clock, read as `type` says.
+// Arms the timer. Requires kSet. Deadlines are microseconds on the monotonic clock, interpreted
+// according to `type`.
 //
-// The slack is how much later than the deadline it may fire, and zero asks for none. Giving the
-// kernel room is what lets several timers expire in one interrupt, so a caller that does not need
-// to be woken punctually should say so.
+// `slack` is how late the timer may fire; zero asks for none. Slack lets several timers expire in
+// one interrupt, so callers that do not need precise wakeups should allow some.
 //
-// Arming a timer that is already armed replaces what it was set to, and leaves it unsignalled
-// whether or not it had already fired. A binding made before the call is therefore one that hears
-// about this deadline rather than the last one, which is the order to do the two in.
+// Arming replaces any previous setting and unsignals the timer even if it had fired, so a binding
+// made before arming hears about this deadline, not the previous one. Arm after binding.
 SystemCall SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline,
                                     uint64_t slack);
 
-// Disarms the timer, which the handle must carry kSet for. kNotReady when it was not armed, which
-// is an answer rather than a failure -- a timer that already fired is one nothing was left to stop.
+// Disarms the timer. Requires kSet. Returns kNotReady if it was not armed, which is not a failure:
+// a timer that already fired has nothing to cancel.
 //
-// This does not unsignal it. Whether it fired is what a waiter is waiting to hear, and cancelling
-// takes back the deadline rather than the news.
+// Does not unsignal it: cancelling withdraws the deadline, not the notification that it passed.
 SystemCall SystemCallError timerCancel(TimerHandle timer);
 } // namespace desktop::base
 

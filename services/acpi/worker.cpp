@@ -13,15 +13,15 @@
 #include <deque>
 #include <pthread.h>
 
-// The only threads in this service, and the reason it has any.
+// The service's only threads, and why it has them.
 //
-// ACPICA's event model is not a coroutine one. The firmware raises a line; a handler runs and
-// returns quickly; whatever that handler decided to do is queued and run later, and ACPICA blocks
-// waiting for some of it. None of that fits an executor whose one thread must not block, so events
-// are delivered here and the executor is left to the RPC it was already serving.
+// ACPICA's event model is not coroutine-based. The firmware raises an interrupt; a handler runs and
+// returns quickly; the work it decides on is queued and run later, and ACPICA blocks waiting for
+// some of it. None of that fits an executor whose thread must not block, so events are handled here
+// and the executor serves only RPC.
 //
-// Everything ACPICA needs to be safe across these is its own: the locks and semaphores in
-// acpi_os.cpp are real pthread ones, and the interpreter takes them. What is not ACPICA's is below.
+// ACPICA provides its own safety across these threads: the locks and semaphores in acpi_os.cpp are
+// real pthread primitives, and the interpreter uses them. Everything else shared is below.
 namespace desktop::acpi {
 namespace {
 
@@ -37,8 +37,8 @@ pthread_cond_t QueueChanged = PTHREAD_COND_INITIALIZER;
 pthread_cond_t QueueIdle = PTHREAD_COND_INITIALIZER;
 bool Running;
 
-// What an RPC handler asked to have run, and where to say it is finished. The work itself is on the
-// caller's stack frame -- a suspended coroutine -- so nothing here owns it.
+// Work an RPC handler submitted, and where to report completion. The work lives in the caller's
+// suspended coroutine frame, so nothing here owns it.
 struct Call {
   void (*run)(void *);
   void *state;
@@ -54,12 +54,11 @@ uint32_t (*InterruptHandler)(void *);
 void *InterruptContext;
 uint32_t InterruptNumber;
 
-// Two. ACPICA's own work is one general event handler and whatever notify handlers are installed,
-// and the second thread is there so that one blocking in an Embedded Controller transaction does
-// not stop the other from running at all.
+// Two. ACPICA's work is one global event handler plus any installed notify handlers, and the second
+// thread keeps one blocked in an Embedded Controller transaction from stopping the other.
 constexpr size_t kWorkerCount = 2;
 
-// Takes one call off the queue, or waits. False once the service is shutting down.
+// Takes one call from the queue, or waits. False once the service is shutting down.
 bool takeWork(DeferredCall &call) {
   pthread_mutex_lock(&QueueLock);
   while (Queue.empty() && Running) {
@@ -89,9 +88,9 @@ void finishWork() {
   pthread_mutex_unlock(&QueueLock);
 }
 
-// One thread, not a pool. Two calls into the interpreter at once would be serialised by ACPICA's
-// own locks anyway, and running them in the order they were asked for is worth more than the
-// overlap: a caller evaluating one object after another sees them happen that way.
+// One thread, not a pool. Concurrent interpreter calls would be serialized by ACPICA's locks
+// anyway, and running calls in request order is worth more than overlap: a caller evaluating
+// objects in sequence sees them happen in sequence.
 void *runCalls(void *) {
   for (;;) {
     Call call = {};
@@ -113,13 +112,13 @@ void *runCalls(void *) {
 
     call.run(call.state);
 
-    // The executor's own port. The packet's key is the suspended coroutine, which the stray handler
-    // in main.cpp resumes -- so what continues after the await continues on the executor thread,
-    // where everything else this service says over RPC happens.
+    // The executor's port. The packet key is the suspended coroutine, which the stray handler in
+    // main.cpp resumes, so execution after the await continues on the executor thread, where all
+    // this service's RPC happens.
     PortPacket packet = {
         .key = call.key, .type = PortPacket::Type::kUser, .status = 0, .signal = {}};
     if (base::portSend(call.port, &packet) != SystemCallError::kSuccess) {
-      base::logError("An ACPI caller cannot be told its call finished, and is left waiting.");
+      base::logError("Could not notify an ACPI caller of completion; it remains waiting.");
     }
   }
 }
@@ -136,12 +135,12 @@ void *runWork(void *) {
   }
 }
 
-// The line the firmware raises its own events on.
+// The interrupt line the firmware raises its events on.
 //
-// The kernel masks it the moment it arrives and the acknowledgement is what lifts that, so nothing
-// arrives twice while the handler is running and nothing is lost that arrives while it is. The
-// handler is ACPICA's and is the same one a kernel would call from interrupt context; it runs on a
-// thread here, which is what Linux does too and what ACPICA is written to tolerate.
+// The kernel masks the line when it fires and the acknowledgement unmasks it, so nothing arrives
+// twice while the handler runs and nothing arriving meanwhile is lost. The handler is the same one
+// a kernel would call in interrupt context; here it runs on a thread, as in Linux, which ACPICA
+// tolerates.
 void *serviceInterrupts(void *context) {
   auto &line = *static_cast<base::Interrupt *>(context);
 
@@ -152,8 +151,8 @@ void *serviceInterrupts(void *context) {
     for (;;) {
       auto packet = port.wait();
       if (packet.status != static_cast<int32_t>(SystemCallError::kSuccess)) {
-        // The binding was given up, which happens when the line is closed. There is nothing left to
-        // wait for and nothing to acknowledge.
+        // The binding was released, which happens when the line is closed. Nothing is left to wait
+        // for or acknowledge.
         return nullptr;
       }
 
@@ -202,9 +201,9 @@ void runDeferredWork() {
 }
 
 void waitForDeferredWork() {
-  // Before the workers exist there is nobody else to run what is queued, so waiting for it to
-  // finish means running it. This is the whole of the bring-up case, where the service is still
-  // single threaded and everything happens inside one bind.
+  // Before the workers exist nothing else runs the queue, so waiting for it means running it. This
+  // is the bring-up case, where the service is single-threaded and everything happens within one
+  // bind.
   if (!Running) {
     runDeferredWork();
 
@@ -261,13 +260,13 @@ void startEventDelivery(base::Interrupt &line) {
   }
 
   if (!InterruptHandler) {
-    base::logInfo("ACPI installed no interrupt handler, so no events will be delivered.");
+    base::logInfo("ACPI installed no interrupt handler; no events will be delivered.");
 
     return;
   }
 
   if (!line.valid()) {
-    base::logError("ACPI asked for interrupt %u, which this service was not given.",
+    base::logError("ACPI requested interrupt %u, which this service was not given.",
                    InterruptNumber);
 
     return;

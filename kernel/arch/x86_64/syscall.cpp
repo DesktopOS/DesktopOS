@@ -11,21 +11,18 @@
 #include <kernel/kernel.h>
 #include <kernel/syscall.h>
 
-// The whole of what an architecture has to supply for system calls: taking the number and the
-// arguments out of the trap frame and putting the result back. Everything past this point is
-// portable -- which call a number names and what type each argument register holds are generated
-// from common-include/base/system by tools/syscalls.py, and the handlers themselves are in
+// The architecture-specific part of system calls: reading the number and arguments from the trap
+// frame and writing the result back. The rest is portable: call numbers and argument types are
+// generated from common-include/base/system by tools/syscalls.py, and the handlers are in
 // kernel/syscall.
 //
-// systemCallEntry, in kernel.S, is what reaches here. It builds the same frame every exception
-// builds out of what the syscall instruction leaves in registers, so nothing here needs to know
-// how the call arrived.
+// systemCallEntry in kernel.S builds the common exception frame from what syscall leaves in
+// registers, so nothing here depends on how the call arrived.
 namespace desktop::kernel {
 
 void systemCallHandler(TrapFrame *frame) {
-  // System V order with r10 standing in for rcx, as common-include/base/system/systemcall.h
-  // documents. Registers past what the call takes are not read, so a caller that left them alone
-  // is not doing anything wrong.
+  // System V order with r10 in place of rcx, as documented in
+  // common-include/base/system/systemcall.h. Unused argument registers are not read.
   const uint64_t arguments[] = {frame->rdi, frame->rsi, frame->rdx,
                                 frame->r10, frame->r8,  frame->r9};
 

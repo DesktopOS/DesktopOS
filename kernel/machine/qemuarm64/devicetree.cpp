@@ -13,29 +13,27 @@ namespace desktop::kernel::boot {
 namespace {
 constexpr uint32_t kFdtMagic = 0xd00dfeed;
 
-// Sanity bounds on the header's own totalsize, used to reject a chance run of four bytes that
-// happen to read as the magic.
+// Sanity bounds on the header's totalsize, to reject four random bytes that happen to match the
+// magic.
 //
-// The upper bound is deliberately well clear of what is expected rather than snug against it. QEMU
-// pads the virt board's tree out to a full megabyte and declares that padded figure as totalsize,
-// so the "few tens of kilobytes" a devicetree actually needs is not the number this sees.
+// The upper bound is generous: QEMU pads the virt board's tree to a full megabyte and reports that
+// as totalsize, well above the few tens of kilobytes the tree actually needs.
 constexpr uint32_t kMinimumSize = sizeof(FdtHeader);
 constexpr uint32_t kMaximumSize = 0x200000;
 
-// Everything in a flattened devicetree is big-endian, whatever the machine is.
+// Flattened devicetrees are big-endian on every machine.
 uint32_t readBigEndian(uint32_t value) { return __builtin_bswap32(value); }
 
-// The five tokens the structure block is made of.
+// Structure block tokens.
 constexpr uint32_t kTokenBeginNode = 1;
 constexpr uint32_t kTokenEndNode = 2;
 constexpr uint32_t kTokenProperty = 3;
 constexpr uint32_t kTokenNop = 4;
 constexpr uint32_t kTokenEnd = 9;
 
-// A property value is a run of 32-bit big-endian cells, and how many of them make up an address or
-// a length is whatever the parent node's #address-cells and #size-cells say. Read a cell at a time
-// rather than as a 64-bit quantity: the value is only guaranteed to be four-byte aligned, and the
-// cell count can be one.
+// A property value is a run of 32-bit big-endian cells, and an address or length takes as many
+// cells as the parent's #address-cells or #size-cells says. Read one cell at a time rather than as
+// a 64-bit value, since values are only four-byte aligned and the count can be one.
 uint64_t readCells(const uint32_t *&cells, uint32_t count) {
   uint64_t value = 0;
   for (uint32_t i = 0; i < count; ++i) {
@@ -45,11 +43,10 @@ uint64_t readCells(const uint32_t *&cells, uint32_t count) {
   return value;
 }
 
-// Walks the structure block, calling visit() for every property with the depth of the node holding
-// it (the root is depth 1), that node's name, the property's name, and its value. Nodes are
-// reported to enter() and leave() so a caller can accumulate across one node's properties, which is
-// what reading a memory node takes: whether it is one is a property, and so is its address range,
-// and the two arrive in whichever order the writer chose.
+// Walks the structure block, calling visit() for every property with its node's depth (the root is
+// 1), the node's name, the property's name and its value. enter() and leave() bracket each node so
+// the caller can combine a node's properties; a memory node, for example, is identified by one
+// property and described by another, in whatever order the writer chose.
 template <class Enter, class Visit, class Leave>
 void walk(const FdtHeader *fdt, Enter &&enter, Visit &&visit, Leave &&leave) {
   auto base = reinterpret_cast<const uint8_t *>(fdt);
@@ -65,7 +62,7 @@ void walk(const FdtHeader *fdt, Enter &&enter, Visit &&visit, Leave &&leave) {
     case kTokenBeginNode: {
       node = reinterpret_cast<const char *>(structure);
 
-      // The name is NUL terminated and then padded out to the next four byte boundary.
+      // The name is NUL terminated and padded to a four-byte boundary.
       structure += (strlen(node) + 4) / sizeof(uint32_t);
       enter(++depth, node);
       break;
@@ -113,16 +110,13 @@ const FdtHeader *validate(physaddr_t physical) {
 }
 } // namespace
 
-// QEMU builds a devicetree for the virt board and places it in memory whatever kind of image it was
-// given, but it only hands the address over when it booted through the Linux arm64 protocol. Given
-// an ELF it takes the bare-metal path instead: it enters at e_entry with the registers cleared, so
-// x0 is zero rather than the devicetree pointer the architecture's boot protocol would have put
-// there.
+// QEMU always places a devicetree in memory for the virt board, but only passes its address when
+// booting through the Linux arm64 protocol. For an ELF it enters at e_entry with registers cleared,
+// so x0 is zero.
 //
-// So x0 is used when it holds something, and otherwise the blob is looked for where QEMU leaves it,
-// which is the base of RAM -- below the kernel, which is why the linker script does not load at
-// 0x40000000. Both paths are validated the same way rather than trusted, because "the firmware
-// probably put it here" is not a thing to build a memory map on.
+// So x0 is used when nonzero, and otherwise the blob is looked for where QEMU leaves it, at the
+// base of RAM (below the kernel, which is why the linker script does not load at 0x40000000). Both
+// are validated rather than trusted before building a memory map from them.
 const FdtHeader *findDevicetree(uintptr_t fromRegister) {
   if (auto header = validate(fromRegister)) {
     DbgPrintf("Devicetree at %lx, %u bytes (from x0)", fromRegister,
@@ -141,14 +135,12 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister) {
 
   return nullptr;
 }
-// The /memory nodes. A node is one when its device_type says so, which is what the specification
-// makes the test rather than the memory@address name it conventionally carries -- and since the two
-// properties that matter can arrive in either order, the reg value is remembered as the node is
-// read and decoded when the node closes.
+// Reads the /memory nodes. A node is a memory node if its device_type says so, which is the test
+// the specification defines (not the conventional memory@address name). Since the two relevant
+// properties can arrive in either order, reg is saved and decoded when the node closes.
 //
 // #address-cells and #size-cells come from the root, whose properties the specification requires to
-// precede its subnodes, so one pass is enough. The defaults are what the specification names for a
-// node that does not say.
+// precede its subnodes, so one pass suffices. The defaults are the specification's.
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
   uint32_t addressCells = 2;
   uint32_t sizeCells = 1;
@@ -188,7 +180,7 @@ size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capaci
           return;
         }
 
-        // One reg value can describe several banks, as an address and a length repeated.
+        // One reg value can describe several banks as repeated address and length pairs.
         auto stride = addressCells + sizeCells;
         auto cellCount = regLength / sizeof(uint32_t);
         for (uint32_t offset = 0; offset + stride <= cellCount; offset += stride) {
@@ -257,13 +249,12 @@ size_t devicetreeProcessors(const FdtHeader *fdt, uint64_t *affinities, size_t c
   return found;
 }
 
-// How to reach the firmware that turns a processor on, and what to ask it.
+// Reads how to reach the PSCI firmware that starts processors, and the CPU_ON function ID.
 //
-// Both are read rather than assumed. The conduit is whichever instruction traps to whatever
-// implements PSCI -- hvc when it is the hypervisor level above this kernel, smc when it is the
-// secure world -- and getting it wrong is an exception rather than a refusal. The function
-// identifier is spelled out by the binding as well, so there is nothing to look up: a board using
-// the 32-bit calling convention names a different number here and this asks for the one it names.
+// Neither is assumed. The conduit is hvc when PSCI is implemented by a hypervisor above this
+// kernel, or smc when it is the secure world, and the wrong one causes an exception rather than an
+// error. The binding also gives the function ID, so a board using the 32-bit calling convention
+// supplies its own number and this uses it.
 bool devicetreePsci(const FdtHeader *fdt, bool &hypervisorCall, uint32_t &cpuOn) {
   bool found = false;
   bool inPsci = false;
@@ -321,12 +312,12 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
   return true;
 }
 
-// The boot command line, from /chosen. This is where every devicetree firmware leaves what it was
-// told to pass -- QEMU writes -append here, the Pi's firmware writes cmdline.txt -- and it is the
-// counterpart of the file the PC's EFI loader reads off the boot volume.
+// The boot command line from /chosen, where every devicetree firmware puts it (QEMU writes -append
+// there, the Pi firmware writes cmdline.txt). The counterpart of the file the PC's EFI loader reads
+// from the boot volume.
 //
-// What comes back points into the blob and is not necessarily terminated, so the length comes with
-// it. The caller copies; nothing here may keep a pointer into a tree that stops being mapped.
+// The result points into the blob and is not necessarily terminated, so its length is returned too.
+// The caller must copy it, since the tree may not stay mapped.
 bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length) {
   const char *found = nullptr;
   uint32_t size = 0;
@@ -379,12 +370,11 @@ bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &le
   return true;
 }
 
-// The memory reservation block, which is a list of address and length pairs terminated by a pair of
-// zeroes. It sits outside the structure block and predates it, so it is read directly.
+// Reads the memory reservation block: address and length pairs terminated by a pair of zeroes. It
+// sits outside the structure block, so it is read directly.
 //
-// Honoured rather than assumed empty: QEMU's virt board reserves nothing, but the same code is what
-// a board whose firmware keeps memory for itself will need, and finding that out by overwriting it
-// is expensive.
+// QEMU's virt board reserves nothing, but a board whose firmware keeps memory for itself will need
+// this, and discovering that by overwriting the firmware's memory would be expensive.
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
   auto base = reinterpret_cast<const uint8_t *>(fdt);
   auto entry = reinterpret_cast<const uint32_t *>(base + readBigEndian(fdt->reservedMemoryOffset));
@@ -408,12 +398,12 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
   }
 }
 
-// A node is matched on its compatible property, which is a list of NUL-separated strings ordered
-// most specific first -- so this looks through the whole list rather than at the first entry.
+// Nodes are matched on their compatible property, a NUL-separated list ordered most specific first,
+// so the whole list is searched.
 //
-// The register windows come from reg, decoded with the cell counts the node's parent declares. Only
-// nodes directly under the root are looked at, which is where a board puts its interrupt controller
-// and its timer, and it means the parent is always the root.
+// Register windows come from reg, decoded with the parent's cell counts. Only direct children of
+// the root are examined, which is where boards put the interrupt controller and timer, so the
+// parent is always the root.
 size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
                            size_t capacity) {
   uint32_t addressCells = 2;
@@ -479,13 +469,12 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
   return found;
 }
 
-// The interrupts property, decoded through the GIC's binding: three cells each, being the kind of
-// interrupt, its number within that kind, and its trigger flags. A private interrupt is numbered
-// from the base of that range and a shared one from the base of its own, which is what turns the
-// devicetree's number into the one the controller uses.
+// Reads the interrupts property using the GIC binding: three cells each, giving the interrupt kind,
+// its number within that kind, and its trigger flags. Private and shared interrupts are numbered
+// from the base of their own ranges, which converts devicetree numbers into controller numbers.
 //
-// Three cells because the interrupt controller's #interrupt-cells says so, and this kernel requires
-// a GICv3, whose binding fixes it at three.
+// Three cells because the controller's #interrupt-cells says so, and this kernel requires a GICv3,
+// whose binding fixes it at three.
 size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
                             size_t capacity) {
   constexpr uint32_t kCells = 3;
@@ -548,14 +537,14 @@ size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsign
 }
 
 // Finds the message interrupt controller wherever it is nested beneath the GIC, and the PCI host
-// bridge whose msi-map names it. QEMU places either kind one level below the interrupt controller,
-// so the root-only register helper above is deliberately not enough here. The map is retained as a
-// range instead of expanded into 65,536 entries: PCI requester IDs are translated only when a
-// driver asks for a vector.
+// bridge whose msi-map refers to it. QEMU places either kind one level below the interrupt
+// controller, so the root-only register helper above is not enough. The map is kept as a range
+// rather than expanded into 65,536 entries; PCI requester IDs are translated when a driver asks for
+// a vector.
 //
-// Both kinds are looked for in the one walk, because which one a board has is not a preference: a
-// guest whose interrupt controller is a hypervisor's own is given a GICv2m frame because there is
-// no translation service to give it.
+// Both kinds are searched for in one walk. The board decides which one it has: a guest whose
+// interrupt controller is emulated by a hypervisor gets a GICv2m frame because there is no ITS to
+// give it.
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description) {
   constexpr unsigned kMaxDepth = 16;
 
@@ -698,14 +687,12 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
 // only below the root or through buses with identity ranges. Children of translating buses
 // are left to their bus drivers so bus-relative addresses cannot become physical mappings.
 size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
-  // Deeper than anything these boards describe, and a bound rather than a guess: a tree that nests
-  // past this has its deeper nodes left out, which is visible, where an unbounded walk over a
-  // corrupt tree is a kernel stack that ran out.
+  // Deeper than any tree these boards describe. Deeper nodes are visibly left out; an unbounded
+  // walk over a corrupt tree could overflow the kernel stack.
   constexpr unsigned kMaxDepth = 16;
 
-  // Three cells because the interrupt controller's #interrupt-cells says so, and this kernel
-  // requires a GICv3, whose binding fixes it at three: the kind of interrupt, its number within
-  // that kind, and its trigger flags.
+  // Three cells because the interrupt controller's #interrupt-cells says so, and the GICv3 binding
+  // fixes it at three: interrupt kind, number within that kind, and trigger flags.
   constexpr uint32_t kInterruptCells = 3;
   constexpr uint32_t kKindPrivate = 1;
 
@@ -715,9 +702,9 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   constexpr uint32_t kLevelHigh = 4;
   constexpr uint32_t kLevelLow = 8;
 
-  // What a node inherits from the node above it. #address-cells and #size-cells are not inherited
-  // -- the specification gives each node its own defaults -- so these are what a node declared for
-  // its children rather than what it uses itself, and a node's reg is read with its parent's.
+  // Per-depth state. #address-cells and #size-cells are not inherited (each node has its own
+  // defaults), so these hold what a node declared for its children; a node's reg is read with its
+  // parent's values.
   struct Level {
     uint32_t addressCells = 2;
     uint32_t sizeCells = 1;
@@ -728,8 +715,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   std::vector<Level> levels(kMaxDepth);
   std::vector<DeviceTableEntry> pending(kMaxDepth);
 
-  // Held as the node is read and decoded when it closes, because the properties that matter arrive
-  // in whichever order the writer chose and reg cannot be read before the cell counts are known.
+  // Saved as each node is read and decoded when it closes, since properties arrive in any order and
+  // reg cannot be decoded before the cell counts are known.
   std::vector<const uint32_t *> reg(kMaxDepth, nullptr);
   std::vector<uint32_t> regLength(kMaxDepth, 0);
   std::vector<const uint32_t *> ranges(kMaxDepth, nullptr);
@@ -772,8 +759,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
         } else if (!strcmp(name, "#size-cells")) {
           levels[depth].sizeCells = readBigEndian(*value);
         } else if (!strcmp(name, "ranges")) {
-          // Present and empty is a bus that passes its children's addresses through unchanged.
-          // Present and not empty is one that translates them, and nothing here can follow that.
+          // Empty ranges means the bus passes its children's addresses through unchanged. Non-empty
+          // means it translates them, which is not supported here.
           levels[depth].emptyRanges = !length;
           ranges[depth] = value;
           rangesLength[depth] = length;
@@ -786,8 +773,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
             }
           }
         } else if (!strcmp(name, "status")) {
-          // Anything but okay is a device the firmware is telling us not to use. Absent means it is
-          // in use, which is why this only ever sets the flag.
+          // Anything but okay means the firmware says not to use the device. Absent means in use,
+          // so this only ever sets the flag.
           auto text = reinterpret_cast<const char *>(value);
           auto okay = length && (!strcmp(text, "okay") || !strcmp(text, "ok"));
           disabled[depth] = !okay;
@@ -804,8 +791,8 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
           return;
         }
 
-        // The root describes the machine rather than anything on it, and carries a compatible
-        // property saying which board this is. It is not a device and is not reported as one.
+        // The root describes the machine and carries the board's compatible string. It is not a
+        // device.
         if (depth == 1) {
           return;
         }
@@ -816,14 +803,12 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
         }
 
         if (!levels[depth].translatable) {
-          DbgPrintf("%s sits where its addresses are not the processor's, so it is left out",
-                    device.name.c_str());
+          DbgPrintf("%s is behind a translating bus; skipping", device.name.c_str());
           return;
         }
 
         if (reg[depth]) {
-          // The parent's cell counts, not this node's: a node's own #address-cells describes what
-          // it says about its children.
+          // The parent's cell counts: a node's own #address-cells describes its children.
           auto addressCells = levels[depth - 1].addressCells;
           auto sizeCells = levels[depth - 1].sizeCells;
           auto stride = addressCells + sizeCells;

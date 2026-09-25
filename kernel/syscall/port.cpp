@@ -15,17 +15,16 @@ SystemCallError portCreate(PortHandle *port) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // The out parameter before anything is created, for the reason pagesetCreate gives: the handle is
-  // the only name for what this makes, so one that could not be reported is one nothing could ever
-  // close.
+  // Validate the out parameter before creating anything, as pagesetCreate does: the handle would
+  // leak if it could not be reported.
   if (!isWritable(space, port)) {
     return SystemCallError::kAccess;
   }
 
   auto created = Port::create();
 
-  // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
-  // the port on the way out.
+  // No unwinding needed if this throws: the local reference is the only one, so dropping it
+  // destroys the port.
   auto value = PortHandle(caller.handles().add(created, PortRights::kAll));
 
   space.copyIn(port, &value, sizeof(value));
@@ -41,20 +40,19 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Copied out of user memory rather than read through the pointer, so that the type checked below
-  // is the type sent: another thread of the caller can write to that memory at any point, and one
-  // that could change it after the check would be choosing a type this refuses.
+  // Copied out of user memory so the type checked is the type sent; another thread of the caller
+  // could change it after the check.
   //
-  // Zero initialised, so that the padding the structure carries is zeroes rather than whatever the
-  // caller left there, and so the same bytes come back to whoever waits.
+  // Zero-initialized so the structure's padding is zeroes rather than caller leftovers, and waiters
+  // get the same bytes.
   PortPacket local = {};
   if (!isReadable(space, packet, sizeof(*packet)) ||
       !space.copyOut(&local, packet, sizeof(*packet))) {
     return SystemCallError::kAccess;
   }
 
-  // The whole of what reserves the other types for the kernel. A kernel sender reaches Port::send
-  // directly and does not pass through here, so this is the only place a type is refused.
+  // The only check that reserves the other types for the kernel. Kernel senders call Port::send
+  // directly and never pass through here.
   if (local.type != PortPacket::Type::kUser) {
     return SystemCallError::kInvalid;
   }
@@ -69,7 +67,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
     return SystemCallError::kAccess;
   }
 
-  // A full port, which is the sender's to act on: its reader has stopped keeping up.
+  // A full port means the reader has fallen behind, which the sender can act on.
   if (!target->send(local)) {
     return SystemCallError::kNotReady;
   }
@@ -83,8 +81,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     return SystemCallError::kBadFile;
   }
 
-  // Minus one is the unbounded wait and zero takes only what is already there. Anything below is
-  // refused rather than treated as one of them.
+  // -1 waits indefinitely and 0 only takes what is queued. Anything lower is refused.
   if (timeout < -1) {
     return SystemCallError::kInvalid;
   }
@@ -96,25 +93,23 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     return SystemCallError::kAccess;
   }
 
-  // Copied out of user memory rather than read through the pointer, for the reason portSend copies
-  // its packet: another thread of the caller can write to that memory at any point, and a length
-  // that changed after it was checked would be one this proved nothing about.
+  // Copied out of user memory, as portSend copies its packet, so the length cannot change after it
+  // is checked.
   size_t requested = 0;
   if (!space.copyOut(&requested, count, sizeof(requested))) {
     return SystemCallError::kAccess;
   }
 
-  // Room for nothing is a call that could never report anything, rather than a wait for a packet
-  // with nowhere to put it.
+  // A zero-length array could never receive anything, so it is refused rather than waited on.
   if (!requested) {
     return SystemCallError::kInvalid;
   }
 
   requested = std::min(requested, Port::kMaxBatch);
 
-  // The whole array, before the wait, so that a caller that named memory it cannot write is told so
-  // without anything being taken off the queue to tell it -- and so the pages a reservation
-  // promised are produced now rather than after a wait that may last as long as the caller asked.
+  // Validate the whole array before waiting, so a bad buffer is reported without dequeuing
+  // anything, and any pages the reservation promised are produced now rather than after a possibly
+  // long wait.
   if (!isWritable(space, packets, requested * sizeof(*packets))) {
     return SystemCallError::kAccess;
   }
@@ -129,8 +124,8 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     return SystemCallError::kAccess;
   }
 
-  // Whatever this thread was holding, it is asking for the next thing now. Cleared before the wait
-  // rather than after it, so a thread parked here is not one a page fault will refuse.
+  // The thread is asking for its next packet, so it is no longer servicing a pager request. Cleared
+  // before the wait so page faults are not refused while it is parked here.
   currentThread()->setServicingPager(false);
 
   auto taken = target->claimPackets(requested, timeout);
@@ -138,10 +133,10 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     return SystemCallError::kNotReady;
   }
 
-  // Asked again, because a wait lasts as long as the caller asked it to and the reservation the
-  // array is in can be released while it does. Nothing has left the queues yet, so a caller that
-  // can no longer be written to hands its claims back and has taken nothing -- which is what makes
-  // this all or nothing without a slot held back for packets in flight, because there are none.
+  // Validate again, since the wait may be long and the array's reservation may be released
+  // meanwhile. Nothing has been dequeued yet, so a caller that can no longer be written to returns
+  // its claims having taken nothing. This keeps the call all or nothing without reserving slots for
+  // packets in flight.
   if (!isWritable(space, packets, taken * sizeof(*packets))) {
     target->giveBack(taken);
     return SystemCallError::kAccess;
@@ -154,8 +149,8 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     space.copyIn(&packets[i], &deliveries[i].packet, sizeof(PortPacket));
   }
 
-  // Once they have really been delivered, so that a binding is offered its source again only after
-  // the packet saying it was ready has reached the caller.
+  // Rearm bindings only once packets have been delivered, so a source is re-offered only after its
+  // ready packet reached the caller.
   target->rearm(deliveries, taken);
 
   for (size_t i = 0; i < taken; ++i) {

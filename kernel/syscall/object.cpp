@@ -13,10 +13,9 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, long options) {
-  // A binding is recorded against the handle it was made through, so that closing the handle is
-  // what takes it back. A reserved handle occupies no slot and is never closed, so there would be
-  // nothing to record it against; a caller that means this duplicates the reserved handle and waits
-  // on what it gets back.
+  // Bindings are recorded against the handle they were made through, so closing the handle releases
+  // them. A reserved handle occupies no slot and is never closed, so there is nothing to record
+  // against; callers duplicate the reserved handle and wait on the duplicate.
   if (isReserved(object)) {
     return SystemCallError::kInvalid;
   }
@@ -27,7 +26,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
     return SystemCallError::kBadFile;
   }
 
-  // Where a one-shot binding on a counting source would go, and nothing else is defined yet.
+  // Reserved for one-shot bindings on counting sources; no options are defined yet.
   if (options) {
     return SystemCallError::kInvalid;
   }
@@ -35,8 +34,8 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
   auto &caller = *currentProcess();
   auto &handles = caller.handles();
 
-  // Kind-blind, because this is handed a handle and is not told what it names. What it needs to
-  // know about the object is whether it can be waited on at all, which Object::observe asks.
+  // Untyped, since this is given a handle of unknown type. Object::observe checks whether it can be
+  // waited on.
   HandleRights rights;
   auto source = handles.lookup(slot, rights);
   if (!source) {
@@ -57,18 +56,18 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
     return SystemCallError::kAccess;
   }
 
-  // The last thing here that can fail. Everything past it is a splice, which is what makes a
-  // binding that exists one that can always report.
+  // The last step that can fail. Everything after is a splice, so an existing binding can always
+  // report.
   ObserverRef observer(new Observer(source, target, key));
 
-  // Registered with the source before the handle, so that a binding is never on a handle without
-  // being on what it watches -- the order the other way round would leave a window where closing
-  // the handle found nothing to cancel and the source was left holding it.
+  // Registered with the source before the handle, so a binding is never on a handle without being
+  // on its source. The opposite order would leave a window where closing the handle found nothing
+  // to cancel and the source kept the binding.
   source->observe(*observer);
 
-  // The slot is looked up again rather than assumed, because nothing above was holding the table:
-  // another thread of the caller can close the handle while this runs, and a binding recorded
-  // against a slot that has since been reused would be cancelled by whoever closes the new handle.
+  // Look up the slot again rather than assuming it: nothing held the table above, so another thread
+  // may have closed the handle, and a binding recorded against a reused slot would be cancelled by
+  // whoever closes the new handle.
   if (!handles.bind(slot, *observer)) {
     observer->cancel(SystemCallError::kCanceled);
     return SystemCallError::kBadFile;
@@ -78,7 +77,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
 }
 
 SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) {
-  // Nothing can have been bound through one, so there is never anything here to take back.
+  // Nothing can be bound through a reserved handle.
   if (isReserved(object)) {
     return SystemCallError::kInvalid;
   }
@@ -103,13 +102,12 @@ SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) 
     return SystemCallError::kNotFound;
   }
 
-  // No last packet, unlike a binding whose handle was closed: whoever asks for one back already
-  // knows it is over, and a packet saying so would arrive after the caller had let go of whatever
-  // it was keeping for that key.
+  // No last packet, unlike when a handle is closed: the caller asked for the binding back and
+  // already knows it is over, and a packet would arrive after the caller released whatever it kept
+  // for that key.
   //
-  // A packet already queued cannot be recalled -- taking it back would mean reaching into the
-  // port's queue while holding what the port's own receive takes in the other order -- so the
-  // caller is told to expect it rather than told it was stopped in time.
+  // A packet already queued cannot be recalled (that would mean taking the port's queue lock in the
+  // opposite order to receive), so the caller is told to expect it.
   return observer->detach() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
 }
 } // namespace desktop::kernel::syscall

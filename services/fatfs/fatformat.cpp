@@ -15,13 +15,13 @@
 namespace desktop::filesystem {
 namespace {
 
-// A chain longer than this is a volume whose file allocation table loops, which is the one way a
-// corrupt table can be made to cost this process everything it has rather than one bad answer.
+// A chain longer than this means the FAT loops, the one way a corrupt table could exhaust this
+// process's resources rather than produce one wrong answer.
 constexpr size_t kMaximumChain = 1u << 22;
 
-// How many "~n" short names are tried before a name is refused. A directory holding a hundred names
-// that differ only past the sixth character is one nothing has written here; giving up is better
-// than a search that grows with the directory.
+// How many "~n" short names are tried before a name is refused. A directory with a hundred names
+// differing only after the sixth character is not something this system writes; giving up beats a
+// search that grows with the directory.
 constexpr unsigned kMaximumTail = 99;
 } // namespace
 
@@ -36,10 +36,10 @@ base::Async<bool> FatFormat::probe(Reader &reader) {
     co_return false;
   }
 
-  // The block size the volume reports and the one the boot block claims are two writers' opinions
-  // of the same number, and a volume where they disagree is not one to read either way round.
+  // The device's block size and the boot block's claim should agree; a volume where they disagree
+  // is not read.
   if (geometry_.bytesPerBlock != reader.blockSize()) {
-    desktop::base::logWarning("A volume says %u bytes to a block and its boot block says %u.",
+    desktop::base::logWarning("The device block size is %u bytes but the boot block says %u.",
                               reader.blockSize(), geometry_.bytesPerBlock);
     co_return false;
   }
@@ -51,8 +51,8 @@ base::Async<bool> FatFormat::probe(Reader &reader) {
     co_return false;
   }
 
-  // The weaker of the two labels. The record in the root directory is what a rename rewrites, so it
-  // wins -- and it is found where the root is listed, which mounting does next.
+  // The weaker of the two labels. The root directory record is what a rename updates, so it takes
+  // precedence; it is found when the root is listed, which mounting does next.
   label_ = geometry_.bootLabel;
 
   char identifier[sizeof("fat:00000000")];
@@ -75,8 +75,7 @@ base::Async<FatFormat::Chain> FatFormat::chainOf(Reader &reader, Inode file) {
   std::vector<uint32_t> chain;
   auto first = static_cast<uint32_t>(file);
 
-  // A file of no length is written with no first cluster, which is not a broken chain but an empty
-  // one.
+  // A zero-length file has no first cluster, which is an empty chain, not a broken one.
   if (first) {
     std::vector<uint8_t> table(geometry_.bytesPerBlock);
     uint64_t cached = 0;
@@ -93,8 +92,8 @@ base::Async<FatFormat::Chain> FatFormat::chainOf(Reader &reader, Inode file) {
       uint32_t offset = 0;
       fat::fatEntry(geometry_, cluster, block, offset);
 
-      // One block of the table holds a run of consecutive entries, and a chain laid out in order
-      // walks that run -- so the common case reads the table once per several hundred clusters.
+      // One FAT block holds a run of consecutive entries, and an in-order chain walks that run, so
+      // usually the table is read once per several hundred clusters.
       if (!anyCached || (block != cached)) {
         auto read = co_await reader.read(block, 1);
         if (!read) {
@@ -147,8 +146,8 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
       break;
     }
 
-    // A cluster larger than one buffer is read in pieces, and a scanner spanning them is what makes
-    // a long name split across the boundary still decode.
+    // A cluster larger than the buffer is read in pieces, and one scanner spanning them lets a long
+    // name split across the boundary decode.
     for (uint32_t done = 0; done < perCluster;) {
       auto want = perCluster - done;
       if (want > reader.bufferSize()) {
@@ -170,17 +169,16 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
     }
   }
 
-  // The label a record of the root carried, which is what a rename rewrites and so beats the boot
-  // block's copy. Only the root may hold one, so only listing the root can find it.
+  // The label from a root directory record, which a rename updates and so takes precedence over the
+  // boot block's copy. Only the root may hold one.
   if ((directory == root()) && !scanner.label().empty()) {
     label_ = scanner.label();
   }
 
   into.reserve(records.size());
   for (auto &record : records) {
-    // Designated, because a positional initialiser silently puts a value into whichever field
-    // happens to be next when Entry grows one -- which is the mistake archive.cpp records having
-    // made.
+    // Designated initializers, since a positional initializer silently assigns to the wrong field
+    // when Entry gains one, a mistake archive.cpp notes having made.
     into.push_back(Entry{
         .name = std::move(record.name),
         .inode = record.cluster,
@@ -206,8 +204,8 @@ base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offse
     co_return Extent{};
   }
 
-  // A chain laid down in order is a run of consecutive clusters, and reporting the run rather than
-  // one cluster is the difference between one read per cluster and one per run.
+  // An in-order chain is a run of consecutive clusters, and reporting runs rather than single
+  // clusters means one read per run instead of per cluster.
   auto skip = static_cast<uint32_t>(offset % perCluster);
   uint64_t run = perCluster - skip;
   for (auto next = index + 1; next < chain->size(); ++next) {
@@ -221,7 +219,7 @@ base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offse
   co_return Extent{geometry_.blockOf((*chain)[index]) + skip / geometry_.bytesPerBlock, run};
 }
 
-// Everything below this line changes the volume.
+// Everything below modifies the volume.
 
 base::Async<FatFormat::Located> FatFormat::locate(Reader &reader, Inode directory,
                                                   const std::string &name) {
@@ -282,8 +280,8 @@ base::Async<bool> FatFormat::editRecords(Reader &reader, Chain chain, uint32_t f
   auto perBlock = geometry_.bytesPerBlock / fat::kRecordSize;
   auto perCluster = geometry_.recordsPerCluster();
 
-  // A block at a time, because a run of records can cross one and reading each record on its own
-  // would be a transfer per record of a name.
+  // A block at a time, since a run of records can cross a block boundary and reading records
+  // individually would cost a transfer per record.
   for (uint32_t done = 0; done < count;) {
     auto at = first + done;
     auto cluster = at / perCluster;
@@ -324,9 +322,9 @@ base::Async<bool> FatFormat::countFree(Reader &reader) {
     co_return true;
   }
 
-  // The table itself, a block at a time, and not the FSInfo hint. The hint is documented in fat.h
-  // as a cache and not an authority -- what is really free is what the table says -- so a volume
-  // something else left with a stale hint would otherwise have this reporting that staleness.
+  // Counts from the table itself, a block at a time, not from the FSInfo hint, which fat.h
+  // documents as a cache: the table is authoritative, and a stale hint left by another system would
+  // otherwise be reported.
   std::vector<uint8_t> table(geometry_.bytesPerBlock);
   uint64_t free = 0;
   uint64_t cached = 0;
@@ -354,10 +352,10 @@ base::Async<bool> FatFormat::countFree(Reader &reader) {
     }
   }
 
-  // Worth saying when the volume disagreed with itself, because it is free information about a
-  // volume something else left dirty and nothing else here would ever look.
+  // Worth logging when the volume disagrees with itself, since it reveals a volume another system
+  // left dirty that nothing else would detect.
   if (hints_.freeCount && (hints_.freeCount != fat::kUnknownHint) && (hints_.freeCount != free)) {
-    base::logWarning("The volume's free-cluster hint says %llu and the table says %llu.",
+    base::logWarning("The free-cluster hint says %llu but the table says %llu.",
                      static_cast<unsigned long long>(hints_.freeCount),
                      static_cast<unsigned long long>(free));
   }
@@ -372,15 +370,14 @@ base::Async<bool> FatFormat::space(Reader &reader, Space &into) {
     co_return false;
   }
 
-  // The format's block is the cluster, not the device's sector: a caller multiplying blocks by
-  // block size has to get bytes, and a volume with eight sectors to a cluster would be off by that
-  // factor if this reported sectors.
+  // The format's block is the cluster, not the device sector: callers multiply blocks by block size
+  // to get bytes, which would be off by the sectors-per-cluster factor if this reported sectors.
   into.blockSize = geometry_.bytesPerCluster();
   into.totalBlocks = geometry_.clusterCount;
   into.freeBlocks = freeClusters_;
 
-  // FAT counts nothing. There is no table of files to have a length -- a directory is a chain of
-  // records like any other file -- so counting them would mean walking the whole tree.
+  // FAT has no file count: there is no file table, since a directory is just a chain of records, so
+  // counting would mean walking the whole tree.
   into.files = 0;
   co_return true;
 }
@@ -397,8 +394,8 @@ base::Async<bool> FatFormat::setEntry(Reader &reader, uint32_t cluster, uint32_t
 
   fat::writeEntry(held.data(), offset, value);
 
-  // Every copy of the table, because a volume carries more than one so that a torn write can be
-  // recovered from -- which is only true if a write reaches all of them.
+  // Every FAT copy: volumes keep several so torn writes can be recovered, which only works if every
+  // write reaches all of them.
   for (uint32_t copy = 0; copy < geometry_.fatCount; ++copy) {
     if (!co_await reader.write(geometry_.mirrorOf(block, copy), 1, held)) {
       co_return false;
@@ -421,8 +418,8 @@ base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
   auto perBlock = geometry_.entriesPerBlock();
   auto limit = fat::kFirstCluster + geometry_.clusterCount;
 
-  // From wherever the volume last said it had room, wrapping once. The hint is a place to start and
-  // not an authority: what is really free is what the table says, which is what this reads.
+  // Starting where the volume last reported free space, wrapping once. The hint is only a starting
+  // point; the table, which this reads, is authoritative.
   auto start = hints_.nextFree;
   if ((start < fat::kFirstCluster) || (start >= limit)) {
     start = fat::kFirstCluster;
@@ -457,23 +454,23 @@ base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
       continue;
     }
 
-    // Marked as the end of a chain before anything is told about it, so that a crash between here
-    // and the link that follows leaves a cluster nothing points at rather than one two files do.
+    // Marked as the end of a chain before anything refers to it, so a crash before the following
+    // link leaves an orphaned cluster rather than one shared by two files.
     if (!co_await setEntry(reader, cluster, fat::kEndOfChain)) {
       co_return 0;
     }
 
-    // And emptied before anything can read it. What is in it is whatever was written there before,
-    // which is somebody's deleted file -- so handing it over unwritten would be handing that over.
-    // It is also what makes the part of a file past what has been written read as zeroes.
+    // Cleared before anything can read it. It holds whatever was written before, likely a deleted
+    // file's data, which must not be exposed. This also makes the unwritten part of a file read as
+    // zeros.
     if (!co_await reader.zero(geometry_.blockOf(cluster), geometry_.blocksPerCluster)) {
       (void)co_await setEntry(reader, cluster, fat::kFreeCluster);
       co_return 0;
     }
 
     hints_.nextFree = (cluster + 1 < limit) ? cluster + 1 : fat::kFirstCluster;
-    // Kept up with the hint, but only once something has counted: before that there is no number
-    // to decrement, and the scan when it comes will read the table as it is by then.
+    // The hint is maintained only once a count exists; before that there is nothing to decrement,
+    // and the eventual scan reads the table as it is then.
     if (countedFree_ && freeClusters_) {
       --freeClusters_;
     }
@@ -487,7 +484,7 @@ base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
     co_return cluster;
   }
 
-  desktop::base::logWarning("A volume has no free clusters left.");
+  desktop::base::logWarning("The volume has no free clusters left.");
   co_return 0;
 }
 
@@ -517,7 +514,7 @@ base::Async<bool> FatFormat::freeChain(Reader &reader, uint32_t from) {
       co_return false;
     }
 
-    // The block just cached is one this has now changed, so what it holds is out of date.
+    // The cached block has just been modified, so its copy is stale.
     anyCached = false;
 
     if (countedFree_) {
@@ -583,8 +580,8 @@ base::Async<bool> FatFormat::makeDotRecords(Reader &reader, uint32_t cluster, In
     co_return false;
   }
 
-  // Zeroed first, because everything past the two records below is what says the directory ends
-  // there and the cluster arrived holding whatever was in it before.
+  // Cleared first, since everything after the two records below marks the directory's end, and the
+  // cluster holds old data.
   memset(scratch.data(), 0, geometry_.bytesPerBlock);
 
   fat::Name self;
@@ -595,8 +592,8 @@ base::Async<bool> FatFormat::makeDotRecords(Reader &reader, uint32_t cluster, In
   up.shortName[0] = '.';
   up.shortName[1] = '.';
 
-  // The root has no cluster number here. It is written as zero, which is the convention every
-  // reader of this format expects rather than the root's actual first cluster.
+  // The root has no cluster number here; it is written as zero, the convention readers expect,
+  // rather than the root's actual first cluster.
   auto above = (parent == root()) ? fat::kFreeCluster : static_cast<uint32_t>(parent);
 
   if (!fat::writeRecords(scratch.data(), geometry_.bytesPerBlock, self, cluster, 0, true,
@@ -612,8 +609,8 @@ base::Async<bool> FatFormat::makeDotRecords(Reader &reader, uint32_t cluster, In
       co_return false;
     }
 
-    // Only the first block carries the two records; the rest of the cluster is the zeroes this
-    // buffer now holds beyond them.
+    // Only the first block holds the two records; the rest of the cluster is the zeros already in
+    // the buffer.
     if (!block) {
       memset(scratch.data(), 0, geometry_.bytesPerBlock);
     }
@@ -629,8 +626,8 @@ base::Async<bool> FatFormat::saveHints(Reader &reader) {
 
   auto held = co_await reader.read(geometry_.fsInfoBlock, 1);
   if (held && fat::writeFreeHints(held.data(), geometry_.bytesPerBlock, hints_)) {
-    // Not checked. A hint that did not reach the volume costs a search that starts in the wrong
-    // place next time, which is not a reason to fail the write it belonged to.
+    // Not checked. A lost hint only means the next search starts in the wrong place, which is no
+    // reason to fail the write.
     (void)co_await reader.write(geometry_.fsInfoBlock, 1, held);
   }
 
@@ -648,8 +645,8 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
     co_return false;
   }
 
-  // A run of free records, which a deleted name leaves behind and the end of the directory is made
-  // of. The run has to be contiguous: a name's records are read as one.
+  // A contiguous run of free records, as left by deleted names or at the end of the directory. It
+  // must be contiguous since a name's records are read as one.
   uint32_t run = 0;
   uint32_t at = 0;
   auto total = static_cast<uint32_t>(chain->size()) * perCluster;
@@ -666,8 +663,8 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
 
     const auto *record = held.data() + (within % perBlock) * fat::kRecordSize;
 
-    // Everything from the end-of-directory marker on is free, so a directory with room past its
-    // last name needs nothing allocated.
+    // Everything from the end-of-directory marker on is free, so a directory with room after its
+    // last name needs no allocation.
     if (fat::recordEndsDirectory(record)) {
       if (total - index >= count) {
         first = index;
@@ -692,8 +689,8 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
     }
   }
 
-  // Nowhere it fits, so the directory grows by a cluster and the run goes at the front of it. A
-  // directory's own length is its chain, so nothing has to be told it got longer.
+  // No room, so the directory grows by a cluster and the run goes at its start. A directory's
+  // length is its chain, so nothing else needs updating.
   auto growing = static_cast<uint32_t>(directory);
   auto wanted = chain->size() + 1;
   if (!co_await extendChain(reader, growing, wanted)) {
@@ -706,8 +703,8 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
     co_return false;
   }
 
-  // Zeroed, because what a directory holds past its last name is end-of-directory markers and the
-  // cluster arrived holding whatever was in it before.
+  // Cleared, since a directory's space after its last name must be end-of-directory markers and the
+  // cluster holds old data.
   auto added = grown->back();
   auto blocks = geometry_.blocksPerCluster;
   auto scratch = co_await reader.read(geometry_.blockOf(added), 1);
@@ -743,10 +740,10 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
     co_return false;
   }
 
-  // **This does not make the file longer.** A request covers whole pages, because that is what the
-  // cache is made of, and the last page of a file runs past its last byte -- so a length taken from
-  // one would be a file that grew to a page boundary because something wrote to it. What a file's
-  // length is, is what setSize was told; this only finds room for the bytes that are inside it.
+  // This does not lengthen the file. Requests cover whole pages, since the cache is page-granular,
+  // and a file's last page extends past its last byte, so taking a length from a request would
+  // round the file up to a page boundary. The length is what setSize was given; this only allocates
+  // space for bytes within it.
   auto size = found.entry.size;
   if (end > size) {
     end = size;
@@ -760,9 +757,8 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
     co_return false;
   }
 
-  // A file that had no clusters has one now, so what it is called has changed: FAT names a file by
-  // its first cluster and this file did not have one. The record has to say so before anything else
-  // can find it.
+  // A file with no clusters now has one, which changes its identity: FAT identifies a file by its
+  // first cluster. The record must be updated before anything else can find it.
   forgetChain(found.entry.cluster);
   forgetChain(first);
 
@@ -813,12 +809,12 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
   }
 
   if (chain->size() < wanted) {
-    // The slack at the end of what the file already had, which is about to become part of it.
+    // The slack at the end of the file's existing allocation, which is about to become part of the
+    // file.
     //
-    // A cluster is emptied when it is handed out, so everything the file grows into is zeroes --
-    // but the cluster its old length ended in was handed out long ago and holds what was written to
-    // it then. Bytes a file grew into read as zeroes, so this is where the last of them are made
-    // so.
+    // Newly allocated clusters are cleared, so everything the file grows into reads as zeros,
+    // except the cluster where the old length ended, which was allocated long ago and still holds
+    // old data. That tail is cleared here.
     auto tail = found.entry.size % perCluster;
     if (tail && !chain->empty()) {
       auto blockSize = geometry_.bytesPerBlock;
@@ -826,8 +822,8 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
       auto within = static_cast<uint32_t>(tail % blockSize);
       auto block = static_cast<uint32_t>(tail / blockSize);
 
-      // The block the length falls inside is read, cleared from that byte on, and written back; the
-      // whole blocks after it in the same cluster are simply cleared.
+      // The block containing the length is read, cleared from that byte, and written back; the
+      // remaining whole blocks of the cluster are simply cleared.
       if (within) {
         auto held = co_await reader.read(geometry_.blockOf(last) + block, 1);
         if (!held) {
@@ -853,9 +849,8 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
       co_return false;
     }
   } else if (chain->size() > wanted) {
-    // The clusters past the new length go back, and the one before them becomes the end of the
-    // chain. A file cut to nothing loses its first cluster too, which is what makes it a file with
-    // none rather than one with an empty one.
+    // Clusters past the new length are freed, and the one before them becomes the chain's end. A
+    // file truncated to zero loses its first cluster too, so it has none rather than an empty one.
     auto from = (*chain)[wanted];
     if (wanted) {
       if (!co_await setEntry(reader, (*chain)[wanted - 1], fat::kEndOfChain)) {
@@ -933,8 +928,8 @@ base::Async<bool> FatFormat::setModified(Reader &reader, Inode directory, const 
 
 base::Async<bool> FatFormat::nameFor(Reader &reader, Inode directory, const std::string &name,
                                      fat::Name &into) {
-  // The first form tried is the name itself, which works when it is already eight-and-three -- and
-  // is what keeps a volume written here readable by something that knows nothing about long names.
+  // The name itself is tried first, which works when it already fits 8.3 and keeps the volume
+  // readable by systems without long-name support.
   std::vector<Entry> listed;
   if (!co_await list(reader, directory, listed)) {
     co_return false;
@@ -986,9 +981,8 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  // The new records first and the old ones second. That order is what a crash between them leaves
-  // behind: two names for one thing, which is a directory somebody can still read, rather than
-  // none, which is a file nothing can reach.
+  // New records are written before old ones are deleted, so a crash between them leaves two names
+  // for one file, which is still readable, rather than none, which would orphan the file.
   uint32_t first = 0;
   if (!co_await makeRoom(reader, directory, encoded.records, first)) {
     co_return false;
@@ -1039,8 +1033,8 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  // A directory needs a cluster from the start, because what it holds is its chain and an empty
-  // chain is a directory that cannot be read. A file gets none until something writes to it.
+  // A directory needs a cluster from creation, since its contents are its chain and an empty chain
+  // cannot be read. A file gets none until written.
   uint32_t cluster = fat::kFreeCluster;
   if (isDirectory) {
     cluster = co_await takeCluster(reader);
@@ -1097,9 +1091,8 @@ base::Async<bool> FatFormat::remove(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  // A directory that still holds something is refused rather than emptied. What it holds is
-  // somebody else's to take out, and taking it out from here would leave whoever holds a handle to
-  // one of those files looking at clusters that had been given away.
+  // A non-empty directory is refused rather than emptied. Its contents are for their owners to
+  // remove, and removing them here would leave open handles looking at reallocated clusters.
   if (found.entry.directory) {
     std::vector<Entry> held;
     if (!co_await list(reader, found.entry.cluster, held)) {

@@ -35,80 +35,73 @@ teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
 policy. The ranking is tested by
 [largest_test.cpp](../process/largest_test.cpp) rather than from user space, which
-would mean emptying the machine to reach it.
+would require exhausting memory.
 
-A fault taken by a process that is already ending does not kill. Such a process is
-running to its trap return and will not spend what a kill would recover, and
-`Process::largest()` skips the process itself, so without this a victim's own dying
-fault ends a second, unrelated process -- in practice a service, those being what is
-left once the runaway is exiting.
+A fault taken by a process that is already exiting does not trigger a kill. The
+process will not use the recovered memory, and `Process::largest()` skips it, so a
+kill from its fault would end an unrelated process (typically a service, since the
+runaway process is already exiting).
 
 ## Per-process limits
 
-`AddressSpace::setPageLimit` bounds how much memory of its own an address space may
-hold, counted as private plus compressed pages -- what ending the process would give
-back, and so the same figure `Process::largest()` ranks by. Zero, the default, is no
-bound.
+`AddressSpace::setPageLimit` bounds the memory an address space may own, counted as
+private plus compressed pages: what ending the process would free, the same figure
+`Process::largest()` ranks by. Zero, the default, means no limit.
 
-It is enforced at fault time and only against a thread running in that address space:
-a fault is where memory of one's own comes from, and a process at or over its limit is
-ended on the next one it takes. The end runs `endOverLimitProcess` in
-[reclaim.cpp](reclaim.cpp), which opens the same reserve region an out-of-memory kill
-does and for the same reason.
+The limit is enforced at fault time, and only for threads running in that address
+space. A process at or over its limit is ended at its next fault by
+`endOverLimitProcess` in [reclaim.cpp](reclaim.cpp), which opens the same reserve
+region as an out-of-memory kill.
 
-Nothing reclaims to bring a process back under, and lowering a limit below what is
-already held frees nothing -- it ends the process at its next fault. A process is ended
-rather than having an allocation refused, because a limit enforced by refusal is
-enforced by whatever the program does about a refusal.
+Nothing reclaims to bring a process under its limit, and lowering the limit below
+current usage frees nothing; the process is ended at its next fault. Ending the
+process rather than refusing the allocation means the limit does not depend on the
+program handling allocation failure.
 
-`processSetPageLimit` is the system call, gated on `ProcessRights::kTerminate`, since
-ending the process is what it can cause. `endsAProcessOverItsLimit` in the test suite
-uses it: the child bounds itself and runs past the bound, which reaches the same
-teardown an out-of-memory kill runs without the machine having to be emptied first.
+`processSetPageLimit` is the system call, requiring `ProcessRights::kTerminate`,
+since it can end the process. The test suite's `endsAProcessOverItsLimit` uses it:
+the child limits itself and exceeds the limit, exercising the same teardown as an
+out-of-memory kill without exhausting the machine's memory.
 
 ## Simulating a shortage
 
-Everything that decides whether the machine is short reads one number: free pages for the
-sweep, free pages plus the cache for the level. `setSimulatedShortage` in
-[reclaim.cpp](reclaim.cpp) subtracts a count from that number wherever it is read and
-nowhere else. Compression, reclamation and the level then run as they would against a real
-shortage, while every page is still there for whoever asks -- no allocation is refused
-because of it.
+Shortage decisions read one number: free pages for the sweep, and free pages plus
+the cache for the pressure level. `setSimulatedShortage` in [reclaim.cpp](reclaim.cpp)
+subtracts a count from that number wherever it is read. Compression, reclamation and
+the pressure level then behave as under a real shortage, but no allocation is refused.
 
-It exists for the tests. Reaching these paths by actually emptying the machine refuses
-allocations in every process at once, across code that is not all hardened for it, so a
-failure is as likely to be a service dying as anything about reclamation.
-`purgesVolatileUnderPressure` uses it; the out-of-memory kill path cannot, because it is
-reached only from an allocation that genuinely failed, and `endsAProcessOverItsLimit`
-bounds one process instead.
+This is for tests. Actually exhausting memory makes allocations fail in every process
+at once, including code not hardened for it, so a failure is as likely to be a service
+crashing as a reclamation bug. `purgesVolatileUnderPressure` uses it. The
+out-of-memory kill path cannot be reached this way, since it requires an allocation
+that actually failed; `endsAProcessOverItsLimit` covers that teardown instead.
 
-`systemSimulateShortage` is the system call. It is answered only by a test build; a
-production kernel returns `kNoCall`. The call is declared in both so that the numbers of
-the calls after it do not move.
+`systemSimulateShortage` is the system call. Only test builds implement it; production
+kernels return `kNoCall`. It is declared in both so later call numbers do not shift.
 
 ## The reserve
 
 [reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MiB, in
 [physical.cpp](physical.cpp)) back from ordinary allocation. Only a thread inside a
-`MemoryReserve::Region` may take those pages; every other request fails while the
-reserve stands.
+`MemoryReserve::Region` may take those pages; every other request fails once free
+memory reaches the reserve.
 
-Releasing memory takes memory. Destroying an object runs a destructor, which may need
-a list node or a slab to cut one from before it can give a gigabyte back; a wait needs
-a wait block; `Process::exit` takes a snapshot of the thread list. All of that runs at
-the emptiest moment there is, because an out-of-memory kill is reached only where an
-ordinary allocation has already failed. An allocation that fails there throws out of a
-destructor, and `Object::close` -- an `intrusive_ptr` going out of scope -- has nothing
-between it and `std::terminate`.
+Freeing memory can require allocation. A destructor may need a list node or a new slab
+before it can free a gigabyte, a wait needs a wait block, and `Process::exit` takes a
+snapshot of the thread list. An out-of-memory kill only happens after an allocation has
+already failed, so these allocations happen when memory is exhausted. A failure there
+throws out of a destructor, and `Object::close` (an `intrusive_ptr` going out of scope)
+would reach `std::terminate`.
 
-Regions are opened by the paths that give more back than they take: `Object::close`
-around the delete, `Process::teardown`, `Thread::terminateSelf`, the reaper's loop,
+Regions are opened by paths that free more than they allocate: `Object::close` around
+the delete, `Process::teardown`, `Thread::terminateSelf`, the reaper's loop,
 `killLargestProcess` and `reclaimPages`. They nest, and belong to the thread rather
 than the processor.
 
-The line is approximate by up to one magazine per processor: a page already cached in a
-magazine is handed out without consulting it. Refilling a magazine never draws on the
-reserve, so the dip is bounded by what the magazines held when the line was crossed.
+The threshold is approximate by up to one magazine per processor, since pages already
+in a magazine are handed out without checking it. Refilling a magazine never uses the
+reserve, so the overshoot is bounded by what the magazines held when the threshold was
+crossed.
 
 ## Accounting
 
@@ -151,75 +144,70 @@ created lazily when first requested.
 See [compression.md](compression.md) for anonymous-page compression,
 [files.md](../../services/files.md) for cache ownership and pager locking, and
 [stats.md](../../services/stats.md) for user-visible reporting. Pressure-aware
-cache trimming, victim priorities and swap remain possible extensions.
+cache trimming, victim priorities and swap are possible extensions.
 
 ## Futex keys
 
-A futex queue is named by what backs the word's page rather than by the frame the
-page is on: the pageset and byte offset for a mapping others can share, the address
-space and user address for memory that is private to one — which includes the image
-and entry stack `loadInitialProcess` places outside the reservation system, where
-there is no mapping record to ask. Compression, reclamation
-and expansion move a page between frames without changing either name, so a waiter
-and its waker cannot miss each other, and a freed frame handed out again cannot make
-two unrelated words share a queue. No page pin is held.
+A futex queue is identified by what backs the word's page rather than by its physical
+frame: the pageset and byte offset for shareable mappings, and the address space and
+user address for private memory. Private memory includes the image and entry stack
+`loadInitialProcess` places outside the reservation system, which have no mapping
+record. Compression, reclamation and expansion move pages between frames without
+changing either key, so waiters and wakers always agree, and a reused frame cannot make
+unrelated words share a queue. No page is pinned.
 
-The word itself is read once, before parking, through the direct map. That read runs
-under `AddressSpace::regionLock_` — `AddressSpace::FutexWord` takes it — for the
-reason `copyIn` holds it: everything that takes a page out of an address space takes
-that lock first. The page must already be present, since producing one takes the same
-lock, so [the syscall path](../syscall/futex.cpp) touches the address, locks, and
-starts over if reclamation took the page away in between. Waking needs no page at
-all, only the key.
+The word is read once, before parking, through the direct map, under
+`AddressSpace::regionLock_` (taken by `AddressSpace::FutexWord`). This is the same rule
+`copyIn` follows: everything that removes a page from an address space takes that lock.
+The page must already be present, since producing one takes the same lock, so
+[the syscall path](../syscall/futex.cpp) touches the address, locks, and retries if
+reclamation removed the page in between. Waking needs only the key.
 
-Two cases still leave a waiter to its timeout: unmapping the word while a thread is
-parked on it, and `vmarAlloc` over a pageset mapping, which renames a shared word as
-a private one. Both are the program taking apart memory it is using as a lock.
+Two cases leave a waiter to its timeout: unmapping the word while a thread waits on it,
+and `vmarAlloc` over a pageset mapping, which turns a shared word into a private one.
+Both mean the program is tearing down memory it is using as a lock.
 
 ## What reclaim is tested for
 
 `offersVolatileMemory` covers the case where nothing needs the memory: offering pages
-moves them into the cache, and taking the offer back returns them unchanged.
-`purgesVolatileUnderPressure` covers the case where something does: it takes every free
-page the machine has, and checks that the pressure level rose, that a watcher bound to
-the pressure object was told, that the level settled once the memory was given back,
-that the offered pageset's pages were taken, and that ordinary memory kept its own.
+moves them into the cache, and withdrawing the offer returns them unchanged.
+`purgesVolatileUnderPressure` covers the case where something does: under a simulated
+shortage it checks that the pressure level rose, that a watcher of the pressure object
+was notified, that the level settled afterwards, that the offered pageset's pages were
+taken, and that ordinary memory kept its contents.
 
-Fault-time reclaim is not covered. A test that allocates against its own initial
-free-page count cannot force it: a background sweep can recover enough memory before
-that bound is reached, so the assertion turns on timing rather than on behaviour.
-`reclaimUnderPressure` asserted it that way and failed intermittently; the assertion is
-gone and the count is reported instead. Reaching the fault path needs control of the
-sweep, or another way in.
+Fault-time reclaim is not tested. A test allocating against its initial free-page count
+cannot force it, because the background sweep can free enough memory first, so the
+outcome depends on timing. Testing it needs control over the sweep or another entry
+point.
 
 ## Physical memory layout
 
-[init.cpp](init.cpp) builds the page database from the ranges the boot protocol hands
-over. `normalizeRanges` page-aligns, sorts, merges and clamps them to what the direct
-map can name; `splitRanges` then cuts them at `kRegionBoundaries`.
+[init.cpp](init.cpp) builds the page database from the ranges the boot protocol
+provides. `normalizeRanges` page-aligns, sorts, merges and clamps them to what the
+direct map can reach; `splitRanges` then splits them at `kRegionBoundaries`.
 
-There is one boundary, at 4 GiB. A device that addresses 32 bits needs memory below it,
-and cutting there makes such a request a choice of region rather than a search inside
-one -- `pagesetCreateContiguous` and `pagesetCreateScatter` both take an `addressLimit`
-served this way, and Device Manager bounds every device DMA pool with it. `takeBlock`
-otherwise allocates from the highest region first, so that
-low memory stays available for the requests that can only come from there.
+There is one boundary, at 4 GiB. Devices that address 32 bits need memory below it,
+and splitting there makes such a request a choice of region rather than a search
+inside one. `pagesetCreateContiguous` and `pagesetCreateScatter` both take an
+`addressLimit` served this way, and Device Manager limits every device DMA pool with
+it. Otherwise `takeBlock` allocates from the highest region first, keeping low memory
+for requests that need it.
 
-The direct map at `kDirectMapBase` covers physical memory with 1 GiB entries in level-4
-slot 510, and reaches 512 GiB. Only gigabytes some region touches are mapped: mapping
-straight through to the top of RAM covered the whole 32-bit MMIO hole write-back on any
-machine with memory above 4 GiB, aliasing the local APIC and the firmware framebuffer,
-which their owners map uncached and write-combining. A gigabyte a region only partly
-covers is still mapped whole, so an aperture sharing a gigabyte with RAM is still
-aliased; ending that needs 2 MiB entries and a level 2 table to hold them, at a point in
-boot with no allocator to take one from.
+The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GiB. A
+gigabyte fully covered by a region is one 1 GiB entry, and a gigabyte no region touches
+is left unmapped, so the map does not cover the 32-bit MMIO hole (the local APIC and
+firmware framebuffer, which their owners map uncached or write-combining). A gigabyte a
+region only partly covers is mapped with 2 MiB entries that stop within 2 MiB of the
+region's edge, so an alias of up to 2 MiB can remain at each end of a run of memory.
+Removing it entirely would need level 1 tables.
 
 ## Physical addresses
 
-Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize` -- a mask
+Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize`. A mask
 built from a 32-bit page size is `0xfffff000`, which zero-extends against a 64-bit
-address and silently renames any frame above 4 GiB as a different, real page. See
-`alignDown` in [runtime.h](../include/kernel/runtime.h), which documents the same trap
-in the same words, and `frameOf` in [pageset.h](../include/kernel/pageset.h), which had
-it. `checkScatter` in [pageset_test.cpp](pageset_test.cpp) is what catches it, and only
-on a machine whose memory reaches past 4 GiB.
+address and turns any frame above 4 GiB into a different, real page. See `alignDown` in
+[runtime.h](../include/kernel/runtime.h) and `frameOf` in
+[pageset.h](../include/kernel/pageset.h). `checkScatter` in
+[pageset_test.cpp](pageset_test.cpp) catches this, but only on a machine with memory
+above 4 GiB.

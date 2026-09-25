@@ -41,8 +41,8 @@ constexpr size_t kDmaPoolSize = 4 * 1024 * 1024;
 constexpr size_t kBounceSize = kBoundary;
 constexpr unsigned kMaximumSlots = 32;
 
-// HCCPARAMS1, and the two bits of it this driver reads: whether the controller addresses
-// sixty-four bits, and whether a context is 64 bytes rather than 32.
+// HCCPARAMS1, and the two bits this driver reads: 64-bit addressing, and 64-byte rather than
+// 32-byte contexts.
 constexpr size_t kCapabilityParameters1 = 0x10;
 constexpr uint32_t kCapability64Bit = 1u << 0;
 constexpr uint32_t kCapabilityLargeContext = 1u << 2;
@@ -90,12 +90,12 @@ struct Endpoint {
   ProducerRing ring;
   Completion completion;
 
-  // An interrupt IN transfer is the one kind that legitimately stays pending for as long as the
-  // device has nothing to say -- minutes, at a keyboard nobody is typing at. So it cannot borrow
-  // the device's single bounce buffer and transfer lock, which would hold every other transfer to
-  // the same device for that whole time: a composite keyboard-and-mouse has an interrupt endpoint
-  // per interface, and either one waiting would stop the other dead. These are the endpoint's own,
-  // allocated for interrupt endpoints and empty for the rest, which use the device's.
+  // An interrupt IN transfer legitimately stays pending while the device has nothing to report,
+  // possibly for minutes on an idle keyboard. So it cannot use the device's single bounce buffer
+  // and transfer lock, which would block every other transfer to the device meanwhile: a composite
+  // keyboard and mouse has an interrupt endpoint per interface, and one waiting would stall the
+  // other. These buffers belong to the endpoint, allocated for interrupt endpoints and empty for
+  // the rest, which use the device's.
   DmaPool::Allocation bounce;
   std::unique_ptr<base::AsyncMutex> lock;
 
@@ -272,10 +272,9 @@ public:
       if (onPci) {
         pci_.probe(first);
         if (!co_await attachPci(reason)) {
-          // An error, not a note. A driver offered a device it matched by class is the only one
-          // that was going to drive it, so refusing is the end of that controller rather than one
-          // candidate among several stepping aside -- and the log keeps info and above, so saying
-          // this any quieter is saying nothing at all.
+          // An error, not debug output. A driver offered a device matched by class is its only
+          // candidate, so declining leaves the controller unused, and the log keeps only info and
+          // above.
           base::logError("Declining %s: %s.", name_.c_str(), reason);
           context.fail(SystemCallError::kNotFound);
           co_return;
@@ -395,7 +394,7 @@ public:
     co_return result;
   }
 
-  // What an endpoint copies through, which is its own only where it has one. See Endpoint::bounce.
+  // The buffer an endpoint copies through: its own if it has one. See Endpoint::bounce.
   static DmaPool::Allocation &transferBuffer(Device &device, Endpoint &endpoint) {
     return endpoint.bounce.memory ? endpoint.bounce : device.bounce;
   }
@@ -582,11 +581,11 @@ private:
     wide_ = (parameters & kCapability64Bit) != 0;
     contextSize_ = (parameters & kCapabilityLargeContext) ? 64 : 32;
 
-    // Every pointer this driver programs -- the device context array, both rings, the scratchpad
-    // array, each device context and every transfer buffer -- is written as sixty-four bits. A
-    // controller without this capability latches the low thirty-two and the upper half must be
-    // zero, so a pool above four gigabytes is memory it would silently DMA somewhere else.
-    // Refusing is the only honest answer; see the same check in drivers/ahci.
+    // Every pointer this driver programs (the device context array, both rings, the scratchpad
+    // array, each device context and every transfer buffer) is 64 bits. A controller without this
+    // capability latches the low 32 bits and requires the upper half to be zero, so it would
+    // silently DMA a pool above 4 GiB to the wrong address. Refusing is the only correct option;
+    // see the same check in drivers/ahci.
     if (!wide_ && ((poolAddress_ + kDmaPoolSize) > 0x100000000ull)) {
       reason = "the controller addresses 32 bits and its memory is above four gigabytes";
       return false;
@@ -676,11 +675,10 @@ private:
     endpoint.completion.requested = requested;
     endpoint.completion.serial = ++completionSerial_;
 
-    // Everything else is given five seconds, a device that answers no faster than that being a
-    // device that has stopped answering. An interrupt endpoint gets none: waiting is what it is
-    // for, and a deadline here would abandon a queued TRB that the controller still owns and will
-    // still complete, leaving the ring with one more transfer on it than the driver believes.
-    // Removal is what ends such a transfer, through cancelTransfers.
+    // Other transfers get five seconds; a device slower than that has stopped responding. Interrupt
+    // endpoints get no deadline: waiting is their purpose, and a timeout would abandon a queued TRB
+    // the controller still owns and will complete, leaving one more transfer on the ring than the
+    // driver believes. Removal ends such a transfer, through cancelTransfers.
     if (!endpoint.pollsIndefinitely()) {
       executor_.spawn(timeout(endpoint.completion, endpoint.completion.serial));
     }
@@ -794,18 +792,18 @@ private:
       for (;;) {
         drainEvents();
 
-        // Ack discards accumulated kernel notifications, so it goes before the write that clears
-        // the busy flag: after that write the controller may raise an interrupt this must not
-        // throw away.
+        // Acknowledging discards accumulated kernel notifications, so it precedes the write that
+        // clears the busy flag: after that write the controller may raise an interrupt that must
+        // not be lost.
         interrupt_.acknowledge();
         write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
         (void)read32(interrupter_, kInterrupterManagement);
 
-        // An event posted between the drain above and the write that cleared the busy flag is one
-        // the controller raises no further interrupt for: it was suppressed while the flag was set,
-        // and the acknowledge discarded any notification it did manage to send. Look again, and
-        // leave only with the ring empty and the flag already clear, which is the state a new event
-        // does interrupt. Without this the driver waits forever for a completion already in memory.
+        // An event posted between the drain above and clearing the busy flag raises no further
+        // interrupt: it was suppressed while the flag was set, and the acknowledgement discarded
+        // any notification it did send. Check again, and leave only with the ring empty and the
+        // flag clear, the state in which a new event does interrupt. Otherwise the driver would
+        // wait forever for a completion already in memory.
         if (!eventRing_.pending()) {
           break;
         }
@@ -1171,7 +1169,7 @@ private:
     co_return true;
   }
 
-  // The speed identifiers the port status register reports, in its order.
+  // The speed identifiers the port status register reports, in order.
   static const char *speedName(unsigned speed) {
     switch (speed) {
     case 1:
@@ -1194,9 +1192,9 @@ private:
     devices_.push_back(std::move(device));
     auto published = co_await publishInterfaces(*raw);
 
-    // The speed belongs in the line a disk is announced on. What a volume costs to read is mostly
-    // this number, and a device that negotiated lower than its port can carry looks identical here
-    // otherwise -- it is simply slow, somewhere else, much later.
+    // The speed belongs in the line announcing a disk, since it largely determines how long a
+    // volume takes to read, and a device that negotiated below its port's capability otherwise
+    // looks identical here and is just mysteriously slow later.
     base::logInfo("%s port %u has USB %04x:%04x at %s with %u published interface(s).",
                   name_.c_str(), raw->rootPort, raw->vendor, raw->product, speedName(raw->speed),
                   published);
@@ -1374,9 +1372,9 @@ private:
     memset(device->inputContext.memory, 0, kPageSize);
     inputContext(*device, 0)[1] = 1;
     for (auto &endpoint : device->endpoints) {
-      // Here rather than where the endpoint descriptor was read, because a SuperSpeed companion
-      // descriptor follows the endpoint it belongs to and is what says how much one interval
-      // carries. A page covers any of that, and any report a class driver asks for in one go.
+      // Here rather than where the endpoint descriptor was read, since a SuperSpeed companion
+      // descriptor follows its endpoint and gives how much one interval carries. A page covers any
+      // of that, and any report a class driver requests at once.
       if (endpoint.pollsIndefinitely()) {
         endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
         endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
@@ -1406,17 +1404,16 @@ private:
     co_return device;
   }
 
-  // A root port does not say what is plugged into it the moment the controller starts running. USB
-  // debounces a connection for 100 ms before it counts, and a SuperSpeed port spends about that
-  // long training its link, so the first look at a machine that has a disk in it sees an empty one.
-  // That is not a missed device the hot-plug path quietly picks up later: the report at the end of
-  // this scan is what tells the manager the machine is enumerated, and mounting the system volume
-  // waits on it. A disk that arrives after it arrives after the boot has given up.
+  // Root ports do not report attached devices as soon as the controller starts. USB debounces a
+  // connection for 100 ms, and a SuperSpeed port spends about as long training its link, so the
+  // first look at a machine with a disk attached sees an empty port. The hot-plug path does not
+  // recover this: the report at the end of this scan tells the manager enumeration is complete, and
+  // mounting the system volume waits on it, so a disk arriving later arrives after the boot has
+  // given up.
   //
-  // So sample until the deadline rather than once. How long a port takes belongs to the device and
-  // the cable rather than to anything this driver can name in advance, and one fixed wait chosen to
-  // be long enough is the same guess with less of it visible. A machine with nothing plugged in
-  // pays the deadline once, at boot.
+  // So ports are sampled until the deadline rather than once. How long a port takes depends on the
+  // device and cable, and a fixed wait would be the same guess, less visibly. A machine with
+  // nothing attached pays the deadline once, at boot.
   static constexpr uint64_t kPortPollInterval = 20000;
   static constexpr uint64_t kPortSettleDeadline = 500000;
 
@@ -1431,8 +1428,8 @@ private:
           continue;
         }
 
-        // Once per port however long the rest of the scan takes: a port that would not enumerate is
-        // not worth asking again every interval, and hot plug is what a later attempt would be.
+        // Once per port however long the scan takes: a port that failed to enumerate is not retried
+        // every interval; hot plug handles later attempts.
         attempted[portNumber] = true;
 
         auto device = co_await enumeratePort(portNumber);

@@ -78,10 +78,9 @@ bool isDirectory(const std::string &path) {
   return ::stat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode);
 }
 
-// Every schema file below a directory, as paths relative to the system root and without their
-// extension, sorted so that a registry's domain order does not depend on the filesystem's. The
-// .toml files beside them are values, not declarations, so only .json names a domain. False only
-// when the directory itself cannot be opened.
+// Every schema file below a directory, as extensionless paths relative to the system root, sorted
+// so domain order does not depend on the filesystem. The .toml files beside them hold values, not
+// declarations, so only .json files name domains. False only if the directory cannot be opened.
 bool collectSchemas(const std::string &directory, const std::string &prefix,
                     std::vector<std::string> &into) {
   DIR *handle = ::opendir(directory.c_str());
@@ -255,8 +254,8 @@ struct Registry::Impl {
     return nullptr;
   }
 
-  // The longest declared name that is a whole dotted prefix of the key, so that a domain added
-  // below another takes only the keys beneath it.
+  // The longest declared name that is a whole dotted prefix of the key, so a domain nested below
+  // another takes only the keys beneath it.
   Store *owner(std::string_view key, std::string &relative) const noexcept {
     Store *best = nullptr;
     size_t longest = 0;
@@ -315,8 +314,8 @@ bool Registry::load(std::vector<Diagnostic> &diagnostics) {
 
     auto store = std::make_unique<Store>(std::move(schema));
     if (!store->load(domain::filesFor(impl_->roots, name), error)) {
-      // Kept at its defaults rather than dropped: a domain with an unreadable file still has a
-      // schema, and the GUI and CLI can still describe and repair it.
+      // Kept with its defaults rather than dropped: a domain with an unreadable file still has a
+      // schema, so the GUI and CLI can describe and repair it.
       error.path = error.path.empty() ? name : name + "." + error.path;
       diagnostics.push_back(std::move(error));
       Diagnostic empty;

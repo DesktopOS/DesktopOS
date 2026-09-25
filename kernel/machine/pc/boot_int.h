@@ -24,15 +24,15 @@
 #include <machine/boot_info.h>
 
 namespace desktop::kernel::boot {
-// Where the kernel arrives from the EFI loader, with the BootInfo already aliased into the kernel's
-// view of low memory. Named by kernel/arch/x86_64/startup.S, which is why the signature may not
-// change without changing the mangled name there.
+// Kernel entry from the EFI loader, with the BootInfo already aliased into the kernel's view of low
+// memory. Referenced by mangled name from kernel/arch/x86_64/startup.S, so the signature must not
+// change without updating it.
 void startup(const BootInfo *bootInfo);
 
 // The ACPI root system description pointer the firmware published, for AcpiOsGetRootPointer.
 physaddr_t acpiRootPointer();
 
-// The scanout the firmware left running, as the loader described it. False when the machine
-// published none or described one this kernel cannot draw into.
+// The scanout the firmware left running, as the loader described it. False if there is none or the
+// kernel cannot draw into it.
 bool bootFramebuffer(physaddr_t &base, uint64_t &size, FramebufferLayout &layout);
 } // namespace desktop::kernel::boot

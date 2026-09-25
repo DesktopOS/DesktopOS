@@ -12,16 +12,15 @@
 #include <cstdio>
 #include <cstring>
 
-// One named value, or a subtree of them, as raw text.
+// Prints one named value, or a subtree of values, as raw text.
 //
-// This is the scripting surface: `sysctl memory.free` prints a number and nothing else, so a script
-// reads it without parsing anything. It controls nothing, whatever the name suggests -- the name is
-// kept because it is the one people already reach for, and the alternative that reads naturally is
-// taken by stat(1).
+// The scripting interface: `sysctl memory.free` prints only a number, so scripts need no parsing.
+// It changes nothing despite the name, which is kept because it is the one people reach for, and
+// the more natural alternative is taken by stat(1).
 //
-// The names live in text.cpp rather than in the schema, for the reason the schema gives for not
-// being a mounted tree of files: a string-keyed surface is unversioned, and putting one in the
-// interface would make it the interface. Here it is one program's index into a typed answer.
+// The names are defined in text.cpp rather than the schema, for the reason the schema gives for not
+// being a mounted file tree: a string-keyed interface is unversioned, and adding one to the schema
+// would make it the real interface. Here it is one program's index into typed data.
 namespace {
 
 void usage() {
@@ -55,16 +54,16 @@ int main(int argc, char *argv[], char *[]) {
 
   using namespace desktop::stats::text;
 
-  // Only what the name needs. Asking for memory.free should not cost a process list, and the
-  // service holds nothing back to make a second question cheap.
+  // Only what the name needs, so reading memory.free does not fetch the process list; the service
+  // caches nothing that would make a second query cheaper.
   desktop::stats::Snapshot snapshot;
   if (!desktop::stats::read(snapshot, wantedFor(name ? name : ""))) {
-    fprintf(stderr, "sysctl: could not read the machine.\n");
+    fprintf(stderr, "sysctl: could not read machine statistics.\n");
     return 1;
   }
 
-  // An exact name first. A name that is both a value and a prefix would otherwise print its own
-  // subtree instead of itself, and there is no reason a caller naming a value should get a list.
+  // An exact name first. Otherwise a name that is both a value and a prefix would print its subtree
+  // instead of itself.
   std::string value;
   if (name && namedValue(snapshot, name, value)) {
     printf(bare ? "%s\n" : "%s", bare ? value.c_str() : name);
@@ -86,7 +85,7 @@ int main(int argc, char *argv[], char *[]) {
                  });
 
   if (!printed) {
-    fprintf(stderr, "sysctl: nothing answers to \"%s\".\n", name ? name : "");
+    fprintf(stderr, "sysctl: unknown name \"%s\".\n", name ? name : "");
     return 1;
   }
 

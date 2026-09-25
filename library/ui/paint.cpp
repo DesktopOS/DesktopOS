@@ -25,7 +25,7 @@ void bevel(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   box(canvas, {r.x, r.y + r.height - 1, r.width, 1}, dark);
   box(canvas, {r.x + r.width - 1, r.y, 1, r.height}, dark);
 }
-// What a button wears: a flat rule at rest and a raised bevel while the pointer is on it.
+// A button's edge: a flat rule at rest and a raised bevel while the pointer is over it.
 void edge(SkCanvas &canvas, Rect r, bool raised) {
   if (raised) {
     bevel(canvas, r, theme::background, theme::shadow);
@@ -33,14 +33,13 @@ void edge(SkCanvas &canvas, Rect r, bool raised) {
     bevel(canvas, r, theme::outline, theme::outline);
   }
 }
-// And what a well wears -- the box of a checkbox, and a field. A well cannot be raised: its own
-// fill is the highlight colour, so the light half of a bevel on one is a light edge against a light
-// interior and nobody can see it. Its rule darkens instead, which is a change in the same unit.
+// A well's edge, used by checkbox boxes and fields. A well cannot be raised: its fill is the
+// highlight color, so a bevel's light half would be invisible against it. Its rule darkens instead.
 void well(SkCanvas &canvas, Rect r, bool pointed) {
   bevel(canvas, r, pointed ? theme::text : theme::outline, pointed ? theme::text : theme::outline);
 }
-// The colours the Controls set's roles are drawn in. `ink` is the text role's: the ordinary text
-// colour, or the greyed one for a control that cannot be used.
+// The colors for the Controls set's roles. `ink` is the text role's color: the normal text color,
+// or the greyed one for a disabled control.
 drawing::Palette palette(uint32_t ink) {
   return drawing::Palette()
       .set("text", drawing::opaque(ink))
@@ -48,7 +47,7 @@ drawing::Palette palette(uint32_t ink) {
       .set("accent", drawing::opaque(theme::accent));
 }
 
-// Moves the canvas so an icon at its own size in logical units is centred in `r`.
+// Translates the canvas so an icon at its logical size is centered in `r`.
 void centre(SkCanvas &canvas, const drawing::Icon &icon, Rect r) {
   canvas.translate(r.x + (r.width - icon.size().width()) / 2,
                    r.y + (r.height - icon.size().height()) / 2);
@@ -60,10 +59,10 @@ void picture(SkCanvas &canvas, const drawing::Icon &icon, Rect r, const drawing:
   icon.draw(canvas, colors);
 }
 
-// A battery, filled in proportion to `level` across the rectangle its picture leaves for that. A
-// negative level leaves it empty: the firmware would not say how full it is, which is a different
-// machine from one that is flat and must not look like it. The charging bolt shares the battery's
-// cell and goes over the fill, so that it reads over the filled part and the empty one alike.
+// A battery, filled in proportion to `level` across the rectangle its picture reserves. A negative
+// level leaves it empty: the firmware did not report a level, which must not look like a flat
+// battery. The charging bolt is drawn over the fill so it reads against both the filled and empty
+// parts.
 void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, bool charging,
              uint32_t color) {
   if (!pictures.battery) {
@@ -142,10 +141,10 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     break;
   }
   case Role::Icon: {
-    // The same raised ring a button wears, so a picture neither moves nor changes size under the
-    // pointer. An icon with no action is a reading rather than a control: it wears nothing, and it
-    // is drawn in the ordinary colour rather than the greyed one, because a reading nobody can
-    // press is not a reading nobody can trust.
+    // The same raised ring as a button, so the picture does not move or resize under the pointer.
+    // An icon with no action is a status display rather than a control: it has no ring and uses the
+    // normal color rather than the greyed one, since greying it would suggest the reading is not
+    // valid.
     if (e.action.valid()) {
       edge(canvas, b, raised);
     }

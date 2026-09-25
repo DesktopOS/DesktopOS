@@ -18,22 +18,20 @@
 // The dispatcher translates exceptions into error codes; exceptions never cross the syscall
 // boundary. Call numbers follow declaration order and are not stable across kernel builds.
 
-// Marks a declaration as a system call. It expands to nothing -- the compiler is meant to see an
-// ordinary declaration -- and its reader is tools/syscalls.py.
+// Marks a declaration as a system call. Expands to nothing (the compiler sees an ordinary
+// declaration); tools/syscalls.py reads it.
 //
-// The generator accepts a deliberately narrow shape and refuses anything else rather than skipping
-// it: a return type of SystemCallError, or void for a call marked [[noreturn]]; at most six
-// parameters; and scalar or pointer parameter types, since the cast it emits is chosen from the
-// spelling of the type.
+// The generator accepts a deliberately narrow form and rejects, rather than skips, anything else: a
+// return type of SystemCallError (or void for a [[noreturn]] call), at most six parameters, and
+// scalar or pointer parameter types, since the emitted cast depends on the type's spelling.
 #define SystemCall
 
-// Namespace desktop rather than desktop::base, for the reason Handle is: both sides of a call name
-// this type, and the generated kernel handlers sit in desktop::kernel::syscall, which does not nest
-// inside desktop::base and so would not find a name declared there.
+// In desktop rather than desktop::base, like Handle: both sides of a call use it, and the generated
+// kernel handlers in desktop::kernel::syscall would not find names in desktop::base.
 namespace desktop {
 
-// What every call returns. The underlying type is the width of the register it travels in, which is
-// also what makes the cast of an unrecognised errno into one of these well defined.
+// The result of every call. The underlying type is register-width, which also makes casting an
+// unrecognized errno to this well defined.
 enum class SystemCallError : long {
   // Success; results are in out parameters.
   kSuccess = 0,

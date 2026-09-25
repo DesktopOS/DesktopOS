@@ -19,17 +19,16 @@ namespace desktop::kernel {
 
 void cpuRelax() { asm volatile("yield"); }
 
-// ICC_PMR_EL1, the GIC's priority mask, which is what x86's CR8 is: the processor compares an
-// arriving interrupt's priority against it and holds anything that does not outrank it.
+// ICC_PMR_EL1, the GIC's priority mask, is the counterpart of x86's CR8: arriving interrupts must
+// outrank it to be delivered.
 //
-// The inversion is the thing to keep hold of. A GIC priority is more important the lower its number
-// and the mask excludes everything numerically greater than or equal to itself, so raising the
-// protection level lowers the mask. priorityForIrql in <arch/gic.h> is where that is written down,
-// and it is used both here and when an interrupt is given its priority, so the two cannot drift.
+// The sense is inverted. A GIC priority is more important the lower its number, and the mask blocks
+// everything numerically greater than or equal to it, so raising the protection level lowers the
+// mask. priorityForIrql in <arch/gic.h> defines the mapping and is used both here and when setting
+// interrupt priorities, so the two stay consistent.
 //
-// Before initializeInterruptController has set ICC_SRE_EL1.SRE these registers are not accessible,
-// which is why the controller sets the level itself once they are rather than leaving whatever
-// reset put there.
+// These registers are inaccessible until initializeInterruptController sets ICC_SRE_EL1.SRE, so the
+// controller sets the level itself at that point instead of keeping the reset value.
 Irql getIrql() {
   uint64_t mask;
   asm volatile("mrs %0, s3_0_c4_c6_0" : "=r"(mask));
@@ -40,8 +39,8 @@ void setIrql(Irql irql) {
   asm volatile("msr s3_0_c4_c6_0, %0" ::"r"(static_cast<uint64_t>(priorityForIrql(irql)))
                : "memory");
 
-  // Lowering the mask has to let a pending interrupt in before the next instruction runs, and
-  // raising it has to keep one out. Neither is guaranteed without this.
+  // Lowering the mask must let a pending interrupt in before the next instruction, and raising it
+  // must keep one out; neither is guaranteed without these barriers.
   asm volatile("dsb sy\n"
                "isb" ::
                    : "memory");
@@ -63,12 +62,11 @@ void idleForever() {
   }
 }
 
-// Every other processor, told to stop. There is nothing to acknowledge and nothing to wait for:
-// this is the tail of a panic, and what it is for is that no other processor carries on writing to
-// the console over the report.
+// Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
+// over the report. Nothing is acknowledged or waited for.
 //
-// The interrupt routing mode bit means every processor except this one, which is exactly what is
-// wanted here and is the one place it is. Its handler halts rather than returning.
+// The routing mode bit targets every processor except this one, which is exactly what is needed
+// here. The handler halts rather than returning.
 void stopOtherProcessors() {
   if (NumProcessors <= 1) {
     return;
@@ -82,15 +80,15 @@ void stopOtherProcessors() {
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
 bool processorRandom(uint64_t &value) {
-  // ID_AA64ISAR0_EL1.RNDR, bits 63:60. Zero on every core without Armv8.5-A, including the
-  // Cortex-A72 the virt board runs by default and the Raspberry Pi 4's.
+  // ID_AA64ISAR0_EL1.RNDR, bits 63:60. Zero on cores without Armv8.5-A, including the virt board's
+  // default Cortex-A72 and the Raspberry Pi 4's.
   uint64_t features;
   asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
   if (!(features >> 60)) {
     return false;
   }
 
-  // RNDR clears Z on success and sets it when no value was available this time.
+  // RNDR clears Z on success and sets it when no value was available.
   constexpr uint64_t kZero = 1ull << 30;
   for (unsigned attempt = 0; attempt < 10; ++attempt) {
     uint64_t flags;
@@ -107,10 +105,9 @@ bool processorRandom(uint64_t &value) {
 
 void dumpTrapFrame(const TrapFrame *frame) {
   char text[256];
-  // Which stack pointer was in use is what the saved mode says. A frame from the kernel was taken
-  // on SP_EL1 and its value is not saved anywhere, because it is this frame's own address plus the
-  // frame -- SP_EL0 is whatever user mode last left there, and reporting that for a kernel fault
-  // says nothing and looks like a null stack pointer.
+  // The saved mode says which stack pointer was in use. A kernel frame was taken on SP_EL1, whose
+  // value is this frame's address plus its size and is not saved; SP_EL0 holds whatever user mode
+  // left there, which would be meaningless (and look like a null stack pointer) for a kernel fault.
   if (fromUserMode(frame)) {
     snprintf(text, sizeof(text),
              "Instruction pointer: %p\nException syndrome: %lx\nFault address: %p\n"
@@ -132,8 +129,8 @@ void dumpTrapFrame(const TrapFrame *frame) {
 uint_fast32_t NumProcessors;
 std::vector<ProcessorControlBlock *> *Processors;
 
-// TPIDR_EL1 is the kernel's own per-processor register -- the counterpart of the x86-64 GS base,
-// and unreadable from EL0, which is what makes it safe to keep a kernel pointer in.
+// TPIDR_EL1 is the kernel's per-processor register (the counterpart of the x86-64 GS base),
+// unreadable from EL0, so it can safely hold a kernel pointer.
 ProcessorControlBlock *currentPcb() {
   ProcessorControlBlock *pcb;
   asm volatile("mrs %0, tpidr_el1" : "=r"(pcb));
@@ -149,9 +146,9 @@ Thread *currentThread() {
   return thread;
 }
 
-// The block still answers this one until there is a thread to ask. Boot runs on the initial stack
-// with SP_EL0 at zero and creates the system process before it creates anything to run it, and
-// Process::create records itself here for exactly that stretch.
+// Falls back to the control block until there is a thread. Boot runs on the initial stack with
+// SP_EL0 at zero and creates the system process before any thread, and Process::create records
+// itself here for that period.
 Process *currentProcess() {
   auto thread = currentThread();
   return thread ? thread->process() : currentPcb()->currentProcess;
@@ -171,12 +168,13 @@ void invokeScheduler(int number) { sendInterrupt(pcb(number)->apicId, kScheduler
 
 void invokeDpc(int number) { sendInterrupt(pcb(number)->apicId, kDpcInterrupt); }
 
-// Runs `function` on every processor, this one included, and does not return until all of them have
-// finished with it. The shape is the x86-64 counterpart's and so is the reasoning: the bit each
-// target reads is the *requester's* number, so that a processor asked by two others answers both.
+// Runs `function` on every processor, including this one, and returns when all have finished. Works
+// like the x86-64 version: each target reads the requester's number, so a processor asked by two
+// others answers both.
 void ipiCall(IpiFunction function, void *context) {
-  // Nobody to ask. Calling it here is not an optimisation -- an interrupt sent to every processor
-  // except this one reaches nothing, and waiting for an acknowledgement that cannot come is a hang.
+  // No other processors. Calling the function directly is required, not an optimization: an
+  // interrupt to every processor except this one reaches nothing, and waiting for an
+  // acknowledgement would hang.
   if (NumProcessors <= 1) {
     InterruptProtection::Region ipr(Irql::kIpi);
     (*function)(context);
@@ -196,9 +194,8 @@ void ipiCall(IpiFunction function, void *context) {
     pcb(i)->ipiRequesters.fetch_or(requester, std::memory_order_release);
   }
 
-  // Every other processor, and then this one. Two writes rather than one because the routing mode
-  // bit excludes the processor doing the writing, and this processor has just put itself on the
-  // list above.
+  // Every other processor, then this one. Two writes because the routing mode bit excludes the
+  // writing processor, which has just added itself to the list above.
   asm volatile("msr s3_0_c12_c11_5, %0\n"
                "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kIpiInterrupt) << 24))
                : "memory");
@@ -213,11 +210,10 @@ void ipiCall(IpiFunction function, void *context) {
   currentPcb()->ipiFunction = nullptr;
 }
 
-// What the interprocessor interrupt runs. Taken all at once rather than read back each time round:
-// the set is only ever added to, so a request arriving during the loop is either in this batch or
-// in the next one, and the outer loop is what makes sure there is a next one -- two requesters can
-// coalesce into a single interrupt at the controller, so returning on an empty batch is the only
-// safe place to stop.
+// Handles the IPI. The requester set is taken all at once rather than rechecked each iteration: it
+// only grows, so a request arriving during the loop is in this batch or the next. Two requesters
+// can coalesce into one interrupt at the controller, so the outer loop only stops on an empty
+// batch.
 void runInterprocessorCalls() {
   for (;;) {
     auto requesters = currentPcb()->ipiRequesters.exchange(0, std::memory_order_acquire);
@@ -225,7 +221,7 @@ void runInterprocessorCalls() {
       return;
     }
 
-    // The index of each set bit is the number of a requesting processor.
+    // Each set bit's index is a requesting processor's number.
     for (; requesters; requesters &= requesters - 1) {
       auto i = __builtin_ctzl(requesters);
 
@@ -242,15 +238,14 @@ int idleThread(void *context) {
   idleForever();
 }
 
-// Nothing to record. On x86-64 a trap from ring three lands on the stack the task state segment
-// names, so the segment has to be repointed at every switch. Here a trap from EL0 lands on SP_EL1,
-// and SP_EL1 is the register the kernel is already running on -- returning to EL0 pops the incoming
-// thread's trap frame off its own kernel stack, which leaves SP_EL1 at the top of exactly the stack
-// the next trap should land on.
+// Nothing to do. On x86-64 a trap from ring three lands on the stack the TSS names, so the TSS is
+// updated at every switch. Here a trap from EL0 lands on SP_EL1, which the kernel is already
+// running on: returning to EL0 pops the incoming thread's trap frame off its own kernel stack,
+// leaving SP_EL1 at the top of the stack the next trap should use.
 void setKernelStack(void *top) {}
 
-// There is no I/O space on this architecture, so nothing is ever granted and there is nothing to
-// load. ioPortsGrant answers kNoCall, which is what keeps this from being reached with work to do.
+// No I/O space on this architecture, so nothing is ever granted. ioPortsGrant returns kNoCall, so
+// this is never reached with anything to do.
 void setIoPortPermissions(Process *process) {}
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)

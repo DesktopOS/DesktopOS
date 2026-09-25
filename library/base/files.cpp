@@ -10,9 +10,9 @@
 namespace desktop::base {
 namespace {
 
-// One pointer, set once by whatever library provides files and read by the system dependencies in
-// sysdeps.cpp. Not atomic and not locked: it is written before the program's own code runs, from a
-// static constructor, and only ever read afterwards.
+// Set once by the library that provides files, and read by the sysdeps in sysdeps.cpp. Neither
+// atomic nor locked: it is written by a static constructor before the program's code runs, and only
+// read afterward.
 const FileOperations *Installed = nullptr;
 } // namespace
 

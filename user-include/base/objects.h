@@ -10,41 +10,40 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// What a running process knows about the objects it is made of, and how it comes to be made of one
-// more. This is what dlopen, dlsym, dladdr, dlclose and dl_iterate_phdr are built out of.
+// The objects (executable and shared libraries) a process consists of, and loading more. dlopen,
+// dlsym, dladdr, dlclose and dl_iterate_phdr are built on this.
 //
-// The split between here and the Loader is the split between what needs another process's
-// authority and what does not. Placing an object and binding its relocations is the Loader's: it
-// holds the address space handle and the file images, and it is the only thing that can write into
-// a program before the program can reach it. Everything else -- finding a name in a symbol table,
-// putting a name to an address, walking the program headers -- is reading memory this process
-// already has mapped, so it happens here and costs no message at all.
+// The split with the Loader follows authority. Placing an object and applying its relocations
+// belongs to the Loader, which holds the address space handle and the file images and can write
+// into a program before the program can reach it. Everything else (symbol lookup, address-to-name,
+// program header walks) only reads memory this process already has mapped, so it happens here
+// without any message.
 //
-// The header is included by library/base/mlibc/dynamic.cpp, which is compiled against the C
-// library's own freestanding headers, so nothing here may name a standard library type.
+// Included by library/base/mlibc/dynamic.cpp, which is compiled against the C library's
+// freestanding headers, so nothing here may use standard library types.
 namespace desktop::base {
 
 struct Modules;
 
-// One object the process is made of.
+// One object in the process.
 //
-// A view rather than the record itself: `name` and `phdrs` point into memory the process holds for
-// as long as it runs, and nothing here owns any of it.
+// A view: `name` and `phdrs` point into memory the process keeps for its lifetime, and nothing here
+// owns it.
 struct LoadedObject {
   const char *name;
 
-  // Where the object was placed, and its program headers as this process sees them. Zero for the
-  // executable, which is loaded where it says.
+  // The object's load address and its program headers as mapped in this process. Zero for the
+  // executable, which is loaded at its link address.
   uintptr_t base;
   const void *phdrs;
   uint64_t phdrCount;
 
-  // Which slot of a thread's vector holds this object's thread-local block, or zero for one with
-  // none. Reported for dl_iterate_phdr and used by nothing here.
+  // The index of this object's thread-local block in a thread's vector, or zero if it has none.
+  // Reported for dl_iterate_phdr; unused here.
   uint64_t tlsIndex;
 };
 
-// What dladdr answers with. The fields are Dl_info's, in its order.
+// The result of dladdr: Dl_info's fields, in its order.
 struct ObjectSymbol {
   const char *file;
   void *base;
@@ -52,51 +51,47 @@ struct ObjectSymbol {
   void *address;
 };
 
-// The table the Loader placed, which is what the process starts out made of.
+// Records the module table the Loader placed, describing the process's initial objects.
 //
-// Called once, before anything else and before there is a thread control block, so it does no more
-// than remember where the table is. Everything below reads it on first use.
+// Called once, first, before there is a thread control block, so it only stores the table's
+// address; everything else reads it on first use.
 Export void recordObjects(const Modules *modules);
 
-// How many objects have been loaded, ever. It only grows, which is what makes it usable as the
-// generation count an unwinder caches against.
+// Total objects ever loaded. Only increases, so unwinders can use it as a cache generation count.
 Export uint64_t objectsLoaded();
 
-// Every object, in the order they were loaded. Stops and returns the callback's value at the first
-// non-zero one, which is what dl_iterate_phdr promises.
+// Calls `callback` for every object in load order, stopping at and returning the first nonzero
+// result, as dl_iterate_phdr specifies.
 Export int iterateObjects(int (*callback)(const LoadedObject &object, void *data), void *data);
 
-// Loads `name` and whatever it needs, and returns an opaque handle to it. Null on failure, with
-// objectError() saying why.
+// Loads `name` and its dependencies and returns an opaque handle, or null on failure with
+// objectError() giving the reason.
 //
-// `flags` is dlopen's. RTLD_GLOBAL puts what is loaded into the scope later loads resolve against
-// and RTLD_LOCAL keeps it to itself; RTLD_NOLOAD answers only if the object is already there.
-// RTLD_LAZY and RTLD_NOW are both accepted and neither has an effect: binding is always eager,
-// because the Loader binds an object before this process can reach it. A null `name` answers with
-// the handle standing for the global scope, which is what dlopen(nullptr) means.
+// `flags` are dlopen's. RTLD_GLOBAL adds the objects to the scope later loads resolve against;
+// RTLD_LOCAL does not; RTLD_NOLOAD only succeeds if the object is already loaded. RTLD_LAZY and
+// RTLD_NOW are accepted but have no effect: binding is always eager, since the Loader binds before
+// this process can reach the object. A null `name` returns the global scope handle, as
+// dlopen(nullptr) specifies.
 Export void *openObject(const char *name, int flags);
 
-// Where a name is, or null. `handle` is one openObject returned, or dlsym's RTLD_DEFAULT or
-// RTLD_NEXT; `caller` is the address RTLD_NEXT is measured from, which dlsym takes from its own
-// return address.
+// Finds a symbol's address, or null. `handle` is from openObject, or dlsym's RTLD_DEFAULT or
+// RTLD_NEXT; `caller` is the address RTLD_NEXT searches after, which dlsym takes from its return
+// address.
 //
-// `version` is dlvsym's and is answered by refusing it: nothing in this system builds a versioned
-// object, so a name asked for at a version is a name that cannot exist. Null asks the ordinary
-// question.
+// `version` is dlvsym's. Nothing here builds versioned objects, so a versioned lookup always fails.
+// Null means an ordinary lookup.
 Export void *resolveSymbol(void *handle, const char *name, const void *caller, const char *version);
 
-// What is at an address: which object, and the symbol it falls within. Zero on success and non-zero
-// for an address in no loaded object, which is the opposite of what dladdr reports to its own
-// caller.
+// Finds the object and symbol containing an address. Returns zero on success and nonzero if no
+// loaded object contains it (the opposite of dladdr's convention).
 Export int describeAddress(const void *address, ObjectSymbol &into);
 
-// Gives back one reference taken by openObject. Zero on success.
+// Drops one reference taken by openObject. Returns zero on success.
 //
-// Nothing is unloaded. The object stays mapped and the handle stays valid for as long as the
-// process runs -- see library/loader.md for what unloading would additionally have to undo.
+// Nothing is unloaded: the object stays mapped and the handle valid for the life of the process.
+// See library/loader.md for what unloading would require.
 Export int closeObject(void *handle);
 
-// Why the last of these failed, or null if none has since this was last asked. Reading it clears
-// it, which is what dlerror promises.
+// The last error, or null if none since the last call. Reading clears it, as dlerror specifies.
 Export const char *objectError();
 } // namespace desktop::base

@@ -19,9 +19,8 @@ class Face;
 
 namespace desktop::compositor {
 
-// The geometry and the scale arithmetic are shared with whoever draws into a window, so they live
-// in <window/geometry.h> beside the client library rather than here. Named again inside this
-// namespace so that the rest of the compositor spells them the way it spells everything else.
+// Geometry and scale arithmetic are shared with clients, so they live in <window/geometry.h> beside
+// the client library, and are imported into this namespace here.
 using desktop::window::kUnitScale;
 using desktop::window::logicalFor;
 using desktop::window::pixelsFor;
@@ -36,8 +35,8 @@ struct Output {
   uint32_t scale = kUnitScale;
 };
 
-// Where on a window a point is. The border and the caption are the compositor's; only kContent is
-// the client's, and a press anywhere else never reaches it.
+// Parts of a window. The border and caption belong to the compositor; only kContent belongs to the
+// client, and presses elsewhere never reach it.
 enum class Part {
   kNone,
   kContent,
@@ -54,22 +53,21 @@ enum class Part {
   kBottomRight,
 };
 
-// Whether a part is one a drag resizes, which is every edge and every corner.
+// Whether a drag on this part resizes: every edge and corner does.
 bool resizes(Part part);
 
-// Which of a frame's edges a part moves. A corner moves one of each, an edge moves one, and
-// everything else moves none. Here rather than beside the Seat because both it and the Layout ask:
-// one turns a pointer into a dragged edge and the other decides what that edge divides.
+// Which frame edges a part moves: one of each for a corner, one for an edge, and none otherwise.
+// Here rather than in the Seat because both the Seat and the Layout use it: one turns pointer
+// motion into a dragged edge, the other decides what that edge divides.
 bool movesLeftEdge(Part part);
 bool movesRightEdge(Part part);
 bool movesTopEdge(Part part);
 bool movesBottomEdge(Part part);
 
-// What a frame is told about the window inside it.
+// The window state a frame displays.
 //
-// `hovered` and `pressed` are never both set: a button being held down is not also merely pointed
-// at. Both follow the pointer while a button is held, because a press dragged off its button is one
-// being taken back. See Pointing in seat.h, which is where a caller gets them.
+// `hovered` and `pressed` are never both set. Both follow the pointer while a button is held, since
+// dragging a press off its button cancels it. See Pointing in seat.h, where callers get them.
 struct Chrome {
   std::string title;
   bool active = false;
@@ -84,14 +82,12 @@ struct Chrome {
 // between the content and border. Drawing needs no I/O and can be tested on the host.
 class Frame {
 public:
-  // The Windows 2000 metrics, in logical units at a scale of 1.0, and they are that system's own
-  // numbers rather than numbers that look about right: an eighteen-unit caption, buttons sixteen
-  // across and fourteen down -- wider than they are tall -- inset two from the right, two of gap
-  // before close, and a sixteen-unit icon at the left. The glyph cell is sixteen tall and sits
-  // inside the caption with a unit above and below it.
+  // Windows 2000's own metrics, in logical units at scale 1.0: an 18-unit caption, buttons 16 wide
+  // and 14 tall inset 2 from the right with a 2-unit gap before close, and a 16-unit icon at the
+  // left. The glyph cell is 16 tall with one unit above and below it in the caption.
   //
-  // There is no maximize button. Windows are tiled, so a window already has all the room the screen
-  // can give it; see layout.h.
+  // There is no maximize button: windows are tiled and already have all the space available. See
+  // layout.h.
   static constexpr uint32_t kRing = 1;
   static constexpr uint32_t kRings = 4;
   static constexpr uint32_t kCaptionHeight = 18;
@@ -102,53 +98,51 @@ public:
   static constexpr uint32_t kIconSize = 16;
   static constexpr uint32_t kCaptionPadding = 2;
 
-  // And the size of the title, which is that system's number too: Tahoma Bold at eleven pixels in
-  // an eighteen-unit caption. The glyph cell the caption used to be built around was sixteen tall
-  // because a bitmap font is a cell; an outline is an em with an ascent above it, and eleven is
-  // what fits with a unit of air above and below the ink.
+  // The title size, also from Windows 2000: Tahoma Bold at 11 pixels in an 18-unit caption. An
+  // outline font's size is an em with ascent above it, and 11 fits with one unit of space above and
+  // below the ink.
   static constexpr uint32_t kTitleSize = 11;
 
-  // What a title that does not fit ends with. Three periods rather than U+2026, because a caption
-  // clipped at a proportional font's advance is already tight and one ellipsis glyph is narrower
-  // than the three dots a reader expects at that size.
+  // Suffix for a truncated title. Three periods rather than U+2026, since a single ellipsis glyph
+  // is narrower than the three dots a reader expects at this size.
   static constexpr const char *kEllipsis = "...";
 
-  // How far from a corner the grip that resizes both edges at once reaches along each of them.
+  // How far along each edge from a corner the two-edge resize grip extends.
   static constexpr uint32_t kCorner = 16;
 
-  // The smallest a tile may be, in logical units. Wide enough that the buttons and something of the
-  // title still fit, and tall enough for the caption and a line or two under it: a window shrunk to
-  // nothing is a window nobody can press close on.
+  // The minimum tile size in logical units: wide enough for the buttons and part of the title, and
+  // tall enough for the caption and a line or two below it, so the close button always remains
+  // usable.
   //
-  // Here rather than beside the Layout because it is a fact about the frame, and the Layout, which
-  // works in logical units, is what holds every tile to it.
+  // Defined here rather than in Layout because it is a property of the frame; the Layout, which
+  // works in logical units, enforces it on every tile.
   static constexpr uint32_t kMinimumWidth = 200;
   static constexpr uint32_t kMinimumHeight = 120;
 
-  // The face the title is drawn in may be null, and a frame with none draws everything but the
-  // title. That is not a convenience: the Compositor reads its font off the system volume and the
-  // frame tests on the build machine make their own, so a Frame that required one would be a Frame
-  // neither could construct until it had one. It is borrowed and has to outlive the frame.
+  // The title face may be null, in which case everything but the title is drawn. The Compositor
+  // reads its font from the system volume while the build machine's frame tests supply their own,
+  // so requiring one would prevent either from constructing a Frame until it had a font. Borrowed;
+  // must outlive the frame.
   //
-  // `pictures` is the Window icon set, icons/window.json, for the buttons' glyphs and the caption's
-  // icon. Null, or a set without one of them, leaves that picture out, for the same reason. Only
-  // read here: what the frame keeps are the icons it found, not the set.
+  // `pictures` is the Window icon set (icons/window.json), for button glyphs and the caption icon.
+  // If null, or missing an icon, that picture is omitted. Only read here; the frame keeps the icons
+  // it found, not the set.
   explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr,
                  const drawing::Icons *pictures = nullptr);
 
   uint32_t border() const { return border_; }
   uint32_t caption() const { return caption_; }
 
-  // What is left for the client, and the frame that would leave it. Empty for a frame with no room
-  // in it, which a caller has to have refused before it drew one.
+  // The client's area within a frame, and the frame that would produce a given content area. Empty
+  // for a frame with no room, which callers must reject before drawing.
   Rectangle content(const Rectangle &frame) const;
   Rectangle around(const Rectangle &content) const;
 
-  // The same two, in the output's pixels.
+  // The minimum size, in output pixels.
   uint32_t minimumWidth() const { return minimumWidth_; }
   uint32_t minimumHeight() const { return minimumHeight_; }
 
-  // The strip the title and the buttons are drawn in, inside the border, and what is in it.
+  // The caption strip inside the border, holding the title and buttons.
   Rectangle captionOf(const Rectangle &frame) const;
   Rectangle buttonOf(const Rectangle &frame, Part part) const;
   Rectangle iconOf(const Rectangle &frame) const;

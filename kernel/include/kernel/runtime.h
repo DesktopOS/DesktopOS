@@ -14,8 +14,8 @@
 #include <link.h>
 
 namespace desktop {
-// An image the kernel reads program headers out of: itself, and the executables it builds
-// processes from. Nothing is linked at run time, so this stops at the headers.
+// An ELF image the kernel reads program headers from: itself, and the executables it builds
+// processes from. Nothing is linked at run time, so this only handles headers.
 class ElfExecutable : private boost::noncopyable {
 public:
   ElfExecutable(const char *name, const void *image);
@@ -28,10 +28,10 @@ private:
   const ElfW(Ehdr) * ehdr_;
   static constexpr unsigned char kMClass = ELFCLASS64;
 
-  // The one machine this kernel will load an image for, which is the one it is itself built for --
-  // the first thing constructed with this class is the kernel's own image. Taken from the compiler
-  // rather than from the architecture headers because <kernel/runtime.h> is reached from user mode
-  // through the loader as well, where there is no <arch/...> on the path.
+  // The only machine type the kernel loads images for: its own (the first instance of this class is
+  // the kernel's own image). Taken from the compiler rather than architecture headers because
+  // <kernel/runtime.h> is also included from user mode through the loader, where <arch/...> is not
+  // available.
 #if defined(__x86_64__)
   static constexpr ElfW(Half) kMMachine = EM_X86_64;
 #elif defined(__aarch64__)
@@ -51,26 +51,22 @@ template <typename T, std::size_t N> constexpr std::size_t countof(T const (&)[N
 
 template <class T> bool isPowerOf2(T value) { return value && !(value & (value - 1)); }
 
-// The exponent of the smallest power of two that is not less than `value`. Zero for zero and for
-// one alike, so that a request for nothing and a request for one both name the smallest block an
-// allocator has.
+// The exponent of the smallest power of two not less than `value`. Zero for both zero and one, so
+// requests for nothing and for one both get the smallest block.
 template <class T> unsigned ceilLog2(T value) {
   return (value <= 1)
              ? 0
              : static_cast<unsigned>(64 - __builtin_clzll(static_cast<uint64_t>(value) - 1));
 }
 
-// Which bit of a word is the lowest one set. Undefined for zero, which every caller has already
-// ruled out by asking whether there was anything set at all.
+// Index of the lowest set bit. Undefined for zero, which every caller has already excluded.
 inline unsigned lowestSetBit(uint64_t value) {
   assert(value);
   return static_cast<unsigned>(__builtin_ctzll(value));
 }
 
-// The mask is widened to T before it is applied. Built from `alignment` alone it would be an
-// unsigned int, and masking a 64-bit value with it silently discards everything above bit 31 --
-// alignUp(0x7ffffffff000, 0x1000) came back as 0xfffff000. Every caller happened to pass a value
-// below 4 GB until user stacks turned up at the top of the lower half.
+// The mask is widened to T before use. Built from `alignment` alone it would be an unsigned int,
+// and masking a 64-bit value with it would silently clear everything above bit 31.
 template <class T> T alignDown(T value, unsigned alignment) {
   assert(isPowerOf2(alignment));
   return value & ~static_cast<T>(alignment - 1);
@@ -83,6 +79,6 @@ template <class T> T alignUp(T value, unsigned alignment) {
 } // namespace desktop
 
 namespace desktop::kernel {
-// The kernel's own image, which the exception unwinder and the symbol lookup read headers out of.
+// The kernel's own image, read by the exception unwinder and symbol lookup.
 extern ElfExecutable KernelExecutable;
 } // namespace desktop::kernel

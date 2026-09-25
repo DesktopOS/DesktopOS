@@ -96,11 +96,11 @@ public:
     executor_.spawn(configure());
     executor_.spawn(clock());
 
-    // Here rather than after the first frame, although reaching the power service starts a process
-    // and that work would sit better after the desktop is drawn. Everything that opens a service
-    // builds an RPC client on the one bootstrap channel, and two of those reading it at once take
-    // each other's replies -- so this has to be while nothing else is opening anything. The window
-    // above is already open by here, and the power menu cannot be asked for until the bar is drawn.
+    // Opened here rather than after the first frame, although starting the power service would be
+    // better deferred until the desktop is drawn. Every service open builds an RPC client on the
+    // single bootstrap channel, and two reading it at once take each other's replies, so this must
+    // happen while nothing else is opening anything. The window above is already open, and the
+    // power menu cannot be requested until the bar is drawn.
     executor_.spawn(power());
   }
 
@@ -187,8 +187,8 @@ private:
         }
       }
 
-      // The launcher's field is the one thing on the bar with a cursor of its own. A refusal leaves
-      // the cursor as it was, which is nothing to stop for.
+      // The launcher's field is the only element on the bar with its own cursor. A refusal leaves
+      // the cursor unchanged, which is harmless.
       if (auto wanted = tree_.cursor(); wanted != cursor_) {
         cursor_ = wanted;
         (void)co_await window_.setCursor(wanted);
@@ -217,9 +217,9 @@ private:
       invalidate();
     }
   }
-  // The power service, opened once and kept. Absent on a machine with none, which is a shell with
-  // no battery reading and no power button -- the menu still works, because what it asks for is a
-  // stop and that is what the service is for.
+  // The power service, opened once and kept. Absent on a machine without one, meaning no battery
+  // reading or power button; the menu still works, since it only requests a shutdown, which is what
+  // the service provides.
   base::Async<rpc::Power::Client *> reachPower() {
     if (powerReached_) {
       co_return powerClient_.get();
@@ -238,7 +238,7 @@ private:
     registryTransport.stop();
 
     if (!opened.ok()) {
-      base::logError("The power service could not be reached (%ld).",
+      base::logError("Could not reach the power service (%ld).",
                      static_cast<long>(opened.status()));
       co_return nullptr;
     }
@@ -251,9 +251,8 @@ private:
     co_return powerClient_.get();
   }
 
-  // Reads the machine's power and redraws the bar. Called once at start and whenever the service
-  // says something moved -- what arrives is that it moved and not what it moved to, so this is what
-  // a watcher does about being told.
+  // Reads the power state and redraws the bar. Called at startup and whenever the service reports a
+  // change; the notification says only that something changed, so this rereads everything.
   base::Async<bool> readPower() {
     auto *power = co_await reachPower();
     if (!power) {
@@ -268,8 +267,8 @@ private:
     auto listed = answered.results().getBatteries();
     model_.battery = false;
 
-    // The first installed one. A machine with two is a machine wanting a reading per battery, and
-    // a bar with room for one icon is not where that decision gets made.
+    // The first installed battery. A machine with two would want a reading per battery, and a bar
+    // with room for one icon is not the place to decide how.
     for (auto reading : listed) {
       if (!reading.getInstalled()) {
         continue;
@@ -304,7 +303,7 @@ private:
       }
 
       if (!answered.ok()) {
-        base::logError("Watching the machine's power stopped with %ld.",
+        base::logError("Watching the power state failed with %ld.",
                        static_cast<long>(answered.status()));
         co_return;
       }
@@ -318,8 +317,8 @@ private:
         break;
 
       case ::Power::Event::POWER_BUTTON:
-        // A question rather than an instruction. Somebody may have leant on it, and a machine that
-        // stopped because of that is a machine that lost whatever was open.
+        // A prompt rather than an action: the button may have been pressed accidentally, and
+        // stopping would lose whatever was open.
         executor_.spawn(openSurface(true));
         break;
 
@@ -340,26 +339,25 @@ private:
       co_return;
     }
 
-    // Answers only when it did not work, so the code after this is the failure path and nothing
-    // else. See services/power.md.
+    // Returns only on failure, so the code after this is the failure path. See services/power.md.
     long error = 0;
     if (restarting) {
       auto request = power->restartRequest();
-      request.setReason("asked for from the desktop");
+      request.setReason("requested from the desktop");
       error = static_cast<long>((co_await request.send()).status());
     } else {
       auto request = power->shutdownRequest();
-      request.setReason("asked for from the desktop");
+      request.setReason("requested from the desktop");
       error = static_cast<long>((co_await request.send()).status());
     }
 
-    base::logError("The machine will not %s (%ld).", restarting ? "restart" : "stop", error);
+    base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown", error);
     status_ = restarting ? "Could not restart" : "Could not shut down";
     invalidate();
   }
 
-  // Opens the power menu, or the dialog the power button raises. One surface at a time: the second
-  // request replaces what is showing rather than stacking on it.
+  // Opens the power menu, or the dialog the power button raises. One surface at a time: a second
+  // request replaces what is showing rather than stacking.
   base::Task openSurface(bool dialog) {
     Work held(*this);
     closeSurface();
@@ -378,8 +376,8 @@ private:
       co_return;
     }
 
-    // Under the icon that opened it, right-aligned to it, or centred for the dialog. The compositor
-    // holds whatever is asked for inside the screen, so neither has to know how large that is.
+    // Below the icon that opened it and right-aligned to it, or centered for the dialog. The
+    // compositor clamps the requested rectangle to the screen, so neither needs the screen size.
     int32_t x = 0;
     int32_t y = 0;
     if (dialog) {
@@ -439,8 +437,8 @@ private:
       }
 
       for (const auto &event : events) {
-        // Losing the focus is what dismisses a menu. A press elsewhere makes that window the one
-        // being typed at, which is the compositor's decision and reaches here as this.
+        // Losing focus dismisses a menu. A press elsewhere focuses that window, which the
+        // compositor decides and reports here.
         if (event.kind == window::Input::kUnfocused || event.kind == window::Input::kClose) {
           closeSurface();
           co_return;
@@ -486,8 +484,8 @@ private:
 
         auto &canvas = *raster->getCanvas();
 
-        // Its own edge, because an overlay wears no compositor frame. Without it a menu is a patch
-        // of the same colour as the panel with nothing saying where it ends.
+        // The overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
+        // would be an unbounded patch of the panel's color.
         canvas.clear(drawing::opaque(ui::theme::face));
         surfaceTree_.layout(configuration.width, configuration.height, 8);
         if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, scale_ / 120.0f)) {
@@ -518,21 +516,21 @@ private:
       }
 
       if (smoke_) {
-        // Both surfaces have drawn, which is the whole of what a smoke run is for.
+        // Both surfaces have drawn, which is all a smoke run checks.
         base::logInfo("The power menu is drawn.");
         stop();
       }
     }
 
-    // The last of the two loops puts it away. Both hold the pointer they started with, so a surface
-    // that was replaced while one of them was waiting is not the one either of them closes.
+    // The second loop to finish releases the surface. Each holds the pointer it started with, so a
+    // surface replaced while one waited is not closed by either.
     if (surface_.get() == surface) {
       surface_->close();
       surface_.reset();
     }
   }
 
-  // The face and the glyph cache both windows draw with, made at the scale the compositor gave.
+  // The font face and glyph cache both windows draw with, at the compositor's scale.
   bool sizeText(uint32_t scale) {
     if (text_ && (scale_ == scale)) {
       return true;
@@ -584,9 +582,9 @@ private:
         auto label = [&](std::string_view value, int x, int y) {
           text_->draw(canvas, value, x * scale, y * scale, drawing::opaque(0x182535));
         };
-        // The whole width, because the bar is one row now: the launcher on the left, a spacer,
-        // then the clock and the icons against the right edge. Nothing here is placed by hand any
-        // more, which is what gives the icons hit testing.
+        // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
+        // clock and icons at the right edge. Nothing is positioned manually, which gives the icons
+        // hit testing.
         tree_.layout(configuration.width, configuration.height, 4);
         if (!ui::paint(canvas, tree_, *text_, pictures_, scale)) {
           fail("Could not paint the bar");
@@ -613,10 +611,10 @@ private:
         presented_ = true;
         base::logInfo("Desktop shell is ready.");
 
-        // A smoke run goes on to open the power menu and stops once that has drawn, so that what it
-        // proves is the whole of what the bar can do: the panel, the overlay under the icon that
-        // opens it, and both of them painted. Stopping at the bar would leave the overlay path with
-        // nothing exercising it. See apps/shell/README.md.
+        // A smoke run then opens the power menu and stops once it has drawn, so it covers
+        // everything the bar does: the panel, the overlay under the icon that opens it, and both
+        // painted. Stopping at the bar would leave the overlay path untested. See
+        // apps/shell/README.md.
         if (smoke_) {
           executor_.spawn(openSurface(false));
           continue;
@@ -624,7 +622,7 @@ private:
       }
     }
   }
-  // How tall the panel is, and how far below it the power-button dialog sits. The first is the
+  // The panel height, and how far below it the power-button dialog sits. The first is the
   // compositor's reservation; see apps/shell/README.md.
   static constexpr float kBarHeight = 36;
   static constexpr float kDialogDrop = 48;
@@ -638,8 +636,8 @@ private:
   std::coroutine_handle<> waiter_;
   base::Timer timer_;
 
-  // The menu or the dialog, when one is showing. One at a time, and both are overlays: a surface
-  // above the tiled windows that takes room from nothing. See services/windows.md.
+  // The menu or dialog, when one is showing. One at a time, both overlays: surfaces above the tiled
+  // windows that take no space. See services/windows.md.
   std::unique_ptr<window::Window> surface_;
   ui::Tree surfaceTree_;
   ui::Input surfaceInput_;

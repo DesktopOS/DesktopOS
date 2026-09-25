@@ -21,17 +21,14 @@
 #include <testservice.rpc.h>
 #include <vector>
 
-// A service, which is a program a manifest declared rather than a program somebody launched.
+// A test service: a program declared by a manifest rather than launched directly.
 //
-// Nothing started this because it was asked for by name. Somebody opened "testservice", the Loader
-// read testservice.json at boot and knew that this program answers to it, and so this was built and
-// handed the channel its callers arrive on. It never asked to exist and does not know who wanted
-// it.
+// It is started on demand: when someone opens "testservice", the Loader, having read
+// testservice.json at boot, starts this program and hands it the channel its callers arrive on. It
+// does not know who asked.
 //
-// What it does with a caller is the same thing the Loader does with one: build a server on the
-// channel and go back to waiting. That is the whole of what a service is here -- one connection per
-// caller, all of them on one thread, because the channel a message arrived on is the only thing
-// that says who sent it.
+// It handles callers as the Loader does: a server per caller channel, all on one thread, since the
+// channel a message arrives on is the only identification of its sender.
 namespace {
 
 // Granting a range changes process permissions without accessing the ports.
@@ -44,9 +41,9 @@ struct Authority {
   desktop::ObjectType type = desktop::ObjectType::kNone;
 };
 
-// A handle's kind and rights are reported when it arrives over a channel, which is the one point a
-// receiver needs both. Move the startup handle through a private channel once so this test can
-// prove the manifest supplied exactly what it declared; the arrived handle is the one used below.
+// A handle's kind and rights are reported when it arrives over a channel. Moving the startup handle
+// through a private channel once lets this test verify the manifest supplied exactly what it
+// declared; the received handle is the one used below.
 Authority inspectAuthority() {
   auto system = desktop::base::systemHandle();
   if (!system.isValid()) {
@@ -104,7 +101,7 @@ public:
 
     auto ioPorts = desktop::base::ioPortsGrant(system_, kPortBase, kPortCount);
 
-    // One past the last port there is, which is the argument check rather than the rights check.
+    // One past the last port, which fails the argument check rather than the rights check.
     auto ioPortsInvalid = desktop::base::ioPortsGrant(system_, 0xffff, 2);
 
     context.results().setIoPorts(static_cast<int64_t>(ioPorts));
@@ -122,11 +119,10 @@ private:
   desktop::SystemHandle system_;
 };
 
-// The other half: what the Loader says to this process when somebody opened its name.
+// The Provider implementation: what the Loader calls when someone opens this service's name.
 //
-// Each connect carries one caller's channel and nothing else -- not who they are, not what they
-// want. There is nothing else to carry: the channel is the identity, so having it is the whole of
-// knowing who is asking.
+// Each connect carries only one caller's channel. The channel is the caller's identity, so nothing
+// else is needed.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, TestServiceImplementation &service)
@@ -134,12 +130,11 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto channel = context.paramHandles.client;
-    desktop::base::logDebug("Given a caller on channel %llu.",
+    desktop::base::logDebug("New caller on channel %llu.",
                             static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
-    // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
-    // collects them: this process ends when the machine has no further use for it, and what it
-    // holds goes with it.
+    // Kept, since the server reads the channel from a coroutine that outlives this call. Never
+    // collected; this process runs until shutdown.
     auto server = std::make_unique<desktop::rpc::TestService::Server>(executor_, channel, service_);
     server->start();
     callers_.push_back(std::move(server));
@@ -156,11 +151,11 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  // The channel this was started to answer on. A program that finds nothing here was launched
-  // rather than declared, and has nobody to serve.
+  // The channel to serve on. A program without one was launched directly rather than declared, and
+  // has no callers.
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
@@ -183,11 +178,11 @@ int main(int, char *argv[], char *[]) {
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
-  desktop::base::logDebug("Answering on channel %llu.",
+  desktop::base::logDebug("Serving on channel %llu.",
                           static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
 
   TestServiceImplementation service(authority.handle);
@@ -195,10 +190,10 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, provided);
   server.start();
 
-  // And never comes back. A service is there to be there; there is no moment at which the last
-  // caller has called. The Loader ends this process by ending it, not by asking it to stop.
+  // Never returns. A service has no point at which its last caller has called; the Loader
+  // terminates the process rather than asking it to stop.
   executor.run();
 
-  desktop::base::logError("Stopped answering, which should not have happened.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -9,8 +9,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # what a program answers with goes to a console instead.
 
 enum Level {
-  # The order is the order. A filter keeps everything at or above the level it was set to, so a
-  # value added here would have to go in its place rather than at the end.
+  # The order matters: a filter keeps everything at or above its level, so a new value must be
+  # inserted in order rather than appended.
   trace @0;
   debug @1;
   info @2;
@@ -20,20 +20,19 @@ enum Level {
 }
 
 interface Logger {
-  # Says one line. Already formatted, because the arguments were the caller's and only the caller
-  # knows how long they live.
+  # Logs one line, already formatted, since the arguments belong to the caller and only it knows
+  # their lifetimes.
   #
-  # One way, which is the whole reason $oneWay exists: a caller whose speed is set by the logger's
-  # is worse than a line that went missing, so a full channel drops this rather than blocking. What
-  # comes back is whether the message was written and nothing about what was done with it.
+  # One-way: a caller slowed to the logger's speed is worse than a dropped line, so a full channel
+  # drops this rather than blocking. The result says only whether the message was written.
   write @0 (level :Level, tag :Text, message :Text) -> () $Rpc.oneWay;
 
-  # What is kept, for a tag or -- with an empty tag -- for everything that has no rule of its own.
-  # This is the same decision the configuration file makes, reachable at run time so that turning a
-  # driver up does not mean rebooting the machine it is misbehaving on.
+  # Sets the level kept for a tag, or with an empty tag, for everything without its own rule. The
+  # same setting as the configuration file, adjustable at run time so turning up a misbehaving
+  # driver's logging needs no reboot.
   setLevel @1 (tag :Text, level :Level) -> ();
 
-  # What is in force for a tag, which is its own rule or the default. Answered rather than assumed
-  # so that a caller can skip building a line nobody will keep.
+  # The level in force for a tag: its own rule or the default. Queried rather than assumed so
+  # callers can skip formatting lines that will be dropped.
   levelOf @2 (tag :Text) -> (level :Level);
 }

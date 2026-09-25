@@ -11,8 +11,8 @@
 namespace desktop::kernel {
 namespace {
 
-// How many blocks of each order the test takes at once. Four, because merging a pair from the
-// lower side and merging it from the upper side are different paths and four blocks exercise both.
+// Blocks of each order held at once. Four, because merging a pair from the lower side and from the
+// upper side are different paths, and four blocks exercise both.
 constexpr size_t kBlocksPerOrder = 4;
 
 struct Snapshot {
@@ -32,9 +32,8 @@ void takeSnapshot(Snapshot &snapshot) {
   }
 }
 
-// Every block of every order the test holds, written over with a value that names the order and
-// then read back. Two blocks that overlap is the failure this catches, and it is the one failure
-// that leaves every counter looking right.
+// Writes a value identifying the order into every held block and reads it back. This catches
+// overlapping blocks, the one failure that leaves every counter correct.
 void fillAndCheck(const physaddr_t *blocks, unsigned order) {
   for (size_t i = 0; i < kBlocksPerOrder; ++i) {
     if (blocks[i] % bytesInOrder(order)) {
@@ -60,15 +59,13 @@ void fillAndCheck(const physaddr_t *blocks, unsigned order) {
 }
 } // namespace
 
-// Runs once, from initializeMemory, on a heap nothing has touched yet. That is what lets it assert
-// that every block count comes back exactly as it was: a free page total returning to where it
-// started is necessary but says nothing, because a heap that has shattered into a thousand
-// single pages has exactly the total it began with.
+// Runs once, from initializeMemory, on an untouched heap, so it can assert that every block count
+// returns exactly to its starting value. The free page total alone proves nothing: a heap shattered
+// into single pages has the same total.
 void physicalSelfTest() {
-  // Static rather than automatic. A Snapshot is kMaxRegions by kOrderCount counters, and two of
-  // them are several times what InitialStack holds -- the overflow lands in whatever .bss follows
-  // the stack, and surfaces much later as a fault on an unrelated processor. This runs once, from
-  // the boot processor, before there is anything else to race with.
+  // Static rather than on the stack: a Snapshot is kMaxRegions by kOrderCount counters, and two
+  // exceed InitialStack several times over; the overflow would corrupt the .bss after the stack and
+  // fault much later on another processor. Runs once, on the boot processor, with nothing to race.
   static Snapshot before;
   static Snapshot after;
 
@@ -84,8 +81,7 @@ void physicalSelfTest() {
         blocks[taken] = allocatePages(order, false, kNoAddressLimit);
       }
     } catch (OutOfMemoryException &) {
-      // A machine too small for this order, which is not a failure. Give back what was taken and
-      // stop climbing.
+      // The machine is too small for this order, which is fine. Free what was taken and stop.
       for (size_t i = 0; i < taken; ++i) {
         freePage(blocks[i]);
       }
@@ -96,7 +92,7 @@ void physicalSelfTest() {
     fillAndCheck(blocks, order);
     highest = order;
 
-    // Out of order, so that a block is merged with its buddy from both directions.
+    // Out of order, so blocks merge with their buddies from both directions.
     freePage(blocks[2]);
     freePage(blocks[0]);
     freePage(blocks[3]);
@@ -113,7 +109,7 @@ void physicalSelfTest() {
 
   freePage(zeroed);
 
-  // A bounded request comes from below the bound, on a machine that has memory below it.
+  // A limited request is satisfied from below the limit, if the machine has memory there.
   if (Regions[0].base < 0x100000000) {
     auto low = allocatePages(0, false, 0x100000000);
     if (low >= 0x100000000) {

@@ -1,27 +1,18 @@
 #############################################################
 #   Desktop Kernel
 #
-#   Ported from kernel/Makefile. The old build discovered sources with
-#   $(shell find ...) and tracked headers by depending on *every* file under
-#   kernel-include/, common-include/desktop/ and kernel/include/ -- so any header
-#   edit rebuilt ~700 objects, while edits under the vendored libc and libc++
-#   copies were not tracked at all. Sources are now listed explicitly and Ninja
-#   tracks headers properly. (kernel-include/ is gone; its contents are the
-#   <kernel/...> half of kernel/include/.)
+#   Sources are listed explicitly; Ninja tracks header dependencies.
 #############################################################
 
 kernel_src = meson.current_source_dir()
 kernel_build = meson.current_build_dir()
 
-# The old build ran the compiler from inside kernel/, so __FILE__ expanded to
-# e.g. "machine/pc/main.cpp". Meson compiles from the build directory and passes
-# "../kernel/machine/pc/main.cpp", which would otherwise show up in every serial
-# debug line (DbgPrintf uses __FILE__). Rewrite just the macro, not the debug
-# info paths -- gdb and clangd still need the real ones.
-# The submodule entries do the same job for the runtime libraries, keeping
-# assert() and __libcpp_verbose_abort strings at "libcxx/locale.cpp" rather
-# than "../external/llvm-project/libcxx/src/locale.cpp". These paths are long
-# enough that leaving them raw measurably inflates .rodata.
+# Meson compiles from the build directory, so __FILE__ would expand to
+# "../kernel/machine/pc/main.cpp" in every DbgPrintf line. Rewrite the macro
+# (not the debug info paths, which gdb and clangd need) to "machine/pc/main.cpp".
+# The submodule entries do the same for the runtime libraries, so assert() and
+# __libcpp_verbose_abort strings say "libcxx/locale.cpp" rather than the full
+# path; the long paths measurably inflate .rodata.
 kernel_file_prefix = [
   '-fmacro-prefix-map=../kernel/=',
   '-fmacro-prefix-map=../external/llvm-project/libcxx/src/=libcxx/',
@@ -161,8 +152,7 @@ kernel_upstream_asm_sources = []
 # Machine and architecture sources
 #
 # Adding a target means adding directories and one entry in the selection
-# above rather than editing the source lists here -- which is the whole point
-# of the split.
+# above, not editing the source lists here.
 #
 # Each subdir appends to the four source lists. Meson runs a subdir() in the
 # same variable scope, so `kernel_cpp_sources += files(...)` there does the
@@ -183,12 +173,10 @@ kernel_upstream_asm_sources += libunwind_asm_sources
 #############################################################
 # Object groups
 #
-# One static_library per distinct flag set, mirroring the old pattern rules.
-# These archives are never linked by Meson -- they exist only so `ar` collects
-# the objects for the real ld invocation below.
+# One static_library per distinct flag set. Meson never links these; they only
+# collect objects for the ld invocation below.
 #############################################################
 
-# Makefile: $(CPP)/$(CC) $(kernel_flags) -I. -Iinclude $(kernel_include) -c
 kernel_main = static_library(
   'kernel_main',
   # The generated dispatch table joins the portable sources; it is the kernel
@@ -281,13 +269,8 @@ kernel_libc = static_library(
   ],
 )
 
-# Makefile: $(AS) $(kernel_flags) -Iunwind -Iinclude
-#
-# The old build used `AS` here, which was built from preproc_flags rather than
-# c_flags, so these six files were assembled WITHOUT -nostdlibinc -- leaving the
-# host macOS /usr/include on the search path of a freestanding cross build. They
-# now use c_flags like every other group. (-fvisibility=hidden comes along with
-# it and is inert for assembly.)
+# Assembly uses c_flags like every other group, so -nostdlibinc keeps host
+# headers off the search path. (-fvisibility=hidden has no effect on assembly.)
 kernel_asm_include = [
   '-I' + libunwind_src,
   '-I' + kernel_src / 'include',
@@ -356,9 +339,8 @@ kernel_bin = custom_target(
     link_script,
     '--eh-frame-hdr',
     '--gc-sections',
-    # Nothing extends a kernel class after the link: the only ELF images the
-    # kernel loads are processes, into address spaces of their own, and it has
-    # carried no loadable drivers since they were removed.
+    # Nothing extends a kernel class after the link: the kernel only loads
+    # processes, into their own address spaces, and has no loadable drivers.
     '--lto-whole-program-visibility',
     '--whole-archive',
     '@INPUT@',

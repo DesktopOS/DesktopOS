@@ -23,77 +23,68 @@ namespace desktop::kernel {
 class Channel;
 typedef boost::intrusive_ptr<Channel> ChannelRef;
 
-// One message, as it waits between being written and being read.
+// One queued message.
 //
 // The payload is a plain allocation rather than a vector because it is written once and read once:
-// resize would zero every one of up to sixty-four thousand bytes immediately before the copy from
-// user space overwrites them, which is a pass over the whole message that buys nothing. It is also
-// why nothing here is ever copied -- a message is moved onto the queue and moved off it, so the
-// bytes cross the user and kernel boundary once in each direction and are not touched in between.
+// resize would zero up to 64 KiB just before the copy from user space overwrites it. Messages are
+// moved onto and off the queue, never copied, so the bytes cross the user/kernel boundary once in
+// each direction.
 struct ChannelMessage {
   std::unique_ptr<uint8_t[]> data;
   size_t size = 0;
   std::vector<TransferredHandle> handles;
 };
 
-// What the two ends of a channel share. The ends are separate objects so that each can be named
-// and waited on by itself, which means they cannot hold references to one another -- two objects
-// pointing at each other are a cycle that reference counting does not collect. This is held by
-// both instead, and holds the queues.
+// State shared by a channel's two ends. The ends are separate objects so each can be named and
+// waited on, so they cannot reference each other (reference counting cannot collect the cycle).
+// Both reference this instead, and it holds the queues.
 //
-// Each side is what has been written *to* that end and is waiting to be read from it, which is why
-// a writer works on the far side and a reader on its own.
+// Each side holds what was written to that end and waits to be read from it, so a writer uses the
+// far side and a reader its own.
 struct ChannelSide {
   std::deque<ChannelMessage> messages;
   size_t queuedBytes = 0;
 
-  // Not a reference, because a reference back from here is the cycle described above. It is what a
-  // writer signals the far end through, and it is null once that end has been destroyed.
+  // Not a reference, since that would recreate the cycle. A writer signals the far end through
+  // this; it is null once that end is destroyed.
   //
-  // Reaching it is safe only under the lock below and only without taking a reference on it. An
-  // end whose last reference has gone is inside ~Channel, blocked on that lock before it has
-  // touched anything, so its Object members are intact for as long as the lock is held; taking a
-  // reference instead would raise it back off zero and destroy the object twice.
+  // Only safe to use under the lock below and without taking a reference. An end whose last
+  // reference is gone is in ~Channel, blocked on that lock before touching anything, so its Object
+  // members stay intact while the lock is held. Taking a reference would raise the count from zero
+  // and destroy the object twice.
   Channel *endpoint = nullptr;
 };
 
 struct ChannelCore {
-  // One lock for both sides rather than one each. A write reads the far side and the near one --
-  // it refuses to send a channel its own ends, which means asking what both of them are -- so a
-  // lock per side would be two acquisitions in an order the other end takes in reverse.
+  // One lock for both sides. A write examines both (it refuses to send a channel its own ends), so
+  // a lock per side would be taken in opposite orders by the two ends.
   //
   // The far end's object lock nests inside this, since a writer signals while holding it. Nothing
-  // takes this while holding an object lock, so that direction is the only one there is.
+  // takes this while holding an object lock.
   Spinlock lock;
   ChannelSide sides[2];
 };
 
 typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 
-// One end of a bi-directional transport carrying bytes and handles.
+// One end of a bidirectional transport for bytes and handles, reachable only through a handle.
 //
-// A handle is the only way to reach one, and it belongs to whoever holds a handle rather than to a
-// process.
-//
-// A channel is created kWaitableSync and the signal count is the number of messages waiting to be
-// read from this end, exactly as a port's is: a write signals the far end once, and a read claims
-// one signal before it takes anything. That is what will let a thread wait on a channel rather
-// than asking it repeatedly, once there is a call that waits on a handle.
+// The signal count is the number of messages waiting to be read from this end, as with a port: a
+// write signals the far end once, and a read claims one signal before taking a message, so threads
+// can wait on a channel instead of polling.
 class Channel : public Object {
 public:
-  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler
-  // that resolved a channel can only check a channel's rights.
+  // Rights a handle to a channel can carry. HandleTable::lookup reads the type from here.
   using Rights = ChannelRights;
 
   ObjectType type() const override { return ObjectType::kChannel; }
 
-  // The largest message the interface accepts. Checked by the handler rather than here, because
-  // refusing a request is the interface's business and both halves of the limit are documented in
-  // common-include/base/system/channel.h.
+  // The largest message the interface accepts. Enforced by the handler, since refusing requests is
+  // the interface's job; both limits are documented in common-include/base/system/channel.h.
   static constexpr size_t kMaxMessageSize = 65536;
   static constexpr size_t kMaxMessageHandles = 64;
 
-  // Both ends at once, since neither is useful without the other and nothing else can make one.
+  // Creates both ends, since neither is useful alone.
   static void create(ChannelRef &end0, ChannelRef &end1);
 
   ~Channel();
@@ -101,65 +92,60 @@ public:
   enum class SendResult {
     kWritten,
 
-    // The far end is gone, so there is nobody the message could ever reach.
+    // The far end is gone, so the message can never be delivered.
     kPeerClosed,
 
-    // The far end has as much queued as it is allowed. An ordinary answer rather than a failure:
-    // it says the reader has stopped keeping up, which the writer can act on.
+    // The far end's queue is at its limit. Not a failure: it tells the writer the reader has fallen
+    // behind.
     kFull,
 
-    // The three ways the handles named with the message can be refused, which are
-    // HandleTable::TakeResult's.
+    // The three ways the message's handles can be refused, matching HandleTable::TakeResult.
     kNoHandle,
     kNoTransferRight,
     kRefusedHandle
   };
 
-  // Queues a message for the far end and tells it there is one.
+  // Queues a message for the far end and signals it.
   //
-  // The handles named by `values` are taken out of `table` inside the same critical section that
-  // queues the message. The table arrives here rather than the caller emptying it first because a
-  // write that fails must leave the sender holding exactly what it held: putting a handle back
-  // would give it a new value, which a call that did nothing has no business doing.
+  // The handles named by `values` are removed from `table` in the same critical section that queues
+  // the message, so a failed write leaves the sender with exactly the handles it had; putting a
+  // handle back would give it a new value.
   //
-  // `message.handles` must already have room for `count` of them, so that nothing allocates while
-  // the lock is held.
+  // `message.handles` must already have room for `count` handles, so nothing allocates under the
+  // lock.
   SendResult send(ChannelMessage &&message, HandleTable &table, const handle *values, size_t count);
 
   enum class ReceiveResult {
     kRead,
 
-    // Nothing queued, and the far end may yet write something.
+    // Nothing queued, but the far end may still write.
     kEmpty,
 
-    // Nothing queued and nothing coming. Everything already written is read out first, so this
-    // means the far end is gone rather than that it has gone quiet.
+    // Nothing queued and nothing coming: everything already written has been read, and the far end
+    // is gone.
     kPeerClosed,
 
-    // The message at the head does not fit what the caller offered. It stays where it is, and
-    // `size` and `handles` say what it would take to read it.
+    // The head message does not fit what the caller offered. It stays queued, and `size` and
+    // `handles` report what it needs.
     kTooLarge
   };
 
-  // Takes the message at the head, if it fits in `maxSize` bytes and `maxHandles` handles.
-  // `size` and `handles` come back as the message's own, whether it was taken or was too large for
-  // what was offered.
+  // Takes the head message if it fits in `maxSize` bytes and `maxHandles` handles. `size` and
+  // `handles` receive the message's actual size and handle count either way.
   //
-  // This does not wait. A channel is read by someone who has been told there is something there or
-  // who is willing to ask again, which is what the interface describes.
+  // Does not wait; callers either have been notified or will retry, as the interface describes.
   ReceiveResult receive(ChannelMessage &message, size_t maxSize, size_t maxHandles, size_t &size,
                         size_t &handles);
 
-  // Puts a message taken by receive() back where the next reader will find it, for a caller that
-  // could not deliver it. The queue is not a ring, so unlike a port this cannot fail and needs
-  // nothing held back for it: what is handed back was counted against the bound until a moment
-  // ago, and the bound is allowed to be over by what is in flight.
+  // Puts a message back at the head for the next reader, when the caller could not deliver it.
+  // Unlike a port, the queue is not a ring, so this cannot fail and needs nothing reserved: the
+  // message counted against the limit a moment ago, and the limit may be exceeded by messages in
+  // flight.
   void returnMessage(ChannelMessage &&message);
 
 private:
-  // How much a writer may leave waiting at one end. Both are needed: the message count is what
-  // stops many small messages, and the byte count is what stops a few large ones. A writer that
-  // reaches either is one whose reader has stopped keeping up.
+  // Limits on what may wait at one end: the message count limits many small messages and the byte
+  // count a few large ones. A writer reaching either has a reader that has fallen behind.
   static constexpr size_t kMaxMessages = 256;
   static constexpr size_t kMaxQueuedBytes = 1024ull * 1024;
 
@@ -167,7 +153,7 @@ private:
 
   ChannelCoreRef core_;
 
-  // Which side of the core is this end's. A reader takes from it and a writer fills the other.
+  // Which side of the core belongs to this end. Readers take from it; writers fill the other.
   unsigned index_;
 };
 } // namespace desktop::kernel

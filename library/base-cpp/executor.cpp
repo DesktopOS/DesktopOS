@@ -11,9 +11,8 @@
 
 namespace desktop::base {
 
-// Through the system call rather than through Port::create, because an executor that has no port
-// says so through valid() and leaves the caller to decide. Everything past construction is where
-// this class raises.
+// Uses the system call directly rather than Port::create, so a failure is reported through valid()
+// and the caller decides. Past construction, this class throws.
 Executor::Executor() {
   PortHandle port;
   if (portCreate(&port) == SystemCallError::kSuccess) {
@@ -26,8 +25,7 @@ void Executor::ready(std::coroutine_handle<> handle) {
     return;
   }
 
-  // Nowhere to put it, so it runs here. Deeper on the stack than it would have been, which is the
-  // price of never dropping one.
+  // The queue is full, so it runs here, deeper on the stack, rather than being dropped.
   if (count_ == kQueued) {
     handle.resume();
     return;
@@ -45,8 +43,8 @@ void Executor::run(void (*stray)(const PortPacket &)) {
   running_ = true;
 
   while (running_) {
-    // Everything that can run without the kernel, first and until there is none. A continuation
-    // resuming another is a call and a return, and only a wait is a trap.
+    // Run everything that does not need the kernel first. Resuming one continuation from another is
+    // a call and return; only waiting traps.
     while (count_ && running_) {
       auto handle = queued_[head_];
       head_ = (head_ + 1) % kQueued;
@@ -58,8 +56,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
       break;
     }
 
-    // One trap for as many completions as are there, so the cost of asking is divided by however
-    // many came back rather than paid per continuation.
+    // One trap collects as many completions as are available, spreading its cost across them.
     PortPacket packets[16];
     size_t count = 16;
     if (portWait(port_, packets, &count, -1) != SystemCallError::kSuccess) {
@@ -69,8 +66,8 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     for (size_t i = 0; i < count; ++i) {
       const auto &packet = packets[i];
 
-      // Anything the kernel did not produce is not a key this may follow. The type is what says so,
-      // and portSend refuses to let a program forge one that claims otherwise.
+      // Only kernel-generated packets carry a key this may follow. The type identifies them, and
+      // portSend does not let a program forge that type.
       if (packet.type != PortPacket::Type::kSignal) {
         if (stray) {
           stray(packet);
@@ -81,8 +78,8 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
       auto *operation = reinterpret_cast<Operation *>(packet.key);
 
-      // The coroutine that was waiting on this is gone, and this packet is the one its await could
-      // not take back. Nothing to resume, and this is the last thing that will ever name it.
+      // The waiting coroutine is gone, and this is the packet its await could not cancel. Nothing
+      // to resume, and nothing else refers to the operation.
       if (operation->abandoned) {
         delete operation;
         continue;
@@ -108,9 +105,9 @@ void Executor::drain() {
 bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {
   operation_ = new (std::nothrow) Operation();
 
-  // False resumes straight away, which is what anything that could not be waited for should do: the
-  // status is already the reason, and a coroutine suspended on a packet nobody will send would
-  // never run again.
+  // False resumes immediately, as anything that could not be waited for should: the status already
+  // holds the reason, and a coroutine suspended on a packet that will never arrive would never run
+  // again.
   if (!operation_) {
     status_ = SystemCallError::kNoMemory;
     return false;
@@ -135,23 +132,22 @@ Awaitable::~Awaitable() {
     return;
   }
 
-  // The binding said it was over, so nothing else can name this.
+  // The binding reported that it ended, so nothing else refers to this.
   if (operation_->status == SystemCallError::kCanceled) {
     delete operation_;
     return;
   }
 
-  // Taken back, because a counting source is a level: it can report again between the packet that
-  // woke this coroutine and the coroutine reaching here, and that report names an operation the
-  // frame is about to stop holding.
+  // Cancelled explicitly, because a counting source is level-triggered: it can report again between
+  // the packet that woke this coroutine and this point, naming an operation the frame is about to
+  // release.
   auto error = objectWaitCancel(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_));
   if (error == SystemCallError::kSuccess) {
     delete operation_;
     return;
   }
 
-  // A packet is already on its way and nothing can recall it. The executor throws this away when it
-  // arrives.
+  // A packet is already in flight and cannot be recalled. The executor discards it on arrival.
   operation_->abandoned = true;
 }
 
@@ -174,8 +170,8 @@ void AsyncMutex::Awaiter::await_suspend(std::coroutine_handle<> waiter) {
   mutex_.waiters_.push_back(waiter);
 }
 
-// Stays locked while a waiter is queued: ownership passes to it directly, so a coroutine that asks
-// for the lock between the queueing and the resumption cannot take it first.
+// Stays locked while a waiter is queued: ownership passes directly to it, so a coroutine that asks
+// for the lock between queueing and resumption cannot take it first.
 void AsyncMutex::unlock() {
   if (waiters_.empty()) {
     locked_ = false;

@@ -63,8 +63,8 @@ constexpr uint32_t kPortCommandFisRunning = 1u << 14;
 constexpr uint32_t kPortCommandListRunning = 1u << 15;
 
 // The interrupts a command's completion or failure raises. Nothing else is enabled: this driver
-// issues one non-queued command at a time and has no use for a report that a particular kind of
-// frame arrived, only for the fact that the command ended.
+// issues one non-queued command at a time and only needs to know when it ends, not which frames
+// arrived.
 constexpr uint32_t kPortInterruptDeviceToHost = 1u << 0;
 constexpr uint32_t kPortInterruptPioSetup = 1u << 1;
 constexpr uint32_t kPortInterruptDmaSetup = 1u << 2;
@@ -75,24 +75,24 @@ constexpr uint32_t kPortInterruptHostBusData = 1u << 28;
 constexpr uint32_t kPortInterruptHostBusFatal = 1u << 29;
 constexpr uint32_t kPortInterruptTaskFileError = 1u << 30;
 
-// Everything above that means a command ended, one way or the other.
+// Every bit that means a command ended, successfully or not.
 constexpr uint32_t kPortInterruptEnabled =
     kPortInterruptDeviceToHost | kPortInterruptPioSetup | kPortInterruptDmaSetup |
     kPortInterruptSetDeviceBits | kPortInterruptOverflow | kPortInterruptInterfaceFatal |
     kPortInterruptHostBusData | kPortInterruptHostBusFatal | kPortInterruptTaskFileError;
 
-// The subset that means the port has to be restarted before it will take another command.
+// The subset requiring a port restart before the next command.
 constexpr uint32_t kPortInterruptFatal = kPortInterruptInterfaceFatal | kPortInterruptHostBusData |
                                          kPortInterruptHostBusFatal | kPortInterruptTaskFileError;
 
-// The task file status bits this driver reads, which are the ATA ones and not AHCI's.
+// The task file status bits read, which are ATA's rather than AHCI's.
 constexpr uint32_t kTaskFileError = 1u << 0;
 constexpr uint32_t kTaskFileDataRequest = 1u << 3;
 constexpr uint32_t kTaskFileBusy = 1u << 7;
 constexpr uint32_t kTaskFileErrorShift = 8;
 
-// PxSSTS: a device is there and communicating when detection says 3 and power management says
-// something other than "not present".
+// PxSSTS: a device is present and communicating when detection reads 3 and power management reads
+// anything but "not present".
 constexpr uint32_t kSataStatusDetectionMask = 0xf;
 constexpr uint32_t kSataStatusDetectionNegotiating = 1;
 constexpr uint32_t kSataStatusDetectionPresent = 3;
@@ -102,14 +102,14 @@ constexpr uint32_t kSataStatusPowerShift = 8;
 constexpr uint32_t kSataStatusPowerMask = 0xf;
 constexpr uint32_t kSataStatusPowerActive = 1;
 
-// What a port's first frame says is attached to it.
+// What a port's first frame reports as attached.
 constexpr uint32_t kSignatureAta = 0x00000101;
 constexpr uint32_t kSignatureAtapi = 0xeb140101;
 constexpr uint32_t kSignatureEnclosure = 0xc33c0101;
 constexpr uint32_t kSignaturePortMultiplier = 0x96690101;
 
-// One entry of the command list: where the command table is and what shape the command in it has.
-// The device reads this, so the layout is the specification's and not the compiler's.
+// One command list entry: the command table's address and the command's shape. The device reads
+// this, so the layout is the specification's.
 struct CommandHeader {
   uint32_t flags;
   uint32_t transferred;
@@ -124,7 +124,7 @@ constexpr uint32_t kCommandFisLengthMask = 0x1f;
 constexpr uint32_t kCommandWrite = 1u << 6;
 constexpr unsigned kCommandRegionShift = 16;
 
-// One scatter/gather entry. The byte count is stored one less than it is, and has to be even.
+// One scatter/gather entry. The byte count is stored minus one and must be even.
 struct RegionDescriptor {
   uint32_t address;
   uint32_t addressUpper;
@@ -138,11 +138,9 @@ constexpr uint32_t kRegionInterrupt = 1u << 31;
 constexpr uint32_t kRegionByteCountMask = 0x3fffff;
 constexpr size_t kRegionMaximum = 0x400000;
 
-// Where things are within the page each port is given: thirty-two command headers, the area the
-// controller writes received frames into, and the one command table. The command list has to begin
-// on a kilobyte, the received frames on 256 bytes and the command table on 128, and each has to
-// clear the one after it -- which the assertions below are what check rather than the arithmetic
-// being read off the constants.
+// The layout of each port's page: 32 command headers, the received-frame area, and the one command
+// table. The command list must be 1 KiB-aligned, received frames 256-byte-aligned and the command
+// table 128-byte-aligned, each clearing the next; the assertions below check this.
 constexpr size_t kCommandListOffset = 0x000;
 constexpr size_t kCommandListSize = 0x400;
 constexpr size_t kReceivedFisOffset = 0x400;
@@ -158,9 +156,9 @@ static_assert(kCommandListOffset + kCommandListSize <= kReceivedFisOffset);
 static_assert(kReceivedFisOffset + kReceivedFisSize <= kCommandTableOffset);
 static_assert(kRegionTableOffset + sizeof(RegionDescriptor) <= kPageSize);
 
-// The one slot this driver issues in. AHCI allows thirty-two, but a non-queued command owns the
-// task file registers for as long as it runs, so only one of them can be outstanding anyway;
-// several would need the queued commands this does not implement.
+// The only slot this driver uses. AHCI allows 32, but a non-queued command owns the task file
+// registers while it runs, so only one can be outstanding; more would need queued commands, which
+// are not implemented.
 constexpr unsigned kCommandSlot = 0;
 
 // A host-to-device register frame, which is what a command is.

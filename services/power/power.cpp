@@ -31,48 +31,30 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 
-// Stopping the machine, in the one order that is safe.
-//
-// The pieces this needs are in five places -- the compositor knows the windows, the Loader holds
-// the process handles, the namespace holds the mount table, the firmware knows \_S5, and the kernel
-// knows PSCI -- and the order they are asked in is the whole of a clean stop. That order is here,
-// once, so that a caller asks for a stop rather than assembling one.
-//
-// See services/power.md.
+// Shuts down or restarts the machine: closes windows, ends apps, flushes volumes, then asks the
+// firmware or kernel to power off. See services/power.md.
 namespace desktop::power {
 namespace {
 
-// How long a program is given to stop on its own before it is ended, and how long the firmware is
-// given to act on a request that does not answer.
-//
-// **These are the only two bounds in the sequence.** Every other step waits for the service it
-// asked, and a service that never answers stops the sequence where it is -- see services/power.md.
-// The grace period is the one that matters, because a program refusing to exit is the likely case
-// and a wedged file system is not.
+// How long a program has to exit before it is ended, and how long the firmware has to act on a
+// power-off request. These are the sequence's only timeouts; every other step waits indefinitely
+// for the service it called.
 constexpr uint32_t kProgramGraceMilliseconds = 5000;
 constexpr uint64_t kStopMilliseconds = 3000;
 
-// How long the shell is given to read a battery again after the firmware said one changed, and how
-// often the batteries are read when nothing says they changed.
-//
-// The poll exists because a firmware that never notifies would otherwise leave a reading frozen at
-// whatever it was when the machine booted. It runs only while something is parked in `watch`, so a
-// machine nobody is watching costs nothing.
+// How often watchers are told to re-read the batteries, for firmware that never sends battery
+// notifications. Only fires while something is waiting in `watch`.
 constexpr uint64_t kPollMilliseconds = 30000;
 
-// Programs that are never ended, by the name their manifest declares. Each of them is something the
-// steps after the ending still need: this service is what is running the sequence, the Acpi service
-// is what performs the register write, the Logger is what the last step is written to, and the
-// compositor is what keeps a screen to look at until then.
-//
-// A program launched by one of these names is not one of these programs -- the Loader matches the
-// session it started, not a name somebody chose.
+// Programs that are not ended, by manifest name, because later steps need them: this service runs
+// the sequence, Acpi performs the power-off, Logger records it, and Compositor keeps the screen up.
+// The Loader matches these against the programs it started, so an app cannot claim one of these
+// names to avoid being ended.
 const char *const kKeep[] = {"Power", "Acpi", "Logger", "Compositor"};
 
 ::Power::Stage StageNow = ::Power::Stage::IDLE;
 
-// How many events there have been and what the last one was. Both are written and read on the
-// executor, unlike the Acpi service's, because nothing here runs on another thread.
+// Event count and the most recent event. Only accessed on the executor thread.
 uint64_t EventCount = 0;
 ::Power::Event LastEvent = ::Power::Event::NONE;
 
@@ -110,11 +92,10 @@ private:
   uint64_t seen_;
 };
 
-// Coroutines waiting to be told a stop did not work, and what to tell them.
+// Callers waiting to be told a shutdown or restart failed.
 std::vector<std::coroutine_handle<>> Refused;
 
-// Parks a caller until the sequence gives up. A stop that works never resumes one of these, which
-// is the whole shape of the interface: an answer is a failure.
+// Suspends a caller until the sequence fails. A successful stop never resumes it.
 class UntilRefused {
 public:
   bool await_ready() const { return StageNow == ::Power::Stage::REFUSED; }
@@ -143,10 +124,9 @@ public:
   }
 
   base::rpc::Handled watch(WatchContext context) override {
-    // Started here rather than in main, for two reasons. A machine nobody is watching should not be
-    // asking the firmware about its batteries at all; and a service that reaches out before its own
-    // first connection has been accepted is one whose request races the Loader's -- the Loader is
-    // inside connect() waiting for this service to answer while this service waits for the Loader.
+    // Started on the first watch rather than in main: nothing needs battery events until someone
+    // watches, and contacting other services before this one has accepted its first connection
+    // deadlocks with the Loader, which is waiting in connect() for this service.
     watching();
 
     co_await UntilEvent(context.params().getSeen());
@@ -188,7 +168,7 @@ public:
     co_return;
   }
 
-  // Starts following the firmware, once, on the first call that would want to be told about it.
+  // Starts watching the firmware on first use.
   void watching() {
     if (watching_) {
       return;
@@ -200,14 +180,12 @@ public:
   }
 
 private:
-  // Watches the firmware for the buttons and the batteries, and says the same thing to whoever is
-  // watching this service. Started once, and it never returns while the firmware is there.
+  // Forwards firmware button and battery events to this service's watchers.
   base::Task follow() {
     auto *firmware = co_await reachFirmware();
     if (!firmware) {
-      // No ACPI on this machine, which is every aarch64 board here. There is nothing to watch, and
-      // saying so once is better than a loop that asks a null client forever.
-      base::logInfo("There is no firmware to watch, so no buttons and no batteries.");
+      // No ACPI, as on every aarch64 board.
+      base::logInfo("No firmware device; power button and battery events are unavailable.");
       co_return;
     }
 
@@ -240,8 +218,7 @@ private:
     }
   }
 
-  // Says the batteries may have changed, periodically, so that a firmware which never notifies does
-  // not leave a reading frozen. Only while somebody is watching.
+  // Periodically reports a battery change so watchers re-read firmware that never notifies.
   base::Task poll() {
     auto timer = base::Timer::create();
     while (true) {
@@ -256,37 +233,32 @@ private:
     }
   }
 
-  // Takes a request for a stop, and answers only if there is one to answer.
+  // Starts the stop sequence and replies only if it fails.
   //
-  // **The sequence does not run inside this handler.** It ends every app, and the program that
-  // asked is usually one of them -- so the channel this reply would be written on goes while the
-  // sequence is in the middle of it. Running the sequence as a task of this service's own is what
-  // makes the caller's death an ordinary event rather than the end of the stop.
+  // The sequence runs as a separate task because the caller is usually an app that the sequence
+  // ends, which closes the channel this handler would reply on.
   template <typename Context>
   base::Async<bool> ask(Context &context, desktop::SystemPowerAction action, std::string reason) {
     if (StageNow == ::Power::Stage::IDLE) {
       action_ = action;
       executor_.spawn(sequence(action, std::move(reason)));
     } else if (action != action_) {
-      // A second request for the same thing waits with the first, which is to say it is never
-      // answered. A request for the other thing is refused rather than quietly ignored.
+      // A repeat of the running request waits with the first; a conflicting one is refused.
       context.fail(SystemCallError::kNotReady);
       co_return false;
     }
 
     co_await UntilRefused();
 
-    // Only reached when the machine is still here, which is the only thing there is to report.
     context.fail(failure_);
     co_return false;
   }
 
-  // The ordered stop. Every step is logged as it is entered and none of them can fail the sequence:
-  // what a failure costs is that step, and stopping anyway is the whole point.
+  // Runs the stop sequence. A failed step is logged and skipped; the sequence always continues.
   base::Task sequence(desktop::SystemPowerAction action, std::string reason) {
     auto restarting = action == desktop::SystemPowerAction::kReset;
-    base::logInfo("The machine is %s: %s", restarting ? "restarting" : "stopping",
-                  reason.empty() ? "no reason was given" : reason.c_str());
+    base::logInfo("%s: %s", restarting ? "Restarting" : "Shutting down",
+                  reason.empty() ? "no reason given" : reason.c_str());
 
     co_await closeWindows();
     co_await endPrograms(kProgramGraceMilliseconds);
@@ -295,8 +267,7 @@ private:
     enterStage(::Power::Stage::STOPPING);
     failure_ = co_await stopMachine(action);
 
-    // Only reached when it did not work, because nothing comes back from one that did.
-    base::logError("The machine will not %s (%ld).", restarting ? "restart" : "stop",
+    base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown",
                    static_cast<long>(failure_));
     enterStage(::Power::Stage::REFUSED);
 
@@ -318,9 +289,8 @@ private:
       co_return false;
     }
 
-    // Advisory. What a client does about a close is the client's, and the step after this is what
-    // makes it stop regardless -- so what is waited for here is the compositor saying it asked,
-    // which it does without waiting for any of them.
+    // Advisory: clients may ignore it, and the next step ends them regardless. The compositor
+    // replies once the requests are sent, without waiting for any window to close.
     auto asked = co_await compositor->closeAllRequest().send();
     if (!asked.ok()) {
       base::logError("Asking the windows to close failed with %ld.",
@@ -331,11 +301,9 @@ private:
     co_return true;
   }
 
-  // **The apps, and only the apps.** What protects a volume is that nothing is still writing to it
-  // when it is flushed, and the things writing to a volume are programs. The services are what the
-  // writing goes through, and ending them would take the file systems the remaining processes are
-  // demand-paged out of -- a kept process then faults on its own code. They are stopped by the
-  // machine stopping, which is what stops them anyway.
+  // Ends apps only. Services stay up because the file systems they provide back the demand-paged
+  // code of every remaining process; ending them would make those processes fault. Services stop
+  // when the machine does.
   base::Async<bool> endPrograms(uint32_t grace) {
     enterStage(::Power::Stage::ENDING_PROGRAMS);
 
@@ -377,16 +345,13 @@ private:
     }
 
     auto failed = answered.results().getFailed();
-    base::logInfo("%u volume(s) are on their devices and %u would not go.",
-                  answered.results().getFlushed(), failed);
+    base::logInfo("Flushed %u volume(s); %u failed.", answered.results().getFlushed(), failed);
     co_return failed == 0;
   }
 
-  // The register write, and what it takes on each machine.
-  //
-  // The firmware first where there is one: turning a PC off is \_S5_ out of the DSDT, which needs
-  // the interpreter and so is the Acpi service's. The kernel is what is left -- PSCI on the virt
-  // board, and a reset ladder on a PC whose interpreter is gone.
+  // Powers off or resets. Uses the Acpi service when present, since \_S5_ comes from the DSDT and
+  // needs the interpreter. Otherwise falls back to the kernel: PSCI on the virt board, or a reset
+  // ladder on a PC without ACPI.
   base::Async<SystemCallError> stopMachine(desktop::SystemPowerAction action) {
     auto restarting = action == desktop::SystemPowerAction::kReset;
 
@@ -397,9 +362,7 @@ private:
         firmware->powerOffRequest().send();
       }
 
-      // Neither answers, so what this waits for is the machine going. A deadline rather than a wait
-      // without one, because a firmware that took the request and did nothing has to be told apart
-      // from one that is still working through it.
+      // Neither request replies on success. Wait a bounded time, then fall back to the kernel.
       auto timer = base::Timer::create();
       timer.set(kSystemCallTimerRelative, kStopMilliseconds * 1000);
       co_await base::Awaitable(executor_, timer.handle());
@@ -407,9 +370,8 @@ private:
 
     auto system = base::systemHandle();
     if (!system.isValid()) {
-      // This service was started without the authority its manifest asks for, which is a broken
-      // install rather than a machine that cannot stop.
-      base::logError("This service holds no power authority, so it cannot stop the machine.");
+      // The manifest grants the power authority, so this means a broken install.
+      base::logError("No power authority handle; cannot shut down.");
       co_return SystemCallError::kAccess;
     }
 
@@ -445,9 +407,8 @@ private:
     co_return namespaceClient_.get();
   }
 
-  // The firmware, which is a device rather than a service: the ACPI service registers under the
-  // class `firmware`, so what is opened is firmware/0 through the Device Manager. Absent on a
-  // machine with no ACPI, which is every aarch64 board here, and that is not a failure.
+  // Opens firmware/0 through the Device Manager; the Acpi service registers as a device, not a
+  // service. Returns null on machines without ACPI, such as every aarch64 board.
   base::Async<rpc::Acpi::Client *> reachFirmware() {
     if (firmwareReached_) {
       co_return firmwareClient_.get();
@@ -467,8 +428,7 @@ private:
     auto opened = co_await request.send();
     devicesTransport->stop();
     if (!opened.ok()) {
-      base::logInfo("This machine publishes no firmware device (%ld).",
-                    static_cast<long>(opened.status()));
+      base::logInfo("No firmware device (%ld).", static_cast<long>(opened.status()));
       co_return nullptr;
     }
 
@@ -550,13 +510,13 @@ int main(int, char *[], char *[]) {
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -572,6 +532,6 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  desktop::base::logError("Stopped answering, which should not have happened.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

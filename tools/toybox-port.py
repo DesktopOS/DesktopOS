@@ -15,10 +15,9 @@ import re
 import subprocess
 import tempfile
 
-# What comes out of a generation run, flat. Meson forbids a path separator in a custom_target
-# output name, but toys.h and eleven command sources include these as "generated/<name>.h" -- so
-# the real files are flat and a generated/ directory of one-line forwarders sits beside them. See
-# write_outputs().
+# Generated outputs, flat. Meson forbids path separators in custom_target output names, but toys.h and eleven command
+# sources include these as "generated/<name>.h", so the real files are flat and a generated/ directory of one-line
+# forwarders sits beside them. See write_outputs().
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 
 
@@ -31,8 +30,9 @@ def write(path: pathlib.Path, text: str) -> None:
 
 
 def run(command: list[str], stdin: str = "", **kwargs) -> str:
-    """Latin-1 in and out, for the same reason read() and write() are: help text lifted out of the
-    sources is not valid UTF-8, and a strict codec turns that into a build failure."""
+    """Latin-1 in and out, like read() and write(): help text extracted from the sources is not valid UTF-8, and a
+    strict codec would fail the build.
+    """
     completed = subprocess.run(command, input=stdin.encode("latin-1"), check=True, capture_output=True, **kwargs)
     return completed.stdout.decode("latin-1")
 
@@ -48,15 +48,15 @@ def build_tool(source_root: pathlib.Path, work: pathlib.Path, host_cc: str, name
 
 
 def config_in(source_root: pathlib.Path) -> str:
-    """generated/Config.in, which is scripts/genconfig.sh's genconfig() function.
+    """generated/Config.in, as scripts/genconfig.sh's genconfig() function produces it.
 
-    The IS_ANDROID and IS_FDPIC symbols are compiler builtins upstream probes for. Neither target
-    defines them, so they are written out false rather than probed.
+    IS_ANDROID and IS_FDPIC are compiler builtins upstream probes for. Neither target defines them, so they are written
+    as false rather than probed.
     """
     lines = [f"config IS_{name}\n\tbool\n\tdefault n\n" for name in ("ANDROID", "FDPIC")]
 
     toys = source_root / "toys"
-    # Reverse sorted so that posix comes first and example last, as upstream's `sort -s -r` does.
+    # Reverse sorted so posix comes first and example last, as upstream's `sort -s -r` does.
     for group in sorted((p.name for p in toys.iterdir() if (p / "README").exists()), reverse=True):
         directory = toys / group
         if len(list(directory.iterdir())) < 2:
@@ -80,11 +80,11 @@ def config_in(source_root: pathlib.Path) -> str:
 
 
 def resolve_config(source_root: pathlib.Path, port_root: pathlib.Path, work: pathlib.Path, host_cc: str) -> str:
-    """Expand ports/toybox/miniconfig into a full .config, as `make macos_defconfig` does.
+    """Expands ports/toybox/miniconfig into a full .config, as `make macos_defconfig` does.
 
-    Every symbol has to appear: config.h defines USE_x for each line of this file, and newtoys.h
-    names USE_x for every command in the tree whether or not it is built. A symbol missing here is
-    a use of an undefined function-like macro several hundred lines into a preprocessor pass.
+    Every symbol must appear: config.h defines USE_x for each line, and newtoys.h uses USE_x for every command in the
+    tree whether or not it is built. A missing symbol becomes an undefined function-like macro several hundred lines
+    into a preprocessor pass.
     """
     write(work / "Config.in", read(source_root / "Config.in"))
     (work / "generated").mkdir(exist_ok=True)
@@ -96,8 +96,8 @@ def resolve_config(source_root: pathlib.Path, port_root: pathlib.Path, work: pat
     kconfig = build_tool(source_root, work, host_cc, "kconfig")
     resolved = run([str(kconfig), "-n"], cwd=work, env={**os.environ, "KCONFIG_ALLCONFIG": str(miniconfig)})
 
-    # A symbol that does not exist, or that `depends on` something switched off, is silently
-    # dropped by kconfig -- and shows up much later as a command that is simply not in the binary.
+    # kconfig silently drops symbols that do not exist or depend on something disabled, which only shows up much later
+    # as a command missing from the binary.
     enabled = set(re.findall(r"^CONFIG_([A-Z0-9_]+)=y", resolved, re.MULTILINE))
     if missing := sorted(wanted - enabled):
         raise SystemExit(
@@ -109,7 +109,7 @@ def resolve_config(source_root: pathlib.Path, port_root: pathlib.Path, work: pat
 
 
 def config_header(resolved: str) -> str:
-    """.config to CFG_x/USE_x/SKIP_x, which is the sed at the top of make.sh."""
+    """Converts .config to CFG_x/USE_x/SKIP_x, as the sed at the top of make.sh does."""
     out = []
     for line in resolved.splitlines():
         if match := re.match(r"^# CONFIG_(.*) is not set", line):
@@ -128,10 +128,9 @@ def toy_sources(source_root: pathlib.Path) -> list[pathlib.Path]:
 
 
 def newtoys_header(source_root: pathlib.Path) -> str:
-    """One USE_x(NEWTOY(...)) per command, multiplexer first and the rest sorted by name.
+    """One USE_x(NEWTOY(...)) per command, the multiplexer first and the rest sorted by name.
 
-    The sort is what lets toy_find() binary search the table, so it is load bearing rather than
-    tidy.
+    The sort lets toy_find() binary search the table, so it is required, not cosmetic.
     """
     rows = []
     for path in toy_sources(source_root):
@@ -146,11 +145,10 @@ def newtoys_header(source_root: pathlib.Path) -> str:
 def option_strings(
     source_root: pathlib.Path, target_cc: list[str], config: str, newtoys: str, tag: str
 ) -> dict[str, str]:
-    """Run newtoys.h through the preprocessor and collect each command's option string.
+    """Runs newtoys.h through the preprocessor and collects each command's option string.
 
-    Pure macro expansion over generated text: the only header reached is lib/toyflags.h, which is
-    a list of bit defines. The target compiler is used because upstream uses $CC, not because
-    anything here depends on the target.
+    Pure macro expansion over generated text: the only header included is lib/toyflags.h, a list of bit definitions. The
+    target compiler is used because upstream uses $CC, not because anything depends on the target.
     """
     source = (
         (f'#define NEWTOY(aa,bb,cc) aa {tag} bb\n#define OLDTOY(...)\n#include "lib/toyflags.h"\n') + config + newtoys
@@ -160,12 +158,12 @@ def option_strings(
 
     found = {}
     for line in expanded.splitlines():
-        # Glue the adjacent string literals a USE_x() inside an option string leaves behind.
+        # Join the adjacent string literals left by a USE_x() inside an option string.
         line = re.sub(r'" *"', "", line)
         if line.startswith("#") or not line.strip():
             continue
         if match := re.match(rf"^(\S+) {tag} (.*)$", line):
-            # A command with no options expands to 0 or NULL; mkflags wants a quoted blank.
+            # A command with no options expands to 0 or NULL; mkflags expects a quoted blank.
             found[match[1]] = match[2] if '"' in match[2] else '" "'
     return found
 
@@ -175,11 +173,10 @@ def flags_header(
 ) -> str:
     """FLAG_x bit assignments, from two preprocessor passes fed to mkflags.
 
-    The first pass is the configuration as built and the second is every command switched on. Both
-    are needed: a command shares its C file with commands that may be off, and the bits it indexes
-    have to stay where the whole-tree numbering put them.
+    The first pass uses the configuration as built and the second enables every command. Both are needed: a command may
+    share its C file with disabled commands, and the bits it uses must stay where the whole-tree numbering placed them.
     """
-    # Pass B is allyesconfig, which is what appending __VA_ARGS__ to the empty USE_x/SKIP_x makes.
+    # Pass B is allyesconfig, which appending __VA_ARGS__ to the empty USE_x/SKIP_x produces.
     everything = re.sub(r"(?m)^(#define (?:USE|SKIP)_.*\([^)]*\))$", r"\1 __VA_ARGS__", config)
 
     built = option_strings(source_root, target_cc, config, newtoys, "A")
@@ -195,8 +192,8 @@ def flags_header(
 def globals_header(sources: list[pathlib.Path]) -> str:
     """Each command's GLOBALS() block as a struct, and the union of all of them.
 
-    The struct is named after the FOR_x define that precedes the block in the same file, which is
-    how a file holding several commands gets one struct per command.
+    Each struct is named after the FOR_x define preceding the block in the same file, so a file with several commands
+    gets one struct per command.
     """
     structs: list[str] = []
     names: list[str] = []
@@ -224,9 +221,9 @@ def globals_header(sources: list[pathlib.Path]) -> str:
 
 
 def tags_header(source_root: pathlib.Path) -> str:
-    """Index and bit macros for each TAGGED_ARRAY(), over the whole tree rather than what is built.
+    """Index and bit macros for each TAGGED_ARRAY(), over the whole tree rather than only what is built.
 
-    Past thirty-one entries the bit has to be a long long, which is the LL upstream appends.
+    Past 31 entries the bit must be a long long, hence the LL upstream appends.
     """
     out: list[str] = []
     for path in toy_sources(source_root):
@@ -245,13 +242,12 @@ def tags_header(source_root: pathlib.Path) -> str:
                 inside = False
                 continue
             for entry in re.findall(r'\{"([^"]*)"', line):
-                # Upstream's sed leaves the separator it inserts before every quoted tag in the
-                # name: TAGGED_ARRAY(CP, {"mode"}) becomes CP_mode and _CP_mode. Keeping that
-                # underscore matters because command sources use those names as their bit masks.
+                # Upstream's sed keeps the separator it inserts before every quoted tag in the name: TAGGED_ARRAY(CP,
+                # {"mode"}) becomes CP_mode and _CP_mode. The underscore matters because command sources use those names
+                # as bit masks.
                 name = head + "_" + re.sub(r"[^\w]", "_", entry)
                 width = "LL" if index >= 31 else ""
-                # The padding is upstream's `printf %*s` field width, kept so that a diff
-                # against a native build stays empty.
+                # The padding reproduces upstream's `printf %*s` field width, so a diff against a native build is empty.
                 out.append(f"#define {name}{' ' * max(0, 32 - len(name))}{index}")
                 out.append(f"#define _{name}{' ' * max(0, 31 - len(name))}(1{width}<<{index})")
                 index += 1
@@ -259,29 +255,27 @@ def tags_header(source_root: pathlib.Path) -> str:
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:
-    """main.c, lib/, and the command files the config actually switches on.
+    """main.c, lib/, and the command files the configuration enables.
 
-    A file is in if it declares a NEWTOY/OLDTOY under a USE_x that resolved to on. Compiling the
-    rest would be compiling command bodies nothing can reach, and several of them do not build
-    against this C library at all.
+    A file is included if it declares a NEWTOY/OLDTOY under a USE_x that is enabled. The rest would compile unreachable
+    command bodies, and several do not build against this C library.
     """
     enabled = set(re.findall(r"^CONFIG_([A-Z0-9_]+)=y", resolved, re.MULTILINE))
     names = "|".join(sorted(enabled))
     pattern = re.compile(rf"^USE_({names})\(.*TOY\(", re.MULTILINE)
 
     selected = [source_root / "main.c"]
-    # lib/portability.c is replaced by the port's own; it is Linux-or-BSD and this is neither.
+    # lib/portability.c is replaced by the port's own, since it supports only Linux and BSD.
     selected += sorted(p for p in (source_root / "lib").glob("*.c") if p.name != "portability.c")
     selected += [path for path in toy_sources(source_root) if pattern.search(read(path))]
     return selected
 
 
 def command_names(resolved: str, source_root: pathlib.Path) -> list[str]:
-    """Every command the resolved configuration puts in the binary, sorted.
+    """Every command the resolved configuration includes, sorted.
 
-    This is what the install links to the multicall binary under, so it is read out of the sources
-    rather than written down: a name that is not in here is a link to a command the binary would
-    not answer to.
+    The install creates links to the multicall binary under these names, so they are read from the sources rather than
+    listed by hand; a name not here would be a link to a command the binary does not implement.
     """
     enabled = set(re.findall(r"^CONFIG_([A-Z0-9_]+)=y", resolved, re.MULTILINE))
     commands = set()
@@ -316,8 +310,8 @@ def main() -> None:
     parser.add_argument("outputs", nargs="*", type=pathlib.Path)
     arguments = parser.parse_args()
 
-    # kconfig and the preprocessor passes run with a working directory of their own, so every
-    # path handed to them has to be absolute before it gets there.
+    # kconfig and the preprocessor passes run in their own working directory, so every path passed to them must be
+    # absolute.
     source_root = arguments.source_root.resolve()
     port_root = arguments.port_root.resolve()
     if not (source_root / "toys.h").exists():

@@ -7,29 +7,26 @@
  **********************************************************/
 #pragma once
 
-// Force included ahead of every toybox source, which is what makes the two things below happen
-// before lib/portability.h rather than after it.
+// Force-included before every toybox source, so the two things below happen before
+// lib/portability.h.
 //
-// **The includes are not decoration.** portability.h supplies its own values for a list of
-// constants it guards with #ifndef -- O_DIRECT, O_CLOEXEC, the AT_* family, SCHED_RESET_ON_FORK,
-// RLIMIT_RTTIME -- on the assumption that an old build environment might not have them. Reached
-// before the headers that define them, every one of those guards fires and toybox ends up with a
-// value the C library disagrees with: O_DIRECT becomes 0x4000 here and 040000 in mlibc, and an
-// open() would be handed a flag word neither side reads the same way. Including them first is
-// what lets the guards do what they were written to do.
+// The includes matter: portability.h defines fallback values for constants it guards with #ifndef
+// (O_DIRECT, O_CLOEXEC, the AT_* family, SCHED_RESET_ON_FORK, RLIMIT_RTTIME) for old build
+// environments. Included before the headers that define them, every guard fires and toybox gets
+// values the C library disagrees with: O_DIRECT would be 0x4000 here and 040000 in mlibc, so open()
+// would receive flags neither side interprets the same way. Including them first lets the guards
+// work as intended.
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/resource.h>
 
-// lib/portability.h declares statfs_bsize(), statfs_frsize() and fs_type_name() over `struct
-// statfs` whatever the system is, and only Linux gives it a definition -- <sys/statfs.h> is
-// included there under #ifdef __linux__. So the type has to come from here or those are three
-// uses of an incomplete type.
+// lib/portability.h declares statfs_bsize(), statfs_frsize() and fs_type_name() using `struct
+// statfs` on every system, but only Linux defines the type (<sys/statfs.h> is included under #ifdef
+// __linux__), so it must be defined here or those are three uses of an incomplete type.
 //
-// ports/toybox/compat.c fills one in now, out of statvfs() -- so this and the first-party df read
-// the same numbers rather than two. f_type stays zero: it is the Linux spelling's format code, and
-// a volume's format here is the service that claimed it rather than a number somebody keeps a table
-// of.
+// ports/toybox/compat.c fills it in from statvfs(), so this and the first-party df report the same
+// numbers. f_type stays zero: it is Linux's format code, and a volume's format here is the service
+// that claimed it, not a number in a table.
 struct statfs {
   unsigned long f_type;
   unsigned long f_bsize;
@@ -40,32 +37,31 @@ struct statfs {
   } f_fsid;
 };
 
-// Neither is a name the C library carries; statvfs() underneath them is. ports/toybox/compat.c
-// answers both in terms of it.
+// Neither name exists in the C library; statvfs() beneath them does. ports/toybox/compat.c
+// implements both with it.
 int statfs(const char *__path, struct statfs *__buf);
 int fstatfs(int __fd, struct statfs *__buf);
 
-// A BSD spelling of "set both speeds", which mlibc keeps behind its BSD option. lib/tty.c calls
-// it; ports/toybox/compat.c has it.
+// A BSD function setting both speeds, which mlibc keeps behind its BSD option. lib/tty.c calls it;
+// ports/toybox/compat.c provides it.
 #include <termios.h>
 int cfsetspeed(struct termios *__termios, speed_t __speed);
 
-// DesktopOS file systems carry no extended attributes. cp.c still names Toybox's portability
-// wrappers unconditionally, even though it only calls them for --preserve=xattr/context, so the
-// port supplies the empty/unsupported answers in portability.c.
+// DesktopOS file systems have no extended attributes. cp.c references toybox's portability wrappers
+// unconditionally, though it only calls them for --preserve=xattr/context, so portability.c
+// supplies empty or unsupported results.
 #include <sys/types.h>
 ssize_t xattr_fget(int __fd, const char *__name, void *__value, size_t __size);
 ssize_t xattr_flist(int __fd, char *__list, size_t __size);
 ssize_t xattr_fset(int __fd, const char *__name, const void *__value, size_t __size, int __flags);
 
-// mlibc provides memmem, but its declaration is a GNU extension and this port deliberately builds
-// against the POSIX surface. Hexedit uses the function without needing every other GNU declaration.
+// mlibc provides memmem, but declares it as a GNU extension, and this port builds against the POSIX
+// surface. Hexedit uses the function without needing the other GNU declarations.
 void *memmem(const void *haystack, size_t haystackLength, const void *needle, size_t needleLength);
 
-// Give up the controlling terminal. There is no controlling terminal to give up and no tty layer
-// to ask -- ioctl() answers ENOTTY for every request it does not know, which is what this becomes.
-// The name is defined here rather than in <sys/ioctl.h> because that header says what the system
-// implements, and this is not one of them.
+// Give up the controlling terminal. There is no controlling terminal or tty layer, and ioctl()
+// returns ENOTTY for any request it does not know, which this becomes. Defined here rather than in
+// <sys/ioctl.h>, since that header lists what the system implements, and this is not implemented.
 #ifndef TIOCNOTTY
 #define TIOCNOTTY 0x5422
 #endif

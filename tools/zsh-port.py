@@ -43,9 +43,9 @@ CORE = [
     "main",
 ]
 
-# The line editor, which is a module of its own: zsh/zle, loaded by name the first time the shell
-# needs a line. Its sources are upstream's unaltered; what has to be made here is the four lists
-# Src/Zle/zle.mdd builds with sed, and the module header that mkmakemod.sh writes.
+# The line editor, a separate module (zsh/zle) loaded by name the first time the shell reads a line. Its sources are
+# unmodified upstream; this generates the four lists Src/Zle/zle.mdd builds with sed and the module header mkmakemod.sh
+# writes.
 ZLE = [
     "zle_bindings",
     "zle_hist",
@@ -479,15 +479,13 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         '\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);',
         '#ifndef DESKTOPOS_NATIVE_SPAWN\n\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);\n#endif',
     )
-    # entersubsh() is what a process calls once it has forked and is about to become the command:
-    # it defaults the signal handlers, gives up the terminal's process group, closes the saved
-    # descriptors -- and clears opts[USEZLE] and zleactive, because a process that is seconds from
-    # exec() has no use for a line editor. Upstream reaches this only when it is never coming back.
+    # entersubsh() is called after fork, just before a process becomes the command: it resets signal handlers, gives up
+    # the terminal's process group, closes saved descriptors, and clears opts[USEZLE] and zleactive, since a process
+    # about to exec() needs no line editor. Upstream only reaches it in a process that will not return.
     #
-    # Nothing forks here and nothing execs, so this is the interactive shell doing it to itself, and
-    # it does not come back: the first external command leaves USEZLE clear for good, and from then
-    # on inputline() takes the branch that reads a line straight from the terminal. The shell keeps
-    # working and the editor is simply gone -- which is what `echo $-` losing its Z says.
+    # Nothing forks or execs here, so the interactive shell would do this to itself and never recover: the first
+    # external command would clear USEZLE permanently, after which inputline() reads lines directly from the terminal.
+    # The shell keeps working but loses its editor, which `echo $-` shows by dropping its Z.
     source = source.replace(
         "\t\tflags |= ESUB_REVERTPGRP;\n\t    entersubsh(flags, NULL);",
         "\t\tflags |= ESUB_REVERTPGRP;\n"
@@ -498,14 +496,12 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "#endif",
     )
 
-    # closem() takes every internal descriptor away, SHTTY among them -- and it says so:
-    # `if (i == SHTTY) SHTTY = -1`. Upstream only reaches this line inside a forked child, where
-    # that is the point. Nothing forks here, so it is the shell's own table, and the shell would
-    # lose its terminal on the first external command: no more tcsetattr, no more line editor, and
-    # a prompt written straight to descriptor 2 by the fallback reader. The builtin branch a few
-    # hundred lines above already guards the same call with `if (forked)`, which is what this makes
-    # of it. A child inherits no descriptors here -- the Loader is given the streams to pass -- so
-    # closing them was never doing anything for it either.
+    # closem() closes every internal descriptor, including SHTTY (`if (i == SHTTY) SHTTY = -1`). Upstream only reaches
+    # this in a forked child, where that is intended. Here there is no fork, so it would close the shell's own
+    # descriptors and lose the terminal on the first external command: no tcsetattr, no line editor, and prompts written
+    # directly to descriptor 2 by the fallback reader. The builtin branch a few hundred lines above already guards the
+    # same call with `if (forked)`, as this does. Children inherit no descriptors here (the Loader is given the streams
+    # to pass), so the call never did anything for them.
     source = source.replace(
         "\t\tclosem(FDT_INTERNAL, 0);\n\t\tif (coprocin != -1) {",
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
@@ -514,9 +510,9 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "\t\t    closem(FDT_INTERNAL, 0);\n"
         "\t\tif (coprocin != -1) {",
     )
-    # `exec < file` on an interactive shell asks init_io() to work out its terminal again, which
-    # means reopening /dev/tty and reconsidering SHTTY. The shell here has one terminal, took it
-    # from the descriptor it was given, and has nothing to gain by looking twice.
+    # `exec < file` in an interactive shell makes init_io() redetermine its terminal, reopening /dev/tty and
+    # reconsidering SHTTY. This shell has one terminal, taken from the descriptor it was given, and gains nothing by
+    # checking again.
     source = source.replace(
         "\t\tif (nullexec == 1 && fn->fd1 == 0 &&\n"
         "\t\t    isset(SHINSTDIN) && interact && !zleactive)\n"
@@ -527,11 +523,10 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "\t\t    init_io(NULL);\n"
         "#endif",
     )
-    # A here-document, and a here-string, is a run of bytes a program reads once. Upstream writes
-    # them to a temporary file, opens it and unlinks it -- which wants a writable temporary
-    # directory, which there is none of, and wants a removed file to stay readable, which
-    # Directory.remove says it does not: the blocks behind the name are given back. The bytes go
-    # into a descriptor of their own instead; see openMemory in <base/files.h>.
+    # Here-documents and here-strings are bytes a program reads once. Upstream writes them to a temporary file, opens
+    # and unlinks it, which needs a writable temporary directory and a removed file that stays readable;
+    # Directory.remove frees the blocks immediately. So the bytes go into their own in-memory descriptor instead; see
+    # openMemory in <base/files.h>.
     marker = (
         "    if (!(fn->flags & REDIRF_FROM_HEREDOC))\n"
         "\tt[len++] = '\\n';\n"
@@ -578,17 +573,14 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 
 def patched_init(source: str) -> str:
     """Apply the process-model differences the shell core needs on DesktopOS."""
-    # MULTIOS is what makes `cmd > a > b` write to both, and zsh does it by forking a tee between
-    # the command and the files. Nothing forks here, so the option is turned off once the arguments
-    # have set the emulation that would otherwise turn it on -- and the last redirection wins,
-    # which is what every other shell does. Here and not in a startup file, because the scripted
-    # shells run `zsh -f` and read none.
+    # MULTIOS makes `cmd > a > b` write to both, which zsh implements by forking a tee. Nothing forks here, so the
+    # option is turned off after argument parsing sets the emulation that would enable it, and the last redirection
+    # wins, as in other shells. Done here rather than in a startup file, since scripted shells run `zsh -f` and read
+    # none.
     #
-    # The flush beside it pins what the C library thinks standard output is while it is still the
-    # stream this shell was given. mlibc decides once, on a stream's first use, whether it may be
-    # seeked, and it never asks again -- so a shell whose first printf happened while `> file` was
-    # in force would go on trying to seek the terminal afterwards, and lose everything written to
-    # it. See ports/zsh/README.md.
+    # The flush beside it fixes the C library's view of standard output while it is still the shell's original stream.
+    # mlibc decides once, on a stream's first use, whether it is seekable, so a shell whose first printf happened under
+    # `> file` would later try to seek the terminal and lose everything written to it. See ports/zsh/README.md.
     marker = "    SHTTY = -1;\n    init_io(cmd);"
     if marker not in source:
         raise RuntimeError("zsh init.c no longer starts the way this expects")
@@ -618,7 +610,7 @@ def internal_widgets(source_root: pathlib.Path) -> list[tuple[str, str, str]]:
 
 
 def thingies_list(entries: list[tuple[str, str, str]]) -> str:
-    """A thingy per widget, and an immortal `.name' thingy per widget beside it."""
+    """One thingy per widget, plus an immortal `.name` thingy for each."""
     lines = [
         "/** thingies.list                            **/",
         "/** thingy structures for the known thingies **/",
@@ -644,13 +636,14 @@ def widgets_list(entries: list[tuple[str, str, str]]) -> str:
 
 
 def bare(name: str) -> str:
-    """What a widget is called in C: the canonical name without its hyphens."""
+    """A widget's C name: the canonical name without hyphens."""
     return name.replace("-", "")
 
 
 def indices(title: str, index: str, pointer: str, table: str, count: str, names: list[str]) -> str:
-    """An enum of indices into a table, and a macro per entry pointing at it. Both headers below
-    are this, over the same list in the same order the list file holds it."""
+    """An enum of indices into a table, and a macro per entry referring to it. Both headers below are this, over the
+    same list in the order the list file holds it.
+    """
     lines = [f"/** {title} **/", "", "enum {"]
     for name in names:
         lines.append(f"    {index}{name},")
@@ -684,8 +677,9 @@ def zle_widget_header(entries: list[tuple[str, str, str]]) -> str:
 
 
 def zle_module_header() -> str:
-    """What Src/mkmakemod.sh writes for a module: its entry points, what it depends on, and the
-    prototypes of everything in it."""
+    """What Src/mkmakemod.sh writes for a module: its entry points, dependencies, and the prototypes of everything in
+    it.
+    """
     epros = "\n".join(f'# include "{name}.epro"' for name in ZLE)
     return f"""#ifndef have_zshQszle_module
 #define have_zshQszle_module
@@ -798,9 +792,8 @@ def module_header() -> str:
 """
 
 
-# What Src/mkbltnmlst.sh writes: which modules are in the binary, which of their features name one
-# that has not been booted yet, and what each depends on. `bindkey`, `vared` and `zle` are how a
-# line editor gets loaded without anybody saying zmodload.
+# What Src/mkbltnmlst.sh writes: which modules are built in, which of their features refer to modules not yet booted,
+# and each module's dependencies. `bindkey`, `vared` and `zle` load the line editor without an explicit zmodload.
 BUILTINS = """/* linked-in known module `zsh/main' */
 /* linked-in known module `zsh/zle' */
   if (EMULATION(EMULATE_ZSH)) {
@@ -953,12 +946,11 @@ def main() -> None:
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
     outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9-desktopos"\n')
-    # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's own .zshrc is
-    # seeded into the home volume instead. See ports/zsh/README.md.
+    # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's .zshrc is seeded into the home volume
+    # instead. See ports/zsh/README.md.
     outputs["zshpaths.h"].write_text('#define MODULE_DIR "/Desktop/Libraries/zsh"\n')
-    # What tells Src/init.c that the editor is in the binary. zleentry() only reaches
-    # load_module("zsh/zle") when this is defined, so without it the shell builds, registers the
-    # module, and never asks it for a line.
+    # Tells Src/init.c the editor is built in. zleentry() only calls load_module("zsh/zle") when this is defined, so
+    # without it the shell builds and registers the module but never uses it.
     outputs["zshxmods.h"].write_text("#define LINKED_XMOD_zshQszle 1\n")
     outputs["zshcurses.h"].write_text("")
     outputs["zshterm.h"].write_text("")

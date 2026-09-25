@@ -9,10 +9,10 @@
 #include <desktop/framebuffer.h>
 #include <stdint.h>
 
-// What the EFI loader in kernel/machine/pc/efi/ hands the kernel, and the only channel between
-// them. Compiled twice from different toolchains -- once for x86_64-unknown-windows-msvc as part
-// of the loader and once for the kernel's freestanding ELF target -- so nothing here may depend on
-// anything but fixed-width integers and the shared framebuffer layout.
+// The structure the EFI loader in kernel/machine/pc/efi/ passes to the kernel, and their only
+// channel. Compiled by two toolchains (as part of the loader for x86_64-unknown-windows-msvc, and
+// for the kernel's freestanding ELF target), so it may only use fixed-width integers and the shared
+// framebuffer layout.
 //
 // See kernel/boot.md for what the loader guarantees about each field.
 namespace desktop::kernel::boot {
@@ -20,39 +20,38 @@ namespace desktop::kernel::boot {
 // "DTOP", little endian.
 constexpr uint32_t kBootInfoMagic = 0x504f5444;
 
-// Incremented when a field's meaning changes. Appending is not a version change: `size` says how
-// much of the structure the loader filled in, so a kernel built against a longer definition can
-// tell what it was given. Resizing either array is a change, because everything after it moves.
+// Incremented when a field's meaning changes. Appending fields is not a version change: `size` says
+// how much the loader filled in, so a kernel built against a longer definition can tell. Resizing
+// either array is a change, since everything after it moves.
 //
-// A mismatch is a panic in the kernel, which is the point: a boot disk carries the loader and the
-// kernel as two files, and refreshing one without the other is an ordinary mistake to make.
+// A mismatch panics the kernel. The boot disk holds the loader and kernel as two files, and
+// updating one without the other is an easy mistake.
 constexpr uint32_t kBootInfoVersion = 3;
 
-// As many ranges as kernel/include/kernel/boot.h will accept, which is what bounds both arrays
-// below. Spelled out rather than included for the reason above.
+// Maximum ranges, matching kernel/include/kernel/boot.h, bounding both arrays below. Spelled out
+// rather than included for the reason above.
 //
-// 192 rather than 64 because a real UEFI memory map is nothing like QEMU's. OVMF produces eight
-// or nine usable runs on an empty machine; firmware that has driven real devices interleaves
-// conventional memory with reserved, ACPI and runtime regions and produces many times that. The
-// cost is the size of this structure, which the loader allocates and the kernel copies once.
+// 192 rather than 64 because real UEFI memory maps are much more fragmented than QEMU's. OVMF
+// produces eight or nine usable runs, while firmware that has used real devices interleaves
+// conventional memory with reserved, ACPI and runtime regions. The cost is this structure's size,
+// which the loader allocates and the kernel copies once.
 constexpr uint32_t kBootInfoMaxRanges = 192;
 
 // The command line, bounded by what kernel/kernel/commandline.cpp will store.
 constexpr uint32_t kBootInfoCommandLine = 512;
 
-// Where an application processor starts. It comes out of INIT-SIPI in real mode and can only be
-// sent somewhere it can address, so the trampoline is below one megabyte at an address
-// kernel/arch/x86_64/startup.S is assembled to run at and kernel/arch/x86_64/boot_tables.cpp
-// reserves.
+// Where application processors start. INIT-SIPI starts them in real mode, which can only address
+// the first megabyte, so the trampoline is below 1 MiB at the address kernel/arch/x86_64/startup.S
+// is assembled for and kernel/arch/x86_64/boot_tables.cpp reserves.
 //
-// Here because the loader has to claim these pages before it leaves boot services. Firmware is
-// free to describe low memory as reserved, and a page the memory map does not call usable is a
-// page the database does not hold -- which is a panic when boot then tries to reserve it, long
-// before there is any way to say so on a machine with no debug port.
+// Defined here because the loader must claim these pages before exiting boot services. Firmware may
+// describe low memory as reserved, and a page the memory map does not report as usable is not in
+// the page database, so reserving it would panic, before anything can report the panic on a machine
+// with no debug port.
 constexpr uint64_t kApTrampolineBase = 0x8000;
 constexpr uint64_t kApTrampolinePages = 2;
 
-// Laid out to match boot::MemoryRange, which main.cpp static_asserts.
+// Same layout as boot::MemoryRange, which main.cpp checks with static_assert.
 struct BootRange {
   uint64_t start;
   uint64_t size;
@@ -62,21 +61,21 @@ struct BootInfo {
   uint32_t magic;
   uint32_t version;
 
-  // How many bytes the loader wrote, which is its sizeof rather than the reader's.
+  // Bytes the loader wrote: its sizeof, not the reader's.
   uint32_t size;
 
-  // How many entries of each array below are meaningful.
+  // Number of meaningful entries in each array below.
   uint32_t rangeCount;
   uint32_t reservedCount;
   uint32_t reserved0;
 
-  // The boot archive, where the loader placed it. Not page aligned in size, but the pages holding
-  // it belong to it: the kernel keeps them as a pageset rather than freeing them.
+  // The boot archive's location. Its size is not page aligned, but the pages holding it belong to
+  // it: the kernel keeps them as a pageset rather than freeing them.
   uint64_t archiveBase;
   uint64_t archiveSize;
 
-  // The ACPI 2.0 root system description pointer, out of the EFI configuration table. Zero if the
-  // firmware published none, which on this machine is a failure rather than a configuration.
+  // The ACPI 2.0 RSDP, from the EFI configuration table. Zero if the firmware published none, which
+  // is a boot failure on this machine.
   uint64_t acpiRsdp;
 
   // The firmware's active scanout, retained after ExitBootServices. Zero base means absent.
@@ -84,17 +83,15 @@ struct BootInfo {
   uint64_t framebufferSize;
   FramebufferLayout framebuffer;
 
-  // Memory the kernel may use, coalesced and ascending. This includes what the loader itself
-  // allocated, which `reserved` then names -- the same division the devicetree machine makes
-  // between /memory and the reservation block.
+  // Usable memory, coalesced and ascending. Includes what the loader allocated, which `reserved`
+  // lists; this matches the devicetree split between /memory and the reservation block.
   BootRange ranges[kBootInfoMaxRanges];
 
-  // What the loader allocated that the kernel must not hand out. The kernel image and the boot
-  // archive are deliberately absent: the kernel marks those from its own program headers and from
-  // `archiveBase` above, and marking a page twice is a panic.
+  // Loader allocations the kernel must not hand out. The kernel image and boot archive are not
+  // listed: the kernel reserves those from its program headers and `archiveBase`.
   BootRange reserved[kBootInfoMaxRanges];
 
-  // Null terminated, and empty if the boot medium carried no command line.
+  // NUL-terminated; empty if the boot medium has no command line.
   char commandLine[kBootInfoCommandLine];
 
   // Optional tail, available only when size covers it. The loader credits a complete seed only

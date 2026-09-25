@@ -8,15 +8,15 @@
 #pragma once
 #include <stdint.h>
 
-// Only what kernel/machine/pc/efi/loader.cpp calls, transcribed from the UEFI specification rather
-// than taken from edk2. Only the services and protocols used by the loader are declared here.
+// The subset of UEFI that kernel/machine/pc/efi/loader.cpp uses, transcribed from the UEFI
+// specification rather than taken from edk2.
 //
-// Every table below is a firmware-owned structure at a fixed layout, so a member this loader does
-// not use still has to occupy its place. Those are declared `void *Unused<n>` -- one per entry, not
-// one per run, so that adding a call means renaming a field rather than counting offsets again.
+// Every table below is a firmware-owned structure with a fixed layout, so unused members must still
+// occupy their slots. They are declared `void *Unused<n>`, one per entry, so adding a call means
+// renaming a field rather than recounting offsets.
 //
-// This file is compiled for x86_64-unknown-windows-msvc, where the default calling convention is
-// already the one UEFI specifies, so no function pointer here needs an attribute.
+// Compiled for x86_64-unknown-windows-msvc, whose default calling convention is UEFI's, so function
+// pointers need no attribute.
 namespace desktop::efi {
 
 using Status = uint64_t;
@@ -25,7 +25,7 @@ using PhysicalAddress = uint64_t;
 
 constexpr Status kSuccess = 0;
 
-// The high bit of a status marks an error, which is why these are not small integers.
+// The high bit of a status marks an error, so these are not small integers.
 constexpr Status kError = uint64_t{1} << 63;
 constexpr Status kInvalidParameter = kError | 2;
 constexpr Status kUnsupported = kError | 3;
@@ -69,8 +69,8 @@ struct RngProtocol {
   Status (*getRng)(RngProtocol *self, const Guid *algorithm, uint64_t length, uint8_t *value);
 };
 
-// The ACPI 2.0 and later table, which is the one with an XSDT in it. The 1.0 GUID is accepted only
-// as a fallback, and gives ACPICA a 32-bit RSDT to walk.
+// The ACPI 2.0+ table, which has an XSDT. The 1.0 GUID is only a fallback, giving ACPICA a 32-bit
+// RSDT.
 constexpr Guid kAcpi20Table{
     0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
 constexpr Guid kAcpi10Table{
@@ -100,8 +100,8 @@ enum class MemoryType : uint32_t {
   kPersistent = 14,
 };
 
-// Stepped through with the descriptor size GetMemoryMap reports, never with sizeof: the firmware is
-// allowed to hand back a longer record than this declares.
+// Iterate using the descriptor size GetMemoryMap reports, never sizeof: firmware may return longer
+// records than declared here.
 struct MemoryDescriptor {
   MemoryType type;
   PhysicalAddress physicalStart;
@@ -249,8 +249,8 @@ struct SimpleFileSystemProtocol {
   Status (*openVolume)(SimpleFileSystemProtocol *self, FileProtocol **root);
 };
 
-// Only the length of the fixed part matters: the loader reads fileSize and nothing after it, but
-// the firmware sizes its answer to include the name, so the buffer has to be bigger than this.
+// Only the fixed part's length matters: the loader reads fileSize and nothing after it, but the
+// firmware sizes its reply to include the name, so the buffer must be larger than this.
 struct Time {
   uint16_t year;
   uint8_t month;

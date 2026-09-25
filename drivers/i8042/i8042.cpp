@@ -29,18 +29,17 @@
 #include <string>
 #include <vector>
 
-// The 8042 keyboard controller, which on a PC is two serial ports behind two I/O registers. It is a
-// bus rather than a keyboard driver, for the reason AHCI is a bus rather than a disk driver: what
-// is on a port is decided by asking the device, and a keyboard and a pointer are different device
-// classes. So this owns the registers, the two interrupt lines and the command sequencing, and
-// publishes one child per working port for drivers/ps2kbd and drivers/ps2mouse to claim.
+// The 8042 keyboard controller: on a PC, two serial ports behind two I/O registers. It is a bus
+// rather than a keyboard driver, as AHCI is a bus rather than a disk driver: what is on each port
+// is found by asking the device, and keyboards and pointers are different device classes. So this
+// owns the registers, both interrupt lines and command sequencing, and publishes one child per
+// working port for the drivers in drivers/ps2 to claim.
 namespace desktop::i8042 {
 namespace {
 
-// The registers. Their numbers are architectural rather than assigned -- an 8042 is at 0x60 and
-// 0x64 and nowhere else -- so what the firmware's I/O descriptors contribute is the permission to
-// reach them rather than where they are. A machine whose description does not cover both is a
-// machine this declines.
+// The registers. Their addresses are architectural (an 8042 is always at 0x60 and 0x64), so the
+// firmware's I/O descriptors provide permission rather than location. A machine whose description
+// does not cover both is declined.
 constexpr uint32_t kDataPort = 0x60;
 constexpr uint32_t kCommandPort = 0x64;
 
@@ -48,8 +47,8 @@ constexpr uint32_t kCommandPort = 0x64;
 constexpr uint8_t kStatusOutputFull = 1u << 0;
 constexpr uint8_t kStatusInputFull = 1u << 1;
 
-// Which port the byte in the output buffer came from. Reading it rather than trusting the interrupt
-// number is what lets one drain serve both lines and lets a command tell its own answer from a
+// Which port the byte in the output buffer came from. Reading this rather than relying on the
+// interrupt number lets one drain serve both lines and lets a command distinguish its reply from a
 // report the other device sent meanwhile.
 constexpr uint8_t kStatusAuxiliary = 1u << 5;
 
@@ -67,41 +66,39 @@ constexpr uint8_t kEnableKeyboard = 0xae;
 // Addresses the byte that follows to the second port instead of the first.
 constexpr uint8_t kWriteAuxiliary = 0xd4;
 
-// Configuration byte. The two disable bits stop a port's clock, which is the same thing the enable
-// and disable commands above do; both are written, because a controller that ignores one obeys the
-// other.
+// Configuration byte. The two disable bits stop a port's clock, as the enable and disable commands
+// above do; both are written, since some controllers honor only one.
 constexpr uint8_t kConfigKeyboardInterrupt = 1u << 0;
 constexpr uint8_t kConfigAuxiliaryInterrupt = 1u << 1;
 constexpr uint8_t kConfigKeyboardDisabled = 1u << 4;
 constexpr uint8_t kConfigAuxiliaryDisabled = 1u << 5;
 
-// Turns the second scan code set the keyboard sends into the first, which is what ps2kbd decodes.
-// Left on deliberately: it is what firmware leaves set, so it is the path a machine has already
-// been through by the time this driver runs.
+// Translates the keyboard's scan code set 2 into set 1, which ps2keyboard decodes. Left enabled
+// deliberately: firmware leaves it set, so it is the configuration the machine has already
+// exercised.
 constexpr uint8_t kConfigTranslate = 1u << 6;
 
 constexpr uint8_t kSelfTestPassed = 0x55;
 
-// How long a register may stay busy before the controller is called dead. Reaching either of these
-// means no 8042 answered, which is a machine to decline rather than one to wait on.
+// How long a register may stay busy before the controller is considered dead. Reaching either means
+// no 8042 responded, and the device is declined rather than waited on.
 constexpr unsigned kBusyPolls = 100000;
 constexpr unsigned kDrainLimit = 4096;
 
-// What a command waits for its answer. Most replies arrive within a millisecond, but a reset runs
-// the device's own self test first and a keyboard's takes most of half a second, so the whole wait
-// is a second: a reply that has not arrived by then is a device that is not going to send one.
+// How long a command waits for its reply. Most replies arrive within a millisecond, but a reset
+// runs the device's self test first, which takes most of half a second for a keyboard, so the limit
+// is one second.
 //
-// Polled closely at first and then loosely, because the two cases want different things. A reply
-// that is coming is wanted as soon as it lands, and a command asked for more bytes than it sends --
-// which is how a driver tells whether the device on a port is the kind it drives -- waits the whole
-// second out and should not spend a thousand round trips doing it.
+// Polled frequently at first and then less often. A reply that is coming should be seen promptly,
+// while a command asking for more bytes than the device sends (how a driver tests which kind of
+// device is on a port) waits the full second and should not spend a thousand round trips doing so.
 constexpr uint64_t kPollInterval = 1000;
 constexpr uint64_t kBriefWait = 20 * 1000;
 constexpr uint64_t kSlowPollInterval = 20 * 1000;
 constexpr uint64_t kResponseTimeout = 1000 * 1000;
 
-// Reports held for a driver that is not reading. A keyboard sends three bytes for the longest key
-// and a mouse four for a packet, so this is thousands of either.
+// Reports buffered for a driver that is not reading. A keyboard sends at most three bytes per key
+// and a mouse four per packet, so this holds thousands of either.
 constexpr size_t kStreamCapacity = 1024;
 constexpr uint32_t kReadBatch = 64;
 constexpr uint32_t kResponseLimit = 8;
@@ -110,8 +107,8 @@ constexpr unsigned kPortCount = 2;
 
 uint8_t status() { return base::readPort8(kCommandPort); }
 
-// Waits for the controller to take what was last written. Answers false for a controller that never
-// empties its input buffer, which is one nothing further should be written to.
+// Waits for the controller to accept the last write. False if its input buffer never empties, in
+// which case nothing more should be written.
 bool settled() {
   for (unsigned poll = 0; poll < kBusyPolls; ++poll) {
     if (!(status() & kStatusInputFull)) {
@@ -140,8 +137,8 @@ bool writeData(uint8_t byte) {
   return true;
 }
 
-// One byte out of the output buffer, or false when there is none waiting. `auxiliary` says which
-// port sent it.
+// One byte from the output buffer, or false if none is waiting. `auxiliary` says which port sent
+// it.
 bool readByte(uint8_t &byte, bool &auxiliary) {
   auto current = status();
   if (!(current & kStatusOutputFull)) {
@@ -153,32 +150,32 @@ bool readByte(uint8_t &byte, bool &auxiliary) {
   return true;
 }
 
-// One port's traffic: what it has sent that nobody has read, and the answer a command is collecting
-// if one is outstanding.
+// One port's traffic: bytes it sent that nobody has read, and the reply a command is collecting, if
+// any.
 struct Port {
   bool present = false;
 
-  // Where a byte from this port goes. A command sets this, so that its own answer does not land in
-  // the stream a class driver is reading and a report does not land in the answer.
+  // Where this port's bytes go. A command sets this, so its reply does not land in the stream a
+  // class driver reads and reports do not land in the reply.
   bool collecting = false;
   std::vector<uint8_t> response;
 
   std::deque<uint8_t> stream;
 
-  // Signalled when the stream stops being empty, which is what a pending read waits on. A channel
-  // rather than anything smaller because that is what the executor can wait for.
+  // Signaled when the stream becomes non-empty, which a pending read waits on. A channel, since
+  // that is what the executor can wait on.
   base::Channel readyRead;
   base::Channel readyWrite;
 
-  // The server on the far end of the channel this port was published with, which is what its class
-  // driver speaks on. One per port and kept for the life of the driver.
+  // The server on the channel this port was published with, which its class driver uses. One per
+  // port, kept for the driver's lifetime.
   std::unique_ptr<rpc::Ps2Port::Server> server;
   uint64_t publication = 0;
 };
 } // namespace
 
-// The controller itself: the registers, the routing and the command sequencing, shared by both
-// ports and by both interrupt lines.
+// The controller: registers, routing and command sequencing, shared by both ports and interrupt
+// lines.
 class Controller {
 public:
   explicit Controller(base::Executor &executor) : executor_(executor), commandLock_(executor) {}
@@ -187,15 +184,15 @@ public:
   Port &port(unsigned index) { return ports_[index]; }
   bool running() const { return running_; }
 
-  // Whether a byte is sitting in the output buffer. What the pump asks after acknowledging a line.
+  // Whether a byte is in the output buffer, which the pump checks after acknowledging a line.
   bool pending() const { return (status() & kStatusOutputFull) != 0; }
 
-  // Brings the controller up: both ports quiet, the controller and each port tested, then whatever
-  // passed enabled with its interrupt. False is a controller that did not answer, which is a device
-  // to decline.
+  // Initializes the controller: both ports quiet, the controller and each port tested, then each
+  // passing port enabled with its interrupt. False if the controller did not respond, meaning the
+  // device should be declined.
   bool start() {
-    // Quiet first. Everything below reads answers off the data port, and a key pressed while it
-    // runs would be read as one of them.
+    // Quiet first, since everything below reads replies from the data port, and a key pressed
+    // meanwhile would be read as one.
     if (!writeCommand(kDisableKeyboard) || !writeCommand(kDisableAuxiliary)) {
       return false;
     }
@@ -208,9 +205,9 @@ public:
     }
     base::logDebug("PS/2 configuration is 0x%02x.", configuration);
 
-    // Both ports stopped and neither raising a line, and every other bit left as the firmware set
-    // it. Building the byte from scratch instead would clear bit two, which says the machine passed
-    // its power-on test, and a controller told otherwise can decide to start over.
+    // Both ports stopped with interrupts off, leaving every other bit as firmware set it. Building
+    // the byte from scratch would clear bit 2, which records that the machine passed its power-on
+    // test, and a controller told otherwise may reset itself.
     auto quiet =
         static_cast<uint8_t>((configuration | kConfigKeyboardDisabled | kConfigAuxiliaryDisabled) &
                              ~(kConfigKeyboardInterrupt | kConfigAuxiliaryInterrupt));
@@ -218,8 +215,8 @@ public:
       return false;
     }
 
-    // The controller's own test. It is allowed to reset everything it holds, so the configuration
-    // goes back afterwards rather than being assumed to have survived.
+    // The controller's self test, which may reset its state, so the configuration is rewritten
+    // afterward.
     uint8_t result = 0;
     if (!commandResult(kSelfTest, result) || (result != kSelfTestPassed)) {
       base::logError("The PS/2 controller failed its self test with 0x%02x.", result);
@@ -230,8 +227,8 @@ public:
       return false;
     }
 
-    // Whether there is a second port at all: enabling it clears the bit that stops its clock, and a
-    // controller with only one port has no bit to clear.
+    // Whether a second port exists: enabling it clears the bit that stops its clock, which a
+    // single-port controller does not have.
     auto dual = false;
     if (writeCommand(kEnableAuxiliary)) {
       uint8_t probed = 0;
@@ -287,10 +284,9 @@ public:
     return true;
   }
 
-  // Everything waiting in the output buffer, routed to the port that sent it. Called from the
-  // interrupt pump and from inside a command, which is why routing is by the status register rather
-  // than by which line was raised: the answer a command is waiting for and a report from the other
-  // device can be sitting in the same buffer.
+  // Routes everything in the output buffer to the port that sent it. Called from the interrupt pump
+  // and from within commands, so routing uses the status register rather than which line fired: a
+  // command's reply and the other device's report can be in the same buffer.
   void drain() {
     uint8_t byte = 0;
     auto auxiliary = false;
@@ -313,8 +309,8 @@ public:
 
     auto &port = ports_[index];
 
-    // Anything already waiting belongs to whatever came before this, so it is put away before the
-    // command goes out rather than collected as the answer.
+    // Anything already waiting predates this command, so it is routed away before the command is
+    // sent rather than taken as the reply.
     drain();
 
     port.response.clear();
@@ -326,9 +322,9 @@ public:
       co_return SystemCallError::kTimedOut;
     }
 
-    // Polled rather than left to the interrupt, because a port whose interrupt is off during
-    // configuration still answers, and because the answer is wanted whether or not a line was
-    // raised. The pump's own drain delivers into the same place if it gets there first.
+    // Polled rather than interrupt-driven, since a port with its interrupt disabled during
+    // configuration still replies, and the reply is needed regardless. If the pump's drain gets
+    // there first it delivers to the same place.
     auto timer = base::Timer::create();
     uint64_t waited = 0;
     while (port.response.size() < responses) {
@@ -379,8 +375,8 @@ private:
 
     port.stream.push_back(byte);
 
-    // One signal per empty-to-occupied transition, which is what the reader consumes. A signal per
-    // byte would leave a reader that took several at once with signals for bytes it already has.
+    // One signal per empty-to-non-empty transition, which the reader consumes. A signal per byte
+    // would leave signals for bytes a reader already took in bulk.
     if (wasEmpty) {
       port.readyWrite.write(nullptr, 0, nullptr, 0);
     }
@@ -405,7 +401,7 @@ private:
       }
     }
 
-    base::logError("PS/2 controller command 0x%02x did not answer after %u polls.", command,
+    base::logError("PS/2 controller command 0x%02x got no reply after %u polls.", command,
                    kBusyPolls);
     return false;
   }
@@ -426,9 +422,9 @@ private:
 };
 
 namespace {
-// One line, waited on for as long as the controller is up. Both lines run one of these and both do
-// the same thing: everything in the output buffer is routed by the status register, so which line
-// woke this up says only that there is something to read.
+// Waits on one interrupt line while the controller is up. Both lines run one of these and behave
+// identically: everything in the output buffer is routed by the status register, so the line only
+// signals that something is readable.
 base::Task pump(Controller &controller, base::Interrupt &interrupt) {
   for (;;) {
     auto raised = co_await base::Awaitable(controller.executor(), interrupt.handle());
@@ -436,12 +432,11 @@ base::Task pump(Controller &controller, base::Interrupt &interrupt) {
       co_return;
     }
 
-    // Drained, acknowledged, and asked again. Both lines are edge triggered and masked from the
-    // moment one arrives, so a byte the device put in the output buffer between the drain and the
-    // acknowledgement raised an edge nothing was listening for -- unmasking does not raise it
-    // again, and that byte would sit there until the next key was pressed. Looping while the
-    // buffer still holds something is what stops one going missing. It ends: the buffer is one
-    // byte deep and a drain empties it.
+    // Drain, acknowledge, and check again. Both lines are edge-triggered and masked when they fire,
+    // so a byte arriving between the drain and the acknowledgement raised an edge nobody saw;
+    // unmasking does not replay it, and the byte would wait until the next keypress. Looping while
+    // the buffer is non-empty prevents that. It terminates, since the buffer is one byte deep and a
+    // drain empties it.
     do {
       controller.drain();
       interrupt.acknowledge();
@@ -450,8 +445,8 @@ base::Task pump(Controller &controller, base::Interrupt &interrupt) {
 }
 } // namespace
 
-// One published port, as a class driver talks to it. This is the far end of the transport channel
-// the child was published with, so a class driver reaches it by being bound rather than by opening
+// One published port, as seen by its class driver. This is the far end of the transport channel the
+// child was published with, so the class driver reaches it by being bound rather than by opening
 // anything.
 class PortService : public rpc::Ps2Port::Service {
 public:
@@ -510,8 +505,8 @@ public:
       }
     }
 
-    // The signal for data that was already here when this call began, which would otherwise leave a
-    // later read returning at once with nothing.
+    // Drain the signal for data present before this call, which would otherwise make a later read
+    // return immediately with nothing.
     size_t bytes = 0;
     size_t handles = 0;
     (void)base::channelRead(port.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
@@ -534,8 +529,8 @@ private:
   unsigned index_;
 };
 
-// What somebody who opened the controller itself gets, which is nothing: a bus publishes its
-// children and has no interface of its own. The same shape Xhci's has, for the same reason.
+// Opening the controller itself provides nothing: a bus publishes its children and has no interface
+// of its own. The same as Xhci's, for the same reason.
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
   explicit BusCallers(Controller &controller) : controller_(controller) {}
@@ -560,12 +555,11 @@ private:
 
 // The driver as the Device Manager sees it.
 //
-// Two devices arrive here rather than one, because the firmware describes the controller and its
-// second port separately: PNP0303 carries the registers and the first port's line, and PNP0F13
-// carries only the second port's. Which of them is offered first is the device table's order and
-// not this driver's to choose, so each bind keeps the line its device brought and the pumps are
-// started once the device with the registers has been seen. A device offered again is a device
-// already declined, so neither bind may decline for want of the other.
+// Two devices arrive here, since firmware describes the controller and its second port separately:
+// PNP0303 carries the registers and the first port's interrupt, and PNP0F13 only the second port's.
+// The device table's order decides which arrives first, so each bind keeps its device's line, and
+// the pumps start once the device with the registers has been seen. A declined device is not
+// offered again, so neither bind may decline for lack of the other.
 class I8042 : public rpc::DriverProvider::Service {
 public:
   explicit I8042(base::Executor &executor)
@@ -621,17 +615,17 @@ public:
     context.handles.provider = pair.second.release();
     context.reply();
 
-    // After the reply, because the manager is inside this call and cannot take a publish until it
-    // returns. Every bind of a bus driver owes the manager one `enumerated`, so the line that
-    // brought no registers says so with nothing published.
+    // After the reply, since the manager is inside this call and cannot accept a publish until it
+    // returns. Every bus driver bind owes the manager one `enumerated`, so the bind without
+    // registers reports it with nothing published.
     executor_.spawn(enumerate(std::move(told), controller));
     co_return;
   }
 
 private:
-  // The ports the firmware said this device decodes. Every range is taken, and the controller is
-  // declined unless the two registers an 8042 has are among them: the numbers are architectural, so
-  // a description that does not cover them is describing something else.
+  // The I/O ports the firmware says this device decodes. Every range is taken, and the controller
+  // is declined unless both 8042 registers are included: their addresses are architectural, so a
+  // description without them describes something else.
   bool grant(::Device::Reader description) {
     auto system = base::systemHandle();
     auto data = false;
@@ -656,18 +650,17 @@ private:
     }
 
     if (!data || !command) {
-      base::logError("The firmware does not give the PS/2 controller 0x%x and 0x%x.", kDataPort,
-                     kCommandPort);
+      base::logError("The firmware description does not include PS/2 ports 0x%x and 0x%x.",
+                     kDataPort, kCommandPort);
       return false;
     }
 
     return true;
   }
 
-  // A pump per line, once the controller is running. Counted rather than started at the bind that
-  // brought the line, because a line taken before the controller was up has nothing to drain and
-  // because the two binds and the two tasks they spawn can run in either order: what must not
-  // happen is two pumps on one line, both acknowledging it.
+  // One pump per line, once the controller is running. Counted rather than started by the bind that
+  // brought the line, since a line taken before the controller is up has nothing to drain, and the
+  // two binds and their tasks can run in either order: two pumps must never acknowledge one line.
   void startPumps() {
     if (!started_) {
       return;
@@ -679,9 +672,9 @@ private:
     }
   }
 
-  // One child per working port, each carrying the channel its class driver will speak on, and then
-  // the word that there will be no more. Both ports are published under the same identifier,
-  // because which of them has a keyboard on it is not something this can know.
+  // One child per working port, each with the channel its class driver will use, followed by the
+  // enumeration-complete report. Both ports are published under the same identifier, since this
+  // cannot know which one has the keyboard.
   base::Task enumerate(std::unique_ptr<base::Channel> told, bool controller) {
     base::rpc::Client transport(executor_, told->handle(), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
@@ -772,13 +765,13 @@ private:
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    desktop::base::logWarning("Not started as a service.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::logWarning("No port to run on.");
+    desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
 
@@ -787,6 +780,6 @@ int main(int, char *[], char *[]) {
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
   executor.run();
-  desktop::base::logError("The loop ended, which it should not have.");
+  desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }

@@ -12,8 +12,8 @@
 // The kernel side of common-include/base/system/debug.h.
 namespace desktop::kernel::syscall {
 
-// Anything larger is written in several passes. The buffer is a kernel stack local, and the kernel
-// stack is four pages, most of which the exception unwinder needs.
+// Larger writes are done in several passes. The buffer is on the kernel stack, which is four pages,
+// most needed by the exception unwinder.
 constexpr size_t kMaxWriteLength = 256;
 
 SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
@@ -33,13 +33,13 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
     char local[kMaxWriteLength];
     auto chunk = std::min(length - count, sizeof(local));
 
-    // A chunk at a time rather than the whole buffer up front. The length is whatever the caller
-    // said, and proving a terabyte of it readable -- which for a reservation means producing every
-    // page of it -- would be the call doing the damage the check is there to prevent.
+    // Validate one chunk at a time rather than the whole buffer: the length is the caller's, and
+    // validating a terabyte (faulting in every page of a reservation) would itself cause the damage
+    // the check prevents.
     if (!isReadable(space, addPtr(buffer, count), chunk) ||
         !space.copyOut(local, addPtr(buffer, count), chunk)) {
-      // A short write if some of the buffer made it out before the unmapped page, which is what a
-      // caller passing a partly valid buffer should see, and the error only if none of it did.
+      // A short write if some of the buffer was written before the unmapped page, as a caller with
+      // a partially valid buffer should see; an error only if nothing was.
       if (!count) {
         return SystemCallError::kAccess;
       }

@@ -10,9 +10,9 @@
 namespace desktop::kernel {
 namespace {
 
-// Built on the first ask rather than at boot, because the memory manager is running long before
-// there is a heap to build an object in. Never released: it is the system's, and a handle to it
-// coming and going says nothing about whether the machine still has a level.
+// Created on first request rather than at boot, since the memory manager runs long before there is
+// a heap. Never released: it belongs to the system, and handles coming and going do not change
+// whether the machine has a pressure level.
 Pressure *Instance;
 } // namespace
 
@@ -20,8 +20,7 @@ PressureRef Pressure::instance() {
   if (!Instance) {
     auto created = (new Pressure())->makeShared<Pressure>();
 
-    // The reference the singleton itself holds, which is what keeps it alive once the last handle
-    // to it is closed.
+    // The singleton's own reference, which keeps it alive after the last handle is closed.
     created->reference();
     Instance = created.get();
   }

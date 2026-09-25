@@ -10,28 +10,26 @@
 #include <cstdint>
 #include <kernel/memory.h>
 
-// What the kernel has to know about the machine before user space exists, read straight out of the
-// ACPI tables by walking fixed-format records. No namespace, no AML, no interpreter: the MADT says
-// which processors and interrupt controllers there are, and the FADT says which line the firmware
-// raises its own events on. Everything else ACPI describes belongs to the Acpi service, which owns
-// ACPICA in user space -- including turning the machine off and restarting it, both of which need
-// the interpreter.
+// What the kernel needs from ACPI before user space exists, read by walking fixed-format tables
+// with no namespace or AML interpreter: the MADT lists processors and interrupt controllers, and
+// the FADT gives the line the firmware raises its events on. Everything else ACPI describes,
+// including power-off and restart (which need the interpreter), belongs to the Acpi service, which
+// runs ACPICA in user space.
 //
-// Nothing here allocates or takes a lock, and a table that does not checksum is treated as a table
-// that is not there. Readable only after the memory manager can map I/O space.
+// Nothing here allocates or takes a lock, and a table with a bad checksum is treated as absent.
+// Only usable once the memory manager can map I/O space.
 namespace desktop::kernel::boot::firmware {
 
-// How long the root pointer is, for a caller that has to say how much of it to hand over. The ACPI
-// 2.0 structure; the 1.0 one stops at twenty bytes and is covered by it.
+// Length of the ACPI 2.0 root pointer structure; the 1.0 structure is the first 20 bytes of it.
 inline constexpr size_t kRootPointerSize = 36;
 
 struct MadtProcessor {
-  // The number the local interrupt controller answers to, which is what startProcessor takes. Wide
-  // enough for an x2APIC identifier, so a machine with more than 254 processors is describable.
+  // The local APIC ID, as startProcessor takes it. Wide enough for an x2APIC ID, so machines with
+  // more than 254 processors can be described.
   uint32_t apicId;
   uint32_t processorId;
 
-  // Firmware describing a socket it has nothing plugged into, or a processor the user disabled.
+  // False for an empty socket or a processor disabled by the user.
   bool enabled;
 };
 
@@ -40,9 +38,9 @@ struct MadtIoApic {
   uint32_t irqBase;
 };
 
-// A legacy line the firmware wired somewhere other than where its number says, and how it idles.
-// Both deviations are stated the way the table states them rather than the way the controller is
-// programmed, because the two disagree about polarity.
+// A legacy line the firmware wired somewhere other than its number suggests, and its idle polarity
+// and trigger. Stored as the table states them rather than as the controller is programmed, since
+// the two disagree about polarity.
 struct MadtInterruptOverride {
   uint32_t source;
   uint32_t globalIrq;
@@ -50,9 +48,8 @@ struct MadtInterruptOverride {
   bool level;
 };
 
-// One MADT subtable the kernel acts on. Kinds it does not act on -- NMI sources, platform
-// interrupts, everything the interrupt model does not reach -- are stepped over while iterating
-// rather than reported, so there is no unknown kind to handle here and nothing to log about one.
+// One MADT subtable the kernel uses. Other kinds (NMI sources, platform interrupts) are skipped
+// during iteration, so there is no unknown kind to handle or log.
 struct MadtEntry {
   enum class Kind { kProcessor, kIoApic, kInterruptOverride };
 
@@ -64,9 +61,9 @@ struct MadtEntry {
   };
 };
 
-// Steps over the MADT's subtables, decoding the three kinds above. A subtable whose length is zero
-// or which reaches past the table's own end ends the walk: the rest of a table that has already
-// contradicted itself is not worth trusting.
+// Iterates over the MADT's subtables, decoding the three kinds above. A subtable with zero length
+// or reaching past the table's end stops the walk: a table that contradicts itself cannot be
+// trusted further.
 class MadtIterator {
 public:
   const MadtEntry &operator*() const { return entry_; }
@@ -78,8 +75,8 @@ private:
   MadtIterator(const uint8_t *table, uint32_t length, uint32_t offset)
       : table_(table), length_(length), offset_(offset) {}
 
-  // Decodes from offset_ onwards, advancing past kinds that are not reported. Leaves offset_ at
-  // length_ when there is nothing left, which is what compares equal to end().
+  // Decodes from offset_ onward, skipping unreported kinds. Leaves offset_ at length_ when done,
+  // which compares equal to end().
   void decode();
 
   const uint8_t *table_ = nullptr;
@@ -101,28 +98,26 @@ private:
   uint32_t length_ = 0;
 };
 
-// What the tables said. Every field is separately optional, because a machine that publishes an
-// MADT need not publish anything else and a short FADT stops before its later fields exist.
+// What the tables contained. Each field is separately optional: a machine with an MADT need not
+// publish anything else, and a short FADT ends before its later fields.
 struct Tables {
-  // An RSDP was found, it checksummed, and its root table listed something. False leaves every
-  // field below at its default and means this machine describes itself some other way or not at
-  // all -- there is no partial success to act on.
+  // An RSDP was found, passed its checksum, and its root table listed something. When false, every
+  // field below is at its default; there is no partial result.
   bool valid = false;
 
   bool hasMadt = false;
 
-  // The line the firmware raises its own events on, which is published with the ACPI service so
-  // that the Device Manager can mint it the way it mints any other device's.
+  // The line the firmware raises its events on, published with the ACPI service's device entry so
+  // the Device Manager grants it like any device's interrupt.
   bool hasSciInterrupt = false;
   uint32_t sciInterrupt = 0;
 };
 
-// Reads the tables, once. Later calls answer the first call's result without touching firmware
-// memory again, so this is what anything wanting the FADT after boot should call.
+// Reads the tables once. Later calls return the first result without touching firmware memory, so
+// use this to get the FADT after boot.
 const Tables &readTables();
 
-// The MADT's subtables, empty when there is no MADT. Valid for the life of the machine: the table
-// stays mapped after readTables() returns, because the alternative is re-reading firmware memory
-// every time somebody asks what processors there are.
+// The MADT's subtables, empty if there is no MADT. Valid for the life of the machine: the table
+// stays mapped after readTables() returns, rather than being re-read on every query.
 MadtRange madtEntries();
 } // namespace desktop::kernel::boot::firmware

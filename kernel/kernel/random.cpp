@@ -25,16 +25,16 @@ constexpr size_t kBlockSize = 64;
 constexpr size_t kNonceSize = 12;
 constexpr size_t kSeededBits = 256;
 
-// How many processor values initializeRandom asks for. Twice what seeding needs, so that a
-// processor that fails some requests still seeds the generator.
+// Processor values initializeRandom requests: twice what seeding needs, so a processor that fails
+// some requests still seeds the generator.
 constexpr unsigned kProcessorSeedValues = 8;
 
-// The two uses of the block function are kept apart by nonce, so that a key mixed with input can
-// never equal a key used to produce output.
+// The two uses of the block function use different nonces, so a key mixed with input can never
+// equal a key used to produce output.
 constexpr uint8_t kOutputNonce[kNonceSize] = {};
 constexpr uint8_t kMixNonce[kNonceSize] = {'m', 'i', 'x'};
 
-// memset on a local that is never read again is a store the optimizer may drop.
+// memset on a local that is never read again may be optimized away.
 void wipe(void *memory, size_t length) {
   auto *bytes = static_cast<volatile uint8_t *>(memory);
   while (length--) {
@@ -98,7 +98,7 @@ void chachaBlock(const uint8_t *key, uint32_t counter, const uint8_t *nonce, uin
   wipe(input, sizeof(input));
 }
 
-// Signalled once, when the credited bits reach kSeededBits. No handle names it.
+// Signalled once, when the credited bits reach kSeededBits. No handle refers to it.
 class SeededEvent : public Object {
 public:
   SeededEvent() : Object(Kind::kBroadcast) {}
@@ -106,7 +106,7 @@ public:
   void set() { signal(); }
 };
 
-// The key, which is the whole of the generator's state. Guarded by KeyLock.
+// The key, which is the generator's entire state. Protected by KeyLock.
 uint8_t Key[kKeySize];
 Spinlock KeyLock;
 
@@ -114,9 +114,9 @@ std::atomic<size_t> CreditedBits;
 std::atomic<bool> Seeded;
 boost::intrusive_ptr<SeededEvent> SeededSignal;
 
-// Each chunk is XORed into the key and the block function of the result becomes the key. A caller
-// that knows its input but not the key learns nothing about the new key, which is why an add can
-// never make the generator more predictable.
+// XORs each chunk into the key and replaces the key with the block function of the result. A caller
+// that knows its input but not the key learns nothing about the new key, so adding input can never
+// make the generator more predictable.
 void mixLocked(const uint8_t *data, size_t length) {
   uint8_t block[kBlockSize];
 
@@ -195,8 +195,8 @@ bool randomWaitSeeded(int64_t timeout) {
   return randomSeeded();
 }
 
-// Fast key erasure: the first half of block zero replaces the key before anything is returned, so
-// a later compromise of the key reveals nothing already handed out. The rest of the request comes
+// Fast key erasure: the first half of block zero replaces the key before anything is returned, so a
+// later key compromise reveals nothing already handed out. The rest of the request is generated
 // from the old key, outside the lock, on this stack.
 void randomRead(void *buffer, size_t length) {
   auto *out = static_cast<uint8_t *>(buffer);
@@ -216,7 +216,7 @@ void randomRead(void *buffer, size_t length) {
     out += chunk;
     length -= chunk;
 
-    // One key produces at most 2^32 blocks. A request that long is split across keys.
+    // One key produces at most 2^32 blocks; longer requests are split across keys.
     for (uint32_t counter = 1; length && counter; ++counter) {
       chachaBlock(key, counter, kOutputNonce, block);
       chunk = std::min(length, kBlockSize);

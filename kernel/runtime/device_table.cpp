@@ -21,7 +21,7 @@ constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'D', 'E', 'V', 'S'};
 constexpr uint32_t kVersion = 2;
 
 // The reader in common/device_table.cpp accepts the base node prefix and reads the optional
-// framebuffer extension when nodeSize includes it. Sections remain eight-byte aligned.
+// framebuffer extension when nodeSize includes it. Sections stay eight-byte aligned.
 struct Header {
   char magic[8];
   uint32_t version;
@@ -57,17 +57,16 @@ struct WireNode {
 static_assert(sizeof(Header) == 64);
 static_assert(sizeof(WireNode) == 72);
 
-// The strings section, built as runs rather than as strings.
+// The strings section, built from whole runs.
 //
-// A name is read to its first NUL and an identifier list to two of them, so both are runs of bytes
-// and neither can be assembled out of pieces shared with another. Whole runs are interned instead,
-// which is worth doing for exactly the case the virt board presents: thirty-two virtio-mmio slots
-// whose identifier lists are byte for byte the same.
+// Names end at the first NUL and identifier lists at two, so neither can be assembled from pieces
+// shared with another. Whole runs are interned instead, which pays off on the virt board: 32
+// virtio-mmio slots with identical identifier lists.
 class Strings {
 public:
   Strings() {
-    // Offset zero reads as an empty name and as an empty identifier list at the same time, which is
-    // what lets a device with neither name nothing rather than name something empty of its own.
+    // Offset zero reads as both an empty name and an empty identifier list, so a device with
+    // neither refers here.
     text_.push_back('\0');
     text_.push_back('\0');
   }
@@ -95,8 +94,8 @@ public:
     return add(run);
   }
 
-  // One more NUL at the end, so that the last two bytes of the section are both zero whatever the
-  // last run was. The reader checks for exactly that and reads without a bound afterwards.
+  // One more NUL at the end, so the section's last two bytes are zero regardless of the last run.
+  // The reader checks this and then reads without bounds.
   std::vector<char> finish() {
     text_.push_back('\0');
     return std::move(text_);
@@ -174,9 +173,8 @@ bool DeviceTableBuilder::build() {
   header.stringsSize = static_cast<uint32_t>(text.size());
   header.tableSize = header.stringsOffset + header.stringsSize;
 
-  // Every section above begins on a multiple of eight because the one before it is a whole number
-  // of eight-byte items and the header is sixty-four bytes. The reader checks it anyway; this is
-  // what makes the check pass.
+  // Every section above starts on a multiple of eight, since each preceding section is a whole
+  // number of eight-byte items and the header is 64 bytes. The reader checks this too.
   auto extent = alignUp<size_t>(header.tableSize, kPageSize);
   auto pages = extent / kPageSize;
 
@@ -186,7 +184,7 @@ bool DeviceTableBuilder::build() {
   }
 
   if (order > kMaxAllocationOrder) {
-    DbgPrintf("The device table needs %llu bytes, which is more than one allocation can be",
+    DbgPrintf("The device table needs %llu bytes, more than one allocation allows",
               static_cast<unsigned long long>(header.tableSize));
     return false;
   }
@@ -195,13 +193,13 @@ bool DeviceTableBuilder::build() {
   try {
     physical = allocatePages(order, true, kNoAddressLimit);
   } catch (const std::exception &) {
-    DbgPrintf("There is no memory for a device table");
+    DbgPrintf("No memory for the device table");
     return false;
   }
 
-  // Written through the direct map, which reaches every page the allocator hands out. The pageset
-  // over them is never released, so these pages are gone from the allocator for good -- which is
-  // the intent: the table is what user space reads for the life of the machine.
+  // Written through the direct map, which covers every allocator page. The pageset over them is
+  // never released, so these pages leave the allocator permanently, as intended: user space reads
+  // the table for the life of the machine.
   auto base = static_cast<uint8_t *>(physicalAddressToVirtual(physical));
   memcpy(base, &header, sizeof(header));
   memcpy(base + header.nodesOffset, nodes.data(), nodes.size() * sizeof(WireNode));

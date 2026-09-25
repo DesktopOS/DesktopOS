@@ -105,7 +105,7 @@ base::Async<bool> Window::open(const char *title, Role role) {
   stopped_ = false;
   auto bootstrap = base::bootstrapChannel();
   if (!bootstrap.isValid()) {
-    base::logWarning("Created holding no channel, so there is no compositor to reach.");
+    base::logWarning("No bootstrap channel; cannot reach the compositor.");
     co_return false;
   }
 
@@ -320,7 +320,7 @@ base::Async<bool> Window::setCursor(std::string_view name) {
   }
 
   auto request = state_->window.setCursorRequest();
-  // Copied because capnp's Text wants the terminating NUL a string_view may not have.
+  // Copied because capnp's Text requires a terminating NUL, which a string_view may lack.
   std::string terminated(name);
   request.setName(terminated.c_str());
   auto answer = co_await request.send();
@@ -427,8 +427,8 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
   }
   auto shown = co_await request.send();
   if (!shown.ok()) {
-    // A lost reply does not establish ownership. Stop using this connection unless
-    // the compositor explicitly rejected the frame before accepting it.
+    // A lost reply does not establish ownership. Stop using this connection unless the compositor
+    // explicitly rejected the frame before accepting it.
     if (shown.status() == desktop::SystemCallError::kInvalid) {
       buffer->ownership.reject();
       if (co_await configure(0) && configuration.generation != configuration_.generation) {

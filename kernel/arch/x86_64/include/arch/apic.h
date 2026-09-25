@@ -25,22 +25,20 @@ enum class ApicRegister {
   kLocalApicId = 0x20,
   kLocalApicVersion = 0x30,
 
-  // The upper nibble of the protection level this processor is at, which on this architecture is
-  // the same register cr8 writes.
+  // The upper nibble of this processor's protection level; the same register cr8 accesses.
   kTaskPriority = 0x80,
 
-  // What the controller could not do, latched. It is updated by a write of any value and read back
-  // afterwards, so a read alone reports the state as of the last write rather than now.
+  // Latched errors. Updated by writing any value, so a read reports the state as of the last write.
   kErrorStatus = 0x280,
 
   kSpuriousInterruptVector = 0xf0,
 
-  // Eight consecutive 32-bit words, one bit per vector, holding what the controller has delivered
-  // and is waiting to be told the end of. Read at kInService + word * 0x10.
+  // Eight 32-bit words, one bit per vector, for interrupts delivered and awaiting end-of-interrupt.
+  // Read at kInService + word * 0x10.
   kInService = 0x100,
 
-  // Eight words like kInService, holding what has been raised and not yet delivered. Delivery
-  // depends on IF and processor priority (both task priority and in-service interrupts).
+  // Eight words like kInService, for interrupts raised but not yet delivered. Delivery depends on
+  // IF and processor priority (task priority and in-service interrupts).
   kInterruptRequest = 0x200,
 
   kLvtCmci = 0x2f0,
@@ -57,11 +55,11 @@ enum class ApicRegister {
   kDivideConfiguration = 0x3e0
 };
 
-// Bit 16 of a local vector table entry, which stops it delivering anything.
+// Bit 16 of a local vector table entry, which masks it.
 constexpr uint32_t kLvtMasked = 0x10000;
 
-// Bit 8 of the spurious interrupt vector register, which is what makes the controller deliver at
-// all -- including through every local vector table entry.
+// Bit 8 of the spurious interrupt vector register, which enables the controller, including every
+// local vector table entry.
 constexpr uint32_t kApicEnabled = 0x100;
 
 enum class IrqTriggerMode { kEdge = 0, kLevel = 1 };
@@ -77,29 +75,27 @@ constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kTimerVector = 0xd0;
 constexpr uint8_t kIpiVector = 0xe0;
 
-// How many lines this port has, which is how many stubs kernel.S carries and how many gates
-// init.cpp installs: vectors 0x30 through 0x7f, in step. The first kWiredLineCount of them are
-// redirection entries in an IO APIC, numbered by global system interrupt so that a line the
-// firmware described as GSI 20 is line 20 here; the rest are the vectors a PCI function writes a
-// message to, which are not wired to anything and are handed out rather than named.
+// Number of interrupt lines on this port, which is also how many stubs kernel.S has and how many
+// gates init.cpp installs: vectors 0x30 through 0x7f. The first kWiredLineCount are I/O APIC
+// redirection entries, numbered by global system interrupt (GSI 20 is line 20). The rest are MSI
+// vectors, which are not wired and are allocated rather than named.
 //
-// Forty-eight wired lines is two IO APICs with twenty-four inputs each, which is as many as the
-// machines this runs on have. A line past that cannot be represented, and asking for one fails
-// rather than quietly landing on a message vector somebody else was given.
+// 48 wired lines covers two I/O APICs with 24 inputs each, as many as our machines have. Lines
+// beyond that cannot be represented, and requesting one fails rather than landing on a message
+// vector already given to someone else.
 constexpr unsigned kWiredLineCount = 48;
 constexpr unsigned kInterruptLineCount = 80;
 
-// Where the controller reports an interrupt it accepted but could no longer name a source for.
-// Handled, and separate from the vectors above, so that one says nothing about a device.
+// The vector the controller uses for an interrupt it accepted but can no longer attribute to a
+// source. Handled separately from the vectors above, since it says nothing about any device.
 constexpr uint8_t kSpuriousVector = 0xff;
 
-// Where a message signalled interrupt is written. The local controller's own address, which is
-// fixed by the architecture and is not the same thing as the controller's register window.
+// The address MSIs are written to: the local APIC's architecturally fixed address, distinct from
+// its register window.
 constexpr uint64_t kLocalInterruptBase = 0xfee00000;
 
-// The protection level a vector is serviced at, which the architecture decides rather than this
-// kernel: the task priority register holds a vector's upper nibble while it is being handled, so a
-// device given vector 0x40 is serviced at level four and nothing can ask for otherwise.
+// The protection level a vector is serviced at, fixed by the architecture: the TPR holds the
+// vector's upper nibble while it is handled, so vector 0x40 is serviced at level four.
 constexpr Irql irqlForVector(unsigned vector) { return static_cast<Irql>(vector >> 4); }
 
 uint32_t readApicRegister(ApicRegister reg);
@@ -115,8 +111,8 @@ void stopApicTimer();
 void writeApicRegister(ApicRegister reg, uint32_t value);
 void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
 
-// Stops and restarts delivery of one line, leaving everything else about its redirection entry as
-// it was, and what that entry says now.
+// Masks or unmasks one line, leaving the rest of its redirection entry unchanged; and reads the
+// current entry.
 void maskIoApicIrq(int irq, bool masked);
 uint32_t readIoApicIrq(int irq);
 

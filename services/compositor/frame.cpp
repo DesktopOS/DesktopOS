@@ -17,16 +17,16 @@
 namespace desktop::compositor {
 namespace {
 
-// The Windows 2000 "Windows Standard" scheme. Named rather than spelt at each use, because a bevel
-// is only readable as a bevel when the same four greys appear in the same order every time.
+// The Windows 2000 "Windows Standard" scheme. Named constants, since a bevel only reads as a bevel
+// when the same four greys appear in the same order every time.
 constexpr uint32_t kFace = ui::theme::face;
 constexpr uint32_t kHighlight = ui::theme::background;
 constexpr uint32_t kShadow = ui::theme::shadow;
 constexpr uint32_t kDarkShadow = ui::theme::text;
 
-// A caption is a horizontal gradient, which is what says at a glance which window is being typed
-// at. The inactive pair is the same shape in grey rather than a flat fill, so that the two read as
-// the same object in two states.
+// Captions are horizontal gradients, showing at a glance which window is focused. The inactive pair
+// uses the same gradient in grey rather than a flat fill, so the two read as one object in two
+// states.
 constexpr uint32_t kActiveLeft = ui::theme::accent;
 constexpr uint32_t kActiveRight = ui::theme::accentEnd;
 constexpr uint32_t kActiveText = 0x00ffffff;
@@ -34,14 +34,14 @@ constexpr uint32_t kInactiveLeft = 0x00808080;
 constexpr uint32_t kInactiveRight = 0x00c0c0c0;
 constexpr uint32_t kInactiveText = 0x00d4d0c8;
 
-// What a caption button wears while the pointer is elsewhere. The same grey the framework's
-// controls rest in, so a button on a frame and a button inside a window are the same object.
+// A caption button's outline while the pointer is elsewhere: the same grey as the UI framework's
+// controls at rest, so frame buttons and in-window buttons look alike.
 constexpr uint32_t kFlat = ui::theme::outline;
 
-// The colours the Window set's roles are drawn in: the theme's, which the SVGs were authored in, so
-// the pictures follow the theme rather than the file. The caption of the little window in the
-// program icon is not a role. It is light because the icon sits at the dark end of a caption of its
-// own colour, and a title bar drawn in that colour is one nobody can see.
+// Colors for the Window set's roles, from the theme the SVGs were authored in, so the pictures
+// follow the theme. The small window caption in the program icon is not a role: it is light because
+// the icon sits at the dark end of a caption of the same color, where a caption-colored title bar
+// would be invisible.
 const drawing::Palette &palette() {
   static const auto chosen = drawing::Palette()
                                  .set("text", drawing::opaque(kDarkShadow))
@@ -131,15 +131,15 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
     return {};
   }
 
-  // Room for both or neither. One button where there should be two is a caption whose close is
-  // somewhere different from every other window's.
+  // Room for both buttons or neither. A single button would put close in a different place from
+  // every other window.
   auto reach = buttonInset_ + closeGap_ + 2 * buttonWidth_;
   if (strip.width <= reach) {
     return {};
   }
 
-  // Centred in the caption rather than inset from its top, which is what keeps the two units above
-  // and below equal at every scale the caption is not exactly the height its metric asks for.
+  // Centered in the caption rather than inset from its top, keeping the space above and below equal
+  // at scales where the caption is not exactly its nominal height.
   auto top = strip.y + (strip.height - buttonHeight_) / 2;
   auto close = strip.right() - buttonInset_ - buttonWidth_;
 
@@ -147,8 +147,7 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
   case Part::kClose:
     return {close, top, buttonWidth_, buttonHeight_};
 
-  // With a gap before close, which is what makes the one button with consequences the one hardest
-  // to press by accident.
+  // A gap before close makes the only destructive button the hardest to press by accident.
   case Part::kMinimize:
     return {close - closeGap_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
   default:
@@ -184,8 +183,7 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
   auto bottom = row >= frame.bottom() - border_;
 
   if (left || right || top || bottom) {
-    // A corner beats the two edges it is made of, because a grip that resized only one of them
-    // would be a corner nobody could pull diagonally.
+    // A corner takes priority over its two edges, so it can be dragged diagonally.
     auto nearLeft = column < frame.x + corner_;
     auto nearRight = column + corner_ >= frame.right();
     auto nearTop = row < frame.y + corner_;
@@ -248,12 +246,11 @@ void Frame::bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip
 
 namespace {
 
-// As much of `title` as fits in `room`, with an ellipsis when that is not all of it.
+// As much of `title` as fits in `room`, with an ellipsis if truncated.
 //
-// Whole codepoints, because half of a multi-byte sequence is not a character: the loop advances by
-// what the decoder took rather than by a byte. Nothing is measured twice -- the width of what has
-// been kept is carried along -- which matters because a title is remeasured on every repaint of the
-// caption.
+// Advances by whole codepoints, as the decoder reports them, so a multi-byte sequence is never
+// split. The kept width is carried along rather than remeasured, since titles are fitted on every
+// caption repaint.
 std::string_view fitted(desktop::font::Face &face, std::string_view title, uint32_t room,
                         bool &shortened) {
   shortened = false;
@@ -264,9 +261,8 @@ std::string_view fitted(desktop::font::Face &face, std::string_view title, uint3
   auto ellipsis = desktop::font::measure(face, std::string_view(Frame::kEllipsis));
   shortened = true;
 
-  // No room even for the ellipsis, so there is nothing honest to draw. Better an empty caption than
-  // one that says a window is called "..." -- and better than the old behaviour, which was to stop
-  // mid-word and leave the reader to guess whether that was the name.
+  // No room even for the ellipsis. An empty caption is better than one suggesting the window is
+  // called "...", or a title cut mid-word.
   if (ellipsis > room) {
     return {};
   }
@@ -303,8 +299,8 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
     return;
   }
 
-  // Centred on the ink rather than on the line height: the gap a designer puts between two lines
-  // of a paragraph has nothing to say about where one line sits in a caption bar.
+  // Centered on the ink rather than the line height, since interline spacing is irrelevant to a
+  // single line in a caption bar.
   auto baseline = where.y + (where.height - ink) / 2 + metrics.ascent;
   auto colour = chrome.active ? kActiveText : kInactiveText;
 
@@ -328,15 +324,14 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
     return;
   }
 
-  // Minimize has nowhere to go: there is no taskbar for a window to become an entry in. It is drawn
-  // like close anyway -- a button drawn differently from its neighbour reads as broken rather than
-  // as honest.
+  // Minimize has no effect, since there is no taskbar to minimize into. It is drawn like close
+  // anyway, since a button drawn differently from its neighbor looks broken.
   auto pressed = chrome.pressed == part;
 
-  // Nothing is filled. The caption's gradient runs behind the buttons the way it runs behind the
-  // title, so all a button is made of is its edge and its glyph: a flat rule while the pointer is
-  // elsewhere, and a bevel in the same ring once it arrives. Both occupy one ring, so a button
-  // neither moves nor changes size between the three states.
+  // Buttons have no fill: the caption gradient shows behind them, as behind the title, so a button
+  // is only its edge and glyph: a flat outline when the pointer is elsewhere, and a bevel in the
+  // same ring when it arrives. Both occupy one ring, so the button does not move or resize between
+  // states.
   if (pressed) {
     bevel(canvas, where, clip, kShadow, kHighlight);
   } else if (chrome.hovered == part) {
@@ -350,9 +345,8 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
     return;
   }
 
-  // The glyph's cell is its viewBox in logical units, so a button at a scale of one is the size the
-  // bitmaps that came before it were, and a denser screen draws a larger X rather than a blockier
-  // one.
+  // The glyph cell is its viewBox in logical units, so at scale 1.0 a button matches the Windows
+  // 2000 bitmaps, and a denser screen draws a larger X rather than a blockier one.
   auto unit = static_cast<float>(scale_) / kUnitScale;
   auto width = glyph->size().width() * unit;
   auto height = glyph->size().height() * unit;
@@ -360,8 +354,7 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
     return;
   }
 
-  // A pressed button carries its glyph down and to the right with it, which is the whole of what
-  // makes one look pressed rather than merely differently outlined.
+  // A pressed button shifts its glyph down and to the right, which is what makes it look pressed.
   auto shift = pressed ? static_cast<float>(ring_) : 0.0f;
   auto left = where.x + (static_cast<float>(where.width) - width) / 2 + shift;
   auto top = where.y + (static_cast<float>(where.height) - height) / 2 + shift;
@@ -379,9 +372,8 @@ void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle 
     return;
   }
 
-  // One picture for every window, the way there is one arrow for every pointer: which program a
-  // window belongs to is not something this protocol carries, and an icon that stood for a
-  // particular one would be a promise nothing here can keep.
+  // The same icon for every window, as there is one arrow for every pointer: the protocol does not
+  // say which program a window belongs to.
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
   canvas.translate(where.x, where.y);
@@ -433,9 +425,9 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(clip));
 
-  // Outside in: a raised outer edge, a raised inner one, and two rings of face which are the margin
-  // there is to take hold of. Nothing separates the frame from the caption -- a rule around it
-  // would box the caption in, and what is drawn around the client is the client's to draw.
+  // Outside in: a raised outer edge, a raised inner edge, and two rings of face color as the grab
+  // margin. No rule separates frame and caption, since it would box in the caption; the area around
+  // the client is the client's to draw.
   bevel(canvas, frame, clip, kHighlight, kDarkShadow);
 
   Rectangle inner{frame.x + ring_, frame.y + ring_, frame.width - 2 * ring_,

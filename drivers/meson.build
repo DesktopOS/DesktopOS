@@ -10,10 +10,9 @@ program_sources += {
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
-  # Two programs over one report parser, for the same reason the two virtio input
-  # drivers are two programs: a keyboard and a pointer are the same interface class
-  # on the same bus, so which of them takes an interface is decided by reading what
-  # the device says it reports and not by its identifiers.
+  # Two programs over one report parser, as with the two virtio input drivers: keyboards and
+  # pointers are the same interface class on the same bus, so which takes an interface is decided by
+  # what the device says it reports, not by its identifiers.
   'UsbKeyboard': files(
     'usbhid/usbkeyboard.cpp',
     'usbhid/interface.cpp',
@@ -26,23 +25,20 @@ program_sources += {
   ),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
-  # The command layout is a file of its own, so that what the device reads is one
-  # thing to get right and the order the commands go in is another -- the split
-  # services/fatfs keeps between fat.cpp and the code that awaits.
+  # The command layout is a separate file, so what the device reads and the order of operations are
+  # separate concerns, the split services/fatfs keeps between fat.cpp and the code that awaits.
   'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
   'VirtioGpu': files('virtiogpu/virtiogpu.cpp'),
   'VirtioKeyboard': files('virtiokeyboard/virtiokeyboard.cpp'),
-  # A second driver for the same device id. Which of the two takes a virtio input
-  # device is decided by asking it what it can produce, not by the id: a keyboard
-  # and a tablet are both pci:1af4:1052, so each declines what the other is for.
+  # A second driver for the same device ID. Which one takes a virtio input device is decided by
+  # asking what it can produce, since a keyboard and a tablet are both pci:1af4:1052; each declines
+  # the other's devices.
   'VirtioPointer': files('virtiopointer/virtiopointer.cpp'),
 }
 
-# The transport, the queue and the capability programming are libraries in
-# library/virtio and library/pci. They were a set of files each driver compiled,
-# with a note here saying to ask about a shared object when there were three
-# virtio drivers; there are five, and libvirtio.so is the answer. Xhci takes the
-# PCI half alone, being the one bus-mastering driver that is not virtio.
+# The transport, the queue and the capability programming are shared libraries, libvirtio.so and
+# libpci.so, built from library/virtio and library/pci. Xhci uses only the PCI half, as the one
+# bus-mastering driver that is not virtio.
 program_libraries += {
   'Ahci': ['pci'],
   'Xhci': ['pci'],
@@ -53,11 +49,10 @@ program_libraries += {
   'VirtioPointer': ['virtio'],
 }
 
-# The PS/2 trio, which is x86-64 alone: an 8042 is reached through the I/O ports, and the virt
-# board has no I/O space for `in` and `out` to name. Three over one bus, for the reason the AHCI
-# pair above are two: the controller owns two serial ports and what is on one is a keyboard or a
-# pointer, which are two device classes and neither of them the controller's. Which driver takes a
-# port is decided by asking the device what it is, exactly as the two pairs above decide it.
+# The PS/2 drivers, x86-64 only: an 8042 is reached through I/O ports, and the virt board has no I/O
+# space. Three drivers over one bus, as with the AHCI pair: the controller owns two serial ports,
+# and what is on each is a keyboard or a pointer, two device classes that are not the controller's.
+# Which driver takes a port is decided by asking the device, as with the pairs above.
 ps2_drivers = arch == 'x86_64'
 
 if ps2_drivers

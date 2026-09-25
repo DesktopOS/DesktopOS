@@ -9,8 +9,7 @@ inline constexpr uint32_t text = 0x00000000;
 inline constexpr uint32_t accent = 0x000a246a;
 inline constexpr uint32_t accentEnd = 0x00a6caf0;
 
-// What a control wears at rest. Controls are flat until the pointer reaches one, so a rule in this
-// colour stands where a bevel otherwise would: the outline and the raised edge occupy the same
-// unit, and a control changes which one it is drawing rather than changing size under the pointer.
+// A control's resting outline color. Controls are flat until hovered, so this rule occupies the
+// space a bevel would; hovering changes what is drawn there rather than the control's size.
 inline constexpr uint32_t outline = shadow;
 } // namespace desktop::ui::theme

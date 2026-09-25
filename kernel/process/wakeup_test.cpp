@@ -19,9 +19,8 @@ namespace {
 
 std::atomic<bool> SpinnersStop;
 
-// A thread that never gives a processor up on its own, so that the only way off one is the
-// scheduler taking it away. The flag is read through an atomic because a loop reading nothing is a
-// loop the compiler is entitled to delete.
+// A thread that never yields, so it only leaves a processor when the scheduler preempts it. The
+// flag is atomic because the compiler may delete a loop that reads nothing.
 int wakeupSpinner(void *) {
   while (!SpinnersStop.load(std::memory_order_relaxed)) {
   }
@@ -30,23 +29,21 @@ int wakeupSpinner(void *) {
 }
 } // namespace
 
-// That a thread which outranks everything running reaches a processor promptly.
+// Checks that a thread outranking everything running gets a processor promptly.
 //
-// This cannot be asked from user space: no system call sets a priority, so nothing out there can
-// build the arrangement the answer depends on. It cannot be read off the code either, because what
-// is measured is the whole path from a timer expiring to a thread running again.
+// This cannot be tested from user space, since no system call sets a priority, and cannot be
+// verified by reading the code, since it measures the whole path from a timer expiring to the
+// thread running.
 //
-// The arrangement has to leave the *lowest* priority running anywhere on a processor it has only
-// just been given, because that is the one schedule() picks and the quantum it weighs. A machine
-// full of threads that have each held a processor for a while is already past the minimum quantum
-// and is preempted either way, which is why filling every processor with equals proves nothing.
+// The setup must leave the lowest-priority running thread on a processor it has only just been
+// given, since that is the thread schedule() picks and whose slice it weighs. Processors full of
+// equal threads that have run for a while would be preempted regardless, so that setup proves
+// nothing.
 //
-// So: one spinner below everything else, and one fewer than the processor count above it but still
-// under the priority the kernel's own threads run at. That leaves the low spinner as the one thread
-// with nowhere to run, so sleeping hands it this thread's processor -- and when the deadline passes
-// it is the only candidate, holding a processor for exactly the length of the sleep. The minimum
-// quantum used to be applied whatever the priorities were, so a wakeup that far inside it waited
-// for the remainder.
+// So: one spinner below everything else, and one fewer than the processor count above it but below
+// the kernel's own threads. The low spinner is then the only thread without a processor, so
+// sleeping hands it this thread's processor, and when the deadline passes it is the only candidate
+// to preempt, having held the processor for exactly the length of the sleep.
 void wakeupPreemptionSelfTest() {
   auto self = Thread::current();
   auto previous = self->getPriority();
@@ -67,15 +64,14 @@ void wakeupPreemptionSelfTest() {
     spinners.push_back(spinner);
   }
 
-  // Long enough that the wake is well inside the minimum quantum, and short enough that the whole
-  // test is a few tens of milliseconds.
+  // Short enough that the wake falls well within the victim's slice, and the whole test takes a few
+  // tens of milliseconds.
   constexpr uint64_t kSleep = 2000;
   constexpr unsigned kRounds = 8;
 
-  // The best round rather than the average. Everything in the way -- the deferred call the timer
-  // signals from, the switch, a host that descheduled the whole machine -- adds time and none of it
-  // gives any back, so the smallest measurement is the one least made of something else. A delay
-  // this test is looking for is in every round, so it survives taking the minimum.
+  // Take the best round rather than the average. Everything in the way (the timer's DPC, the
+  // switch, the host descheduling the VM) only adds time, so the minimum contains the least noise,
+  // and a delay this test is looking for would appear in every round.
   uint64_t lowest = UINT64_MAX;
   for (unsigned round = 0; round < kRounds; ++round) {
     auto started = getMonotonicTicks();
@@ -87,8 +83,8 @@ void wakeupPreemptionSelfTest() {
 
   SpinnersStop.store(true, std::memory_order_relaxed);
 
-  // Back first, so that waiting for the spinners is not a thread at the top of the machine waiting
-  // for threads at the bottom of it.
+  // Restore this thread's priority first, so waiting for the spinners is not a top-priority thread
+  // waiting on bottom-priority ones.
   self->setPriority(previous);
 
   for (const auto &spinner : spinners) {
@@ -97,9 +93,8 @@ void wakeupPreemptionSelfTest() {
     }
   }
 
-  // Well above what the wake path costs and well below what a broken answer waits out. The failure
-  // this separates from is arithmetic rather than close: the wait was the remainder of the fixed
-  // minimum quantum this replaced, so it landed near eight milliseconds every time.
+  // Well above the wake path's cost and well below the delay of a broken scheduler, which waits for
+  // the running thread's slice to end (several milliseconds).
   constexpr uint64_t kLimit = 6000;
   if (lowest > kLimit) {
     char message[128];

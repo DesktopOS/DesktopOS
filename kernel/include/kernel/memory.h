@@ -14,8 +14,8 @@
 namespace desktop::kernel {
 typedef uint64_t physaddr_t;
 
-// The address space a process's memory lives in. The class itself is internal to the memory
-// manager; this declaration is here so that Process can hold one.
+// A process's address space. The class is internal to the memory manager; it is declared here so
+// Process can hold one.
 class AddressSpace;
 typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 
@@ -27,68 +27,61 @@ void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
 // locks: reclamation acquires address-space locks. See kernel/memory/memory.md.
 size_t reclaimPages(size_t wanted);
 
-// And the rung above it: compresses up to `wanted` pages of anonymous memory in place, answering
-// how many frames that gave back. Ahead of the cache in the sweep because what it takes needs no
-// pager to bring it back. See kernel/memory/compression.md.
-// `fromPagesets` receives how many of them came from pagesets rather than from address spaces,
-// which is the one number that says which of the two rungs is doing the work.
+// Compresses up to `wanted` pages of anonymous memory in place and returns how many frames were
+// freed. Tried before reclaiming the file cache, since compressed pages need no pager to bring them
+// back. See kernel/memory/compression.md.
+//
+// `fromPagesets` receives how many came from pagesets rather than address spaces, showing which
+// source is doing the work.
 size_t compressPages(size_t wanted, size_t &fromPagesets);
 
-// Ends the process holding the most memory of its own, and waits for it to be gone.
+// Ends the process that owns the most memory and waits for it to exit.
 //
-// The last resort, and it reads as one: it is reached only by a fault that could not be answered
-// even after everything reclaimable had been given back, which on a machine with no swap means the
-// memory does not exist. False when there was nothing worth ending, or when the process that
-// faulted was itself the one chosen -- in which case the caller has nothing to wait for and the
-// fault fails the way it always did.
+// The last resort: called only when a fault cannot be satisfied even after reclaiming everything
+// possible, which without swap means the memory does not exist. Returns false if there was nothing
+// worth ending, or if the faulting process was the one chosen, in which case the fault fails as
+// before.
 //
-// Whoever holds the most of its own is a policy of one line, and a deliberately poor one: it knows
-// nothing of what a process is for. It is here because the alternative it replaces is worse -- the
-// process that faulted next, which is to say whichever one happened to touch memory first.
+// "Largest process" is a deliberately simple policy that knows nothing about what a process is for.
+// It is still better than the alternative, which is failing whichever process faulted next.
 bool killLargestProcess();
 
-// Ends the calling process because it has reached the limit set on its address space. True when
-// this call is what ended it, which is what tells the fault path to refuse the fault; false for a
-// process already on its way out, whose remaining faults are answered normally.
+// Ends the calling process because it has reached its address space's page limit. Returns true if
+// this call ended it, telling the fault path to refuse the fault; false if the process was already
+// exiting, in which case its remaining faults are handled normally.
 //
-// Called from the fault path, which is where memory of one's own comes from. See
-// AddressSpace::setPageLimit for what the limit counts and why a fault ends the process rather than
-// being refused.
+// Called from the fault path. See AddressSpace::setPageLimit for what the limit counts and why the
+// process is ended rather than the fault refused.
 bool endOverLimitProcess();
 
-// Starts the thread that watches how much memory is left. Called once, where the reaper is.
+// Starts the thread that monitors free memory. Called once, alongside the reaper.
 void createReclaimer();
 
-// Says a fault could not be answered until the file cache gave something back, and how often that
-// has happened. What makes that path visible: a fault that reclaims and carries on is otherwise
-// indistinguishable from one that never wanted for memory.
+// Counts faults that could only be satisfied after reclaiming from the file cache. Without this, a
+// fault that reclaims and continues is indistinguishable from one that never lacked memory.
 void countFaultReclaim();
 uint64_t faultReclaimCount();
 
-// How much room the machine has left, as a level. Worked out by the sweep and by any fault that had
-// to reclaim, against free memory plus the file cache.
+// Current memory pressure level, computed by the sweep and by any fault that had to reclaim, from
+// free memory plus the file cache.
 MemoryPressure memoryPressure();
 
-// Pretends the machine is short of `pages` more than it is, and says what it was pretending before.
+// Makes the machine behave as if it had `pages` fewer free pages, and returns the previous value.
 //
-// Everything that decides whether the machine is short reads one number -- free pages, plus the
-// cache for the level -- and this is subtracted from it. The sweep then compresses and reclaims,
-// and the level moves, exactly as they would against a real shortage, while every page is still
-// there for whoever asks. Nothing else changes: an allocation is refused only when the pages are
-// genuinely gone.
+// Everything that measures memory pressure reads free pages (plus the cache, for the pressure
+// level), and this is subtracted from that. The sweep then compresses and reclaims and the level
+// changes as with a real shortage, but every page is still available and allocations only fail when
+// memory is really gone.
 //
-// It exists so that the reclaim and pressure paths can be tested without taking the machine's
-// memory away from the services running on it, which is a cascade rather than a test. Reachable
-// only from a test build; see purgesVolatileUnderPressure and memory.md.
+// This allows testing reclaim and pressure without starving the running services. Only reachable
+// from a test build; see purgesVolatileUnderPressure and memory.md.
 uint64_t setSimulatedShortage(uint64_t pages);
 
 void unmapIoSpace(void *address);
 
-// size_t rather than unsigned, because it is masked against physical addresses. `~(kPageSize - 1)`
-// built from a 32-bit type is 0xfffff000, which zero-extends when it meets a 64-bit address and
-// takes everything above bit 31 away with it -- so a frame above four gigabytes decoded through
-// such a mask comes back as a different, real, page. Every other kPageSize in the tree is already
-// a 64-bit type.
+// size_t rather than unsigned, because it is used in masks against physical addresses. A 32-bit
+// `~(kPageSize - 1)` is 0xfffff000, which zero-extends against a 64-bit address and clears
+// everything above bit 31, turning a frame above 4 GiB into a different, real page.
 constexpr size_t kPageSize = 0x1000;
 
 // A level 3 entry with the page size bit set maps this much memory directly
@@ -96,40 +89,35 @@ constexpr size_t kPageSize = 0x1000;
 // memory before there is an allocator to build real tables with.
 constexpr uint64_t kLargePageSize = 0x40000000;
 
-// The same for a level 2 entry. What a gigabyte cannot express is a boundary inside itself, and
-// every boundary that matters -- where RAM stops and device space starts -- falls inside one. So
-// boot maps whole gigabytes with the size above and the gigabytes holding a boundary with this
-// one, which is as fine as a mapping can be before there is an allocator to build level 1 tables
-// with.
+// Same for a level 2 entry. Boundaries between RAM and device space usually fall inside a gigabyte,
+// so boot maps whole gigabytes with kLargePageSize and the gigabytes containing a boundary with
+// this, which is as fine as it can go before there is an allocator to build level 1 tables.
 constexpr uint64_t kMediumPageSize = 0x200000;
 
 // Global, non-executable direct map at kDirectMapBase + physical address, in level-4 slot 510. A
-// gigabyte a region covers entirely is one 1 GiB mapping, a gigabyte no region touches is left
-// unmapped, and a gigabyte holding the edge of a region is mapped with 2 MiB entries that stop
-// within 2 MiB of where the memory does. Use addresses from the page database, which is what says
-// a page is really there.
+// gigabyte fully covered by a memory region uses one 1 GiB mapping, a gigabyte with no memory is
+// left unmapped, and a gigabyte containing a region boundary uses 2 MiB entries ending within 2 MiB
+// of the boundary. Only use addresses the page database knows about.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
-// A gigabyte of address space for what boot has to map before the pool exists, which is the
-// firmware framebuffer the kernel console draws into. Below the pool at 0xfffffe8000000000 and
-// clear of the direct map above; mapped with mapPageRange from machineMapEarlyDevices, which runs
-// while the kernel's tables are being built rather than after.
+// 1 GiB of address space for what boot must map before the pool exists, namely the firmware
+// framebuffer used by the kernel console. Below the pool at 0xfffffe8000000000 and clear of the
+// direct map. Mapped with mapPageRange from machineMapEarlyDevices while the kernel's tables are
+// being built.
 constexpr uintptr_t kEarlyDeviceBase = 0xfffffe0000000000;
 
 inline void *physicalAddressToVirtual(physaddr_t address) {
   return reinterpret_cast<void *>(kDirectMapBase + address);
 }
 
-// The first address that is not user space. Everything at or above it is either the non-canonical
-// hole or the kernel half, so it is also the bound every pointer arriving from a system call is
-// checked against.
+// The first address that is not user space; everything above is the non-canonical hole or the
+// kernel. Every pointer from a system call is checked against it.
 constexpr uintptr_t kUserAddressLimit = 0x0000800000000000;
 
-// Whether a range a system call was handed lies entirely in user space. Every handler that takes a
-// pointer asks this before doing anything with it.
+// Whether a range passed to a system call lies entirely in user space. Every handler that takes a
+// pointer checks this first.
 //
-// The subtraction is arranged so that it cannot wrap: address + length would overflow to a small
-// number for a large enough length and let the range through.
+// Written as a subtraction so it cannot wrap; address + length could overflow and pass.
 inline bool isUserRange(const void *address, size_t length) {
   auto start = reinterpret_cast<uintptr_t>(address);
   return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
@@ -153,43 +141,39 @@ void initializePool();
 constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
 constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 
-// Where the arena of a process built through processCreate begins. The kernel's own loader narrows
-// the arena of the one process it starts, because it places that image outside the reservation
-// system and the arena has to avoid it; a loader in user mode places everything as reservations and
-// so gets the whole of the lower half above this.
+// Start of the arena for a process created through processCreate. The kernel's own loader narrows
+// the arena of the one process it starts, since it places that image outside the reservation
+// system; a user-mode loader gets the whole lower half above this.
 //
-// Not the first page but the first sixty-four kilobytes, so that a null pointer with a structure
-// offset or an array index on it still lands on nothing rather than reaching whatever a loader
-// happened to put lowest.
+// The first 64 KiB are excluded, not just the first page, so a null pointer plus a structure offset
+// or array index still faults.
 constexpr uintptr_t kUserArenaStart = 0x10000;
 
-// What a change to an address space's tables did to the pages it accounts for.
+// The effect of a page table change on an address space's page counts.
 //
-// Both are counts and neither is signed: which way they move an address space's totals is the
-// caller's to know from what it called. Tables are reported separately from the memory they reach
-// because they are never given back until the address space is -- a mapping that goes leaves the
-// tables that carried it behind for the next one in the same two megabytes.
+// Both are unsigned; the caller knows which direction they apply. Tables are reported separately
+// because they are only freed with the address space: an unmapped range leaves its tables for the
+// next mapping in the same 2 MiB.
 struct PageTableChange {
   uint64_t pages;
   uint64_t tables;
 };
 
-// What taking a range down gave back.
+// What unmapping a range released.
 //
-// `owned` is the part of it this address space is the owner of, which is what freeing it actually
-// returns to the machine: the rest was a pageset's, shown here and shown elsewhere too. A range can
-// be mixed, which is what a copy-on-write span is once some of its pages have been written.
+// `owned` is the part this address space owned, which is what freeing actually returns to the
+// machine; the rest belonged to a pageset. A copy-on-write span can contain both once some pages
+// are written.
 struct PageRelease {
   uint64_t pages;
   uint64_t owned;
 
-  // And how many of the entries named a compressed page rather than a frame. Counted apart from
-  // `owned` because a compressed page gave its frame back when it was compressed: what a release
-  // returns here is the block, and subtracting it from the resident count a second time would make
-  // that count drift.
+  // Entries that referred to a compressed page rather than a frame. Counted separately because the
+  // frame was already freed at compression; subtracting it from the resident count again would make
+  // the count drift.
   uint64_t compressed;
 
-  // And what those blocks occupied, which is what the machine actually gets back for them.
+  // Bytes occupied by those compressed blocks, which is what the machine actually gets back.
   uint64_t compressedBytes;
 };
 
@@ -197,99 +181,86 @@ physaddr_t createUserAddressSpace();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
 
-// Backs [address, address + size) in `root` with freshly zeroed pages, rounded out to whole pages.
-// Pages that are already mapped are left as they are, so segments that share one do not collide.
+// Backs [address, address + size) in `root` with zeroed pages, rounded out to whole pages. Pages
+// already mapped are left alone, so segments sharing a page do not collide.
 //
-// Answers with what it actually added, which is not what it was asked for whenever a page of the
-// range was already there.
+// Returns what was actually added, which is less than requested when some pages were already
+// mapped.
 PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
                                   MemoryPermissions permissions);
 
-// The reverse. Releases every page backing [address, address + size) and shoots the range down.
-// Pages in the range that are not mapped are skipped rather than being an error.
+// Frees every page backing [address, address + size) and invalidates the range. Unmapped pages are
+// skipped.
 //
-// Answers with how many entries it took down and how many of those pages were this address space's
-// own, which is what the skipping and the mixing make worth reporting. No table goes with them; see
-// PageTableChange.
+// Returns the number of entries removed and how many of those pages this address space owned.
+// Tables are not freed; see PageTableChange.
 PageRelease freeUserPages(physaddr_t root, void *address, size_t size);
 
-// Takes one page out of an address space, but only if the entry there still names that frame.
+// Unmaps one page, but only if the entry still refers to `physical`.
 //
-// By frame rather than by address, because between a pageset giving a page up and this running a
-// faulter can have put a different one at the same address -- and unmapping that one would be
-// unmapping a page that is legitimately there. The frame is not freed: whoever asked owns it and is
-// the one that knows when nothing reaches it any more.
+// Matched by frame because, between a pageset giving up the page and this call, a fault may have
+// mapped a different page at the same address, which must stay. The frame is not freed; the caller
+// owns it.
 bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 
-// Makes one page of an address space read-only, but only if the entry there still names that frame.
-//
-// By frame for the reason unmapUserPageIf gives. The page stays where it is and the entry stays
-// present: what goes is the right to write through it, so that the next write faults and can be
-// asked about. A copied page is left alone -- its contents are the address space's own and nothing
-// outside is writing them back.
+// Makes one page read-only, but only if the entry still refers to `physical` (see unmapUserPageIf).
+// The page stays mapped; only write access is removed, so the next write faults. Copied pages are
+// skipped, since they belong to this address space and are not written back.
 bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 
-// The same, for pages this address space did not produce and does not own: the entries go and the
-// memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
-// elsewhere as well, and gives it back itself when nothing maps it any more.
+// Like freeUserPages, for pages owned by a pageset: the entries are removed but the memory is not
+// freed. The pageset may map the page elsewhere and frees it itself.
 PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
 
-// The same again, for a range where the two are mixed. A copy-on-write range holds pages copied
-// into it and pages still shown from the pageset behind it, and a software bit in the entry says
-// which independently of its current protection.
+// Like freeUserPages, for a copy-on-write range containing both copied pages and pages still shared
+// from the pageset. A software bit in each entry records which, independently of its protection.
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
-// Writes into an address space without loading it, by reaching each destination page through the
-// direct map. This is how an image is placed into a process that is not running yet.
+// Writes into an address space without loading it, through the direct map. Used to place an image
+// into a process that is not yet running.
 //
-// False, having copied as far as it got, when a page of the range is not mapped. It reports rather
-// than asserting because a page validated a moment ago can be gone again: reclaim takes a pageset's
-// page out of every mapping without telling the address space. AddressSpace::copyIn is where that
-// is answered, by producing the page again and starting over.
+// Returns false, having copied as far as it got, if a page is not mapped. This can happen even
+// after validation because reclaim unmaps pageset pages without telling the address space.
+// AddressSpace::copyIn handles that by producing the page and retrying.
 //
-// Marked so that ignoring the answer is an error. Every caller outside AddressSpace should be
-// reaching this through copyIn rather than directly, and the attribute is what says so at the one
-// place a new one would be written.
+// [[nodiscard]] because callers outside AddressSpace should use copyIn instead.
 [[nodiscard]] bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source,
                                           size_t size);
 
-// The other direction, and the one a system call uses to take a pointer argument. Returns false,
-// having copied nothing, if any page of the range is unmapped.
+// Reads from an address space, as a system call does with a pointer argument. Returns false, having
+// copied nothing, if any page of the range is unmapped.
 //
-// Going through the direct map rather than dereferencing the pointer is the point: the kernel is
-// running in the caller's address space and could read it directly, but a bad pointer would then
-// fault with a kernel code segment and be indistinguishable from a kernel bug -- the fault handler
-// would panic rather than blaming the process.
+// Uses the direct map rather than dereferencing the pointer, even though the kernel is running in
+// the caller's address space: a bad pointer would otherwise fault with a kernel code segment and
+// panic as if it were a kernel bug.
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address, size_t size);
 
-// Loads an address space, if it is not the one already loaded. Every page the kernel cares about is
-// global, so this costs the user half's translations and nothing else.
+// Loads an address space if it is not already loaded. Kernel pages are global, so only the user
+// half's translations are flushed.
 void switchAddressSpace(physaddr_t pageDirectory);
-// Puts one page into an address space, building whatever tables are missing above it. The entry
-// must not already be present, so this always adds exactly one page; what it answers is the tables
-// it had to build, which no caller can work out for itself.
+// Maps one page, building any missing tables above it. The entry must not already be present.
+// Returns the number of tables built, which callers cannot determine themselves.
 PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache);
 
-// Points an entry that is already there at a private copy of its former page, marks the copy as
-// belonging to this address space, and shoots down the translation it replaces. The ownership bit
-// is separate from write permission so that vmarProtect can make a copied page read-only without
-// making it look shared again.
+// Replaces an existing entry with a private copy of its page, marks the copy as owned by this
+// address space, and invalidates the old translation. Ownership is a separate bit from write
+// permission so vmarProtect can make a copied page read-only without it looking shared again.
 void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
                          MemoryPermissions permissions, MemoryCache cache);
 
-// Changes the permissions of every physical page currently present in a mapped range. Pages a
-// demand mapping has not produced yet are skipped; its mapping record supplies the permissions
-// when it eventually faults. kNoAccess retains a physical page in a software-only entry, and a
-// later call restores it with `cache`.
+// Changes the permissions of every present page in a mapped range. Pages not yet produced by a
+// demand mapping are skipped; they get their permissions from the mapping record when they fault.
+// kNoAccess keeps the physical page in a software-only entry, and a later call restores it with
+// `cache`.
 //
-// A shared page in a copy-on-write mapping stays read-only even when `permissions` carries write,
-// so that its first write still returns through the fault path to take the copy.
+// Shared pages in a copy-on-write mapping stay read-only even if `permissions` allows writing, so
+// the first write still faults and copies.
 void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
                       MemoryCache cache, bool copyOnWrite);
 
-// The physical page backing `address` in `root`, or 0 if nothing is mapped there. Lets a caller
-// reach a user page's contents through the direct map without switching address spaces.
+// The physical address backing `address` in `root`, or 0 if unmapped. Lets a caller access a user
+// page through the direct map without switching address spaces.
 physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 
 // Physical buddy allocator. An order requests 2^order contiguous pages aligned to
@@ -302,25 +273,22 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
 
-// Physical pages the allocator keeps back from ordinary requests, for the code that gives memory
-// back. See kernel/memory/memory.md.
+// Physical pages held back from ordinary requests for code that frees memory. See
+// kernel/memory/memory.md.
 //
-// Releasing memory is not free of charge: ending a process runs destructors, and a destructor can
-// need a list node -- or a slab to cut one from -- before it can hand a gigabyte back. Those
-// allocations happen at the emptiest moment there is, because an out-of-memory kill exists only
-// where an ordinary allocation has already failed, and one that fails there is an exception thrown
-// out of a destructor. That is a panic and not a shortage: the caller is an intrusive_ptr going out
-// of scope, and there is nothing in between it and std::terminate.
+// Freeing memory can itself allocate: ending a process runs destructors, which may need a list node
+// or a slab before they can release a gigabyte. These allocations happen when memory is already
+// exhausted, since an out-of-memory kill only happens after an allocation has failed, and a failure
+// there would throw out of a destructor (typically an intrusive_ptr going out of scope) and
+// terminate.
 //
-// So the last pages are not handed to whoever asks for them first. A thread inside one of these
-// regions may take them and nothing else may, which is what leaves an out-of-memory kill with the
-// memory to carry itself out. What belongs in a region is code that gives back more than it takes.
+// So the last pages are reserved for threads inside a Region. Only code that frees more than it
+// allocates belongs in one.
 //
-// Regions nest, and belong to the thread rather than to the processor: they run at passive level
-// and are preempted like anything else. An allocation made by an interrupt or a DPC is charged to
-// whichever thread it interrupted, so one landing inside somebody else's teardown is granted a
-// reserve it would not have had on its own. That window is a few instructions wide and costs at
-// most the pages the interrupt asked for.
+// Regions nest and belong to the thread, not the processor; they run at passive level and can be
+// preempted. An allocation from an interrupt or DPC is charged to the interrupted thread, so one
+// that lands inside another thread's teardown can use the reserve. That window is a few
+// instructions wide and costs at most the pages the interrupt requested.
 class MemoryReserve {
 public:
   class Region : private boost::noncopyable {
@@ -329,74 +297,65 @@ public:
     ~Region();
   };
 
-  // Whether the running code may draw on the reserve. The physical allocator asks; nothing else
-  // needs to.
+  // Whether the running code may use the reserve. Only the physical allocator asks.
   static bool available();
 };
 
-// What the allocator has left, and what the page database describes. Neither takes the allocator's
-// lock; see the note where they are defined.
+// Free pages, and total pages described by the page database. Neither takes the allocator's lock;
+// see their definitions.
 uint64_t freePageCount();
 uint64_t totalPageCount();
 
-// How many pages the file cache is holding, which is what a sweep has to give back from.
+// Pages held by the file cache, which is what a sweep can reclaim from.
 //
-// An upper bound on what it could actually recover: a page a write has dirtied stays until the
-// pager collects it, and this does not tell those apart. Wrong only by what is dirty, and only
-// while it is.
+// An upper bound: dirty pages stay until the pager collects them and are not counted separately.
 uint64_t cachedPageCount();
 
-// How many pages the kernel holds behind its own address space, which is every page commitPages
-// ever put there: the slab allocator's growth, kernel stacks, pageset slot tables, the vectors
-// behind the range allocators.
+// Pages committed into the kernel's address space by commitPages: slab growth, kernel stacks,
+// pageset slot tables, and range allocator storage.
 uint64_t kernelPageCount();
 
-// Whether an address names memory the page database knows about, which is what says the direct map
-// reaches it. The map deliberately does not distinguish RAM from the holes inside it, so this is
-// the question to ask before turning a physical address that did not come from the allocator into a
-// pointer.
+// Whether the page database knows about an address, and therefore whether the direct map reaches
+// it. The direct map does not distinguish RAM from holes, so check this before converting a
+// physical address that did not come from the allocator into a pointer.
 bool isPhysicalMemory(physaddr_t address);
 
-// Gives back the block that begins at `address`, whatever its order -- the size was written where
-// the address points when the block was handed out, so the caller does not have to remember it.
+// Frees the block starting at `address`, whatever its order; the size was recorded at that address
+// when the block was allocated.
 //
-// An address that is not the first page of an allocated block is a kernel bug with no caller in a
-// position to do anything about it, so this panics rather than throwing.
+// An address that is not the start of an allocated block is a kernel bug, so this panics rather
+// than throwing.
 void freePage(physaddr_t address);
 
-// The kernel half of the address space, which every address space shares. These edit the loaded
-// tables; the createUserAddressSpace family above edits a set of tables by physical address.
+// Kernel-half mappings, shared by every address space. These edit the loaded tables; the functions
+// above edit a set of tables by physical address.
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions,
              MemoryCache cache = MemoryCache::kWriteBack);
 
 void unmapPage(void *address, bool freePage);
 
-// Takes one mapping down without invalidating anything, and reports what it was. The translation is
-// still live in every processor's cache when this returns, so the caller has to invalidate before
-// it gives the page back -- which is the point: a range does that once for all of its pages rather
-// than once for each. Zero for a page that was reserved rather than mapped, which is not an error,
-// since a reservation may have been committed in part or not at all.
+// Unmaps one page without invalidating the TLB and returns its frame. The caller must invalidate
+// before freeing the page, which lets a range invalidate once rather than per page. Returns zero
+// for a page that was reserved but not mapped, which is normal for a partially committed
+// reservation.
 physaddr_t detachPage(void *address);
 
-// The same for a run of pages, with one shootdown for the run instead of one for each. Pages of the
-// run that are reserved rather than mapped are skipped, which is what lets a reservation be given
-// back without the caller knowing which parts of it were ever committed.
-// Answers how many pages it actually took down, which is not how many it was given: a reservation
-// may have been committed in part or not at all, and only the mapped ones cost anything.
+// Unmaps a run of pages with one invalidation for the whole run. Reserved but unmapped pages are
+// skipped, so a reservation can be freed without knowing which parts were committed.
+//
+// Returns how many pages were actually unmapped.
 size_t unmapPageRange(void *address, size_t pages, bool freePages);
 
-// Removes a translation, or every translation if no address is given, from every processor. It is
-// an interprocessor interrupt that busy-waits for all of them to answer, so it is not cheap and the
-// callers that take down a range trade one of these against a flush of everything.
+// Invalidates a translation, or all translations if no address is given, on every processor. On
+// x86-64 this is an IPI that busy-waits for every processor, so it is not cheap.
 void invalidateTlb(void *address = nullptr);
 
-// A run of addresses in one shootdown. Past a threshold it flushes everything instead, because the
-// cost of carrying the addresses overtakes what keeping the rest of the translations is worth.
+// Invalidates a run of addresses at once. Above a threshold it flushes everything instead.
 void invalidateTlbRange(void *address, size_t pages);
 
-// Gets every processor off `root` and onto `replacement` before the tables behind `root` are freed.
-// A processor still translating through pages that have gone back to the free list faults on its
-// next instruction, and faults again pushing the frame for that one.
+// Moves every processor off `root` and onto `replacement` before the tables behind `root` are
+// freed. A processor still using freed tables would fault on its next instruction, and again while
+// pushing the fault frame.
 void abandonAddressSpace(physaddr_t root, physaddr_t replacement);
 void switchPageTables(physaddr_t address);
 

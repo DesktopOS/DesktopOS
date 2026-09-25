@@ -20,8 +20,8 @@ namespace {
 
 std::atomic<bool> FairStop;
 
-// A thread that never gives a processor up on its own, so the only way off one is the scheduler
-// taking it away. The counter is what it has to show for the time it was given.
+// A thread that never yields, so it only leaves a processor when preempted. The counter records how
+// much time it got.
 struct Spinner {
   std::atomic_uint_fast64_t turns{0};
 };
@@ -36,7 +36,7 @@ int fairSpinner(void *context) {
   return 0;
 }
 
-// Threads at one level, all of them spinning, and what each was given.
+// Threads at one level, all spinning, and what each received.
 struct Competition {
   std::vector<ThreadRef> threads;
   std::vector<std::unique_ptr<Spinner>> spinners;
@@ -69,36 +69,33 @@ void stopSpinners(Competition &competition) {
 }
 } // namespace
 
-// That a thread asking for a short slice is served promptly by a level full of threads asking for
-// long ones, and that threads asking for the same thing are served equally.
+// Checks that a thread with a short slice is served promptly by a level full of threads with long
+// ones, and that threads with equal requests are served equally.
 //
-// Neither can be asked from user space, which has no system call for a priority or a latency. Both
-// are about what happens *inside* one priority level, which is where nearly every thread in the
-// system is: strict priority separates the levels, so a test that gave the sleeping thread a higher
-// priority would be measuring the priority and not the fair scheduler.
+// Neither can be tested from user space, which cannot set priority or latency. Both concern
+// behavior within one priority level, where nearly every thread is: giving the sleeping thread a
+// higher priority would test strict priority, not the fair scheduler.
 void fairSchedulingSelfTest() {
   auto self = Thread::current();
   auto previousPriority = self->getPriority();
   auto previousLatency = self->getLatency();
 
-  // Equal shares first. Every processor is busy with threads that want the same thing, so what each
-  // of them gets should be what the others get.
+  // Equal shares first. Every processor is busy with identical threads, so each should get the
+  // same.
   FairStop.store(false, std::memory_order_relaxed);
   self->setLatency(Thread::Latency::kBackground);
 
   auto equal = startSpinners(processorCount() * 2, previousPriority, Thread::Latency::kNormal);
 
-  // What each had before the window, because the threads are started one after another and the
-  // first of them has been running while the rest were still being built. The totals say how long
-  // each has existed as much as what it was given; the difference across one window is what was
-  // divided.
+  // Record each thread's total before the window: the threads started one after another, so totals
+  // reflect how long each has existed. The difference across the window is what was divided.
   std::vector<uint64_t> before;
   for (const auto &thread : equal.threads) {
     before.push_back(thread->getProcessorMicroseconds());
   }
 
-  // Long enough that a slice apiece is a small part of it, so that the division and not the
-  // granularity is what the spread measures.
+  // Long enough that one slice each is a small part of it, so the spread measures the division
+  // rather than the granularity.
   sleep(200000);
 
   uint64_t least = UINT64_MAX;
@@ -111,12 +108,11 @@ void fairSchedulingSelfTest() {
 
   stopSpinners(equal);
 
-  // A starved thread is what this is looking for, and a starved thread has nothing at all. The
-  // bound is loose against what an even division measures -- around a sixth of a spread over a
-  // window this long -- because the run is short and the machine is emulated. What it rules out is
-  // a thread the level kept coming back to at the expense of another, which is what every way of
-  // getting this wrong has looked like: each one left some thread holding a processor for the whole
-  // window while another had none of one.
+  // The failure being looked for is a starved thread, which gets nothing at all. The bound is loose
+  // compared with the spread an even division produces (around a sixth over a window this long),
+  // because the run is short and the machine emulated. It catches a level repeatedly favoring one
+  // thread over another, which is how every bug here has shown up: some thread held a processor for
+  // the whole window while another had none.
   if (!least || (most > (least * 2))) {
     char message[128];
     snprintf(message, sizeof(message),
@@ -129,8 +125,8 @@ void fairSchedulingSelfTest() {
             static_cast<unsigned>(equal.threads.size()), static_cast<unsigned long long>(least),
             static_cast<unsigned long long>(most));
 
-  // Then latency. The same level, but this thread wants a processor back quickly and everything
-  // holding one is content to wait.
+  // Then latency. Same level, but this thread wants the processor back quickly and the others do
+  // not mind waiting.
   FairStop.store(false, std::memory_order_relaxed);
   self->setLatency(Thread::Latency::kInteractive);
 
@@ -139,8 +135,7 @@ void fairSchedulingSelfTest() {
   constexpr uint64_t kSleep = 2000;
   constexpr unsigned kRounds = 16;
 
-  // The best round, for the reason process/wakeup_test.cpp takes one: everything in the way adds
-  // time and none of it gives any back.
+  // Take the best round, as process/wakeup_test.cpp does: everything in the way only adds time.
   uint64_t lowest = UINT64_MAX;
   for (unsigned round = 0; round < kRounds; ++round) {
     auto started = getMonotonicTicks();
@@ -153,10 +148,8 @@ void fairSchedulingSelfTest() {
   stopSpinners(background);
   self->setLatency(previousLatency);
 
-  // Below the slice the threads it waited behind asked for, which is what the deadline comparison
-  // buys: without it a wakeup at a thread's own level waits for whatever the running thread was
-  // given, and the fixed quantum that used to decide was ten milliseconds whatever either of them
-  // was for.
+  // Below the slice of the threads it waited behind, which is what the deadline comparison
+  // achieves: without it, a wakeup at the same level waits for the running thread's whole slice.
   constexpr uint64_t kLimit = 6000;
   if (lowest > kLimit) {
     char message[128];

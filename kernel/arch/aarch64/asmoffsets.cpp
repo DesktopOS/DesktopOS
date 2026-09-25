@@ -13,8 +13,8 @@
 
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
-// Widened before it is printed, because the operand is emitted with the sign of the type it came
-// from: a uint8_t constant of 0xd0 would otherwise reach the assembly as -48.
+// Widened before printing, because the operand is emitted with its type's signedness: a uint8_t
+// constant of 0xd0 would otherwise reach the assembly as -48.
 #define DEFINE(sym, val) asm volatile("\n-> " #sym " %0 " #val : : "i"(uint64_t{val}))
 
 #define BLANK() asm volatile("\n->" : :)
@@ -24,11 +24,10 @@
 #define SIZE(sym, str) DEFINE(sym, sizeof(str));
 
 void desktop::kernel::asmoffsets() {
+  // In each ENTRY below, the first argument is the generated assembly symbol and the second the
+  // C++ member. The symbols are referenced from .S files and must not change.
+
   // NvContext
-  //
-// The first argument names the generated assembly symbol and the second
-// names the C++ member. The symbols are referenced from .S files and must
-// not move.
 #define ENTRY(sym, mem) OFFSET(Nv##sym, desktop::kernel::NvContext, mem)
   ENTRY(X19, x19);
   ENTRY(X20, x20);
@@ -67,8 +66,8 @@ void desktop::kernel::asmoffsets() {
   // TrapFrame
   SIZE(SizeofTr, desktop::kernel::TrapFrame);
 
-  // The general purpose registers are one array rather than 31 members, so the assembly indexes
-  // this base by 8 * n instead of naming each one. That is what an ldp/stp pair wants anyway.
+  // The general-purpose registers are one array, so assembly indexes the base by 8 * n, which suits
+  // ldp/stp pairs.
   OFFSET(TrX, desktop::kernel::TrapFrame, x);
 
 #define ENTRY(sym, mem) OFFSET(Tr##sym, desktop::kernel::TrapFrame, mem)

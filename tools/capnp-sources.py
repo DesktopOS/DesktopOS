@@ -42,8 +42,8 @@ def collect(root: str, group: str) -> list[str]:
 
     kept = [source for source in found if source not in DROPPED]
 
-    # A drop that stops matching is a drop that silently comes back, bringing the symbols it was
-    # removed for with it.
+    # An exclusion that stops matching would silently bring back the file and the symbols it was
+    # excluded for.
     stale = DROPPED - set(found)
     if stale and group == "kj":
         raise ParseError("dropped but no longer listed: " + ", ".join(sorted(stale)))

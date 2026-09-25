@@ -11,38 +11,35 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The bottom of logging: where a line is formatted, and where it goes when nothing better has been
-// installed. Everything that needs a channel is in library/base-cpp, above the RPC stack.
+// The bottom layer of logging: formatting, and the fallback destination when nothing better is
+// installed. Anything needing a channel is in library/base-cpp, above the RPC stack.
 namespace desktop::base {
 namespace {
 
-// One pointer, set once by whatever library provides logging and read by every call below. Not
-// atomic and not locked: it is written before the program's own code runs, from a static
-// constructor, and only ever read afterwards. The same arrangement as files.cpp beside it.
+// Set once by whatever library provides logging, read by every call below. Neither atomic nor
+// locked: written by a static constructor before the program's code runs, only read afterwards (as
+// in files.cpp).
 const LogOperations *Installed = nullptr;
 
-// What this program's lines are tagged with. A pointer rather than a copy, because what is set here
-// is either a literal or the process name, and both outlive the program's logging.
+// This program's log tag. A pointer rather than a copy, since it is a literal or the process name,
+// both of which outlive logging.
 const char *Tag = nullptr;
 
-// What the fallback keeps, which is the Logger's default too: a line that cannot reach the Logger
-// should be kept on the same terms as one that can, so far as anything here can arrange it. Info in
-// a test build and warning in the product, matching the system.log.level the build installs.
+// The fallback threshold, matching the Logger's default so lines are kept on the same terms either
+// way: info in test builds and warning in production, matching the installed system.log.level.
 #ifdef DBG
 LogLevel Threshold = LogLevel::kInfo;
 #else
 LogLevel Threshold = LogLevel::kWarning;
 #endif
 
-// Whether DESKTOP_LOG has been looked at. Read on demand rather than where the tag is set, because
-// on the dynamic path the tag is known before the environment is: the constructor that fills
-// environ has not run at that point. The same arrangement trace.cpp makes for DESKTOP_TRACE, and
-// for the same reason.
+// Whether DESKTOP_LOG has been read. Read on demand rather than when the tag is set because on the
+// dynamic path the tag is known before the environment (the constructor filling environ has not run
+// yet). trace.cpp does the same for DESKTOP_TRACE.
 bool ThresholdSettled = false;
 
-// Four characters each, so that lines at different levels start in the same column and a reader
-// scanning for the ones that matter is scanning one place. Not the names a level is *written* as --
-// those are logLevelName, and they are what a person types rather than what a console shows.
+// Four-character level labels, so lines at different levels align. These are for display;
+// logLevelName gives the names people type.
 const char *nameOf(LogLevel level) {
   switch (level) {
   case LogLevel::kTrace:
@@ -64,13 +61,12 @@ const char *nameOf(LogLevel level) {
 
 } // namespace
 
-// Straight to the kernel's debug port. This is where a line goes when there is no Logger to send it
-// to -- a program linking no log library, anything running before the Logger has been started, the
-// Loader that starts it -- and it is also what the Logger's own target is.
+// Writes straight to the kernel's debug port. Used when there is no Logger (programs without a log
+// library, anything before the Logger starts, and the Loader that starts it), and as the Logger's
+// own output.
 //
-// It formats the level and the tag itself rather than sending them separately, because the port
-// takes bytes and nothing on the other end of it knows what a field is. Formatting it in one place
-// is what makes a line that took the fallback read the same as one that went through the Logger.
+// The level and tag are formatted in here, since the port only carries bytes; formatting in one
+// place makes fallback lines look the same as Logger lines.
 void logToPort(LogLevel level, const char *tag, const char *message, size_t length) {
   char line[kMaxLogLength + 64];
 
@@ -105,8 +101,8 @@ void setLogTag(const char *tag) { Tag = tag; }
 const char *logTag() { return Tag; }
 
 void setLogThreshold(LogLevel level) {
-  // Settled by the fact of having been asked. A program that says what it keeps has overridden the
-  // environment, and a later first line must not read DESKTOP_LOG back over the top of it.
+  // Setting the threshold explicitly overrides the environment, so DESKTOP_LOG must not be read
+  // over it later.
   ThresholdSettled = true;
   Threshold = level;
 }
@@ -114,13 +110,11 @@ void setLogThreshold(LogLevel level) {
 void setLogThreshold(const char *specification) {
   ThresholdSettled = true;
 
-  // Two of the items mean something here and the rest are other programs' business: the default,
-  // and an override naming this one. Whichever comes last of those wins, so a specification that
-  // says the same thing twice is not something to complain about.
+  // Only two kinds of item matter here: the default, and an override for this program; the last one
+  // wins.
   //
-  // Nothing is said about an item that is not a level. There is no Logger under this code and the
-  // one place a complaint could go is the port, which would mean every program in the system
-  // printing the same line about one misspelling.
+  // Invalid items are not reported: with no Logger underneath, the only place to report is the
+  // port, and every program would print the same complaint about one typo.
   logWalkSpecification(
       specification,
       [](const char *tag, size_t length, LogLevel level) {
@@ -135,8 +129,7 @@ void setLogThreshold(const char *specification) {
 
 LogLevel logThreshold() {
   if (!ThresholdSettled) {
-    // Before parsing, so that anything reached from here cannot recurse into this and read the
-    // environment a second time.
+    // Before parsing, so anything reached from here cannot recurse and read the environment again.
     ThresholdSettled = true;
     setLogThreshold(getenv("DESKTOP_LOG"));
   }
@@ -147,22 +140,20 @@ LogLevel logThreshold() {
 bool logEnabled(LogLevel level) {
   const auto *operations = Installed;
 
-  // With nothing installed the line is going to the port, and what is kept is this program's own
-  // threshold: the Logger's filter cannot answer for lines that never reach it.
+  // With nothing installed, lines go to the port and this program's threshold applies, since the
+  // Logger's filter never sees them.
   return operations ? operations->enabled(level, Tag) : (level >= logThreshold());
 }
 
 void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arguments) {
   const auto *operations = Installed;
 
-  // Before formatting, which is the whole reason a level is worth asking about: a line nobody keeps
-  // should not cost the vsnprintf that would have built it.
+  // Check the level before formatting, so discarded lines cost no vsnprintf.
   if (operations ? !operations->enabled(level, tag) : (level < logThreshold())) {
     return;
   }
 
-  // On the stack and of a fixed size, because this has to work from anywhere -- including from the
-  // handler for having run out of memory, where allocating a line would be the second failure.
+  // A fixed stack buffer so this works anywhere, including out-of-memory handlers.
   char message[kMaxLogLength];
   auto used = vsnprintf(message, sizeof(message), format, arguments);
 
@@ -172,8 +163,8 @@ void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arg
 
   auto length = static_cast<size_t>(used);
 
-  // vsnprintf reports what it would have written. A line longer than the buffer is sent truncated
-  // and marked, so that a reader sees that something is missing rather than a sentence that stops.
+  // vsnprintf reports the full length. Longer lines are truncated and marked so readers know text
+  // is missing.
   if (length >= sizeof(message)) {
     length = sizeof(message) - 1;
     static constexpr char kElision[] = "...";
@@ -206,9 +197,8 @@ void log(LogLevel level, const char *format, ...) {
   va_end(arguments);
 }
 
-// One per level. A macro because the six differ in exactly two tokens and varargs cannot be
-// forwarded any other way -- a function taking ... can only pass it on as a va_list, which is what
-// logTaggedv below is for and what each of these does.
+// One function per level. A macro because they differ only in two tokens and varargs cannot be
+// forwarded otherwise; each passes a va_list to logTaggedv.
 #define DesktopDefineLogLevel(function, level)                                                     \
   void function(const char *format, ...) {                                                         \
     va_list arguments;                                                                             \

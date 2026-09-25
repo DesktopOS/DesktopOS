@@ -62,14 +62,13 @@ void sendNmi() {
                         (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | 0x4000);
 }
 
-// The count is in APIC cycles, so the microseconds asked for are scaled by the calibrated cycles
-// per millisecond rather than by a cycles-per-microsecond figure of their own: the divisor is a few
-// thousand, and truncating it to a per-microsecond integer would lose several percent of it.
+// The count is in APIC cycles, so microseconds are scaled by the calibrated cycles per millisecond
+// rather than per microsecond: the divisor is a few thousand, and truncating it to a
+// per-microsecond integer would lose several percent.
 //
-// Zero is not a deadline the hardware can express -- an initial count of zero stops the timer
-// rather than firing it -- so the floor is one cycle, which is as close to immediately as the timer
-// gets. The ceiling is the register's own: a deadline further out than a 32-bit count can hold
-// fires early, and the caller arms it again for what is left.
+// A count of zero stops the timer rather than firing it, so the minimum is one cycle, the soonest
+// the timer can fire. The maximum is the 32-bit register's; a later deadline fires early and the
+// caller rearms for the remainder.
 void setApicTimer(uint64_t microseconds) {
   auto cycles = (microseconds * ApicCyclesInOneMillisecond) / 1000;
 
@@ -78,8 +77,8 @@ void setApicTimer(uint64_t microseconds) {
   writeApicRegister(ApicRegister::kInitialCount, static_cast<uint32_t>(cycles));
 }
 
-// Stops the timer, so that a processor with nothing to be interrupted for is not interrupted. An
-// initial count of zero is how the hardware spells that: it is not a deadline of zero.
+// Stops the timer when there is nothing to wait for. An initial count of zero stops it; it is not a
+// deadline of zero.
 void stopApicTimer() { writeApicRegister(ApicRegister::kInitialCount, 0); }
 
 void writeApicRegister(ApicRegister reg, uint32_t value) {
@@ -117,11 +116,11 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
   throw InvalidOperationException();
 }
 
-// Stops and restarts delivery of one line, leaving the vector, the destination and the trigger mode
-// as they were. Bit 16 of the low half of the redirection entry is the mask.
+// Masks or unmasks one line, leaving its vector, destination and trigger mode unchanged. Bit 16 of
+// the entry's low half is the mask.
 //
-// Read-modify-write under the same lock writeIoApicIrq takes, because the index register and the
-// data window are two writes that another processor must not get between.
+// Read-modify-write under the same lock writeIoApicIrq takes, since the index register write and
+// data window access must not be interleaved with another processor's.
 void maskIoApicIrq(int irq, bool masked) {
   Spinlock::Region lock(IoApicLock);
 
@@ -145,8 +144,7 @@ void maskIoApicIrq(int irq, bool masked) {
   throw InvalidOperationException();
 }
 
-// What the redirection entry says now, for the self test that has no other way to see whether the
-// mask took.
+// The current redirection entry, for the self test, which has no other way to check the mask.
 uint32_t readIoApicIrq(int irq) {
   Spinlock::Region lock(IoApicLock);
 

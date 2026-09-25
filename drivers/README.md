@@ -137,32 +137,32 @@ sufficient for isolation.
 
 ## I/O ports
 
-x86-64 has a second address space that registers cannot be mapped into, and the legacy
-devices a PC still describes in its ACPI namespace live there. `_CRS` I/O descriptors
-become the `ports` list the ACPI service publishes and the `Device` a driver is bound
-with, and `ioPortsGrant` opens a range for the calling process.
+x86-64 has a separate I/O port space that cannot be memory-mapped, where the legacy
+devices described in a PC's ACPI namespace live. `_CRS` I/O descriptors become the
+`ports` list the ACPI service publishes and the `Device` a driver is bound with, and
+`ioPortsGrant` opens a range for the calling process.
 
-The ACPI service itself is granted the whole space in one call. AML reaches a port
-through an OperationRegion that is not known about until the method holding it runs,
-and ACPICA has no callback that says which ports a method is about to touch, so there
-is no narrower set to ask for. That service also holds `physical-memory`, which makes
-the process running firmware-supplied bytecode an authority over all of RAM.
+The ACPI service is granted the whole space in one call. AML reaches ports through
+OperationRegions not known until the containing method runs, and ACPICA has no
+callback announcing which ports a method will access, so there is no narrower set
+to request. That service also holds `physical-memory`, so the process running
+firmware-supplied bytecode has authority over all of RAM.
 
-Permission is the processor's own: each processor's task state segment carries an I/O
-permission bitmap, and the thread switch opens what the incoming process holds and closes
-what the outgoing one did. A grant lasts for the life of the process and cannot be
-returned. A range is not exclusive, so two processes granted the same ports both reach
-them, exactly as two pagesets over one physical page both reach it.
+Enforcement is by the processor: each processor's task state segment carries an I/O
+permission bitmap, and a thread switch opens the incoming process's ports and closes
+the outgoing one's. A grant lasts for the life of the process and cannot be returned.
+Ranges are not exclusive, so two processes granted the same ports can both use them,
+as two pagesets over one physical page can.
 
-The authority is a manifest `system` right, `io-ports`, rather than something the Device
-Manager mints. A pageset names the physical addresses it covers, so the manager can make
-one that reaches a device's registers and nothing else; there is no object that names a
-port, so the right is authority over the whole space and the ports a driver asks for are
-the ones its device description gave it. A driver holding `io-ports` is trusted not to ask
-for others, which is the same trust `physical-memory` already carries.
+The authority is a manifest `system` right, `io-ports`, rather than something the
+Device Manager creates. A pageset names specific physical addresses, so the manager
+can create one covering exactly a device's registers; no object names a port, so the
+right covers the whole space, and a driver requests the ports its device description
+lists. A driver holding `io-ports` is trusted not to request others, the same trust
+`physical-memory` implies.
 
-Nothing on aarch64 has an I/O space: no device node carries ports and `ioPortsGrant`
-answers `kNoCall` once it has checked the handle, the right and the range.
+aarch64 has no I/O space: no device node carries ports, and `ioPortsGrant` returns
+`kNoCall` after checking the handle, right and range.
 
 ## Virtio and class protocols
 
@@ -234,22 +234,19 @@ UAS, CBI, other published LUNs and optical media are unsupported.
 
 UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses input report
 descriptors into fields, and `interface.cpp` reads the descriptor, selects report
-protocol, sends Set_Idle and reads reports off the interrupt endpoint. Each driver
-then binds only what it can read -- keyboard-page fields for one, two axes and a
-button for the other -- so both can claim the same identifiers and decline what the
-other is for, as the two virtio input drivers do.
+protocol, sends Set_Idle and reads reports from the interrupt endpoint. Each driver
+binds only what it can read (keyboard-page fields for one, two axes and a button for
+the other), so both can claim the same identifiers and decline the other's devices,
+as the two virtio input drivers do.
 
-The keyboard reports presses and releases as the difference between successive
-reports, and generates its own repeats after 500 ms at 30 per second, HID having no
-repeat of its own. The pointer reads the report that carries a position, is absolute
-when its X field is, and answers `Pointer.axes` with that field's logical range.
-Output reports are unsupported, so keyboard LEDs do not light. A device is bound to
-one driver, so a single interface reporting both a keyboard and a pointer is
-published as whichever claims it first; separate interfaces, as a keyboard-and-mouse
-receiver has, are published separately.
-
-The PC's second set is also where a relative pointer is covered: its mouse says how far it moved
-where every tablet in the other sets says where it is.
+The keyboard derives presses and releases from the difference between successive
+reports, and generates repeats itself after 500 ms at 30 per second, since HID has
+no repeat. The pointer reads the report carrying a position, is absolute when its X
+field is, and answers `Pointer.axes` with that field's logical range. Output reports
+are unsupported, so keyboard LEDs do not light. A device is bound to one driver, so a
+single interface reporting both keys and a pointer is published as whichever claims
+it first; separate interfaces, as keyboard-and-mouse receivers have, are published
+separately.
 
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
@@ -257,81 +254,89 @@ loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
 
 ## PS/2
 
-The 8042 is a PC's other input path and the one a machine has before any bus is enumerated: a
-laptop's built-in keyboard and touchpad are usually behind one. Three programs, split the way
-AHCI's two are. `I8042` owns the registers, both interrupt lines and the command sequencing, and
-publishes one child per port that passed its interface test, as `ps2:port1` and `ps2:port2` with a
-shared `ps2:port`. `Ps2Keyboard` and `Ps2Mouse` both claim `ps2:port`, send Identify, and decline
-what the other is for: a keyboard answers 0xab and a pointer answers 0x00, 0x03 or 0x04, and the
-ports are not typed, so which is which is the device's answer rather than the port's number.
+The 8042 is the PC's other input path, available before any bus is enumerated;
+laptop keyboards and touchpads are usually behind one. It uses three programs, split
+as AHCI's two are. `I8042` owns the registers, both interrupt lines and command
+sequencing, and publishes one child per port that passed its interface test, as
+`ps2:port1` and `ps2:port2` with a shared `ps2:port`. `Ps2Keyboard` and `Ps2Mouse`
+both claim `ps2:port`, send Identify, and decline the other's devices: a keyboard
+replies 0xab and a pointer 0x00, 0x03 or 0x04. Ports are untyped, so the device's
+reply, not the port number, decides.
 
-Two devices are bound rather than one, because the firmware describes the controller and its
-second port separately: `acpi:PNP0303` carries the I/O ranges and the first port's line and
-`acpi:PNP0F13` carries only the second port's. Either may be offered first, so neither bind
-declines for want of the other.
+Two devices are bound, since firmware describes the controller and its second port
+separately: `acpi:PNP0303` carries the I/O ranges and the first port's interrupt,
+and `acpi:PNP0F13` only the second port's. Either may be offered first, so neither
+bind declines for lack of the other.
 
-[Ps2Port](ps2.capnp) is the transport: one byte out and the bytes it answered with, and a stream
-of what the device sent on its own. A command waits a second, which is what a reset takes -- the
-device runs its own self test before replying -- so a driver asks for the number of bytes its
-command actually answers with. Bytes are routed to a port by the status register's auxiliary bit
-rather than by which line was raised, which is what lets one drain serve both and lets a command
-tell its own answer from a report the other device sent meanwhile.
+[Ps2Port](ps2.capnp) is the transport: send one byte and receive the reply, plus a
+stream of unprompted bytes. A command waits up to a second, long enough for a reset
+(the device runs its self test before replying), so drivers request exactly the
+number of bytes their command returns. Bytes are routed to a port by the status
+register's auxiliary bit rather than by which interrupt fired, so one drain serves
+both lines and a command can distinguish its reply from the other device's reports.
 
-Translation stays on, so the keyboard is asked for scan code set 2 and the controller turns it into
-set 1, which is what `Ps2Keyboard` decodes. It reports a make for a key already down as a repeat:
-a PS/2 keyboard produces its own typematic repeat and says nothing to distinguish it from a fresh
-press but that no break came in between. `Ps2Mouse` asks for the wheel with the sample-rate knock,
-reports relative motion, and resynchronises on the always-set bit of a packet's first byte.
+Translation stays enabled: the keyboard is set to scan code set 2 and the
+controller translates it to set 1, which `Ps2Keyboard` decodes. A make code for a
+key already down is reported as a repeat, since PS/2 keyboards generate their own
+typematic repeat, distinguishable from a new press only by the absence of an
+intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence,
+reports relative motion, and resynchronizes on the always-set bit of a packet's
+first byte.
 
-Keyboard LEDs, the keypad, the function keys and the Windows keys are unreported: `Key` has no name
-for them. Hot plug, `Resend`, the five-button wheel packet's extra buttons and horizontal scrolling
-are unsupported. There is no 8042 on the virt board, which has no I/O space at all.
+Keyboard LEDs, the keypad, function keys and Windows keys are not reported, since
+`Key` has no names for them. Hot plug, `Resend`, the five-button packet's extra
+buttons and horizontal scrolling are unsupported. The virt board has no 8042 and no
+I/O space.
 
 ## AHCI and SATA
 
-Ahci handles `pci-class:01:06:01` and is a bus rather than a block driver: a controller has up to
-thirty-two ports and a machine can boot with a disk on each. It owns the register window, the DMA
-pool, the single message interrupt and each port's command list, received-frame area and command
-table, and it publishes one child per port whose link is up, as `ata:disk` or `ata:packet`
-according to the port's signature. AtaDisk takes `ata:disk` and publishes Block; nothing takes
-`ata:packet`, so optical media are enumerated and left unbound.
+Ahci handles `pci-class:01:06:01` and is a bus rather than a block driver: a
+controller has up to 32 ports, each of which may hold a disk. It owns the register
+window, the DMA pool, the single message interrupt and each port's command list,
+received-frame area and command table, and publishes one child per port with an
+active link, as `ata:disk` or `ata:packet` according to the port's signature.
+AtaDisk takes `ata:disk` and publishes Block; nothing takes `ata:packet`, so optical
+drives are enumerated but left unbound.
 
-The split follows what each half can know. A controller knows a port has something on it and how
-fast the link negotiated; what makes that thing a disk is the ATA command set, which is the disk
-driver's. So [AtaPort](ata.capnp) carries a command rather than a read: its fields are those of a
-host-to-device register frame, and the controller assembles the frame, points its engine at its own
-DMA memory and reports the task file registers back. The command is structured rather than a frame
-of the driver's own bytes, so that a driver cannot set the frame type, the port multiplier port or
-the C bit -- none of which are its to choose.
+The split follows what each part can know. The controller knows a port has a device
+and its link speed; what makes the device a disk is the ATA command set, which
+belongs to the disk driver. So [AtaPort](ata.capnp) carries commands rather than
+reads: the fields of a host-to-device register frame, which the controller
+assembles, pointing its engine at its own DMA memory and returning the task file
+registers. The command is structured rather than raw frame bytes, so a driver cannot
+set the frame type, port multiplier port or C bit, none of which are its to choose.
 
-AtaDisk hands the caller's pageset straight on to Ahci rather than copying through a buffer of its
-own; only its IDENTIFY answer needs memory it allocates. It uses 48-bit commands where the device
-reports them enabled and 28-bit ones otherwise, reads capacity and logical sector size out of
-IDENTIFY, and flushes with FLUSH CACHE EXT or FLUSH CACHE. A device that caches writes and offers
-neither is the one case `Block.flush` answers `kNoCall` for; a device with no write cache is
-answered as though it had flushed one, because there is nothing volatile to lose.
+AtaDisk passes the caller's pageset straight to Ahci rather than copying through its
+own buffer; only its IDENTIFY buffer is allocated by it. It uses 48-bit commands where
+the device has them enabled and 28-bit ones otherwise, reads capacity and logical
+sector size from IDENTIFY, and flushes with FLUSH CACHE EXT or FLUSH CACHE. A device
+with a write cache but neither command is the one case where `Block.flush` returns
+`kNoCall`; a device with no write cache is treated as flushed, since nothing volatile
+can be lost.
 
-One command is outstanding per port. A non-queued command owns the task file registers until the
-device gives them back, so several would need the native queued commands this does not implement,
-and a port's `AsyncMutex` is what admits one at a time. A command is given five seconds; one that
-fails or is abandoned leaves the engine holding a slot the driver has stopped waiting for, so the
-port is stopped, its errors cleared and its engines restarted before the next command is issued.
+One command is outstanding per port. A non-queued command owns the task file
+registers until the device releases them, so more would require native command
+queuing, which is not implemented; each port's `AsyncMutex` admits one at a time. A
+command has five seconds; one that fails or is abandoned leaves the engine holding a
+slot the driver no longer waits on, so the port is stopped, its errors cleared and
+its engines restarted before the next command.
 
 Port multipliers, enclosure services, hot plug, staggered spin-up beyond setting the bit, native
 command queuing, power management and the packet command set are unsupported.
 
-Both QEMU machines have a second device set, which replaces virtio devices with the
-emulated equivalents of real ones so that the drivers a real machine needs can be
-booted. `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it
-from the same build. Storage uses the four disk images on SATA behind
-an ICH9 AHCI controller in place of the virtio-blk devices. Input on the PC is the PS/2 keyboard
-and mouse of the machine's own 8042, which is why the first set builds the machine with
-`i8042=off`: the controller is part of a PC rather than something plugged into one, so the only
-way to keep the virtio set free of it is not to have it. The virt board has no 8042 and uses a USB
-keyboard and a USB tablet on the xHCI instead, which is what makes `drivers/usbhid` run. q35 carries an
-AHCI controller of its own, so on the PC the drives plug into the machine's and the
-firmware boots the first of them through its own AHCI driver; the virt board has no
-storage controller, so one is added. On x86, hardware mode also replaces virtio-gpu
+Both QEMU machines have a second device set, which replaces virtio devices with
+emulations of real hardware so the drivers real machines need can be tested.
+`ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it from the
+same build. Storage uses the four disk images on SATA behind an ICH9 AHCI controller
+instead of virtio-blk. On the PC, input uses the PS/2 keyboard and mouse on the
+machine's own 8042; the virtio set builds the machine with `i8042=off`, since the
+controller is built into a PC and disabling it is the only way to exclude it. This
+set also covers a relative pointer: the PS/2 mouse reports movement, while the
+tablets in the other sets report position. The virt board has no 8042 and uses a USB
+keyboard and USB tablet on xHCI instead, exercising `drivers/usbhid`. q35 includes an
+AHCI controller, so on the PC the drives attach to it and the firmware boots the
+first through its own AHCI driver; the virt board has no storage controller, so one
+is added. On x86, hardware mode also replaces virtio-gpu
 with an OVMF-initialized standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md). AArch64 retains virtio-gpu. This tests
 the UEFI display handoff without relying on a QEMU-specific display driver.

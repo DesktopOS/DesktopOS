@@ -8,26 +8,24 @@
 #pragma once
 #include <mlibc/tcb.hpp>
 
-// Where the thread pointer goes, given the control block it belongs to. The two are not the same
-// address on every architecture, and mlibc hands both its TcbSet sysdep and __rtld_allocateTcb the
-// control block -- so this is the one place the difference is written down, and both callers go
-// through it rather than each carrying its own arithmetic.
+// The thread pointer for a given control block. The two addresses differ on some architectures, and
+// mlibc passes the control block to both its TcbSet sysdep and __rtld_allocateTcb, so both go
+// through this function.
 //
-// x86_64 is thread local storage variant II: the thread pointer is the address of the control block
-// itself and the thread local blocks sit below it, so every offset the loader assigned is negative
-// from here and there is nothing to add. Adding sizeof(Tcb) as a variant I port does would put
-// %fs:0 past the self pointer and every thread local access one block out.
+// x86_64 uses TLS variant II: the thread pointer is the control block's address and the
+// thread-local blocks lie below it, so every loader-assigned offset is negative and nothing is
+// added. Adding sizeof(Tcb) as variant I does would put %fs:0 past the self pointer and shift every
+// thread-local access by one block.
 namespace desktop::base {
 
-// Whether the thread-local blocks are above the thread pointer or below it, which is the other half
-// of the same fact and is what decides where a control block goes in the allocation that holds
-// both.
+// Whether the thread-local blocks are above or below the thread pointer, which decides where the
+// control block goes in the allocation holding both.
 constexpr bool kTlsAboveThreadPointer = false;
 
 inline void *threadPointerFor(Tcb *block) { return block; }
 
-// And back again, which is what places a control block once the thread pointer has been chosen. The
-// thread pointer is what gets placed rather than the block, because every offset the loader
-// assigned is measured from it.
+// The inverse, used to place the control block once the thread pointer is chosen. The thread
+// pointer is placed rather than the block, since every offset the loader assigned is relative to
+// it.
 inline Tcb *blockAtThreadPointer(void *pointer) { return static_cast<Tcb *>(pointer); }
 } // namespace desktop::base

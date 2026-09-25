@@ -11,13 +11,12 @@
 namespace desktop::kernel {
 namespace {
 
-// How many blocks of each order the test takes at once. Four, because merging a pair from the lower
-// side and merging it from the upper side are different paths and four blocks exercise both.
+// Blocks of each order held at once. Four, because merging a pair from the lower side and from the
+// upper side are different paths, and four blocks exercise both.
 constexpr size_t kBlocksPerOrder = 4;
 
-// The largest order the test asks for. Well below the pool's own largest block, because four blocks
-// of that would be four times the pool -- and high enough to reach the sizes the kernel heap asks
-// for when an allocation is too large for a slab.
+// The largest order tested. Well below the pool's largest block (four of those would exceed the
+// pool), but high enough to cover the kernel heap's allocations too large for a slab.
 constexpr unsigned kHighestTestOrder = 7;
 
 struct Snapshot {
@@ -25,12 +24,11 @@ struct Snapshot {
   uint32_t blocks[kPoolOrderCount];
 };
 
-// Every block the test holds, committed and written over with a value that names its order, then
-// read back. Two reservations that overlap is the failure this catches, and it is the one failure
-// that leaves every counter looking right.
+// Commits every held block, writes a value identifying its order, and reads it back. This catches
+// overlapping reservations, the one failure that leaves every counter correct.
 //
-// Only the pages that were asked for are committed. The rest of the block is address space the
-// rounding took and nothing is mapped there, which is the point: touching it would fault.
+// Only the requested pages are committed. The rest of each block is address space taken by
+// rounding, with nothing mapped; touching it would fault.
 void fillAndCheck(void *const *blocks, size_t pages) {
   for (size_t i = 0; i < kBlocksPerOrder; ++i) {
     memset(blocks[i], static_cast<int>(i + 1), pages * kPageSize);
@@ -47,12 +45,11 @@ void fillAndCheck(void *const *blocks, size_t pages) {
 }
 } // namespace
 
-// Runs once, from initializeMemory, after the kernel address space is the one loaded -- reserving a
-// mapping builds page tables, and it builds them in whichever tables are live.
+// Runs once, from initializeMemory, after the kernel address space is loaded, since reserving a
+// mapping builds page tables in the live tables.
 //
-// Unlike the physical allocator's test this one cannot assume it is starting from nothing: the
-// early device mappings are already reservations by the time it runs. So it compares against a
-// snapshot of its own, which is the same assertion in a different frame of reference.
+// Unlike the physical allocator's test, this cannot assume an empty pool: the early device mappings
+// are already reservations. So it compares against its own snapshot.
 void poolSelfTest() {
   Snapshot before;
   Snapshot after;
@@ -69,10 +66,9 @@ void poolSelfTest() {
   for (unsigned order = 0; order <= kHighestTestOrder; ++order) {
     void *blocks[kBlocksPerOrder];
 
-    // One page short of the block, so that the rounding is exercised rather than sidestepped and
-    // every block still has a page of itself left unmapped. Not below order two, where a page short
-    // is a block of the order below and would be asking for the wrong thing rather than for a
-    // rounded one.
+    // One page short of the block, so rounding is exercised and each block keeps an unmapped page.
+    // Not below order two, where one page short is a block of the lower order, not a rounded
+    // request.
     auto pages = (order < 2) ? (size_t{1} << order) : ((size_t{1} << order) - 1);
 
     for (size_t i = 0; i < countof(blocks); ++i) {
@@ -85,15 +81,15 @@ void poolSelfTest() {
 
     fillAndCheck(blocks, pages);
 
-    // Out of order, so that a block is merged with its buddy from both directions.
+    // Out of order, so blocks merge with their buddies from both directions.
     freePool(blocks[2]);
     freePool(blocks[0]);
     freePool(blocks[3]);
     freePool(blocks[1]);
   }
 
-  // A reservation with nothing behind it, which is how a kernel stack gets its guard page: the
-  // first page stays unmapped and the rest is committed and given back separately.
+  // A reservation with nothing behind it, as for a kernel stack's guard page: the first page stays
+  // unmapped and the rest is committed and released separately.
   auto guarded = reserveMapping(size_t{5} * kPageSize);
   commitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize, MemoryPermissions::kReadWrite);
   memset(addPtr(guarded, kPageSize), 0, size_t{4} * kPageSize);

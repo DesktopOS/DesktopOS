@@ -18,33 +18,33 @@
 // File data is already mapped; reads need no device I/O.
 namespace desktop::filesystem::archive {
 
-// One name in one directory. Deliberately the same three fields fat::Entry carries, so that the
-// listing and lookup helpers in entry.h serve both.
+// One directory entry. The same three fields as fat::Entry, so the listing and lookup helpers in
+// entry.h serve both.
 struct Entry {
   std::string name;
   uint64_t size = 0;
   Kind kind = Kind::kFile;
 
-  // The archive format records no times and no attributes -- see tools/mkbootarchive.py, whose
-  // entries are a path, an offset and a length. These are here because listEntries() fills them
-  // for every backend, and they stay zero because zero is what "unknown" is. It holds no symbolic
-  // link either, so kind is never Kind::kSymlink.
+  // The archive records no times or attributes (see tools/mkbootarchive.py; its entries are a path,
+  // an offset and a length). These exist because listEntries() fills them for every backend, and
+  // stay zero, meaning unknown. The archive has no symbolic links either, so kind is never
+  // Kind::kSymlink.
   bool executable = false;
   uint64_t modified = 0;
   bool readOnly = false;
 
   bool directory() const { return kind == Kind::kDirectory; }
 
-  // Which node this names, indexing Tree::nodes for a directory and Tree::files for a file.
+  // The node this names: an index into Tree::nodes for a directory, Tree::files for a file.
   size_t index = 0;
 
-  // What stat() reports as st_ino. The two index spaces are separate -- directory 1 and file 1 are
-  // different things -- so they are interleaved into one numbering rather than handed out twice,
-  // and shifted off zero because zero is the value that means "unknown".
+  // What stat() reports as st_ino. Directory and file indices are separate spaces (directory 1 and
+  // file 1 differ), so they are interleaved into one numbering, offset from zero since zero means
+  // unknown.
   uint64_t inode = 0;
 };
 
-// The one numbering the two index spaces above share.
+// The combined numbering for the two index spaces above.
 inline uint64_t inodeOf(size_t index, bool directory) {
   return (static_cast<uint64_t>(index) * 2) + (directory ? 1 : 2);
 }
@@ -57,18 +57,18 @@ struct File {
   const void *data = nullptr;
   uint64_t size = 0;
 
-  // What stat() reports as st_ino, from the same numbering the entries use.
+  // What stat() reports as st_ino, from the same numbering as the entries.
   uint64_t inode = 0;
 };
 
 // The tree implied by the archive's paths, rooted at `root`.
 //
-// `root` is an absolute archive path rather than "/" because the archive's paths were written as
-// absolute *system* paths: everything in it is under /Desktop, so mounting the archive's /Desktop
-// at the namespace's /Desktop makes the two agree exactly rather than nesting one inside the other.
+// `root` is an absolute archive path rather than "/" because the archive's paths are absolute
+// system paths: everything is under /Desktop, so mounting the archive's /Desktop at the namespace's
+// /Desktop makes them match rather than nesting one inside the other.
 class Tree {
 public:
-  // False for an archive that will not parse or a root that names nothing.
+  // False if the archive fails to parse or the root does not exist.
   bool build(const BootArchive &archive, std::string_view root);
 
   const Node &node(size_t index) const { return nodes_[index]; }
@@ -76,7 +76,7 @@ public:
   static constexpr size_t kRoot = 0;
 
 private:
-  // Finds or makes the directory `name` inside node `parent`, and answers which node it is.
+  // Finds or creates the directory `name` in node `parent` and returns its node.
   size_t directory(size_t parent, std::string_view name);
 
   std::vector<Node> nodes_;

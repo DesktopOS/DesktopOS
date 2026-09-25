@@ -15,8 +15,8 @@
 namespace loader {
 namespace {
 
-// What a manifest may say. Anything else is refused by name, so that the error names the key rather
-// than leaving a caller to work out why an attribute it wrote had no effect.
+// The keys a manifest may use. Anything else is rejected by name, so the error identifies the key
+// rather than leaving the author to discover it had no effect.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma");
@@ -70,8 +70,8 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
 bool parseManifest(std::string_view text, Declaration &declaration, std::string &error) {
   boost::json::value document;
 
-  // The parse throws on anything malformed, which is every way a file can fail to be JSON at all.
-  // Everything below it is this system's own shape rules, which are checked rather than thrown.
+  // The parser throws on malformed JSON. Everything below checks this system's own structural
+  // rules, which report errors rather than throwing.
   try {
     document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
   } catch (const std::exception &thrown) {
@@ -92,8 +92,8 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     }
   }
 
-  // A caller may reuse its storage. Nothing from a previous document is part of this one, and a
-  // failed parse never becomes a declaration because the Loader only adds successful results.
+  // A caller may reuse its storage. Nothing from a previous document carries over, and a failed
+  // parse never becomes a declaration since the Loader only adds successful results.
   declaration = Declaration();
 
   auto program = object->if_contains("program");
@@ -133,8 +133,7 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     }
   }
 
-  // A program declaring nothing is a program nothing can ask for, which is a manifest that meant to
-  // say something and did not.
+  // A program declaring nothing cannot be requested, so the manifest is probably incomplete.
   if (declaration.services.empty()) {
     error = "\"services\" is empty";
     return false;
@@ -188,9 +187,9 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
         return false;
       }
 
-      // Namespaced, so that a devicetree compatible string and an ACPI identifier cannot collide.
-      // Checked here rather than left to the matcher, because an identifier with no prefix matches
-      // nothing and would otherwise be a driver that quietly never binds.
+      // Namespaced, so devicetree compatible strings and ACPI identifiers cannot collide. Checked
+      // here rather than left to the matcher, since an unprefixed identifier matches nothing and
+      // would silently never bind.
       if (declaration.devices.back().find(':') == std::string::npos) {
         error = "device identifier \"" + declaration.devices.back() + "\" names no namespace";
         return false;
@@ -294,9 +293,9 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     return false;
   }
 
-  // The two go together. A program that claims devices and does not say what it presents them as
-  // has bound something nothing can then ask for, and a class with no devices is a name for a kind
-  // of thing this program will never have one of.
+  // The two go together. A program that claims devices without naming their class would bind
+  // devices nothing can request, and a class without devices names something this program never
+  // has.
   if (declaration.devices.empty() != declaration.deviceClass.empty()) {
     error = "\"devices\" and \"class\" are declared together or not at all";
     return false;

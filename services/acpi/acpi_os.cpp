@@ -33,16 +33,14 @@ constexpr size_t kPageSize = 0x1000;
 
 uint64_t RootPointer;
 
-// Physical memory ACPICA has asked to reach, mapped once and kept.
+// Physical memory ACPICA has asked for, mapped once and kept.
 //
-// The kernel's layer could hand back a direct-map pointer for anything that was RAM and map only
-// what was not. There is no direct map here, so every access is a pageset and a mapping -- and
-// ACPICA reads and writes single registers by physical address, one call each. Keeping the mapping
-// is what stops that from being a pair of system calls per register access.
+// There is no direct map in user space, so every access needs a pageset and a mapping, and ACPICA
+// accesses single registers by physical address, one call each. Keeping mappings avoids two system
+// calls per register access.
 //
-// Nothing is ever unmapped. What ACPI describes is a bounded set of tables and register windows,
-// and holding a few dozen pages for the life of the service costs less than deciding when the last
-// user of one has gone.
+// Nothing is unmapped. ACPI describes a bounded set of tables and register windows, and holding a
+// few dozen pages for the life of the service is cheaper than tracking when each is last used.
 struct Mapping {
   uint64_t base;
   size_t size;
@@ -54,7 +52,8 @@ struct Mapping {
 std::vector<Mapping> Mappings;
 pthread_mutex_t MappingsLock = PTHREAD_MUTEX_INITIALIZER;
 
-// Maps the pages holding `length` bytes at `where`, or answers one that already covers them.
+// Maps the pages holding `length` bytes at `where`, or returns an existing mapping that covers
+// them.
 uint8_t *mapPhysical(uint64_t where, size_t length) {
   auto base = where & ~uint64_t{kPageSize - 1};
   auto size = ((where + length + kPageSize - 1) & ~uint64_t{kPageSize - 1}) - base;
@@ -78,9 +77,9 @@ uint8_t *mapPhysical(uint64_t where, size_t length) {
     mapping.pageset = PagesetRef::createPhysical(systemHandle(), base, size);
     mapping.vmar = VmarRef::reserve(kCurrentAddressSpace, size);
 
-    // Uncacheable, because a register window is the reason most of these exist and a write-back
-    // mapping of one lets the processor merge or hold accesses the device does not expect. The
-    // tables are read once each through the same path and lose nothing by it.
+    // Uncached, since most of these are register windows, and a write-back mapping lets the
+    // processor merge or delay accesses the device does not expect. Tables are read once each
+    // through the same path and lose nothing.
     auto address = mapping.vmar.map(mapping.pageset, size, MemoryPermissions::kReadWrite,
                                     MemoryCache::kStrongUncacheable, 0, mapping.vmar.start());
     mapping.address = reinterpret_cast<uint8_t *>(address);
@@ -99,10 +98,8 @@ uint8_t *mapPhysical(uint64_t where, size_t length) {
   return address;
 }
 
-// What ACPICA counts units of an event in, which is a semaphore however it is named:
-// ACPI_MUTEX_TYPE leaves a mutex as one of these too. A pthread condition variable rather than
-// anything of this system's own, because ACPICA blocks in it and the executor this service runs is
-// not somewhere to block.
+// ACPICA's semaphore; ACPI_MUTEX_TYPE makes mutexes semaphores too. A pthread condition variable
+// rather than a native primitive, since ACPICA blocks in it and the executor must not block.
 struct Semaphore {
   pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t available = PTHREAD_COND_INITIALIZER;
@@ -110,9 +107,9 @@ struct Semaphore {
   uint32_t maximum;
 };
 
-// How many times around a pause loop makes a microsecond, measured once against the monotonic
-// clock. AcpiOsStall promises a busy wait of a few microseconds and reading the clock per
-// iteration would cost more than the wait.
+// Pause-loop iterations per microsecond, measured once against the monotonic clock. AcpiOsStall
+// busy waits for a few microseconds, and reading the clock each iteration would cost more than the
+// wait.
 uint64_t PausesInOneMicrosecond;
 
 uint64_t monotonicMicroseconds() {
@@ -135,9 +132,8 @@ void calibrateStall() {
 
   auto elapsed = monotonicMicroseconds() - start;
 
-  // A clock that did not move, or moved so little that the division would answer zero, leaves the
-  // loop running once per microsecond asked for. That is a stall that is too short rather than one
-  // that hangs, which is the safer way to be wrong about a delay ACPI asks for.
+  // If the clock did not move, or moved too little for the division to be nonzero, the loop runs
+  // once per requested microsecond. That errs toward too short a stall rather than a hang.
   PausesInOneMicrosecond = elapsed ? std::max<uint64_t>(kPasses / elapsed, 1) : 1;
 }
 } // namespace
@@ -162,9 +158,9 @@ AcpiOsTerminate(void) { return AE_OK; }
 
 ACPI_PHYSICAL_ADDRESS
 AcpiOsGetRootPointer(void) {
-  // Not AcpiFindRootPointer: that reads the BIOS data area and scans the read-only region below a
-  // megabyte, neither of which this process can reach and neither of which UEFI firmware is obliged
-  // to have left a copy in. The address came from the kernel with the device.
+  // Not AcpiFindRootPointer, which reads the BIOS data area and scans the read-only region below 1
+  // MiB. This process cannot reach either, and UEFI firmware need not leave a copy there. The
+  // address came from the kernel with the device.
   return RootPointer;
 }
 
@@ -172,7 +168,7 @@ void *AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length) {
   return mapPhysical(Where, Length);
 }
 
-// Nothing, deliberately. What mapPhysical built is kept; the reasoning is there.
+// Deliberately empty: mappings are kept. See mapPhysical.
 void AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Size) {}
 
 ACPI_STATUS
@@ -285,15 +281,14 @@ AcpiOsWritePort(ACPI_IO_ADDRESS Address, UINT32 Value, UINT32 Width) {
   return AE_OK;
 }
 
-// Configuration space, memory mapped, from the window the MCFG describes for the segment.
+// Memory-mapped configuration space, from the window the MCFG describes for the segment.
 //
-// Not the 0xcf8/0xcfc pair the kernel's layer used. That is an address register and a data register
-// written one after the other, and this process is not the only one reaching configuration space --
-// PciBus is, through the same window this uses. Two processes interleaving a pair of port writes
-// would each read the other's register; ECAM is one access with the whole address in it.
+// Not the 0xcf8/0xcfc port pair, which is an address write followed by a data access. PciBus also
+// accesses configuration space, through the same window, and two processes interleaving port pairs
+// would read each other's registers; ECAM is a single access.
 //
-// Null for a function on a segment the MCFG did not describe, which answers AE_NOT_IMPLEMENTED. An
-// AML region that cannot be reached is better than one reached through a racing pair of ports.
+// Null for a segment the MCFG does not describe, which returns AE_NOT_IMPLEMENTED; an unreachable
+// AML region is better than one reached through racing port pairs.
 volatile uint8_t *configurationSpace(const ACPI_PCI_ID *id) {
   if (id->Bus > std::numeric_limits<uint8_t>::max()) {
     return nullptr;
@@ -304,7 +299,7 @@ volatile uint8_t *configurationSpace(const ACPI_PCI_ID *id) {
     return nullptr;
   }
 
-  // Four kilobytes per function, eight functions per device, thirty-two devices per bus.
+  // 4 KiB per function, 8 functions per device, 32 devices per bus.
   auto offset = (uint64_t{id->Device} << 15) | (uint64_t{id->Function} << 12);
 
   return mapPhysical(window.address + offset, kPageSize);
@@ -376,9 +371,8 @@ AcpiOsWritePciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 Value, UINT32
   return AE_OK;
 }
 
-// A pthread mutex rather than anything that raises a protection level: there is no such thing here,
-// and what these guard is ACPICA's own state rather than anything an interrupt reaches. The flags
-// the kernel's layer carried the saved level in have nothing to carry and are zero.
+// A pthread mutex, since there are no interrupt levels to raise in user space and these locks guard
+// only ACPICA's own state. The flags that would carry a saved level are zero.
 ACPI_STATUS
 AcpiOsCreateLock(ACPI_SPINLOCK *OutHandle) {
   auto lock = new (std::nothrow) pthread_mutex_t(PTHREAD_MUTEX_INITIALIZER);
@@ -417,10 +411,9 @@ AcpiOsCreateSemaphore(UINT32 MaxUnits, UINT32 InitialUnits, ACPI_SEMAPHORE *OutH
   return AE_OK;
 }
 
-// A null handle is ACPICA asking about a semaphore it never got: the object holding one is zeroed
-// when it is created, and the cleanup path after a failed AcpiOsCreateSemaphore deletes it
-// regardless. AE_BAD_PARAMETER is what its own layers answer and what it expects; dereferencing it
-// faults instead.
+// A null handle means ACPICA is asking about a semaphore it never got: the owning object is zeroed
+// at creation, and the cleanup after a failed AcpiOsCreateSemaphore deletes it anyway.
+// AE_BAD_PARAMETER is what ACPICA's own layers return and expect; dereferencing it would fault.
 ACPI_STATUS
 AcpiOsDeleteSemaphore(ACPI_SEMAPHORE Handle) {
   if (!Handle) {
@@ -493,8 +486,8 @@ AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units) {
 
 ACPI_THREAD_ID
 AcpiOsGetThreadId(void) {
-  // ACPICA treats zero as no thread at all and asserts on one, so a thread whose identifier happens
-  // to be zero has to be called something else.
+  // ACPICA treats zero as no thread and asserts on it, so a thread whose ID is zero must be given
+  // another value.
   auto id = reinterpret_cast<uintptr_t>(pthread_self());
 
   return id ? id : 1;
@@ -527,8 +520,8 @@ void AcpiOsStall(UINT32 Microseconds) {
   }
 }
 
-// In hundred-nanosecond units, which is what ACPICA's timeouts are counted in. A wrong scale here
-// shows up nowhere except as timeouts that are out by a factor of ten or of ten thousand.
+// In 100-nanosecond units, as ACPICA's timeouts are. A wrong scale would only show up as timeouts
+// off by a factor of ten or ten thousand.
 UINT64
 AcpiOsGetTimer(void) {
   uint64_t seconds = 0;
@@ -547,9 +540,9 @@ AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRo
     return AE_BAD_PARAMETER;
   }
 
-  // Recorded here and delivered to later. The thread that waits on the line is started once the
-  // service is otherwise idle, because the bring-up runs ACPICA on one thread and there is nothing
-  // to be gained by making that untrue while it is still walking the namespace.
+  // Recorded and installed later. The interrupt thread starts once the service is idle, since
+  // bring-up runs ACPICA on one thread and there is no benefit to changing that while it walks the
+  // namespace.
   desktop::acpi::recordInterruptHandler(InterruptNumber, ServiceRoutine, Context);
 
   return AE_OK;
@@ -580,14 +573,13 @@ AcpiOsPredefinedOverride(const ACPI_PREDEFINED_NAMES *InitVal, ACPI_STRING *NewV
   return AE_OK;
 }
 
-// Last chance to act before the PM1 control registers are written, once the values are known.
-// Nothing here needs it; returning AE_CTRL_TERMINATE would abort the sleep instead.
+// The last chance to act before the PM1 control registers are written. Nothing is needed here;
+// returning AE_CTRL_TERMINATE would abort the sleep.
 ACPI_STATUS
 AcpiOsEnterSleep(UINT8 SleepState, UINT32 RegaValue, UINT32 RegbValue) { return AE_OK; }
 
-// ACPICA writes a line in several calls and puts its own newlines in, so its output is buffered
-// here and given to the log a line at a time rather than a call at a time. A fragment longer than
-// the buffer is flushed as it stands: a diagnostic that was split is still a diagnostic.
+// ACPICA writes a line over several calls with its own newlines, so output is buffered and logged a
+// line at a time. A fragment longer than the buffer is flushed as is.
 void AcpiOsVprintf(const char *Format, std::va_list Args) {
   static char line[512];
   static size_t used;
@@ -626,8 +618,8 @@ ACPI_STATUS
 AcpiOsSignal(UINT32 Function, void *Info) {
   switch (Function) {
   case ACPI_SIGNAL_FATAL: {
-    // The kernel's layer panicked here, which it could: it was the kernel. This is a service, and
-    // what a fatal AML error costs is this service rather than the machine.
+    // Logged rather than panicking: in a service, a fatal AML error costs the service, not the
+    // machine.
     auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
     logError("Fatal AML error of type %x, code %x, argument %x", info->Type, info->Code,
              info->Argument);

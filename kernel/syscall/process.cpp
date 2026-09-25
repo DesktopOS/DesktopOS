@@ -10,19 +10,19 @@
 // The kernel side of common-include/base/system/process.h.
 namespace desktop::kernel::syscall {
 
-// How long a process name may be. It is a diagnostic string, and this is the size of the buffer it
-// is copied into on the kernel stack. Accepting an arbitrary length would mean a heap allocation
-// whose size user mode chooses, which is not worth what the name is for.
+// Maximum process name length. The name is only diagnostic, and this is the size of the kernel
+// stack buffer it is copied into; an arbitrary length would need a heap allocation sized by user
+// mode.
 constexpr size_t kMaxNameLength = 64;
 
-// How many handles a process may be created holding. The buffers below are on the kernel stack, and
-// this is the bound a channel message carries for the same reason. It is not a bound on what a
-// process can end up with: everything past the first arrives over the channel that first one is.
+// Maximum handles a process can be created with. The buffers below are on the kernel stack, and a
+// channel message has the same bound for the same reason. It does not limit the process: further
+// handles can arrive over the channel passed as the first.
 constexpr size_t kMaxHandles = 64;
 
-// The errno a refused take reports. Read before the cleanup that follows it rather than returned
-// from inside a switch, because the handles this call had already installed have to come back out
-// before it answers.
+// The errno for a refused take. Computed before the cleanup that follows it rather than returned
+// from inside a switch, because handles this call already installed must be removed before
+// replying.
 static SystemCallError errorOfTake(HandleTable::TakeResult result) {
   switch (result) {
   case HandleTable::TakeResult::kTaken:
@@ -50,12 +50,11 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   auto &creator = *currentProcess();
   auto &space = creator.addressSpace();
 
-  // Both out parameters are proved writable before anything is created. The handles are the only
-  // names for what this call makes, so a process that could not be reported is one nothing could
-  // ever close.
+  // Validate both out parameters before creating anything. The handles are the only references to
+  // what this call creates, so failing to report them would leak the process.
   //
-  // The handle array too, which is read as well as written: what a caller gets back in it is the
-  // only way it can tell the new process what its handles are called.
+  // The handle array too, which is both read and written: what the caller gets back in it is how it
+  // tells the new process what its handles are.
   if (!isWritable(space, process) || !isWritable(space, addressSpace) ||
       (count && !isWritable(space, handles, count * sizeof(Handle)))) {
     return SystemCallError::kAccess;
@@ -66,9 +65,8 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
     return SystemCallError::kAccess;
   }
 
-  // Copied out of user memory rather than read through the pointer, for the reason channelWrite
-  // gives: another thread of the caller can rewrite it at any point, and a handle that changed
-  // after it was checked would be a different handle from the one that is taken.
+  // Copied out of user memory rather than read through the pointer, as in channelWrite: another
+  // thread of the caller could change it after it was checked.
   Handle named[kMaxHandles];
   if (count && !space.copyOut(named, handles, count * sizeof(Handle))) {
     return SystemCallError::kAccess;
@@ -76,9 +74,9 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 
   handle slots[kMaxHandles];
   for (size_t i = 0; i < count; ++i) {
-    // A reserved handle names what the caller is inside rather than a slot it holds, so there is
-    // nothing here to move out. A caller meaning to hand over its own process duplicates the
-    // reserved handle and passes what it gets back.
+    // A reserved handle refers to something the caller is inside, not a slot it holds, so there is
+    // nothing to move. A caller that wants to pass its own process duplicates the reserved handle
+    // and passes the result.
     if (isReserved(named[i])) {
       return SystemCallError::kInvalid;
     }
@@ -89,54 +87,49 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
     }
   }
 
-  // Length delimited rather than null terminated, so a name with an embedded zero is a name with an
-  // embedded zero rather than a shorter one.
+  // Length-delimited rather than NUL-terminated, so an embedded zero stays part of the name.
   auto created = Process::create(std::string(local, nameLength), creator.getId());
 
-  // The whole of the lower half above the guard. The kernel's own loader narrows this for the one
-  // process it starts, because it places that image with allocate() where the arena cannot see it;
-  // a loader in user mode places everything as reservations, so there is nothing here for the arena
-  // to have to avoid and nothing left for it to decide.
+  // The whole lower half above the guard. The kernel's own loader narrows this for the one process
+  // it starts, since it places that image outside the arena; a user-mode loader places everything
+  // as reservations, so the arena needs no adjustment.
   created->addressSpace().setArena(kUserArenaStart, kUserAddressLimit);
 
-  // Room for the handles before any of them is taken. take() below empties the caller's slots, and
-  // there is no way back to them: a growth that failed after that point would be handles belonging
-  // to neither process. This is what makes the pair of calls all or nothing.
+  // Reserve room for the handles before taking any. take() below empties the caller's slots with no
+  // way back, so a failed growth after that would leave handles belonging to neither process. This
+  // makes the pair of calls all or nothing.
   created->handles().reserve(count);
 
   auto processValue = creator.handles().add(created, ProcessRights::kAll);
 
-  // Both handles or neither. A caller left holding one of them and an error would have no way to
-  // name the other, and so no way to release it.
+  // Both handles or neither: a caller given one handle and an error could not release the other.
   handle spaceValue;
   try {
-    // Taking the address of the reference is what builds the table's reference to it. An address
-    // space is refcounted like everything else a handle can name, so a pointer is a whole one.
+    // Taking the pointer builds the table's reference; address spaces are reference counted like
+    // every other handle target.
     spaceValue = creator.handles().add(&created->addressSpace(), AddressSpaceRights::kAll);
   } catch (...) {
     creator.handles().remove(processValue);
     throw;
   }
 
-  // Last, because it is the step that cannot be undone. Everything above either failed having built
-  // nothing or can be taken back by hand; from here on the handles have left the caller, and the
-  // reservation above is what says the install below will find room for them.
+  // Last, because it cannot be undone. Everything above either built nothing or can be removed;
+  // after this the handles have left the caller, and the reservation above guarantees the install
+  // finds room.
   TransferredHandle taken[kMaxHandles];
   handle installed[kMaxHandles];
 
   if (count) {
     auto result = creator.handles().take(slots, count, taken);
     if (result != HandleTable::TakeResult::kTaken) {
-      // Nothing was taken, so the caller still holds every handle it named, at the values it named
-      // them by. What has to go is what this call built: removing the two handles drops the last
-      // references to the process, which goes with them.
+      // Nothing was taken, so the caller still holds all its handles. Removing the two new handles
+      // drops the last references to the process, destroying it.
       creator.handles().remove(spaceValue);
       creator.handles().remove(processValue);
       return errorOfTake(result);
     }
 
-    // Cannot fail. The reservation above is what found the room for these, which is the whole
-    // reason it happened before the take rather than here.
+    // Cannot fail, since room was reserved before the take.
     created->handles().addAll(taken, count, installed);
   }
 
@@ -159,10 +152,9 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 void processExit(long code) {
   currentProcess()->exit(code);
 
-  // exit only asks every thread to terminate, and this one is among them: the answer arrives at the
-  // return to ring three, which is a few instructions past the end of this call. Terminating here
-  // instead is the same thing sooner, and is what makes the call noreturn rather than one that
-  // briefly puts a dead process's thread back in user mode.
+  // exit only asks every thread to terminate, including this one, which would stop at its return to
+  // ring three a few instructions later. Terminating now is the same thing sooner, and makes the
+  // call noreturn without briefly returning a dead process's thread to user mode.
   terminateCurrentThread();
 }
 
@@ -177,12 +169,12 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
     return SystemCallError::kAccess;
   }
 
-  // The system process refuses, as InvalidOperationException, which the dispatcher reports as
-  // kInvalid. Nothing hands out a handle to it, so this is a backstop rather than a case.
+  // The system process refuses with InvalidOperationException, which the dispatcher reports as
+  // kInvalid. Nothing hands out a handle to it, so this is only a backstop.
   target->exit(code);
 
-  // A caller terminating the process it is running in does not come back from here, for the reason
-  // processExit does not: it is one of the threads that was just asked to end.
+  // A caller terminating its own process does not return, as in processExit: it is one of the
+  // threads just asked to end.
   if (target.get() == currentProcess()) {
     terminateCurrentThread();
   }
@@ -204,13 +196,12 @@ SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
     return SystemCallError::kBadFile;
   }
 
-  // Reading how a process ended needs no right beyond holding a handle to it, for the reason being
-  // told that it ended needs none: it reveals nothing a caller who already names it could not learn
-  // by watching.
+  // Reading a process's exit status needs no right beyond a handle, just as waiting for the exit
+  // does: it reveals nothing the holder could not learn by watching.
   //
-  // Nothing blocks here, so there is no second look at the pointer: the reservation it is in cannot
-  // be released between the check above and the copy below by anything but another thread of this
-  // process, which is a race the caller made and not one the kernel can lose anything to.
+  // Nothing blocks here, so the pointer is not rechecked: only another thread of this process could
+  // release its reservation between the check and the copy, which is a race of the caller's own
+  // making.
   if (!target->wait(0)) {
     return SystemCallError::kNotReady;
   }
@@ -234,14 +225,13 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
     return SystemCallError::kBadFile;
   }
 
-  // Watching a process is what kObserve is for, and how much memory it is using is a thing to
-  // watch. The reserved handle a process names itself with carries every right, so this never
-  // stands between a process and its own numbers.
+  // Memory usage is observation, so it requires kObserve. A process's reserved self-handle carries
+  // every right, so a process can always read its own numbers.
   if (!hasRights(rights, ProcessRights::kObserve)) {
     return SystemCallError::kAccess;
   }
 
-  // Read together and reported together, so that the two numbers describe one moment.
+  // Read together so both numbers describe the same moment.
   auto &targetSpace = target->addressSpace();
   desktop::ProcessMemoryInfo answer = {
       .residentPages = targetSpace.residentPages(),
@@ -268,8 +258,8 @@ SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint6
     return SystemCallError::kBadFile;
   }
 
-  // What this can cause is the process ending, so it is gated on the right that ends one rather
-  // than on the one that watches it.
+  // This can cause the process to be ended, so it requires the right to terminate rather than the
+  // right to observe.
   if (!hasRights(rights, ProcessRights::kTerminate)) {
     return SystemCallError::kAccess;
   }
@@ -290,16 +280,15 @@ SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, 
 
   auto &space = currentProcess()->addressSpace();
 
-  // Both proved writable before the walk, and so before any lock is taken: isWritable takes a lock
-  // of its own and produces a page a reservation has only promised, and neither may happen with the
-  // live list held. A caller whose buffer is short is refused here, having had nothing written.
+  // Validate both before the walk, and so before any lock: isWritable takes a lock and may fault in
+  // a page, neither of which is allowed while holding the live list. A caller whose buffer is too
+  // short is refused here with nothing written.
   if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
     return SystemCallError::kAccess;
   }
 
-  // Staged on the kernel stack and copied out afterwards, so that the copy is not one more thing
-  // done with the live list held. kMaxProcessListBatch is what keeps this inside the four pages a
-  // thread's kernel stack has.
+  // Staged on the kernel stack and copied out afterwards, so the copy does not happen under the
+  // live list lock. kMaxProcessListBatch keeps this within the thread's four-page kernel stack.
   desktop::ProcessListEntry staged[desktop::kMaxProcessListBatch];
   auto written = Process::list(after, staged, count);
 
