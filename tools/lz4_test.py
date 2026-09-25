@@ -35,7 +35,7 @@ class RoundTripTest(unittest.TestCase):
 
     def test_the_shapes_a_compressor_gets_wrong(self) -> None:
         # Empty, shorter than a match, exactly a match, and the boundary where the format stops
-        # looking for one -- the last five bytes are literals and no match may end within twelve.
+        # looking for one: the last five bytes are literals and no match may end within twelve.
         for length in [0, 1, 3, 4, 5, 11, 12, 13, 16, 17]:
             self.check(b"x" * length)
             self.check(bytes(range(length)))

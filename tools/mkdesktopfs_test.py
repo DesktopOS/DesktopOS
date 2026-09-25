@@ -28,9 +28,8 @@ writer = load("mkdesktopfs.py")
 class ChecksumTest(unittest.TestCase):
     """xxHash64 against the published vectors.
 
-    The running system recomputes every one of these while it reads, so a C++ side that disagreed
-    would fail to mount rather than read the wrong bytes -- but it would fail without saying which
-    of the two was wrong. These pin this side.
+    The running system verifies these checksums as it reads, so a disagreeing C++ side would fail to
+    mount rather than read wrong bytes, but without saying which side was wrong. These pin this side.
     """
 
     def test_vectors(self) -> None:
@@ -40,7 +39,7 @@ class ChecksumTest(unittest.TestCase):
 
     def test_long_input_takes_the_striped_path(self) -> None:
         # Thirty-nine bytes, so this is the only vector here that runs the thirty-two byte loop and
-        # the merge that follows it -- which is the path every block checksum takes.
+        # the merge after it, the path every block checksum takes.
         self.assertEqual(desktopfs.checksum(b"Nobody inspects the spammish repetition"), 0xFBCEA83C8A378BF1)
 
 
@@ -232,9 +231,8 @@ class SealTest(ImageTest):
         self.assertTrue(any("sealed with" in fault for fault in faults), faults)
 
     def test_the_seal_does_not_cover_itself(self) -> None:
-        # The digest is taken with its own field and the superblock's checksum read as zeroes, so
-        # that neither has to be settled before it is computed. Writing the digest is therefore not
-        # a change the digest objects to -- which is what makes sealing possible at all.
+        # The digest is computed with its own field and the superblock's checksum read as zeroes, so
+        # writing the digest does not invalidate it, which is what makes sealing possible.
         image = self.sealed_image()
         volume = writer.Volume(image)
 
@@ -287,10 +285,9 @@ class CheckerTest(ImageTest):
         self.assertTrue(any("does not match its pointer" in fault for fault in damaged.check()))
 
     def test_a_free_map_that_disagrees_is_caught(self) -> None:
-        # Built with a map that says nothing is in use, and every checksum above it correct -- so
-        # the only thing wrong with this image is the accounting, which is the thing being tested.
-        # Corrupting the map's bytes in place would only prove the pointer checksums work, which is
-        # already proved above.
+        # Built with a map that says nothing is in use and every checksum above it correct, so only
+        # the accounting is wrong. Corrupting the map's bytes in place would only test the pointer
+        # checksums, which are tested above.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
         writer.place(root, "/Apps/one", self.file(b"first"))
         blocks = self.SIZE // desktopfs.BLOCK_SIZE

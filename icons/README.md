@@ -1,8 +1,8 @@
 # Icons
 
-The system's vector pictures -- the pointer, a window frame's buttons and icon, and the UI
-framework's icons -- are authored as SVG here and compiled at build time into one bundle per set. The running system reads the bundles,
-not the SVGs, so no XML is parsed and no SVG renderer is loaded by anything that draws.
+The system's vector pictures (the pointer, a window frame's buttons and icon, and the UI framework's
+icons) are authored as SVG here and compiled at build time into one bundle per set. The running
+system reads the bundles, not the SVGs, so nothing that draws parses XML or loads an SVG renderer.
 
 | Set | Manifest | Installed at | Used by |
 |---|---|---|---|
@@ -95,8 +95,8 @@ Accepted:
 - `clip-path` referring to a `<clipPath>` of one shape in user space. A clip cannot be nested inside
   another.
 - `display="none"` and `visibility="hidden"`, which draw nothing. `title`, `desc`, `metadata`,
-  `defs`, and elements and attributes in other namespaces -- an editor's own, such as
-  `sodipodi:namedview` -- are ignored, as are inert values editors write, such as
+  `defs`, and elements and attributes in other namespaces (an editor's own, such as
+  `sodipodi:namedview`) are ignored, as are inert values editors write, such as
   `stroke-dasharray:none`.
 
 Refused: text, images, gradients, patterns, filters, masks, markers, `use`, CSS classes and
@@ -134,6 +134,6 @@ This is a proposal, in order:
    drawn. A theme could supply a set of the same name that replaces the system's. Applications could
    ship their own sets.
 
-The Compositor draws the pointer's paths on every composite that reaches it. It keeps no raster of
-the pointer. Nothing yet shows that one is needed. Changing the cursor costs no path building: every
-cursor is built once at startup.
+The Compositor draws the pointer's paths on every composite that includes it and keeps no raster of
+it; nothing yet shows that one is needed. Every cursor is built once at startup, so changing the
+cursor builds no paths.

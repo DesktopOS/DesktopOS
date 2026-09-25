@@ -8416,8 +8416,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
       reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
                       desktop::MemoryCache::kWriteBack, 0, reservation.start()));
 
-  // Four quadrants again, for the reason useDisplay paints them: a picture that is obviously right
-  // or obviously wrong from across a room, and one no amount of getting the stride wrong produces.
+  // Four quadrants, as in useDisplay: easy to judge by eye, and a wrong stride cannot produce them.
   constexpr uint32_t kColors[] = {0x0040c0c0, 0x00c040c0, 0x00c0c040, 0x00404040};
   for (uint32_t y = 0; y < pixelHeight; ++y) {
     auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
@@ -8469,8 +8468,8 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
 
   debugf("  painted %ux%u logical at %u/120 and put it on the screen.\n", width, height, scale);
 
-  // A second buffer, and the frame that replaces the first with it. Committing this is what makes
-  // the first one the client's to draw into again, which is the whole of double buffering.
+  // A second buffer, and a frame that replaces the first with it. Committing it returns the first
+  // buffer to the client to draw into again.
   auto second = co_await take(pixelWidth, pixelHeight);
   if (!second.ok()) {
     debugf("  acquiring a second buffer failed with %ld.\n", static_cast<long>(second.status()));
@@ -8508,7 +8507,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     }
   }
 
-  // The buffer on the screen cannot be taken back, because what would replace it is nothing.
+  // The buffer on the screen cannot be released, since nothing would replace it.
   auto held = co_await [&] {
     auto request = client.releaseRequest();
     request.setBuffer(secondBuffer);
@@ -8520,7 +8519,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The one it replaced can.
+  // The buffer it replaced can.
   auto gone = co_await [&] {
     auto request = client.releaseRequest();
     request.setBuffer(firstBuffer);
@@ -8533,7 +8532,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And a buffer this window never had is not one to show or to give back.
+  // A buffer this window does not own can be neither shown nor released.
   auto stranger = co_await show(firstBuffer, 0, 0, 1, 1);
   if (stranger.ok() || stranger.status() != desktop::SystemCallError::kNotFound) {
     debugf("  committing a buffer that was released was not refused.\n");
@@ -8592,8 +8591,8 @@ static desktop::base::Task askConfiguration(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Left outstanding on purpose: a configure for the generation a window is already on has nothing
-// to answer with until something changes.
+// Deliberately left outstanding: a configure for the window's current generation is answered only
+// when something changes.
 static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &client, uint32_t since,
                                               bool &answered) {
   auto request = client.configureRequest();
@@ -8605,10 +8604,9 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
 // Runs the desktop shell far enough to draw its bar and the power menu under it.
 //
 // `--smoke` opens the panel, paints the bar, opens the menu as though the power icon had been
-// pressed, paints that, and exits. What it proves is the one path nothing else covers: the shell
-// asking for an overlay, placing it under the icon, and drawing into it. The bar's own layout and
-// the icon's hit testing are checked on the build machine, and the overlay protocol is checked by
-// useWindows; this is the two of them joined up.
+// pressed, paints it, and exits. This covers the shell requesting an overlay, placing it under the
+// icon and drawing into it. The bar's layout and the icon's hit testing are checked on the build
+// machine, and the overlay protocol by useWindows.
 static desktop::base::Task shellSmoke(desktop::base::Executor &executor,
                                       desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.launchRequest();
@@ -8676,13 +8674,12 @@ static int useShell() {
   return failures;
 }
 
-// An overlay is a window whose place is its own, and whose presence changes nothing else.
+// An overlay is a window that chooses its own place and does not affect the layout of others.
 //
-// What is checked is the whole of what the role adds: the rectangle is granted, one larger than the
-// screen is held inside it rather than refused, a tiled window beside it is configured as though
-// the overlay were not there, and setGeometry is refused on a window that is not one. Where it is
-// drawn and what it is pointed at are the scene's and the seat's, and are checked on the build
-// machine. See services/windows.md.
+// Checks that the requested rectangle is granted, that one larger than the screen is clamped rather
+// than refused, that a tiled window beside it is configured as though the overlay were absent, and
+// that setGeometry is refused on a window that is not an overlay. Drawing and input are checked on
+// the build machine. See services/windows.md.
 static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Compositor::Client &compositor,
                                          uint32_t displayWidth, uint32_t displayHeight,
@@ -8728,7 +8725,7 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
         : std::pair{0u, 0u};
   };
 
-  // The tiled window alone on the screen, which is what it has to still be afterwards.
+  // The tiled window alone on the screen, which it must still be afterwards.
   auto before = co_await configuration(tiledClient);
 
   auto place =
@@ -8758,8 +8755,8 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The tiled window is laid out as though the overlay were not there, because it is not in the
-  // layout at all. That is the difference between an overlay and a second tile.
+  // The tiled window is laid out as though the overlay were absent, since overlays are not part of
+  // the layout.
   auto after = co_await configuration(tiledClient);
   if (after != before) {
     debugf("  the tiled window changed from %ux%u to %ux%u when an overlay was placed.\n",
@@ -8767,7 +8764,7 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Held inside the screen rather than refused: a menu that would not fit is still a menu.
+  // Clamped to the screen rather than refused.
   auto oversized = co_await place(0, 0, displayWidth * 2, displayHeight * 2);
   if (oversized.empty() || (oversized.width > displayWidth) || (oversized.height > displayHeight)) {
     debugf("  an overlay larger than the screen came back as %ux%u on a %ux%u screen.\n",
@@ -8775,7 +8772,7 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And a tiled window's place is not its own to choose.
+  // A tiled window cannot choose its own place.
   auto refused = tiledClient.setGeometryRequest();
   refused.setX(0);
   refused.setY(0);
@@ -8804,8 +8801,8 @@ static int useWindows() {
 
   int failures = 0;
 
-  // What the screen is now, asked of the display itself. The compositor lays a window out on
-  // whatever this says, so it is what the window's own size has to agree with.
+  // The current screen size, read from the display. The compositor lays windows out on this, so the
+  // window's size must agree with it.
   uint32_t displayWidth = 0;
   uint32_t displayHeight = 0;
 
@@ -8893,13 +8890,12 @@ static int useWindows() {
     desktop::base::handleClose(overlays);
   }
 
-  // A configure for the generation a window is already on stays pending, which is what makes a
-  // client unable to miss a change that happened while it was drawing.
+  // A configure for the window's current generation stays pending, so a client cannot miss a change
+  // made while it was drawing.
   //
-  // Out here rather than in the coroutine above, because the call is deliberately never answered:
-  // stopping a transport wakes what is waiting on it, and everything that waking touches has to
-  // still exist when the executor next runs. Locals of this function do; locals of a coroutine
-  // that has already returned do not.
+  // This is outside the coroutine above because the call is never answered: stopping a transport
+  // wakes its waiters, and what they touch must still exist when the executor next runs. This
+  // function's locals do; a finished coroutine's do not.
   {
     desktop::ChannelHandle watched;
     if (auto status = openService("windows", watched);
@@ -8936,7 +8932,7 @@ static int useWindows() {
     auto answered = false;
     executor.spawn(watchConfiguration(client, generation, answered));
 
-    // A round trip behind it, which is what proves the connection is answering at all.
+    // A later round trip, to show the connection is still answering.
     uint32_t again = 0;
     executor.spawn(askConfiguration(executor, client, 0, again, failures));
     executor.run();
@@ -8951,16 +8947,15 @@ static int useWindows() {
       ++failures;
     }
 
-    // Let the outstanding call go while everything it names is still here. Stopping the transport
-    // queues its resumption rather than running it.
+    // Release the outstanding call while everything it refers to still exists. Stopping the
+    // transport queues its resumption rather than running it.
     windowTransport.stop();
     compositorTransport.stop();
     executor.drain();
   }
 
-  // Exercise libwindow through the compositor service as well. It
-  // opens the compositor itself, so it is a second client rather than a second window on the
-  // first -- which is also what proves two of them can be composited at once.
+  // Exercise libwindow through the compositor too. It opens its own connection, so it is a second
+  // client, which also checks that two clients are composited at once.
   {
     desktop::window::Window window(executor);
     auto opened = false;
@@ -8977,8 +8972,8 @@ static int useWindows() {
       return failures + 1;
     }
 
-    // Choosing a cursor by name, against the Compositor's own Cursors set: every name the build
-    // generated is one it has, the empty name is the arrow, and a name it does not have is refused.
+    // Choosing a cursor by name from the compositor's Cursors set: every name the build generated
+    // is accepted, the empty name is the arrow, and an unknown name is refused.
     auto cursors = true;
     executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
                       bool &cursors) -> desktop::base::Task {
@@ -9044,8 +9039,8 @@ static int useWindows() {
   return failures;
 }
 
-// The pointer device class. See services/windows.md; the compositor is what turns these into a
-// cursor, and this checks the device underneath it.
+// The pointer device class. The compositor turns its events into a cursor (see
+// services/windows.md); this checks the device.
 static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Pointer::Client &pointer, int &failures,
                                          bool relative) {
@@ -9062,34 +9057,32 @@ static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
   auto width = axes.results().getWidth();
   auto height = axes.results().getHeight();
 
-  // Which kind of device the build gave this machine, decided by which driver took it rather than
-  // assumed: every set but the PC's second one asks for a tablet, so that the pointer says where it
-  // is rather than how far it moved, and the PC's second set has the mouse behind its PS/2
-  // controller. A device reporting the other kind is a device that was matched wrongly.
+  // The kind of device is decided by which driver bound it. Every device set except the PC's
+  // hardware set asks for a tablet, which reports absolute positions; the PC's hardware set has a
+  // PS/2 mouse. A device reporting the other kind was matched to the wrong driver.
   if (absolute == relative) {
     debugf("  pointer/0 reports %s motion, and the build asks for the other.\n",
            absolute ? "absolute" : "relative");
     ++failures;
   }
 
-  // An absolute device with no range is one nothing could scale onto a screen, which the driver is
-  // meant to have declined rather than published; a relative one has no range to report at all.
+  // An absolute device with no range cannot be scaled onto a screen, so the driver should not have
+  // published it; a relative device has no range.
   if (absolute ? (!width || !height) : (width || height)) {
     debugf("  a %s pointer whose axes are %ux%u.\n", absolute ? "absolute" : "relative", width,
            height);
     ++failures;
   }
 
-  // Nothing is read. There is no one at the keyboard in a headless run, so a read would be a call
-  // that never returns; what the events mean is checked where the cursor is, not here.
+  // Nothing is read: no one types in a headless run, so a read would never return. Event handling
+  // is checked with the cursor, not here.
   debugf("  pointer/0 is %s in %ux%u.\n", absolute ? "absolute" : "relative", width, height);
   executor.stop();
 }
 
-// What a USB HID device says it will report. The parser is drivers/usbhid's, compiled in here as
-// well: the two devices QEMU has exercise two descriptors between them, and what the arithmetic
-// does with report ids, sixteen bit fields and negative ranges is only checkable against
-// descriptors written out by hand.
+// Parses USB HID report descriptors, using drivers/usbhid's parser compiled in here. The two QEMU
+// devices exercise only two descriptors, so report ids, sixteen-bit fields and negative ranges are
+// checked against descriptors written out by hand.
 static int readHidReports() {
   debugf("Reading HID report descriptors:\n");
   int failures = 0;
@@ -9110,8 +9103,8 @@ static int readHidReports() {
     return 1;
   }
 
-  // The LED items are output items, and output reports have a report of their own: counting them
-  // here would put every key slot eight bits from where the device will send it.
+  // The LED items are output items, which belong to a separate output report; counting them here
+  // would shift every key slot by eight bits.
   if (keyboard.identified() || (keyboard.length(0) != 8)) {
     debugf("  a boot keyboard report is %llu byte(s), with%s ids.\n",
            static_cast<unsigned long long>(keyboard.length(0)), keyboard.identified() ? "" : "out");
@@ -9144,7 +9137,7 @@ static int readHidReports() {
     ++failures;
   }
 
-  // Left shift held with A down, which is what the device sends for a capital A.
+  // Left shift held with A down, as sent for a capital A.
   static const unsigned char kTyped[] = {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
   if (!desktop::usb_hid::fieldValue(*shift, kTyped, sizeof(kTyped)) ||
       (desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0) != 4) ||
@@ -9207,8 +9200,8 @@ static int readHidReports() {
     ++failures;
   }
 
-  // The body of a report: the left button down, the pen two thirds across and at the far edge, and
-  // the wheel two detents towards the reader -- which is where a signed field earns its sign.
+  // A report body: the left button down, the pen two thirds across and at the far edge, and the
+  // wheel two detents towards the user, which exercises a signed field.
   static const unsigned char kMoved[] = {0x01, 0x00, 0x40, 0xff, 0x7f, 0xfe};
   auto place = desktop::usb_hid::fieldValue(*x, kMoved, sizeof(kMoved));
   auto turned = desktop::usb_hid::fieldValue(*wheel, kMoved, sizeof(kMoved));
@@ -9219,14 +9212,13 @@ static int readHidReports() {
     ++failures;
   }
 
-  // A field the report is too short to hold reads as nothing rather than as whatever follows it.
+  // A field past the end of a short report reads as nothing rather than as the bytes that follow.
   if (desktop::usb_hid::fieldValue(*wheel, kMoved, 4)) {
     debugf("  a field past the end of a report read as something.\n");
     ++failures;
   }
 
-  // An item whose data runs past the end of the descriptor, which is the malformed case a device
-  // could send at any time.
+  // An item whose data runs past the end of the descriptor, a malformed case a device could send.
   static const unsigned char kTruncated[] = {0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x26, 0xff};
   desktop::usb_hid::ReportMap truncated;
   if (truncated.parse(kTruncated, sizeof(kTruncated))) {
@@ -9382,8 +9374,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     printf("  %s\n", name.cStr());
   }
 
-  // The build gives both machines three disks of one partition each, so a machine that found
-  // nothing either did not read a table or read one wrongly.
+  // The build gives both machines three disks with one partition each, so finding none means a
+  // table was not read or was misread.
   if (!names.size()) {
     debugf("  the volume image the build makes has a partition, and nothing found it.\n");
     ++failures;
@@ -9431,17 +9423,14 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
       vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
                desktop::MemoryCache::kWriteBack, 0, vmar.start()));
 
-  // Block zero of a volume is the volume's own first block and not the disk's, which is the whole
-  // of what this layer does. What is there is whichever format the build put on this volume: the
-  // FAT boot sector tools/mkfatimage.py had mtools write, or the desktopfs superblock
-  // tools/mkdesktopfs.py wrote.
+  // Block zero of a volume is the volume's first block, not the disk's. It holds whichever format
+  // the build put on the volume: the FAT boot sector mtools wrote for tools/mkfatimage.py, or the
+  // desktopfs superblock from tools/mkdesktopfs.py.
   //
-  // Both rather than the first one, because which volume the partition layer calls volume/0 is the
-  // order this machine's transports report their devices in, and that is not the same on both
-  // machines -- the same reason fileSystemCaller finds the system volume by asking rather than by
-  // assuming. What is being checked is that this is a volume's first block and not the disk's, and
-  // either format's header says so: the master boot record that would be there instead carries
-  // neither a sensible sector size nor the desktopfs magic.
+  // Either is accepted because which volume becomes volume/0 depends on the order this machine's
+  // transports report devices in, which differs between machines (fileSystemCaller finds the system
+  // volume by identity for the same reason). The master boot record that would be there instead has
+  // neither a plausible sector size nor the desktopfs magic.
   auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto request = volume.readRequest();
@@ -9472,9 +9461,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     }
   }
 
-  // And the bound, which is the other half of what a partition is. A caller holding a volume holds
-  // the disk's channel at one remove, so a block past the end of the partition has to be refused
-  // here rather than passed on to a disk that would happily read it.
+  // The bound. A volume holder reaches the disk through it, so a block past the end of the
+  // partition must be refused here rather than passed to a disk that would read it.
   auto beyond = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto refused = volume.readRequest();
@@ -9492,12 +9480,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     ++failures;
   }
 
-  // Several reads at once, which is what a file system doing demand paging asks for.
+  // Several reads at once, as a file system doing demand paging issues them.
   //
-  // Not a speed check: it is the check that a request arriving while others are outstanding is
-  // queued rather than refused. Everything under this used to answer the second one kNotReady,
-  // which is an answer a page fault has no way to act on. Ten is more than the driver has slots
-  // for, so the last of them wait for one to come back.
+  // This is not a speed check. It checks that a request arriving while others are outstanding is
+  // queued rather than refused with kNotReady, which a page fault cannot act on. Ten is more than
+  // the driver has slots for, so the last ones wait for a slot.
   constexpr uint32_t kAtOnce = 10;
   constexpr size_t kOverlapPage = 0x1000;
   constexpr size_t kOverlapSize = kAtOnce * kOverlapPage;
@@ -9523,8 +9510,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     concurrent.handles.buffer = share.handle();
     share.release();
 
-    // Sent here and awaited below: the call is written before there is anything to wait on, so by
-    // the end of this loop every one of them is outstanding.
+    // Sent here and awaited below, so every read is outstanding by the end of this loop.
     sent.push_back(concurrent.send());
   }
 
@@ -9538,10 +9524,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
       continue;
     }
 
-    // Every one of them read the volume's first block, so every one of them has to have landed it
-    // -- which is said by comparing against the copy read on its own above rather than by looking
-    // for anything in particular, so that this checks the reads against each other and not the
-    // volume against a format.
+    // Every read was of the first block. Comparing against the copy read above checks the reads
+    // against each other rather than the volume against a format.
     const auto *at = landed + uint64_t{index} * kOverlapPage;
     if (memcmp(at, mapped, 512) != 0) {
       debugf("  overlapping read %u landed something other than the first block.\n", index);
@@ -9562,9 +9546,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
 // The statistics service, checked against the system calls it relays.
 //
-// That comparison is the point of the suite. The claim the service makes is that it is the one
-// place each answer lives -- so what it says has to be what the kernel says, and a service that had
-// quietly become a second answer would show up here and nowhere else.
+// The service is meant to relay the kernel's answers, not compute its own, so its answers must
+// match the kernel's.
 static desktop::base::Task statsCaller(desktop::base::Executor &executor,
                                        desktop::rpc::Stats::Client &stats, int &failures) {
   auto memory = co_await stats.memoryRequest().send();
@@ -9583,8 +9566,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   failures += reported.getPageSize() != direct.pageSize;
   failures += !reported.getPageSize();
 
-  // The free and cached counts move between the two readings, so they are compared loosely. The
-  // total and the page size cannot move at all, which is what makes those exact.
+  // The free and cached counts change between readings, so they are compared loosely. The total and
+  // the page size are fixed, so those are exact.
   constexpr uint64_t kSlack = 4096;
   auto near = [](uint64_t left, uint64_t right, uint64_t slack) {
     return (left > right) ? ((left - right) <= slack) : ((right - left) <= slack);
@@ -9611,12 +9594,12 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   failures += !processors.results().getUpMicroseconds();
 
   for (auto processor : listedProcessors) {
-    // Idle time is corrected for the quantum in flight, so it can exceed what the raw counter says
-    // -- but never the uptime it is measured against.
+    // Idle time includes the quantum in flight, so it can exceed the raw counter, but never the
+    // uptime it is measured against.
     failures += processor.getIdleMicroseconds() > processors.results().getUpMicroseconds();
   }
 
-  // Every process, in batches, the way a caller does it.
+  // Every process, in batches, as a caller would read them.
   std::vector<uint64_t> identities;
   std::vector<uint64_t> times;
   uint64_t cursor = 0;
@@ -9656,8 +9639,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     cursor = answer.results().getNext();
   }
 
-  // The kernel is there, the services this suite is running alongside are there, and the walk came
-  // back in ascending order with nothing repeated.
+  // The kernel and the services this suite runs alongside are present, and the walk is in ascending
+  // order with no repeats.
   failures += !sawKernel;
   failures += named != 3;
   failures += identities.size() < 4;
@@ -9665,15 +9648,14 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     failures += identities[index] <= identities[index - 1];
   }
 
-  // Nothing can have had more processor time than the machine has had processors to give.
+  // No process can have had more processor time than the machine's processors could provide.
   auto ceiling = processors.results().getUpMicroseconds() * listedProcessors.size();
   for (auto time : times) {
     failures += time > ceiling;
   }
 
-  // And the identities are the ones the system call reports. Compared as a set rather than for
-  // equality: a process can start or end between the two walks, and what is being checked is that
-  // the service relays the list rather than inventing one.
+  // The identities match the system call's. Compared as sets rather than for equality, since a
+  // process can start or end between the two walks.
   uint64_t after = 0;
   auto matched = 0;
   for (;;) {
@@ -9698,10 +9680,10 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     after = entries[got - 1].id + 1;
   }
 
-  // Most of them, not all: the two walks are a moment apart.
+  // Most of them, not all, since the two walks are a moment apart.
   failures += matched < static_cast<int>(identities.size() - 2);
 
-  // The mount table, which the namespace has held privately until now.
+  // The mount table.
   auto mounted = co_await stats.mountsRequest().send();
   if (!mounted.ok()) {
     debugf("  mounts failed with %ld.\n", static_cast<long>(mounted.status()));
@@ -9718,15 +9700,14 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   for (auto mount : listedMounts) {
     std::string target = mount.getTarget().cStr();
 
-    // Every target is an absolute path, every mount came from somewhere, and every one of them
-    // knows which format read it.
+    // Every target is an absolute path, and every mount has a source and a format.
     failures += target.empty() || (target.front() != '/');
     failures += !mount.getSource().size();
     failures += !mount.getFormat().size();
     failures += !mount.getService().size();
 
-    // The device is the st_dev half of the pair stat() reports, so it cannot be zero -- zero means
-    // "still on the current mount" in a Directory reply -- and no two mounts may share one.
+    // The device is stat()'s st_dev, so it cannot be zero (zero means "still on the current mount"
+    // in a Directory reply), and no two mounts may share one.
     failures += !mount.getDevice();
     failures += std::find(devices.begin(), devices.end(), mount.getDevice()) != devices.end();
     devices.push_back(mount.getDevice());
@@ -9734,8 +9715,7 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
     if (target == "/Desktop") {
       sawSystem = true;
 
-      // The install this machine is running out of, and it is mounted so that nothing can change
-      // it. See the note on Point::readOnly in the namespace.
+      // The running system install, mounted read-only. See Point::readOnly in the namespace.
       failures += !mount.getReadOnly();
       failures += std::string(mount.getFormat().cStr()) != "desktopfs";
     }
@@ -9743,17 +9723,15 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 
   failures += !sawSystem;
 
-  // A link is not a mount. /Home is a second name for a place on a volume that is already mounted
-  // under /Volumes, so it must not appear here as a mount of its own -- and neither may /Volumes,
-  // which the namespace serves itself.
+  // A link is not a mount. /Home names a place on a volume already mounted under /Volumes, so it
+  // must not appear here, and neither may /Volumes, which the namespace serves itself.
   for (auto mount : listedMounts) {
     std::string target = mount.getTarget().cStr();
     failures += (target == "/Home") || (target == "/Volumes");
   }
 
-  // The threads of one of the processes just listed. This process is the safe one to ask about:
-  // anything else could have ended between the listing and the question, which is an ordinary
-  // answer rather than a failure.
+  // The threads of this process. Any other process could end between the listing and the question,
+  // which is a valid answer rather than a failure.
   uint64_t ownId = 0;
   uint64_t ownParent = 0;
   desktop::base::processGetIds(desktop::kCurrentProcess, &ownId, &ownParent);
@@ -9771,16 +9749,12 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   auto listedThreads = threaded.results().getThreads();
   failures += !listedThreads.size();
 
-  // **None of them is running, and that is the right answer.** A process asking about its own
-  // threads over RPC cannot have a thread on a processor: the server is using it to answer.
-  // Anything asking this of itself sees the same, and a caller expecting to find itself running
-  // would be waiting for a state that is only ever true while nobody is looking.
+  // None of them is running. A process asking about its own threads over RPC cannot have a thread
+  // on a processor, since the server is using the processor to answer.
   //
-  // Not blocked, though, which is a different claim and not one to make. Writing the request is
-  // what makes the server runnable, and the server can be given the processor before the asking
-  // thread has travelled the few instructions from there to the wait it is heading for -- so the
-  // asking thread is as likely to be queued as parked. Which of the two it is says nothing about
-  // this interface; that neither of them is running is the whole of the point.
+  // They are not necessarily blocked either. Writing the request makes the server runnable, and the
+  // server can be scheduled before the asking thread reaches its wait, so the asking thread may be
+  // ready rather than blocked.
   auto running = 0;
   auto settled = 0;
   for (auto thread : listedThreads) {
@@ -9796,23 +9770,23 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 
   failures += running != 0;
 
-  // And every one of them is one of those two, rather than half started or part way out.
+  // Every one is either ready or blocked, not starting or exiting.
   failures += settled != static_cast<int>(listedThreads.size());
 
-  // Identities come off the counter processes draw from, so no thread shares one with its process.
+  // Thread and process identities come from the same counter, so no thread shares its process's.
   for (auto thread : listedThreads) {
     failures += thread.getId() == ownId;
   }
 
-  // An identity nothing has is kNotFound rather than an empty list, so that a caller can tell a
-  // process with no threads from one that has gone.
+  // An identity no process has is kNotFound rather than an empty list, so a caller can tell a
+  // process with no threads from one that has ended.
   auto missingRequest = stats.threadsRequest();
   missingRequest.setProcess(999999);
   auto missing = co_await missingRequest.send();
   failures += missing.ok() || (missing.status() != desktop::SystemCallError::kNotFound);
 
-  // Free space, for the mount every machine here has. desktopfs answers exactly, because it holds
-  // the free map whole and this is a popcount of it.
+  // Free space on /Desktop, which every machine has. desktopfs answers exactly, as a popcount of
+  // its free map.
   auto spaceRequest = stats.spaceRequest();
   spaceRequest.setTarget("/Desktop");
   auto room = co_await spaceRequest.send();
@@ -9828,20 +9802,18 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   failures += !reportedSpace.getTotalBlocks();
   failures += reportedSpace.getFreeBlocks() > reportedSpace.getTotalBlocks();
 
-  // The system volume is sealed and full, so it has very little free -- but "very little" is a
-  // property of this image rather than of the code, so what is checked is that the numbers are
-  // consistent rather than what they are.
+  // The system volume is sealed and nearly full, but how full depends on the image, so only the
+  // numbers' consistency is checked.
   failures += !reportedSpace.getFiles();
 
-  // A target nothing is mounted at is kNotFound, and so is a path inside a mount: what a caller
-  // has is a mount point, and answering for the nearest one above an arbitrary path would be
-  // guessing which of two nested mounts was meant.
+  // A target with nothing mounted is kNotFound, as is a path inside a mount: answering for the
+  // nearest mount above a path would mean guessing between nested mounts.
   auto nowhereRequest = stats.spaceRequest();
   nowhereRequest.setTarget("/nowhere");
   auto nowhere = co_await nowhereRequest.send();
   failures += nowhere.ok();
 
-  // The devices and the allocator, which this service relays from two more places.
+  // The devices and the allocator, which the service relays from two other sources.
   auto describedDevices = co_await stats.devicesRequest().send();
   if (!describedDevices.ok()) {
     debugf("  devices failed with %ld.\n", static_cast<long>(describedDevices.status()));
@@ -9853,8 +9825,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   auto listedDevices = describedDevices.results().getDevices();
   failures += !listedDevices.size();
   for (auto device : listedDevices) {
-    // Every bound device has a name, a class and a driver that took it. The rest may legitimately
-    // be absent: a device a bus published rather than firmware described has no register window.
+    // Every bound device has a name, a class and a driver. Other fields may be absent: a device a
+    // bus published rather than firmware described has no register window.
     failures += !device.getName().size();
     failures += !device.getClass().size();
     failures += !device.getDriver().size();
@@ -9872,8 +9844,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   failures += !allocator.getRegions().size();
   failures += allocator.getPageSize() != direct.pageSize;
 
-  // The same invariant the system call side checks, through the service: what the service reports
-  // has to still add up, which is what says it relayed rather than rebuilt.
+  // The same invariant the system call test checks, through the service: the totals must still add
+  // up.
   for (auto region : allocator.getRegions()) {
     uint64_t fromBlocks = 0;
     unsigned order = 0;
@@ -9948,8 +9920,8 @@ static int useVolumes() {
   return failures;
 }
 
-// What tools/mkfatimage.py wrote into /Desktop/Test/Sectors.txt at one byte of it: the
-// self-describing sector tools/mkdisk.py builds for every --fixture file.
+// The byte tools/mkfatimage.py wrote at an offset of /Desktop/Test/Sectors.txt: the self-describing
+// sector tools/mkdisk.py builds for every --fixture file.
 static unsigned char expectedByte(uint64_t offset) {
   constexpr uint64_t kSectorSize = 512;
   auto sector = offset / kSectorSize;
@@ -9966,27 +9938,26 @@ static unsigned char expectedByte(uint64_t offset) {
   return static_cast<unsigned char>(sector & 0xff);
 }
 
-// A file, mapped.
+// A mapped file.
 //
-// Which is the whole of reading one: File.map answers with the pageset the file system keeps that
-// file's pages in -- the cache itself rather than a copy of part of it -- so touching this memory
-// is what fetches from the disk, and every byte after the first of a run costs nothing at all.
+// File.map returns the pageset the file system caches the file's pages in, not a copy, so touching
+// this memory fetches from the disk.
 struct MappedFile {
   desktop::base::Pageset pages;
   desktop::base::Vmar vmar;
   const unsigned char *at = nullptr;
   uint64_t size = 0;
 
-  // Where in the pageset the file begins, which is zero for a volume's file and not for the
-  // archive's: the archive is one pageset holding every file, and each of them is a window onto it.
+  // Where the file begins in the pageset: zero for a volume's file, but not for the archive's,
+  // where one pageset holds every file and each file is a window onto it.
   uint64_t offset = 0;
 
-  // What was mapped, which is the file rounded up to whole pages. The bytes between `size` and this
-  // are the slack at the end of the last page, and map() promises they read as zero.
+  // The mapped length, which is the file rounded up to whole pages. The bytes between `size` and
+  // this read as zero.
   uint64_t extent = 0;
 
-  // Whether the kernel refused to place the window, which for a writable one asked of a read-only
-  // mount is the expected answer rather than a failure.
+  // Whether the kernel refused to map the window. For a writable window on a read-only mount this
+  // is expected rather than a failure.
   bool refused = false;
 
   bool ok() const { return at != nullptr; }
@@ -10010,15 +9981,14 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
     mapped.extent = kFilePage;
   }
 
-  // A pageset arriving over a channel says nothing about how large it is, so what it is adopted as
-  // is what the window says it has to be.
+  // A pageset received over a channel carries no size, so it is adopted at the size the window
+  // needs.
   mapped.pages = desktop::base::Pageset(
       desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(window + mapped.extent)));
   mapped.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace,
                                              static_cast<size_t>(mapped.extent));
-  // A writable window is refused outright when the handle carries no write right, which is what a
-  // read-only mount hands out -- so this is where the kernel, rather than the file system, is what
-  // stops a write to the system volume.
+  // A writable window is refused when the handle lacks the write right, as a read-only mount's
+  // handles do, so the kernel rather than the file system prevents writes to the system volume.
   auto protection =
       writable ? desktop::MemoryPermissions::kReadWrite : desktop::MemoryPermissions::kRead;
 
@@ -10034,18 +10004,16 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
   co_return mapped;
 }
 
-// Walks the volume the build made and reads a file off it.
+// Walks the volume the build made and reads a file from it.
 //
-// Everything below is a capability rather than a path. Mounting produces a directory, and a
-// directory produces the things in it -- so reaching Sectors.txt is three openings and not one
-// string, and there is no name this could have been given that would have reached anywhere else.
+// Everything here is a capability rather than a path: mounting yields a directory and a directory
+// yields its entries, so reaching Sectors.txt takes three opens and cannot reach anywhere else.
 static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
                                             desktop::rpc::FileSystem::Client &fileSystem,
                                             int &failures) {
-  // Which of the disks is the system's own, asked rather than assumed. Volumes are named by the
-  // position the partition layer found them in, and that order is the order this machine's
-  // transports report their devices in -- which is not the same on both machines. The identity is
-  // the volume serial, which is what the boot configuration names and what does not move.
+  // Find the system disk by asking. Volumes are named by the order the partition layer found them,
+  // which follows the order this machine's transports report devices and differs between machines.
+  // The volume serial is what the boot configuration names and does not change.
   constexpr const char *kSystemIdentifier = "desktopfs:9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31";
   constexpr unsigned kVolumesLookedAt = 8;
 
@@ -10072,8 +10040,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // Read-only, which is what the namespace mounted it as and what this only means to read. Asking
-  // for anything else would be asking a second time for access the first mount already settled.
+  // Read-only, as the namespace mounted it.
   auto mountRequest = fileSystem.mountRequest();
   mountRequest.setSource(source.c_str());
   mountRequest.setReadOnly(true);
@@ -10086,8 +10053,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // The label is what the namespace names a mount point after, so a volume that comes back without
-  // one would land under a name nothing wrote.
+  // The namespace names mount points after the label, so a volume must return one.
   printf("Mounted %s as \"%s\" (%s).\n", source.c_str(), mounted.results().getLabel().cStr(),
          mounted.results().getIdentifier().cStr());
   if (!mounted.results().getLabel().size()) {
@@ -10131,8 +10097,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // A long name spanning several records and a name mtools stored as eight-and-three both have to
-  // come back as they were written.
+  // A long name spanning several records and a name mtools stored as 8.3 must both come back as
+  // written.
   auto testRequest = root.openDirectoryRequest();
   testRequest.setName("Test");
 
@@ -10149,8 +10115,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client testDirectory(testTransport);
   testTransport.start();
 
-  // A name that has to have come from a long name record: the short one beside it is SECTORS TXT,
-  // upper case and space padded, which is not what this asks for.
+  // This name must come from a long name record: the short name beside it is SECTORS TXT, upper
+  // case and space padded.
   auto openRequest = testDirectory.openRequest();
   openRequest.setName("Sectors.txt");
 
@@ -10193,11 +10159,10 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // Every byte of it. Seventy-five pages is five runs, so this is five pager requests and the disk
-  // reads behind each, and a wrong byte is the fetch path putting the volume's bytes in the wrong
-  // place -- which for a format answering with one extent per file is the arithmetic being wrong.
-  // Nothing here is a system call: the first touch of a run faults and the rest of the run is
-  // already mapped by the time that fault returns.
+  // Every byte. Seventy-five pages is five fault runs, so five pager requests and the disk reads
+  // behind them; a wrong byte means the fetch path put the volume's bytes in the wrong place. No
+  // system calls are made: the first touch in a run faults, and the rest of the run is mapped by
+  // the time it returns.
   uint32_t wrong = 0;
   for (uint64_t index = 0; index < mapped.size; ++index) {
     if (mapped.at[index] != expectedByte(index)) {
@@ -10209,9 +10174,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
          static_cast<unsigned long long>(mapped.size), wrong);
   failures += wrong != 0;
 
-  // Offsets that line up with nothing: not a multiple of the sector size, not of the format's own
-  // block size, and not of the page size either. A fetch that walks the tree correctly and one that
-  // assumes alignment both work on a range that is aligned, which is why these are not.
+  // Offsets aligned to nothing: not the sector size, the format's block size or the page size. Code
+  // that assumes alignment works on aligned ranges, so these are unaligned.
   struct {
     uint64_t offset;
     uint32_t length;
@@ -10230,9 +10194,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     failures += bad != 0;
   }
 
-  // The same file, asked for in a case nobody wrote it in. Looking a name up ignores case in every
-  // format -- it is done once, in library/filesystem -- so both of these are the one name, and a
-  // lookup comparing bytes would have answered this one kNotFound.
+  // The same file, in a case nobody wrote it in. Name lookup ignores case in every format (it is
+  // done once, in library/filesystem), so a byte comparison would have answered kNotFound.
   auto shouted = testDirectory.openRequest();
   shouted.setName("SECTORS.TXT");
 
@@ -10259,8 +10222,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(again.handles.file);
   }
 
-  // And the directories too, which are the same lookup: this is the name the volume holds as
-  // "Test", asked for as nothing that appears on it.
+  // Directory lookup ignores case too: the volume holds "Test".
   auto lowered = root.openDirectoryRequest();
   lowered.setName("tEST");
 
@@ -10272,7 +10234,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(folded.handles.directory);
   }
 
-  // And a name the directory does not hold, which is refused rather than answered with something.
+  // A name the directory does not hold is refused.
   auto missing = testDirectory.openRequest();
   missing.setName("Nothing.txt");
 
@@ -10290,32 +10252,28 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   co_return;
 }
 
-// The writable volume. Its label is what the namespace names its mount point after, so this is one
-// name in two forms rather than two names.
+// The writable volume. The namespace names its mount point after its label.
 constexpr const char *kDataVolume = "Data";
 
-// The boot volume, which is FAT because firmware reads it and read only because it holds the
-// kernel this machine is running. Named by the boot configuration, the way the system volume is.
+// The boot volume: FAT because firmware reads it, and read-only because it holds the running
+// kernel. Named by the boot configuration, as the system volume is.
 constexpr const char *kBootVolume = "BOOT";
 constexpr const char *kDataRoot = "/Volumes/Data";
 
-// What a written byte should be, at one offset of the file the test writes.
+// The expected byte at an offset of the file the test writes.
 //
-// A pattern rather than a constant, so that a page written to the wrong place, a run written twice,
-// or a page of zeroes left where bytes should be is a mismatch rather than something that happens
-// to look right.
+// A pattern rather than a constant, so a page written to the wrong place, a run written twice or a
+// page of zeroes shows up as a mismatch.
 static unsigned char writtenByte(uint64_t offset) {
   return static_cast<unsigned char>((offset * 31 + (offset >> 8) * 7 + 1) & 0xff);
 }
 
-// What a volume's boot block says: what it calls itself, and where its data begins.
+// What a volume's first blocks say: its label, and how far it has been written.
 //
-// This is the one place a test decodes the format itself, and it is deliberate. Reading a file back
-// through the file system would read it out of the same cache it was written into, which says
-// nothing about whether it reached the disk; reading the block the format says it is in says
-// exactly that. And the label is what says which volume is which -- the two disks are enumerated in
-// whichever order the machine's transports report them, which is not the same order on both
-// machines, so a test that named a position would be testing a different disk on each.
+// This is the only place a test decodes the format itself. Reading a file back through the file
+// system reads the cache it was written into, which says nothing about the disk; reading the block
+// the format names does. The label identifies the volume, since the two disks are enumerated in an
+// order that differs between machines.
 struct VolumeHead {
   std::string label;
   uint64_t generation = 0;
@@ -10339,12 +10297,12 @@ static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block,
   co_return answer.ok() && (answer.results().getTransferred() == count);
 }
 
-// What a volume calls itself and how far it has been written, read off its first blocks.
+// Reads a volume's label and generation from its first blocks.
 //
-// Block zero is the superblock and never changes; the four after it are the checkpoint slots, one
-// per generation in turn. The newest generation whose checksum validates is the volume, which is
-// what a mount decides and what this repeats -- without the checksum, because what is being checked
-// here is that a commit happened rather than that it was sound. See services/storage.md.
+// Block zero is the superblock and never changes; the four after it are the checkpoint slots, used
+// in turn. The newest generation with a valid checksum is the volume's state, as a mount decides.
+// This skips the checksum, since it checks that a commit happened, not that it was sound. See
+// services/storage.md.
 static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Client &block) {
   constexpr uint64_t kBlock = 4096;
   constexpr unsigned kSlots = 4;
@@ -10357,7 +10315,7 @@ static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Clie
   auto at = reinterpret_cast<const unsigned char *>(
       vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
 
-  // Eight device blocks to one of the format's.
+  // Eight device blocks per format block.
   if (!co_await readBlocks(block, 0, kBlock / 512, buffer)) {
     co_return described;
   }
@@ -10392,14 +10350,14 @@ static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Clie
   co_return described;
 }
 
-// Creating, writing, growing and removing, which is the whole of what a writable volume is for.
+// Creating, writing, growing and removing files on a writable volume.
 //
-// Against /Volumes/Data, because /Desktop is the system's own install and is mounted read-only
-// -- and the last part of this checks that it really is, at the layer that cannot be talked round.
+// On /Volumes/Data, since /Desktop is the read-only system install. The last part checks that
+// /Desktop is enforced read-only by the kernel.
 static desktop::base::Task writableCaller(desktop::base::Executor &executor,
                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
-  // Two clusters and a bit at this volume's cluster size, so that the chain is walked rather than
-  // being one extent, and enough pages that a write covers more than one fault run.
+  // A little over two clusters at this volume's cluster size, so the chain is walked, and enough
+  // pages that a write spans more than one fault run.
   constexpr uint64_t kWritten = 100000;
   constexpr const char *kName = "written.txt";
   constexpr const char *kDirectory = "made";
@@ -10429,8 +10387,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client writable(dataTransport);
   dataTransport.start();
 
-  // A leftover from a previous boot, since the image is not remade between them. Its absence is the
-  // ordinary case and its presence is not a failure.
+  // A leftover from a previous boot, since the image persists between boots. It is normally absent.
   auto stale = writable.removeRequest();
   stale.setName(kName);
   (void)co_await stale.send();
@@ -10452,8 +10409,8 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   desktop::rpc::File::Client file(fileTransport);
   fileTransport.start();
 
-  // Given a length before it is written to, which is what finds room on the volume for it. Growing
-  // it grows its pages, so the mapping has to come after.
+  // Sized before it is written, which allocates space on the volume. Growing it grows its pages, so
+  // it is mapped afterwards.
   auto sizeRequest = file.setSizeRequest();
   sizeRequest.setSize(kWritten);
 
@@ -10473,8 +10430,8 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // The write itself, which is memory and no message: the first touch of each page faults, and this
-  // service is asked where the bytes will go before the store is allowed to land.
+  // The write is plain memory access: the first touch of each page faults, and this service is
+  // asked where the bytes will go before the store completes.
   auto bytes = const_cast<unsigned char *>(mapped.at);
   for (uint64_t offset = 0; offset < kWritten; ++offset) {
     bytes[offset] = writtenByte(offset);
@@ -10486,8 +10443,8 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // What the volume says about it now, read from the disk rather than from anything held here: a
-  // listing re-reads the directory, so this is the record that was written.
+  // The volume's view, read from disk: a listing rereads the directory, so this is the record that
+  // was written.
   auto listRequest = writable.listRequest();
   listRequest.setCursor(0);
 
@@ -10509,13 +10466,11 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
          static_cast<unsigned long long>(inode), found ? "named" : "missing");
   failures += !found || !inode;
 
-  // And the volume itself, read as blocks rather than as files: reading it back through the file
-  // system would read it out of the cache it was written into, which says nothing about whether any
-  // of it reached the disk.
+  // Read the volume as blocks rather than files: reading back through the file system reads the
+  // cache the writes went into, which says nothing about the disk.
   //
-  // The volume is found by the name it calls itself rather than by its position, because the two
-  // disks are enumerated in whichever order the machine's transports report them -- and that is not
-  // the same order on both machines.
+  // The volume is found by label rather than position, since the order the two disks are enumerated
+  // in differs between machines.
   if (inode) {
     desktop::ChannelHandle volumes;
     if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
@@ -10550,11 +10505,10 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
             continue;
           }
 
-          // The generation the volume's newest checkpoint carries. The image the build wrote is
-          // generation one, so anything above it is a commit this machine made -- which is what
-          // says the writes above reached the volume and not only the cache they went through.
-          // Nothing is overwritten in this format, so there is no block to go and look at: what
-          // there is to check is that a new root was published.
+          // The generation of the volume's newest checkpoint. The build writes generation one, so
+          // anything higher is a commit this machine made, which shows the writes reached the
+          // volume. The format never overwrites in place, so there is no block to inspect; the
+          // check is that a new root was published.
           debugf("  and %s is at checkpoint %llu, having been written as 1: %s.\n", name.cStr(),
                  static_cast<unsigned long long>(described.generation),
                  (described.generation > 1) ? "committed" : "not committed");
@@ -10575,8 +10529,8 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     }
   }
 
-  // Opening it again is the same pages, which is the whole of the caching model -- so this checks
-  // that what was written is what a second reader sees rather than that it reached the disk.
+  // Opening it again yields the same pages, so this checks that a second reader sees what was
+  // written, not that it reached the disk.
   auto reopenRequest = writable.openRequest();
   reopenRequest.setName(kName);
 
@@ -10609,7 +10563,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     againTransport.stop();
   }
 
-  // Directories, which is the same machinery over records rather than bytes.
+  // Directories: the same machinery over records rather than bytes.
   auto stalest = writable.removeRequest();
   stalest.setName(kDirectory);
   (void)co_await stalest.send();
@@ -10638,8 +10592,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
       desktop::rpc::Directory::Client held(insideTransport);
       insideTransport.start();
 
-      // A name long enough that it cannot be eight-and-three, so that the long records are written
-      // and read back rather than only the short one.
+      // A name too long for 8.3, so long name records are written and read back.
       constexpr const char *kLongName = "a name too long for eight and three.text";
       auto nestedRequest = held.createRequest();
       nestedRequest.setName(kLongName);
@@ -10660,7 +10613,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
       debugf("  a long name written into a new directory read back: %s.\n", named ? "yes" : "no");
       failures += !named;
 
-      // A directory that still holds something is refused rather than emptied.
+      // A directory that is not empty is refused rather than emptied.
       auto refused = writable.removeRequest();
       refused.setName(kDirectory);
       auto refusedAnswer = co_await refused.send();
@@ -10691,9 +10644,9 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   debugf("  removing %s said %ld.\n", kName, static_cast<long>(removed.status()));
   failures += !removed.ok();
 
-  // And the system volume, which none of this may touch. Three refusals at three layers: the
-  // service says no to a name, the service says no to a length, and the kernel says no to a
-  // writable window -- the last being the one a bug in the first two cannot get round.
+  // The system volume, which none of this may change. It is refused at three layers: the service
+  // refuses a name, the service refuses a length, and the kernel refuses a writable window, which a
+  // bug in the first two cannot get around.
   auto system =
       co_await desktop::vfs::openPath(executor, root, "/Desktop/Test", got.results().getDevice());
   if (!system.ok() || !system.directory.isValid()) {
@@ -10751,14 +10704,12 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   co_return;
 }
 
-// <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on for it --
-// see the comment on that switch in external/libcxx-user/meson.build. Nothing above reaches libc++
-// this way: useWritableFiles checks the filesystem RPC and useToybox checks the POSIX calls, and
-// this checks the third contract over them, which is the standard library's own.
+// <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on (see
+// external/libcxx-user/meson.build). useWritableFiles checks the filesystem RPC and useToybox the
+// POSIX calls; this checks the standard library over them.
 //
-// The two gaps are checked as gaps rather than skipped. A link is ENOSYS because Directory in
-// services/filesystem.capnp has no operation that makes one, so the day that changes this test
-// fails and says so rather than quietly continuing to describe a system that no longer exists.
+// The two missing operations are checked rather than skipped. Links are ENOSYS because Directory in
+// services/filesystem.capnp has no operation that makes one, so this test fails once one is added.
 static int useStandardFilesystem() {
   namespace fs = std::filesystem;
   debugf("Using the standard library's filesystem:\n");
@@ -10773,8 +10724,7 @@ static int useStandardFilesystem() {
     return ok;
   };
 
-  // On the data volume, which is the writable one. Removed first: Data.img keeps guest writes
-  // across runs, so a previous run's leftovers would otherwise be this run's starting state.
+  // On the writable data volume. Removed first, since Data.img keeps guest writes across runs.
   const fs::path root = "/Volumes/Data/stdfs";
   std::error_code ec;
   fs::remove_all(root, ec);
@@ -10783,8 +10733,7 @@ static int useStandardFilesystem() {
     return failures;
   }
 
-  // The streams, which are the larger half of what this switch controls: with it off <fstream> is
-  // an empty header and a program has no std::ofstream at all.
+  // The streams: with the switch off, <fstream> is an empty header and there is no std::ofstream.
   constexpr const char *kText = "hello filesystem";
   {
     std::ofstream out(root / "a.txt");
@@ -10818,8 +10767,7 @@ static int useStandardFilesystem() {
   auto status = fs::status(root / "a.txt", ec);
   check(!ec && (status.type() == fs::file_type::regular), "status", ec);
 
-  // Both directions. The stored time is seconds, so a value written is read back truncated to one
-  // -- which is what this compares, rather than the exact duration handed in.
+  // Both directions. Times are stored in whole seconds, so a written value reads back truncated.
   ec.clear();
   auto written = fs::last_write_time(root / "a.txt", ec);
   check(!ec, "last_write_time", ec);
@@ -10833,9 +10781,9 @@ static int useStandardFilesystem() {
     ++failures;
   }
 
-  // current_path, which is pathconf's doing: mlibc answers _PC_PATH_MAX only because
-  // tools/mlibc-overlay.py teaches it to, and libc++ reports the EINVAL rather than falling back
-  // on PATH_MAX itself. absolute() fails with it, so both are checked here.
+  // current_path depends on pathconf: mlibc answers _PC_PATH_MAX only because
+  // tools/mlibc-overlay.py adds it, and libc++ reports EINVAL rather than falling back to PATH_MAX.
+  // absolute() depends on it too, so both are checked.
   ec.clear();
   auto previous = fs::current_path(ec);
   check(!ec && !previous.empty(), "current_path", ec);
@@ -10892,8 +10840,8 @@ static int useStandardFilesystem() {
   }
   check(!ec && (nested == 6), "recursive_directory_iterator", ec);
 
-  // The gaps. Both are ENOSYS from the missing Symlink and Link sysdeps, which are missing because
-  // there is no RPC beneath them to call. Reading a link works and is covered by toybox's readlink.
+  // The missing operations. Both are ENOSYS from the missing Symlink and Link sysdeps, which have
+  // no RPC to call. Reading a link works and is covered by toybox's readlink.
   ec.clear();
   fs::create_symlink("a.txt", root / "link", ec);
   if (ec != std::errc::function_not_supported) {
@@ -10919,7 +10867,7 @@ static int useStandardFilesystem() {
   return failures;
 }
 
-// Writing to the one volume on this machine that allows it.
+// Writing to the one writable volume on this machine.
 static int useWritableFiles() {
   debugf("Writing to a volume:\n");
 
@@ -10997,8 +10945,8 @@ static const char *changeKindName(::ChangeKind kind) {
   }
 }
 
-// Asks for what came after `seen`, which has to be there already, and compares it with `wanted`.
-// Answers the count to watch from next, or `seen` when the answer was wrong.
+// Reads the changes after `seen`, which must already be available, and compares them with `wanted`.
+// Returns the count to watch from next, or `seen` when the answer was wrong.
 static desktop::base::Async<uint64_t>
 expectChanges(desktop::base::Executor &executor, desktop::rpc::Directory::Client &directory,
               uint64_t seen, const std::vector<std::pair<std::string, ::ChangeKind>> &wanted,
@@ -11020,8 +10968,8 @@ expectChanges(desktop::base::Executor &executor, desktop::rpc::Directory::Client
   co_return watched.count;
 }
 
-// Hearing about changes to a directory: that a parked watch is woken by one, what each operation
-// reports, that a caller who fell behind is told so, and that a removed directory says it has gone.
+// Directory change notification: a parked watch is woken by a change, each operation reports what
+// it should, a caller that fell behind is told so, and a removed directory reports that it is gone.
 // See Directory.watch in services/filesystem.capnp.
 static desktop::base::Task watchCaller(desktop::base::Executor &executor,
                                        desktop::rpc::Vfs::Client &vfs, int &failures) {
@@ -11041,8 +10989,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
 
-  // Made once and kept: the home volume keeps its writes across boots, so what a previous run left
-  // in it is cleared rather than the directory being made again.
+  // Made once and kept: the home volume keeps writes across boots, so a previous run's files are
+  // removed rather than the directory being recreated.
   (void)::mkdir(kPath, 0700);
   for (const char *leftover : {"a", "a.new", "b", "gone", "twice/inside", "twice"}) {
     (void)std::remove((std::string(kPath) + "/" + leftover).c_str());
@@ -11105,7 +11053,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     co_return true;
   };
 
-  // A watch asked for before anything happens waits for it.
+  // A watch requested before any change waits for one.
   {
     Watched parked;
     executor.spawn(watchOnce(directory, seen, parked));
@@ -11125,8 +11073,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     }
   }
 
-  // Writing through a mapping is reported when it is written back, and giving the file a length
-  // before that is the same change to the same name.
+  // Writing through a mapping is reported when it is written back, and setting the length first is
+  // reported as the same change.
   {
     auto request = directory.openRequest();
     request.setName("a");
@@ -11157,8 +11105,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
                                   "writing a file", failures);
   }
 
-  // Renaming onto an existing name replaces it only when asked to, and a watcher is told the name
-  // changed rather than that it went.
+  // Renaming onto an existing name replaces it only when asked to, and a watcher sees the name
+  // changed rather than removed.
   {
     (void)co_await create("b", false);
 
@@ -11187,8 +11135,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
                                   "replacing", failures);
   }
 
-  // The same through the C library, which is the save pattern editors and the settings library
-  // use: a close writes the file back, and rename() replaces in one request.
+  // The same through the C library, which is how editors and the settings library save: close
+  // writes the file back, and rename() replaces it in one request.
   {
     {
       std::ofstream replacement(std::string(kPath) + "/a.new");
@@ -11220,7 +11168,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
                                   failures);
   }
 
-  // More changes than a directory remembers leave a watcher told that it missed some.
+  // A watcher more changes behind than a directory remembers is told it missed some.
   {
     for (unsigned index = 0; index < 20; ++index) {
       auto name = "n" + std::to_string(index);
@@ -11239,7 +11187,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     }
     seen = behind.count;
 
-    // And a count the directory never gave out is answered at once, and as incomplete.
+    // A count the directory never issued is answered at once, as incomplete.
     Watched ahead;
     executor.spawn(watchOnce(directory, seen + 100, ahead));
     if (!co_await answeredWithin(executor, ahead, kPatience) || !ahead.ok() || ahead.complete ||
@@ -11249,8 +11197,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     }
   }
 
-  // Two opens of one directory at once are still one directory: a change through either channel
-  // is listed and reported through the other.
+  // Two opens of one directory are the same directory: a change through either channel is listed
+  // and reported through the other.
   if (co_await create("twice", true)) {
     desktop::ChannelHandle opened[2];
     auto openTwice = [&](unsigned which) -> desktop::base::Task {
@@ -11325,7 +11273,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     (void)co_await remove("twice");
   }
 
-  // A directory that is removed while watched says so.
+  // A directory removed while watched reports that it is gone.
   if (co_await create("gone", true)) {
     auto request = directory.openDirectoryRequest();
     request.setName("gone");
@@ -11385,8 +11333,8 @@ static int watchesDirectories() {
   return failures;
 }
 
-// Following a path whose directories do not exist yet, through each way the file at its end can
-// change. The watch settles, so each step below is expected to produce exactly one call.
+// Follows a path whose directories do not exist yet through each way the file at its end can
+// change. The watch settles, so each step below should produce exactly one call.
 static desktop::base::Task followCaller(desktop::base::Executor &executor, int &failures) {
   const std::string top = "/Home/follow-test";
   const std::string parent = top + "/a/b";
@@ -11405,7 +11353,7 @@ static desktop::base::Task followCaller(desktop::base::Executor &executor, int &
     co_return true;
   };
 
-  // Waits for the count to reach `wanted`, then a little longer to see that it goes no further.
+  // Waits for the count to reach `wanted`, then a little longer to check it goes no further.
   auto expect = [&](unsigned wanted, const char *after) -> desktop::base::Async<bool> {
     for (unsigned waited = 0; (calls < wanted) && (waited < 200); ++waited) {
       (void)co_await sleep(10000);
@@ -11483,13 +11431,12 @@ static int followsPaths() {
   return failures;
 }
 
-// Putting every volume onto its device, which is the middle of a clean stop.
+// Flushing every volume to its device, the middle step of a clean stop.
 //
-// What is checked is that the namespace asks every format it mounted and that each one answers:
-// the counts have to add up to the mounts the same service reports, and nothing may fail. It
-// writes first so that at least one volume has something to flush, and flushes twice because a
-// second flush with nothing dirty must still succeed rather than finding nothing to do and saying
-// so as an error. See services/power.md.
+// Checks that the namespace asks every mounted format and each one answers: the counts must add up
+// to the mounts the service reports, with no failures. It writes first so at least one volume has
+// something to flush, and flushes twice because a flush with nothing dirty must still succeed. See
+// services/power.md.
 static desktop::base::Task flushCaller(desktop::base::Executor &executor,
                                        desktop::rpc::Vfs::Client &vfs, int &failures) {
   {
@@ -11554,10 +11501,10 @@ static int flushesEveryVolume() {
   return failures;
 }
 
-// The child of the concurrent fill test. Every file is mapped first and then touched from several
-// threads released together, so that DesktopFs has fills for different files, and for different
-// runs of one file, in flight at the same moment. A fill that fails is a fault that ends this
-// process, which is why it is a child: the parent sees that as its exit code.
+// The child of the concurrent fill test. Every file is mapped, then touched from several threads
+// released together, so DesktopFs has fills for different files, and for different runs of one
+// file, in flight at once. A failed fill is a fault that ends this process, which is why it runs as
+// a child: the parent sees the exit code.
 namespace {
 constexpr unsigned kConcurrentFiles = 8;
 constexpr unsigned kConcurrentChunk = 64 * 1024;
@@ -11575,7 +11522,7 @@ void *readConcurrently(void *argument) {
   while (!reader.start->load(std::memory_order_acquire)) {
   }
 
-  // One thread from each end, so the two faults on a file ask for different runs of it at once.
+  // One thread from each end, so the two faults on a file request different runs at once.
   auto chunks = (reader.size + kConcurrentChunk - 1) / kConcurrentChunk;
   for (size_t step = 0; step < chunks; ++step) {
     auto chunk = reader.backwards ? chunks - 1 - step : step;
@@ -11678,9 +11625,9 @@ static desktop::base::Task concurrentFillsLauncher(desktop::base::Executor &exec
   executor.stop();
 }
 
-// Faults on eight cold compressed files of the system volume at once, two runs of each. DesktopFs
-// serves each fill as its own coroutine, and every one of them walks the file's tree through state
-// the format shares between them; see services/desktopfs/desktopformat.h.
+// Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
+// serves each fill as its own coroutine, and each walks the file's tree through state the fills
+// share; see services/desktopfs/desktopformat.h.
 static int readsConcurrentFills() {
   debugf("Filling pages of several compressed files at once:\n");
 
@@ -11710,10 +11657,10 @@ static int readsConcurrentFills() {
 static int useFileSystem() {
   debugf("Reading a file off the volume:\n");
 
-  // By the name the desktopfs format's manifest declares, that being the format the system volume
-  // holds. There is a service per format, matched to a volume by asking each of them -- which the
-  // namespace does; this asks the one directly, because what it is checking is the reading rather
-  // than the matching. FAT is read the same way against the data volume, in useWritableFiles.
+  // By the name the desktopfs manifest declares, the format of the system volume. The namespace
+  // matches a volume to a format service by asking each one; this asks the service directly, since
+  // it checks reading rather than matching. FAT is read the same way against the data volume, in
+  // useWritableFiles.
   desktop::ChannelHandle channel;
   if (auto status = openService("filesystem.desktopfs", channel);
       status != desktop::SystemCallError::kSuccess) {
@@ -11738,11 +11685,11 @@ static int useFileSystem() {
   return failures;
 }
 
-// Walks the one namespace.
+// Walks the namespace.
 //
-// What is being checked is that the tree exists and that a path reaches through it into two
-// mounted file systems without the caller knowing which format serves them. Every walk starts from
-// a handle, so nothing here could have reached outside what it was given even if it had asked to.
+// Checks that the tree exists and that a path reaches into two mounted file systems without the
+// caller knowing which format serves them. Every walk starts from a handle, so nothing here can
+// reach outside what it was given.
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
@@ -11785,8 +11732,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
 
-    // A link and not a directory, which is the whole of how /Home differs from the two beside it:
-    // the namespace says where user state went rather than mounting the same volume twice.
+    // /Home is a link rather than a directory: the namespace points at where user state lives
+    // rather than mounting the same volume twice.
     if (!strcmp(entry.getName().cStr(), "Home")) {
       home = true;
       if (kind != ::Kind::SYMLINK) {
@@ -11803,9 +11750,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // What the link says, which is the mount point the home volume got and the directory on it. Read
-  // rather than assumed: the name comes from the volume's label through mountPointName, so this is
-  // also what checks the namespace built the text from what it actually mounted.
+  // The link's target: the home volume's mount point and the directory on it. The mount point name
+  // comes from the volume's label through mountPointName, so this also checks that the namespace
+  // built the target from what it mounted.
   auto linkRequest = root.readLinkRequest();
   linkRequest.setName("Home");
 
@@ -11818,7 +11765,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And that a mount point is not a link, which is the other half of the same answer.
+  // A mount point is not a link.
   auto notLink = root.readLinkRequest();
   notLink.setName("Volumes");
   if ((co_await notLink.send()).status() != desktop::SystemCallError::kInvalid) {
@@ -11826,8 +11773,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Walking through it lands on the home volume rather than staying on the namespace, which is the
-  // walker following the link -- there is nothing mounted at /Home for it to cross into.
+  // Walking through /Home lands on the home volume, since the walker follows the link; nothing is
+  // mounted at /Home.
   {
     auto opened = co_await desktop::vfs::openPath(executor, root, "/Home", rootDevice);
     if (!opened.ok() || !opened.directory.isValid()) {
@@ -11843,8 +11790,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
   }
 
-  // /Desktop is the system volume. A file on it has a pageset of its own and therefore begins at
-  // offset zero, unlike an archive file, which is a window into the one archive pageset.
+  // /Desktop is the system volume. A file on it has its own pageset and so begins at offset zero,
+  // unlike an archive file, which is a window into the single archive pageset.
   struct {
     const char *path;
     bool folded;
@@ -11890,8 +11837,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(opened.file);
   }
 
-  // /Desktop/Manifests holds no files at all -- only another directory -- so this catches a FAT
-  // directory walk that mistakes "no direct files" for "no directory".
+  // /Desktop/Manifests holds only a directory and no files, which catches a directory walk that
+  // mistakes "no files" for "no directory".
   auto nested = co_await desktop::vfs::openPath(executor, root,
                                                 "/Desktop/Manifests/Packages/vfs.json", rootDevice);
   debugf("  walking to a manifest two directories down said %ld.\n",
@@ -11902,12 +11849,12 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. The two volumes attached by every QEMU
-  // run must be present under the names they call themselves. Removable storage may add more
-  // entries while this is running, so membership above that baseline is deliberately not counted.
+  // The system volume is not also exposed under /Volumes, and the two volumes every QEMU run
+  // attaches appear under their labels. Removable storage may add entries while this runs, so
+  // anything beyond those is not counted.
   //
-  // The two formats are told apart by nothing above this line; each was mounted by whichever
-  // program claimed it.
+  // Nothing above distinguishes the two formats; each volume was mounted by whichever service
+  // claimed it.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
@@ -11943,8 +11890,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And the boot volume refuses to be written to, which is the configuration's decision rather than
-  // the device's -- the disk it is on is as writable as the data volume's.
+  // The boot volume refuses writes. This is the configuration's choice rather than the device's:
+  // its disk is as writable as the data volume's.
   auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
   if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
     debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
@@ -11984,8 +11931,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::rpc::File::Client file(transport);
     transport.start();
 
-    // An offset that lines up with nothing, as the file system test uses, because a walk that
-    // reached the right file is only half of what this is checking.
+    // An unaligned offset, as in the file system test, to check the read as well as the walk.
     constexpr uint64_t kOffset = 1234;
     constexpr uint32_t kLength = 3000;
 
@@ -12011,10 +11957,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(sectors.file);
   }
 
-  // The two symbolic links beside that fixture, which are the same file reached by a name that is
-  // not its own. A relative target continues from the directory the link is in and an absolute one
-  // starts again from the root the walk was given, so these are two different pieces of the walker
-  // and not one checked twice.
+  // The two symbolic links beside that fixture, which reach the same file by another name. A
+  // relative target continues from the link's directory and an absolute one restarts from the
+  // walk's root, so they exercise different parts of the walker.
   for (const char *link : {"/Desktop/Test/Relative.txt", "/Desktop/Test/Absolute.txt"}) {
     const char *expected =
         !strcmp(link, "/Desktop/Test/Relative.txt") ? "Sectors.txt" : "/Desktop/Test/Sectors.txt";
@@ -12049,8 +11994,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(followed.file);
   }
 
-  // A path shape this system does not have. The walker refuses it rather than resolving it, because
-  // a directory handle is the capability and there is nothing above the root for it to mean.
+  // The walker refuses ".." rather than resolving it: a directory handle is the capability, and
+  // there is nothing above the root for it to mean.
   auto escaped = co_await desktop::vfs::openPath(executor, root, "/Volumes/../Desktop", rootDevice);
   debugf("  walking through \"..\" said %ld.\n", static_cast<long>(escaped.status));
   if (escaped.ok()) {
@@ -12065,10 +12010,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And a program run off the volume, through the namespace, which is where the two views of
-  // /Desktop stop being two. Nothing was copied to start it: its read-execute segments are windows
-  // onto the pageset the file system caches that file in, the same pageset a reader of the file
-  // would be handed, and its libraries came off the volume beside it the same way.
+  // A program run from the volume through the namespace. Nothing is copied to start it: its
+  // read-execute segments are windows onto the pageset the file system caches the file in, the same
+  // one a reader would get, and its libraries come from the volume the same way.
   desktop::ChannelHandle loaderChannel;
   if (auto status = openService("loader", loaderChannel);
       status != desktop::SystemCallError::kSuccess) {
@@ -12143,11 +12087,11 @@ static int useNamespace() {
   return failures;
 }
 
-// Reading a file the way a C program does, which is the whole point of everything below it.
+// Reads a file as a C program does.
 //
-// open() walks the namespace and maps what it finds; read() is a memcpy out of that mapping and
-// sends no message at all; lseek() is arithmetic. mmap() of the same descriptor places the very
-// pages the descriptor is reading through, because a file is a pageset and there is only one of it.
+// open() walks the namespace and maps the file; read() is a memcpy from that mapping and sends no
+// message; lseek() is arithmetic. mmap() of the same descriptor maps the same pages, since a file
+// is a single pageset.
 static int usePosixFiles() {
   debugf("Reading a file through the C library:\n");
 
@@ -12166,10 +12110,10 @@ static int usePosixFiles() {
   failures +=
       (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
 
-  // The C library's path to the kernel's generator. A complete 256-byte result exercises the
-  // maximum getentropy() request, and two equal samples would mean a fixed or unfilled buffer.
-  // Logged as errors because the PC's hardware device set has no entropy device, and this is the
-  // check that says a real PC's getentropy works.
+  // The C library's path to the kernel's generator. A 256-byte result is the largest getentropy()
+  // request, and two equal samples would mean a fixed or unfilled buffer. Logged as errors because
+  // the PC's hardware device set has no entropy device, and this checks that getentropy works on a
+  // real PC.
   unsigned char entropySamples[2][256] = {};
   if (getentropy(entropySamples[0], sizeof(entropySamples[0])) ||
       getentropy(entropySamples[1], sizeof(entropySamples[1]))) {
@@ -12180,9 +12124,9 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // A normal stat still follows a symbolic link, while lstat and readlink stop at it. The link's
-  // inode and size belong to the link rather than to the file it names, and readlink copies no
-  // terminator (including when its caller offers only room for a prefix).
+  // stat follows a symbolic link, while lstat and readlink stop at it. The link's inode and size
+  // are its own rather than the target's, and readlink writes no terminator, including when the
+  // buffer holds only a prefix.
   constexpr const char *kRelativeLink = "/Desktop/Test/Relative.txt";
   constexpr const char *kRelativeTarget = "Sectors.txt";
   struct stat followedLink = {};
@@ -12246,7 +12190,7 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // An offset and a length that line up with nothing, as everything else reading this file uses.
+  // An unaligned offset and length, as elsewhere for this file.
   constexpr off_t kOffset = 1234;
   constexpr size_t kLength = 5000;
 
@@ -12274,8 +12218,7 @@ static int usePosixFiles() {
     failures += wrong != 0;
   }
 
-  // The position moved by what was read, which is what makes a second read continue rather than
-  // repeat.
+  // The position advanced by the amount read, so a second read continues rather than repeats.
   auto where = lseek(descriptor, 0, SEEK_CUR);
   auto expected = static_cast<long long>(kOffset) + static_cast<long long>(kLength);
   if (static_cast<long long>(where) != expected) {
@@ -12283,7 +12226,7 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // And the end of it, which is where a read stops rather than fails.
+  // At the end, a read returns nothing rather than failing.
   if (lseek(descriptor, 0, SEEK_END) != static_cast<off_t>(kExpectedSize)) {
     ++failures;
   }
@@ -12316,8 +12259,8 @@ static int usePosixFiles() {
     close(duplicate);
   }
 
-  // The same file mapped, which is the same pages the reads above came out of. A shared mapping is
-  // a window onto the cache itself, so what it shows is what the file holds.
+  // The same file mapped: the same pages the reads above came from. A shared mapping is a window
+  // onto the cache, so it shows what the file holds.
   auto *mapped = static_cast<const unsigned char *>(
       mmap(nullptr, kExpectedSize, PROT_READ, MAP_SHARED, descriptor, 0));
   if (mapped == MAP_FAILED) {
@@ -12342,12 +12285,11 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // And a directory, which opens but is not something a program may read bytes out of.
+  // A directory opens, but its bytes cannot be read.
   //
-  // It used to be refused outright with EISDIR. That is not what POSIX says, and it disagreed with
-  // openat(), which a directory walk uses to descend -- toybox's ls reaches a single directory
-  // named on the command line through open() and everything below it through openat(), so the two
-  // have to mean the same thing. EISDIR is now what reading one says.
+  // POSIX allows opening a directory read-only, and open() must agree with openat(), which a
+  // directory walk uses to descend: toybox's ls opens a directory named on the command line with
+  // open() and everything below it with openat(). Reading one returns EISDIR.
   int directory = open("/Desktop/Test", O_RDONLY);
   if (directory < 0) {
     debugf("  opening a directory said errno %d.\n", errno);
@@ -12365,9 +12307,9 @@ static int usePosixFiles() {
     }
   }
 
-  // An inode only identifies something within one file system. The namespace makes "/Volumes" up
-  // and the FAT volume holds "/Desktop"; both deliberately use inode 2, so their different nonzero
-  // devices are what stop these two roots comparing equal.
+  // An inode identifies something only within one file system. The namespace synthesizes "/Volumes"
+  // and the system volume holds "/Desktop"; both use inode 2, so their distinct nonzero devices are
+  // what keep the two roots from comparing equal.
   struct stat namespaceRoot = {};
   struct stat namespaceVolumes = {};
   struct stat volumeRoot = {};
@@ -12398,9 +12340,9 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // /Home and what it names are one place, which is what a link means and what makes writing
-  // through either of them the same file. The (device, inode) pair is the identity stat() reports,
-  // and it is the pair zsh compares to decide whether it is standing in $HOME.
+  // /Home and its target are the same directory, so writing through either reaches the same file.
+  // stat() identifies a file by (device, inode), and zsh compares that pair to decide whether it is
+  // in $HOME.
   struct stat throughLink = {};
   struct stat throughVolume = {};
   const std::string homeOnVolume = std::string(kDataRoot) + "/Home";
@@ -12416,9 +12358,8 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // Stopping at /Home sees the namespace's link rather than the directory on the data volume. It
-  // is the synthetic link shown by a listing of /, while the two stat() calls above still agree on
-  // the directory it names.
+  // lstat of /Home sees the namespace's link rather than the directory on the data volume: the link
+  // a listing of / shows. The two stat() calls above still agree on the directory it names.
   struct stat homeLink = {};
   char homeTarget[64] = {};
   auto homeTargetLength = readlink("/Home", homeTarget, sizeof(homeTarget));
@@ -12430,13 +12371,12 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // A path written so that it names a directory -- one ending in a slash, in "." or in ".." --
-  // resolves as if a "." were appended, so its last component is never the link. Not following is
-  // about the name the caller wrote, and neither of these ends in one.
+  // A path that names a directory (ending in a slash, "." or "..") resolves as though "." were
+  // appended, so its last component is never the link. Not following applies to the last name the
+  // caller wrote, and neither of these ends in the link.
   //
-  // This is what `ls -la` in the home directory depends on: it lstat()s "." to decide whether the
-  // argument is a directory to descend into, and a "." that answered as a symbolic link left it
-  // listing a single entry named "." instead of the files.
+  // `ls -la` in the home directory depends on this: it lstat()s "." to decide whether to descend,
+  // and a "." reported as a symbolic link made it list a single entry named ".".
   struct stat anchored[2] = {};
   if (lstat("/Home/", &anchored[0]) || lstat("/Home/.", &anchored[1])) {
     debugf("  lstat of the home directory by name said errno %d.\n", errno);
@@ -12451,8 +12391,8 @@ static int usePosixFiles() {
     }
   }
 
-  // The same question asked the way toybox's directory walk asks it, from inside the directory the
-  // link names. readlink() reads the name rather than the walk, so it stops seeing a link too.
+  // The same question as toybox's directory walk asks it, from inside the directory the link names.
+  // readlink() follows the name rather than the walk, so it does not see a link either.
   char here[256] = {};
   char notALink[64] = {};
   struct stat dot = {};
@@ -12475,8 +12415,7 @@ static int usePosixFiles() {
     }
   }
 
-  // And that writing through one is readable through the other, which is the thing the shell is
-  // about to depend on.
+  // Writing through one path is readable through the other, which the shell depends on.
   const std::string wroteAt = "/Home/Written.txt";
   const std::string readAt = homeOnVolume + "/Written.txt";
   int wrote = open(wroteAt.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -12515,8 +12454,8 @@ static int usePosixFiles() {
     }
   }
 
-  // The startup file the image seeds the home volume with, which is what gives a shell a history
-  // that outlives it. Read through the link, because that is how zsh reaches it.
+  // The startup file the image seeds the home volume with, which gives the shell a persistent
+  // history. Read through the link, as zsh reads it.
   struct stat startup = {};
   if (stat("/Home/.zshrc", &startup) || !startup.st_size) {
     debugf("  /Home/.zshrc is not there for a shell to read.\n");
@@ -12528,9 +12467,8 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // Every directory holds "." and "..", and each names the directory it says it does: readdir
-  // reports the identity stat() does, so d_ino of "." is the directory's own inode and d_ino of
-  // ".." is the inode of the one above it. Both were missing entirely, so `ls -a` listed neither.
+  // Every directory holds "." and "..". readdir reports the same identity as stat(), so d_ino of
+  // "." is the directory's inode and d_ino of ".." its parent's.
   struct stat itself = {};
   struct stat above = {};
   DIR *walked = opendir("/Desktop/Test");
@@ -12556,8 +12494,7 @@ static int usePosixFiles() {
     closedir(walked);
   }
 
-  // The root is its own parent, which is what makes "/.." mean "/" and stops a walk upwards from
-  // running off the top.
+  // The root is its own parent, so "/.." means "/" and an upward walk stops at the top.
   struct stat root = {};
   DIR *top = opendir("/");
   if (!top || stat("/", &root)) {
@@ -12637,17 +12574,12 @@ static int usePosixFiles() {
   return failures;
 }
 
-// Writing a file the way a C program does, which is what everything in phase 9 was for.
+// Snapshotting a volume and releasing the snapshot.
 //
-// open() with O_CREAT makes a name, write() is a memcpy into the mapping, ftruncate() sets the
-// length, and mmap() of the same descriptor writes to the very pages the file is. And against
-// /Desktop, every one of them is refused.
-// Keeping a volume as it is, and giving it back.
-//
-// The data volume, because keeping one is a write and /Desktop refuses those. What is checked
-// here is the bookkeeping the running system can see -- a name appears, the volume still reads, the
-// name goes -- and not that the blocks a snapshot held were retained and then reclaimed, which is
-// not visible from inside and is what tools/mkdesktopfs.py --check confirms afterwards.
+// On the data volume, since a snapshot is a write and /Desktop refuses writes. This checks what the
+// running system can see (the name appears, the volume still reads, the name goes), not that the
+// snapshot's blocks were retained and then reclaimed, which is not visible from inside and is
+// checked afterwards by tools/mkdesktopfs.py --check.
 static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           int &failures) {
@@ -12693,7 +12625,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     co_return names;
   };
 
-  // Nothing kept to begin with, whatever earlier runs of this left behind having been forgotten.
+  // Start with no snapshots, forgetting whatever earlier runs left.
   for (const auto &stale : co_await listing()) {
     auto request = fileSystem.forgetRequest();
     request.setSource(source.c_str());
@@ -12720,7 +12652,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The same name twice is refused rather than kept twice: a name is how one is reached.
+  // The same name twice is refused, since a snapshot is reached by its name.
   auto again = fileSystem.snapshotRequest();
   again.setSource(source.c_str());
   again.setName(kKept);
@@ -12731,8 +12663,8 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And writing goes on working with a root being held, which is what says the allocator noticed
-  // that nothing may be given back rather than handing out a block the snapshot still points at.
+  // Writing still works while a root is held, which shows the allocator is not reusing blocks the
+  // snapshot still references.
   std::string path = std::string(kDataRoot) + "/AfterTheSnapshot.txt";
   auto written = std::string(4096, 'k');
   auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -12779,11 +12711,10 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // And one left behind on purpose. It is what the loop at the top of this finds and forgets, so
-  // the next run of this program is the one that checks a root being read off the volume rather
-  // than out of what the last transaction happened to be holding -- and in between, the image the
-  // build leaves behind is one a snapshot is keeping blocks in, which is what
-  // tools/mkdesktopfs.py --check has to agree is not a leak.
+  // One snapshot is deliberately left behind. The loop at the top forgets it, so the next run
+  // checks a root read from the volume rather than one held by the last transaction; in between,
+  // the image the build leaves has blocks held by a snapshot, which tools/mkdesktopfs.py --check
+  // must not report as a leak.
   auto lasting = fileSystem.snapshotRequest();
   lasting.setSource(source.c_str());
   lasting.setName("kept-across-boots");
@@ -12833,7 +12764,7 @@ static int usePosixWrites() {
 
   int failures = 0;
 
-  // Whatever a previous boot left: the volume is not remade between them.
+  // Whatever a previous boot left, since the volume persists between boots.
   unlink(path.c_str());
   unlink(renamed.c_str());
   rmdir(directory.c_str());
@@ -12862,7 +12793,7 @@ static int usePosixWrites() {
     ++failures;
   }
 
-  // A descriptor's position follows what it wrote, and the file is as long as what was written.
+  // The position advanced by what was written, and the file is as long as what was written.
   if (lseek(descriptor, 0, SEEK_CUR) != static_cast<off_t>(kLength)) {
     debugf("  the position did not follow the write.\n");
     ++failures;
@@ -12878,8 +12809,8 @@ static int usePosixWrites() {
 
   failures += fsync(descriptor) != 0;
 
-  // Explicit and descriptor-based timestamps. Nanoseconds are accepted but desktopfs stores the
-  // whole second, and the open description is updated along with what a later stat() reopens.
+  // Explicit and descriptor-based timestamps. Nanoseconds are accepted but desktopfs stores whole
+  // seconds, and the open description is updated along with what a later stat() sees.
   constexpr time_t kExplicitTime = 946684801;
   struct timespec explicitTimes[2] = {{0, UTIME_NOW}, {kExplicitTime, 123456789}};
   struct stat timed = {};
@@ -12939,8 +12870,8 @@ static int usePosixWrites() {
     failures += utimensat(AT_FDCWD, "/Home", nullptr, 0) != 0;
   }
 
-  // Read back through a descriptor of its own, which is the same pages: a file is its pages and
-  // there is one of them however many things have it open.
+  // Read back through a separate descriptor, which shares the same pages: a file has one set of
+  // pages however many descriptors have it open.
   auto reader = open(path.c_str(), O_RDONLY);
   if (reader < 0) {
     debugf("  reopening said errno %d.\n", errno);
@@ -12958,8 +12889,8 @@ static int usePosixWrites() {
     close(reader);
   }
 
-  // Shorter, then longer again. What a file grew into reads as zeroes, which is what a length is
-  // for: the pages behind it are the cache and the bytes past the old end were never written.
+  // Shorter, then longer again. The regrown part reads as zeroes, since the bytes past the old end
+  // were never written.
   constexpr size_t kShort = 100;
   if (truncate(path.c_str(), kShort)) {
     debugf("  truncate said errno %d.\n", errno);
@@ -12978,8 +12909,7 @@ static int usePosixWrites() {
       ++failures;
     }
 
-    // Through a shared writable mapping, which is the same pages the descriptor reads: a file is a
-    // pageset, so there is nothing else for MAP_SHARED to mean.
+    // Through a shared writable mapping, which maps the same pages the descriptor reads.
     auto window = mmap(nullptr, kLength, PROT_READ | PROT_WRITE, MAP_SHARED, grown, 0);
     if (window == MAP_FAILED) {
       debugf("  mmap for writing said errno %d.\n", errno);
@@ -12998,9 +12928,8 @@ static int usePosixWrites() {
       bytes[kLength - 1] = 0xd4;
       munmap(window, kLength);
 
-      // Read through the descriptor rather than the mapping, which is the same pages either way --
-      // that being the whole point. pread() is not used because this C library has no sysdep for
-      // one, which is a gap of its own rather than anything about writing.
+      // Read through the descriptor rather than the mapping; they share pages. pread() is not used
+      // because the C library has no sysdep for it.
       unsigned char seen[2] = {0, 0};
       failures += lseek(grown, static_cast<off_t>(kShort), SEEK_SET) != static_cast<off_t>(kShort);
       failures += ::read(grown, &seen[0], 1) != 1;
@@ -13016,7 +12945,7 @@ static int usePosixWrites() {
     failures += close(grown) != 0;
   }
 
-  // Renaming, within the directory, and what it does not do.
+  // Renaming within the directory, and what rename refuses.
   if (rename(path.c_str(), renamed.c_str())) {
     debugf("  rename said errno %d.\n", errno);
     ++failures;
@@ -13030,13 +12959,13 @@ static int usePosixWrites() {
   errno = 0;
   failures += !rename(renamed.c_str(), across.c_str()) || (errno != EXDEV);
 
-  // A directory that still holds something is refused, and the same call answers once it does not.
+  // A non-empty directory is refused, and the same call succeeds once it is empty.
   errno = 0;
   failures += !rmdir(directory.c_str());
   failures += unlink(renamed.c_str()) != 0;
   failures += rmdir(directory.c_str()) != 0;
 
-  // And the system volume, which none of it may touch.
+  // The system volume, which none of this may change.
   errno = 0;
   auto refused = open("/Desktop/Test/nothing", O_CREAT | O_WRONLY, 0644);
   debugf("  creating a file on the system volume said errno %d.\n", errno);
@@ -13066,12 +12995,11 @@ static int usePosixWrites() {
   return failures;
 }
 
-// Signals a program raises at itself, which is the whole of what raise() and kill() can mean here.
+// Signals a program raises at itself, which is all raise() and kill() can do here.
 //
-// The handler is where this matters: it runs on the raising thread, and a real one asks the C
-// library questions of its own -- zsh's SIGWINCH handler asks for the new window size before it
-// does anything else. So the check is not only that the handler ran but that it could call back
-// into the descriptor table while it did.
+// The handler runs on the raising thread, and real handlers call into the C library: zsh's SIGWINCH
+// handler asks for the new window size first. So this checks both that the handler ran and that it
+// could use the descriptor table while running.
 namespace {
 
 int SignalsSeen = 0;
@@ -13080,8 +13008,8 @@ int SignalDescriptorAnswer = 0;
 void countSignal(int signal) {
   SignalsSeen += 1;
 
-  // The call a terminal handler makes first, and the one that used to deadlock: the read this is
-  // delivered out of holds the descriptor table, and this asks for it again.
+  // The call a terminal handler makes first. The read this signal is delivered from holds the
+  // descriptor table, and this acquires it again.
   struct winsize window = {};
   SignalDescriptorAnswer = ioctl(0, TIOCGWINSZ, &window);
 }
@@ -13109,7 +13037,7 @@ static int useSignals() {
     failures += 1;
   }
 
-  // kill() naming this process is the same delivery. Anything else has nowhere to go.
+  // kill() naming this process is the same delivery. Other targets are not supported.
   failures += kill(getpid(), SIGUSR1) != 0;
   failures += SignalsSeen != 2;
 
@@ -13117,18 +13045,18 @@ static int useSignals() {
   failures += kill(getpid() + 1000, SIGUSR1) != -1;
   failures += errno != ESRCH;
 
-  // An ignored disposition is not a handler, and nothing runs.
+  // An ignored disposition is not a handler, so nothing runs.
   struct sigaction ignoring = {};
   ignoring.sa_handler = SIG_IGN;
   failures += sigaction(SIGUSR1, &ignoring, nullptr) != 0;
   failures += raise(SIGUSR1) != 0;
   failures += SignalsSeen != 2;
 
-  // And a signal whose default action is to do nothing is survivable with no handler at all, which
-  // is what stops a stray SIGWINCH from ending a program.
+  // A signal whose default action is to do nothing is survivable with no handler, so a stray
+  // SIGWINCH does not end a program.
   failures += raise(SIGWINCH) != 0;
 
-  // What sigaction reports back is what was installed, not what was asked for next.
+  // sigaction reports what is installed, not what was requested next.
   struct sigaction reported = {};
   failures += sigaction(SIGUSR1, &previous, &reported) != 0;
   failures += reported.sa_handler != SIG_IGN;
@@ -13136,12 +13064,12 @@ static int useSignals() {
   return failures;
 }
 
-// The descriptor table, once descriptors 0, 1 and 2 stopped being carved out of it.
+// The descriptor table, including descriptors 0, 1 and 2.
 //
-// This is the thing a shell's redirection is made of, and it is checked here rather than through
-// the shell so that a failure says which of the two halves broke. Everything below happens to this
-// program's own standard output, so the saves are taken first and put back last -- and nothing
-// between them may printf, because for most of it descriptor 1 is a file.
+// Shell redirection is built on this, and it is checked here rather than through the shell so a
+// failure says which half broke. Everything below changes this program's own standard output, so
+// the originals are saved first and restored last, and nothing in between may printf, since
+// descriptor 1 is mostly a file.
 static int usePosixDescriptors() {
   debugf("Redirecting this program's own descriptors:\n");
 
@@ -13161,11 +13089,11 @@ static int usePosixDescriptors() {
     return failures + 1;
   }
 
-  // Whatever stdio is holding, before the descriptor under it moves.
+  // Flush stdio before the descriptor under it moves.
   fflush(nullptr);
 
-  // Where a shell puts the original while the command runs: above 9, so that a redirection naming
-  // a single digit cannot collide with one.
+  // Where a shell saves the original while a command runs: above 9, so a redirection naming a
+  // single digit cannot collide with it.
   auto savedOut = fcntl(1, F_DUPFD, 10);
   auto savedError = fcntl(2, F_DUPFD, 10);
   if ((savedOut < 10) || (savedError < 10)) {
@@ -13185,12 +13113,12 @@ static int usePosixDescriptors() {
     failures += 1;
     close(file);
   } else {
-    // The file is at 1 now, and the descriptor it was opened on is closed -- which is exactly what
-    // zsh's redup() does once it has put the copy where the command will look.
+    // The file is now at 1 and the descriptor it was opened on is closed, as zsh's redup() does
+    // after placing the copy.
     close(file);
 
-    // Merging, which is what 2>&1 means: one description under two numbers, so the two share a
-    // position and neither overwrites the other.
+    // Merging, as 2>&1 does: one description under two numbers, sharing a position so neither
+    // overwrites the other.
     failures += dup2(1, 2) != 2;
 
     failures += write(1, kFirst, strlen(kFirst)) != static_cast<ssize_t>(strlen(kFirst));
@@ -13198,8 +13126,8 @@ static int usePosixDescriptors() {
 
     auto terminalDuring = isatty(1);
 
-    // Closing one of the three and opening again, which is the other spelling of a redirection and
-    // the one that says the free-descriptor search really does start at zero.
+    // Closing one of the three and opening again, the other form of redirection, which checks that
+    // the free-descriptor search starts at zero.
     failures += close(1) != 0;
     auto reopened = open(second.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (reopened != 1) {
@@ -13210,8 +13138,7 @@ static int usePosixDescriptors() {
       close(reopened);
     }
 
-    // And back, which is fixfds(): the shell restores what it saved and the terminal is the
-    // terminal again.
+    // Restore, as zsh's fixfds() does: the terminal is back on descriptor 1.
     failures += dup2(savedOut, 1) != 1;
     failures += dup2(savedError, 2) != 2;
     auto terminalAfter = isatty(1);
@@ -13221,7 +13148,7 @@ static int usePosixDescriptors() {
            terminalAfter ? "yes" : "no");
     failures += !terminalBefore || terminalDuring || !terminalAfter;
 
-    // What the two descriptors wrote, in the order they wrote it and with nothing overwritten.
+    // What the two descriptors wrote, in order and with nothing overwritten.
     std::string expected = std::string(kFirst) + kSecond;
     std::vector<char> read(expected.size() + 16, 0);
     auto back = open(path.c_str(), O_RDONLY);
@@ -13240,7 +13167,7 @@ static int usePosixDescriptors() {
   failures += close(savedOut) != 0;
   failures += close(savedError) != 0;
 
-  // A descriptor that was closed is a bad one, whichever number it is.
+  // A closed descriptor is bad, whatever its number.
   auto spare = open(path.c_str(), O_RDONLY);
   failures += spare < 0;
   if (spare >= 0) {
@@ -13251,7 +13178,7 @@ static int usePosixDescriptors() {
     failures += (dup2(spare, 5) != -1) || (errno != EBADF);
   }
 
-  // A table is not sized to whatever number a caller asks for.
+  // The table does not grow to whatever number a caller asks for.
   auto bounded = open(path.c_str(), O_RDONLY);
   if (bounded >= 0) {
     errno = 0;
@@ -13274,19 +13201,19 @@ static int useStandardLibrary() {
   for (const auto &word : words) {
     std::cout << ' ' << word;
   }
-  // '\n' rather than std::endl: cout is synced with stdio by default, so this reaches the same
-  // buffer the printf below it does and the two stay in order without a flush.
+  // '\n' rather than std::endl: cout is synced with stdio by default, so this goes to the same
+  // buffer as the printf below and stays in order without a flush.
   std::cout << '\n';
 
-  // A caught reference names what was thrown rather than what it was caught by, which is the
-  // question typeinfo has to answer and the one that needs every typeinfo to be unique.
+  // A caught reference names the thrown type rather than the catching type, which requires each
+  // typeinfo to be unique.
   const std::exception &thrown = SortAbandoned("");
   debugf("typeid sees through the base reference: %s.\n",
          typeid(thrown) == typeid(SortAbandoned) ? "yes" : "no");
 
-  // Complex multiplication is one of the operations the compiler lowers into a call rather than
-  // instructions, and __muldc3 is compiler-rt's rather than anything the C or C++ library supplies.
-  // The operands are volatile so that this is a call at run time and not a constant folded at -O3.
+  // The compiler lowers complex multiplication to a call to compiler-rt's __muldc3, which neither
+  // the C nor the C++ library supplies. The operands are volatile so the call is made at run time
+  // rather than folded at -O3.
   volatile double real = 3.0;
   volatile double imaginary = 4.0;
   double _Complex left = __builtin_complex(real, imaginary);
@@ -13475,32 +13402,29 @@ static int useAllocator() {
   return failures;
 }
 
-// Exercises futexes: the check that closes the window between losing a compare and exchange and
-// parking, and the parking itself.
+// Exercises futexes: the value check that closes the window between losing a compare-and-exchange
+// and parking, and the parking itself.
 //
-// This is the other blocking call, and the one ports are not for. A port says that something named
-// by a handle is ready; this is one thread waiting for another to let go of a word, which has to
-// work with no handle and nothing allocated.
+// Ports signal that something named by a handle is ready; a futex lets one thread wait for another
+// to release a word, with no handle and no allocation.
 //
-// Nothing here is woken by another thread. What is checked is everything either side of that: the
-// value check, the timeout, and the wait that really does deschedule. A wake that crosses threads
-// is useThreads below, where a contended mutex produces one for real.
+// Nothing here is woken by another thread. This checks the value check, the timeout and the wait
+// that deschedules; useThreads covers a cross-thread wake through a contended mutex.
 static int useFutexes() {
   int word = 1;
 
-  // A word that has already changed is a wait that is over before it starts. This is the whole
-  // reason the value is passed in: between losing the exchange and arriving here, the holder may
-  // have let go and woken a queue this thread was not on yet. kNotReady is EAGAIN, which is 11.
+  // A word that has already changed ends the wait at once. This is why the value is passed in:
+  // between losing the exchange and arriving here, the holder may have released the word and woken
+  // a queue this thread had not joined yet. kNotReady is EAGAIN, 11.
   debugf("Parking on a word that changed: %ld.\n",
          static_cast<long>(desktop::base::futexWait(&word, 2, -1)));
 
-  // Matching, but asked to wait for no time at all, which is a check rather than a wait.
+  // Matching, but with a zero timeout, which checks rather than waits.
   debugf("Parking with no time to wait: %ld.\n",
          static_cast<long>(desktop::base::futexWait(&word, 1, 0)));
 
-  // Matching, with a deadline. Nobody is going to wake this, so what comes back is the deadline --
-  // and the elapsed time is the evidence that the thread really was descheduled rather than told
-  // no. kTimedOut is ETIMEDOUT, which is 110.
+  // Matching, with a deadline. Nothing will wake it, so it returns at the deadline, and the elapsed
+  // time shows the thread was descheduled rather than refused. kTimedOut is ETIMEDOUT, 110.
   timespec before;
   timespec after;
   clock_gettime(CLOCK_MONOTONIC, &before);
@@ -13512,13 +13436,13 @@ static int useFutexes() {
   debugf("Parking for 50000 microseconds: %ld, after %lld.\n", static_cast<long>(parked),
          static_cast<long long>(elapsed));
 
-  // Waking a word nobody is on. A waker holds the lock rather than the waiters, so how many there
-  // were is not a question it can act on and none is an ordinary answer.
+  // Waking a word nobody waits on. The waker holds the lock, not the waiters, so zero woken is a
+  // normal answer.
   debugf("Waking a word nobody is on: %ld.\n",
          static_cast<long>(desktop::base::futexWake(&word, 1)));
 
-  // A word straddling two pages has two physical addresses and neither names the whole of it, so
-  // the address has to be aligned. kAccess is EFAULT, which is 14.
+  // A word straddling two pages has two physical addresses, so the address must be aligned. kAccess
+  // is EFAULT, 14.
   auto *misaligned = reinterpret_cast<int *>(reinterpret_cast<char *>(&word) + 1);
   debugf("Parking on an unaligned word: %ld.\n",
          static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
@@ -13526,23 +13450,22 @@ static int useFutexes() {
   return 0;
 }
 
-// A Linux extension, which mlibc declares only under _GNU_SOURCE -- a macro the C library is
-// compiled with and a program is not. Declared here rather than turning that on for programs,
-// which would hand every program a surface wider than the POSIX one it is meant to see.
+// A Linux extension that mlibc declares only under _GNU_SOURCE, which the C library is compiled
+// with and programs are not. Declared here rather than enabling _GNU_SOURCE for programs, which
+// would expose more than the POSIX surface.
 extern "C" pid_t gettid(void);
 
 namespace {
 
-// What the worker hands back, so that pthread_join is checked for the value it carries and not
-// merely for returning.
+// The worker's return value, so pthread_join is checked for the value it carries and not only for
+// returning.
 constexpr long kWorkerResult = 0x5eed;
 
 constexpr int kWorkers = 4;
 constexpr int kIncrements = 10000;
 
-// Counted up by every worker under one mutex. The total is the evidence: a lost update means the
-// mutex let two threads in, and the count is large enough that four threads on four processors
-// really do collide rather than happening to take turns.
+// Incremented by every worker under one mutex. A lost update means the mutex admitted two threads,
+// and the count is large enough that four threads on four processors actually collide.
 struct Contended {
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   long counter = 0;
@@ -13555,9 +13478,9 @@ struct Handshake {
   pid_t id = 0;
 };
 
-// Destroyed on the way out of a thread rather than at exit, which is what says the C++ runtime's
-// per-thread teardown ran: mlibc registers this through __cxa_thread_atexit_impl and calls it from
-// thread_exit, after the thread function has returned and before the thread is gone.
+// Destroyed when a thread exits rather than at process exit, which shows the C++ runtime's
+// per-thread teardown ran: mlibc registers it through __cxa_thread_atexit_impl and calls it from
+// thread_exit, after the thread function returns.
 struct Marker {
   ~Marker() { debugf("  A thread-local destructor ran on thread %d.\n", gettid()); }
 };
@@ -13577,7 +13500,7 @@ void *countUp(void *context) {
 void *announce(void *context) {
   auto &handshake = *static_cast<Handshake *>(context);
 
-  // Touched so that it is constructed, which is what registers the destructor.
+  // Touched so it is constructed, which registers the destructor.
   thread_local Marker marker;
   (void)marker;
 
@@ -13664,15 +13587,15 @@ static int useExtendedState() {
 
 // Exercises thread creation, guard pages, TLS, and contended synchronization.
 static int useThreads() {
-  // Distinct identifiers matter beyond being printable: mlibc's mutexes record the identifier of
-  // the thread holding them, so two threads answering the same number would each look like the
-  // holder of everything the other had locked. The main thread's comes from the same kernel
-  // counter as every other, rather than the constant mlibc falls back to without a sysdep for it.
+  // Distinct identifiers matter: mlibc's mutexes record the owner's identifier, so two threads with
+  // the same number would each appear to own the other's locks. The main thread's comes from the
+  // same kernel counter as every other, rather than the constant mlibc falls back to without a
+  // sysdep.
   debugf("The main thread is %d.\n", gettid());
 
-  // mlibc's default is one page. A smaller request is rounded up by PrepareStack, while zero is a
-  // deliberate opt-out; both threads running proves the protected and unprotected allocation
-  // paths leave a usable, correctly positioned stack above whatever guard they selected.
+  // mlibc's default guard is one page. A smaller request is rounded up by PrepareStack, while zero
+  // opts out; both threads running shows the guarded and unguarded paths each leave a usable stack
+  // above their guard.
   constexpr size_t kPageSize = 0x1000;
   pthread_attr_t stackAttributes;
   if (auto error = pthread_attr_init(&stackAttributes)) {
@@ -13718,8 +13641,8 @@ static int useThreads() {
     return 1;
   }
 
-  // Waited for under the mutex, which is where a condition variable has to be waited for: the
-  // predicate and the wait have to be one step, or the signal fits between them and is missed.
+  // Waited for under the mutex, as a condition variable must be: the predicate check and the wait
+  // must be one step, or the signal can land between them and be missed.
   pthread_mutex_lock(&handshake.mutex);
   while (!handshake.arrived) {
     pthread_cond_wait(&handshake.ready, &handshake.mutex);
@@ -13732,9 +13655,8 @@ static int useThreads() {
 
   pthread_join(announcer, nullptr);
 
-  // Four threads and one lock, on a kernel that is running them on four processors. The count is
-  // what says the lock held; reaching this line at all is what says the futex woke a thread in
-  // another thread's name.
+  // Four threads and one lock, on four processors. The count shows the lock held; reaching this
+  // line shows the futex woke a thread on another thread's behalf.
   Contended shared;
   pthread_t workers[kWorkers];
   for (auto &worker : workers) {
@@ -13754,8 +13676,7 @@ static int useThreads() {
   debugf("Four threads counted to %ld of an expected %d, and %s returned their value.\n",
          shared.counter, kWorkers * kIncrements, returned ? "all" : "not all");
 
-  // A detached thread is joined by nobody and cleans itself up, so there is nothing to wait on: the
-  // handshake is what says it ran, and detaching is what is being checked.
+  // A detached thread is never joined and cleans up after itself, so the handshake shows it ran.
   Handshake detachedArrival;
   pthread_t detached;
   if (auto error = pthread_create(&detached, nullptr, announce, &detachedArrival)) {
@@ -13771,9 +13692,8 @@ static int useThreads() {
   }
   pthread_mutex_unlock(&detachedArrival.mutex);
 
-  // The same thing through libc++, which is what a program actually writes. std::thread is
-  // pthread_create and std::mutex is a pthread mutex, so this proves the layer above rather than
-  // anything new underneath -- and it is the layer that failed to run before any of this existed.
+  // The same through libc++, as programs usually write it. std::thread is pthread_create and
+  // std::mutex a pthread mutex, so this checks the layer above.
   std::mutex guard;
   long total = 0;
   std::vector<std::thread> threads;
@@ -13792,11 +13712,11 @@ static int useThreads() {
   return 0;
 }
 
-// Exercises timers: arming one twice, what a deadline reports on a port, and the fact that a timer
-// is a thing that happens once rather than a level.
+// Exercises timers: rearming one, what a deadline delivers to a port, and that a timer fires once
+// rather than being a level.
 //
-// A timer plus a port is what gives a program a sleep and a deadline on anything it is waiting for.
-// Nothing else in the interface waits for time to pass.
+// A timer plus a port gives a program sleeps and deadlines on anything it waits for. Nothing else
+// in the interface waits for time to pass.
 static int useTimers() {
   desktop::TimerHandle timer;
   desktop::PortHandle port;
@@ -13811,22 +13731,22 @@ static int useTimers() {
     return 1;
   }
 
-  // Arming one that is already armed, which is what a program does every time it puts a fresh
-  // deadline on something. Both of these are answered rather than the second being refused.
+  // Arming one that is already armed, as a program does each time it sets a new deadline. Both
+  // calls succeed.
   debugf("Arming a timer twice: %ld, %ld.\n",
          static_cast<long>(
              desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 1000000, 0)),
          static_cast<long>(
              desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000)));
 
-  // Cancelling, and then finding there was nothing left to cancel. A deadline can be taken back
-  // until it passes, which is what makes a timer usable as the timeout on something that finished
-  // in time. kNotReady is EAGAIN, which is 11.
+  // Cancelling, then finding nothing left to cancel. A deadline can be withdrawn until it passes,
+  // which lets a timer serve as the timeout on something that finished in time. kNotReady is
+  // EAGAIN, 11.
   debugf("Cancelling it: %ld. Again: %ld.\n", static_cast<long>(desktop::base::timerCancel(timer)),
          static_cast<long>(desktop::base::timerCancel(timer)));
 
-  // Bound first and armed second, which is the order that matters: arming leaves the timer
-  // unsignalled, so a binding made before it hears about this deadline rather than the last one.
+  // Bound first and armed second: arming leaves the timer unsignalled, so a binding made before it
+  // reports this deadline rather than the last one.
   debugf("Binding it to a port: %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(timer, port, 0x77, 0)));
 
@@ -13850,21 +13770,20 @@ static int useTimers() {
          static_cast<long>(took), static_cast<unsigned long long>(fired.key),
          static_cast<long long>(elapsed));
 
-  // A timer becomes signalled once and stays that way, so the binding said its piece and is
-  // finished. There is no second packet, and that is the difference between a deadline and a queue.
+  // A timer becomes signalled once and stays signalled, so the binding has delivered its one
+  // packet. There is no second packet: a deadline is not a queue.
   debugf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
 
-  // A deadline shorter than a millisecond, which is the granularity the interface has always
-  // promised and the x86-64 timer used to round away. What is checked is that it is not answered
-  // early: the hardware count is scaled from a calibrated cycles-per-millisecond figure, so it can
-  // be a fraction of a percent short, and the timer interrupt firing before the deadline must
-  // re-arm rather than signal. How long it actually took is logged rather than bounded above,
-  // because everything after the interrupt -- the deferred call, the wake, the switch -- is
-  // scheduling latency that varies with the machine and would make a ceiling flake.
-  // A timer of its own rather than the one above, which has already fired and is still signalled:
-  // binding a signalled object queues a packet there and then, and the later arming that unsignals
-  // it does not take that packet back out of the port. The wait would be answered immediately by
-  // the previous deadline's packet.
+  // A sub-millisecond deadline, which the interface promises to honor. This checks it is not
+  // answered early: the hardware count is scaled from a calibrated cycles-per-millisecond figure
+  // and can be slightly short, and a timer interrupt that fires before the deadline must rearm
+  // rather than signal. The actual duration is logged rather than bounded above, since the latency
+  // after the interrupt (deferred call, wake, switch) varies by machine and a ceiling would be
+  // flaky.
+  //
+  // A separate timer, since the one above has fired and is still signalled: binding a signalled
+  // object queues a packet immediately, and a later arming that unsignals it does not remove that
+  // packet, so the wait would return at once.
   constexpr int64_t kShortDeadline = 500;
   int failures = 0;
 
@@ -13914,9 +13833,9 @@ static int useTimers() {
   return failures;
 }
 
-// Exercises bindings: a source reporting on a port instead of being asked, the difference between
-// what a counting source reports and what a broadcast one does, what closing a bound handle says,
-// and the case that decides how signalling has to be built -- two ports each bound to the other.
+// Exercises bindings: a source reporting to a port instead of being polled, how a counting source's
+// reports differ from a broadcast one's, what closing a bound handle reports, and two ports bound
+// to each other, which constrains how signalling is built.
 static int useBindings() {
   desktop::PortHandle port;
   desktop::ChannelHandle first;
@@ -13932,8 +13851,8 @@ static int useBindings() {
     return 1;
   }
 
-  // A channel counts its unread messages, so a binding on one is a level: it reports that there is
-  // something there and goes on reporting for as long as there is, without ever being re-armed.
+  // A channel counts its unread messages, so a binding on one is a level: it keeps reporting while
+  // messages remain, with no rearming.
   debugf("Binding a channel to a port: %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(first, port, 0x11, 0)));
 
@@ -13946,9 +13865,9 @@ static int useBindings() {
     }
   }
 
-  // Reading until the channel says there is nothing left, being told again each time there still
-  // is. What the count in a packet says is a hint, so the loop below trusts the read rather than
-  // the number -- and the extra turn a level costs is the packet that says to look once more.
+  // Read until the channel is empty, with a report for each round that finds more. The count in a
+  // packet is a hint, so the loop trusts the read rather than the number; the extra round a level
+  // costs is the packet that says to look once more.
   int rounds = 0;
   int read = 0;
   for (;;) {
@@ -13976,9 +13895,9 @@ static int useBindings() {
 
   debugf("Draining a bound channel: %d messages over %d packets.\n", read, rounds);
 
-  // Closing the handle a binding was made through ends the binding, and the last thing it does is
-  // say so. Without that a waiter holding something for this key would wait for a packet nobody is
-  // going to send. kCanceled is ECANCELED, which is 125.
+  // Closing the handle a binding was made through ends the binding, and it reports that last.
+  // Without this, a waiter expecting a packet for this key would wait forever. kCanceled is
+  // ECANCELED, 125.
   debugf("Closing the bound handle: %ld.\n", static_cast<long>(desktop::base::handleClose(first)));
 
   desktop::PortPacket farewell{};
@@ -13988,8 +13907,8 @@ static int useBindings() {
          static_cast<unsigned long long>(farewell.key),
          static_cast<long>(waitOne(port, farewell, 0)));
 
-  // Taking a binding back before it reports. The port is empty and nothing is bound to it now, so
-  // the binding made here is one nothing has fired.
+  // Removing a binding before it reports. The port is empty and nothing is bound to it, so the
+  // binding made here has never fired.
   desktop::PortHandle quiet;
   if (desktop::base::portCreate(&quiet) == desktop::SystemCallError::kSuccess) {
     debugf("Binding then cancelling: %ld, %ld. Cancelling again: %ld.\n",
@@ -14000,12 +13919,12 @@ static int useBindings() {
     desktop::base::handleClose(quiet);
   }
 
-  // Two ports, each bound to the other. A port is an object like any other, so this is a binding
-  // whose delivery signals a port that has a binding of its own -- and if delivering happened where
-  // the signal did, the two would be one lock taken inside another in both orders at once.
+  // Two ports, each bound to the other. A port is an object like any other, so delivering to one
+  // signals a port with its own binding. If delivery happened where the signal did, the two locks
+  // would be taken inside each other in both orders.
   //
-  // Sending to one of them is what starts it. What comes back is bounded, because a packet already
-  // on its way is not sent twice; what matters is that this returns at all.
+  // Sending to one starts it. The number of packets is bounded, since a packet already in flight is
+  // not sent twice; the check is that this returns.
   desktop::PortHandle left;
   desktop::PortHandle right;
   if ((desktop::base::portCreate(&left) == desktop::SystemCallError::kSuccess) &&
@@ -14019,10 +13938,9 @@ static int useBindings() {
     debugf("Ports bound to each other -- sending: %ld.\n",
            static_cast<long>(desktop::base::portSend(left, &packet)));
 
-    // Bounded, because each of these ports is genuinely ready for as long as the other holds a
-    // packet: taking one off the left re-arms the binding that reports the right, which is still
-    // not empty, so it says so again. That is a level doing exactly what it promises rather than a
-    // loop the kernel is stuck in -- what is being checked here is that the call returns.
+    // Bounded because each port stays ready while the other holds a packet: taking one from the
+    // left rearms the binding reporting the right, which is still not empty, so it reports again.
+    // That is a level behaving as specified, not a kernel loop; the check is that the call returns.
     int drained = 0;
     for (; drained < 8; ++drained) {
       desktop::PortPacket taken{};
@@ -14042,11 +13960,10 @@ static int useBindings() {
   return 0;
 }
 
-// Waits for a process to end and reports the code it ended with.
+// Waits for a process to end and returns its exit code.
 //
-// There is no call that does both. Whether a process has ended is what a binding reports, like
-// anything else that becomes signalled, and the code is read afterwards -- so this is the two of
-// them together, which is what a program waiting on a child actually wants.
+// No single call does both: a binding reports that the process has ended, like anything else that
+// becomes signalled, and the code is read afterwards.
 static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, long *code,
                                                int64_t timeout) {
   desktop::PortHandle port;
@@ -14055,8 +13972,8 @@ static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, l
     return error;
   }
 
-  // A process that has already ended is signalled already, so the binding produces its packet at
-  // once and a timeout of zero still finds it.
+  // An ended process is already signalled, so the binding delivers at once and a zero timeout finds
+  // it.
   error = desktop::base::objectWaitAsync(process, port, 0, 0);
   if (error == desktop::SystemCallError::kSuccess) {
     desktop::PortPacket packet{};
@@ -14098,19 +14015,20 @@ static int createChildProcess() {
   debugf("Created a thread in it: handle %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(thread)));
 
-  // The kernel refuses an entry point or a stack outside user space, which is the check that keeps
-  // a bad value out of the iretq that would otherwise fault with a kernel code segment.
+  // The kernel refuses an entry point or stack outside user space, so a bad value never reaches an
+  // iretq that would fault with a kernel code segment.
   desktop::ThreadHandle rejected;
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0xffffffff80000000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &rejected);
   debugf("Creating a thread outside user space: %ld.\n", static_cast<long>(error));
 
-  // A process handle without kCreateThread names the process and gives no way into it, and a thread
-  // handle without kStart names a thread that whoever holds it cannot run. The second is what lets
-  // one program prepare a thread and hand out a name for it that cannot start it.
-  // The two kTransfer constants below are the same bit and are deliberately spelled with different
-  // enumerations, because the handles are of different kinds. That is the shape of every check the
-  // kernel makes: the bit is read against what the handle names.
+  // A process handle without kCreateThread names the process but gives no way into it, and a thread
+  // handle without kStart names a thread its holder cannot run. The second lets a program prepare a
+  // thread and hand out a handle that cannot start it.
+  //
+  // The two kTransfer constants below are the same bit spelled with different enumerations, since
+  // the handles are of different kinds. The kernel checks rights against the kind of object a
+  // handle names.
   desktop::ProcessHandle inert;
   if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kTransfer, &inert) ==
       desktop::SystemCallError::kSuccess) {
@@ -14135,7 +14053,7 @@ static int createChildProcess() {
   error = desktop::base::threadStart(thread);
   debugf("Starting the thread: %ld.\n", static_cast<long>(error));
 
-  // Starting it twice is the state check, not a second thread.
+  // Starting it twice fails the state check rather than making a second thread.
   debugf("Starting it again: %ld.\n", static_cast<long>(desktop::base::threadStart(thread)));
 
   debugf("Closing the child's handles: %ld, %ld, %ld.\n",
@@ -14143,10 +14061,9 @@ static int createChildProcess() {
          static_cast<long>(desktop::base::handleClose(process)),
          static_cast<long>(desktop::base::handleClose(addressSpace)));
 
-  // Create and close enough processes to reuse the slots the three above just gave back. A handle
-  // is a slot and a generation, and the generation is what makes a stale handle name nothing rather
-  // than whatever later took its place -- so the interesting result is the same low bits with a
-  // higher count in the high ones.
+  // Create and close enough processes to reuse the slots the three above released. A handle is a
+  // slot and a generation, and the generation makes a stale handle name nothing rather than
+  // whatever reused the slot, so the result should be the same low bits with a higher generation.
   desktop::ProcessHandle first;
   desktop::ProcessHandle last;
   for (int i = 0; i < 32; ++i) {
@@ -14177,11 +14094,11 @@ static int createChildProcess() {
   return 0;
 }
 
-// Exercises process teardown: what a process ends with, what becomes of the threads it still had
-// when it ended, and how long the record of it lasts.
+// Exercises process teardown: the exit code, what happens to the threads it still had, and how long
+// its record lasts.
 //
 // One thread starts at an unmapped address and faults. The fault must end the whole process,
-// including the suspended threads, without requiring the Loader to construct an image.
+// including the suspended threads, without the Loader constructing an image.
 static int exitChildProcess() {
   const char name[] = "Doomed";
   constexpr int kThreads = 4;
@@ -14194,9 +14111,9 @@ static int exitChildProcess() {
     return 1;
   }
 
-  // Every one of them before any of them runs. A started thread faults as soon as it is scheduled
-  // and that ends the process, and a process that is ending accepts no new threads -- so creating
-  // and starting in one pass would be a race with the first thread rather than a test.
+  // Create them all before any runs. A started thread faults as soon as it is scheduled, ending the
+  // process, and an ending process accepts no new threads, so creating and starting in one pass
+  // would race the first thread.
   desktop::ThreadHandle threads[kThreads];
   for (int i = 0; i < kThreads; ++i) {
     error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
@@ -14207,9 +14124,8 @@ static int exitChildProcess() {
     }
   }
 
-  // One runs. The other three never do: they are terminated because it faulted, which is the whole
-  // point -- a thread ready to run and a thread that was never started are collected by paths that
-  // a thread ending itself does not reach.
+  // One runs. The other three never do: they are terminated because it faulted. A ready thread and
+  // a never-started thread are collected by paths a thread ending itself does not reach.
   error = desktop::base::threadStart(threads[0]);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("threadStart failed with %ld.\n", static_cast<long>(error));
@@ -14218,21 +14134,21 @@ static int exitChildProcess() {
 
   debugf("Created %d threads in a child and started one of them.\n", kThreads);
 
-  // The wait really blocks: none of those threads has run yet. What wakes it is the child ending,
-  // which is the first fault in ring three killing the whole process rather than one thread of it.
+  // The wait blocks, since none of those threads has run yet. It is woken when the child ends: the
+  // first fault in ring three ends the whole process, not one thread.
   long code = 0;
   error = waitForProcess(process, &code, -1);
   debugf("Waiting for it to end: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
-  // Already over, so this is satisfied without blocking and reports the same code. The handle is
-  // what keeps the answer available; the process itself is gone.
+  // Already over, so this returns without blocking and reports the same code. The handle keeps the
+  // answer available after the process itself is gone.
   long again = 0;
   debugf("Waiting again with no timeout at all: %ld, exit code %ld.\n",
          static_cast<long>(waitForProcess(process, &again, 0)), again);
 
-  // Nothing more can be put into a process that has ended. The suspended threads were terminated
-  // along with the one that ran, so there is nothing to start, and a new thread has no process to
-  // go in. Both are kInvalid, which is 22.
+  // Nothing more can be added to an ended process. The suspended threads were terminated with the
+  // one that ran, so there is nothing to start, and a new thread has no process to join. Both are
+  // kInvalid, 22.
   desktop::ThreadHandle late;
   debugf("Starting one of its suspended threads afterwards: %ld. Creating another: %ld.\n",
          static_cast<long>(desktop::base::threadStart(threads[kThreads - 1])),
@@ -14251,8 +14167,8 @@ static int exitChildProcess() {
   return 0;
 }
 
-// Exercises ending a process from outside it, which is the same teardown reached by a caller that
-// is not one of the threads being terminated.
+// Exercises ending a process from outside, the same teardown reached from a caller that is not one
+// of the threads being terminated.
 static int terminateChildProcess() {
   const char name[] = "Victim";
 
@@ -14264,8 +14180,8 @@ static int terminateChildProcess() {
     return 1;
   }
 
-  // Created and not started, so this process never executes an instruction. Ending it still has to
-  // collect the thread, which nothing else would ever reach.
+  // Created and not started, so this process never executes an instruction. Ending it must still
+  // collect the thread, which nothing else would.
   desktop::ThreadHandle thread;
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &thread);
@@ -14274,8 +14190,8 @@ static int terminateChildProcess() {
     return 1;
   }
 
-  // A handle that names the process and cannot stop it. Ending a process is separate from putting
-  // a thread into one: the two are opposite kinds of power over it. kAccess is 14.
+  // A handle that names the process but cannot stop it. Ending a process and adding a thread to it
+  // are separate rights. kAccess is 14.
   desktop::ProcessHandle inert;
   if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kCreateThread, &inert) ==
       desktop::SystemCallError::kSuccess) {
@@ -14292,8 +14208,8 @@ static int terminateChildProcess() {
   error = waitForProcess(process, &code, -1);
   debugf("Waiting for it: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
-  // Terminating a process that has already ended is a success and does not rewrite the code it
-  // ended with -- the first caller is the one that decides.
+  // Terminating an already-ended process succeeds and does not change its exit code; the first
+  // caller decides it.
   long unchanged = 0;
   desktop::base::processTerminate(process, 7);
   waitForProcess(process, &unchanged, 0);
@@ -14306,13 +14222,12 @@ static int terminateChildProcess() {
   return 0;
 }
 
-// The one thing none of the results above can show: that a process which has ended is holding
-// nothing. Every turn builds a process with threads, ends it and waits for it to be over, and the
-// memory each turn spends -- four kernel stack pages per thread, an address space and the tables in
-// it -- has to come back before the next one asks for it.
+// Checks that an ended process holds nothing. Each turn builds a process with threads, ends it and
+// waits for it, and the memory each turn uses (four kernel stack pages per thread, an address space
+// and its tables) must be returned before the next turn.
 //
-// The check is the loop after it. Half a gigabyte of pages produced and touched, on a machine with
-// rather less than that free, which only succeeds if the processes really did give everything back.
+// The loop afterwards is the check: half a gigabyte of pages allocated and touched, on a machine
+// with less than that free, succeeds only if the processes released everything.
 static int churnProcesses() {
   constexpr size_t kPageSize = 0x1000;
   constexpr int kTurns = 256;
@@ -14329,7 +14244,7 @@ static int churnProcesses() {
       return 1;
     }
 
-    // All of them before any of them runs, for the reason exitChildProcess gives.
+    // Create them all before any runs, as in exitChildProcess.
     desktop::ThreadHandle threads[kThreads];
     for (int i = 0; i < kThreads; ++i) {
       error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
@@ -14340,17 +14255,17 @@ static int churnProcesses() {
       }
     }
 
-    // Half of the first process's threads are asked to run and half are never started, so that both
-    // kinds are covered. The remaining turns leave every thread suspended: repeating a deliberate
-    // fatal page fault hundreds of times only floods the kernel's diagnostics and adds no coverage.
+    // Half of the first process's threads are started and half never are, so both are covered.
+    // Later turns leave every thread suspended: repeating a deliberate fatal page fault hundreds of
+    // times only floods the kernel's diagnostics.
     if (!turn) {
       for (int i = 0; i < kThreads; i += 2) {
         desktop::base::threadStart(threads[i]);
       }
     }
 
-    // A turn where the scheduler had not reached any of them yet needs telling. One that has
-    // already ended takes this as a success and keeps the code it ended with.
+    // Needed for a turn whose threads have not run yet. A process that already ended treats this as
+    // success and keeps its exit code.
     desktop::base::processTerminate(process, turn);
 
     long code = 0;
@@ -14422,24 +14337,22 @@ static int churnProcesses() {
   return 0;
 }
 
-// Exercises the object wrappers: the same system calls with the error code turned back into the
-// exception the kernel raised, and the handle owned by something that closes it.
+// Exercises the object wrappers: the same system calls with the error code converted back into the
+// exception the kernel reports, and handles owned by an object that closes them.
 //
-// Three claims are being checked, and only the first is about a call working. That a failure
-// arrives as the exception kernel/syscall/error.cpp would have mapped it from, caught by its own
-// type -- which is a statement about typeinfo crossing out of libbase-cpp.so rather than about C++,
-// and the thing that quietly stops working if the Export on those classes goes. That a wrapper
-// closes its handle exactly once, which the handle captured out of a scope and closed again
-// afterwards is what shows. And that the outcomes which are not failures -- nothing to read yet, a
-// wait that found nothing -- answer rather than raise.
+// Three things are checked. A failure arrives as the exception kernel/syscall/error.cpp maps it to,
+// caught by its own type, which depends on typeinfo crossing out of libbase-cpp.so and breaks if
+// those classes lose their Export. A wrapper closes its handle exactly once, shown by capturing a
+// handle out of a scope and closing it again afterwards. And outcomes that are not failures
+// (nothing to read yet, a wait that found nothing) return rather than throw.
 static int useObjects() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 16;
 
   int failures = 0;
 
-  // What the scope below leaves behind, so that closing it afterwards can say whether the
-  // destructor had already done it.
+  // What the scope below leaves behind, so closing it afterwards shows whether the destructor
+  // already did.
   desktop::VmarHandle abandoned;
 
   try {
@@ -14451,16 +14364,15 @@ static int useObjects() {
            reinterpret_cast<void *>(vmar.start()),
            static_cast<unsigned long long>(static_cast<uint64_t>(vmar.handle())));
 
-    // The value comes back rather than going through a pointer, which is the whole difference
-    // between this and vmarAlloc.
+    // The address is returned rather than written through a pointer, unlike vmarAlloc.
     auto memory = reinterpret_cast<unsigned char *>(
         vmar.alloc(4 * kPageSize, desktop::MemoryPermissions::kReadWrite));
     strcpy(reinterpret_cast<char *>(memory), "Written through the wrapper.");
     debugf("Allocated %p, which says \"%s\".\n", static_cast<void *>(memory),
            reinterpret_cast<char *>(memory));
 
-    // A pageset placed in the same reservation, with the protection and cache attributes spelled as
-    // the enumerations they are rather than as the longs the call carries them as.
+    // A pageset mapped in the same reservation, with protection and cache attributes as
+    // enumerations rather than the longs the call carries.
     auto pageset = desktop::base::Pageset::create(2 * kPageSize);
     pageset.alloc(0, pageset.size());
 
@@ -14471,8 +14383,8 @@ static int useObjects() {
            static_cast<unsigned long long>(pageset.size()), static_cast<void *>(mapped),
            reinterpret_cast<char *>(mapped));
 
-    // A second name for the same reservation, which describes the same extent: the two handles name
-    // one object, so what the wrapper carries beside the handle comes across with it.
+    // A second handle to the same reservation, which reports the same extent: both handles name one
+    // object, so the wrapper's extra state comes with it.
     auto copy = vmar.duplicate(desktop::VmarRights::kAll);
     if ((copy.start() != vmar.start()) || (copy.size() != vmar.size())) {
       debugf("A duplicated reservation described %p/%llu rather than %p/%llu.\n",
@@ -14484,8 +14396,8 @@ static int useObjects() {
              static_cast<unsigned long long>(copy.size() / kPageSize));
     }
 
-    // Moving takes the handle with it and leaves nothing behind, so the source's destructor has
-    // nothing to close and the reservation goes exactly once.
+    // Moving takes the handle and leaves the source empty, so the source's destructor closes
+    // nothing and the reservation is released exactly once.
     auto duplicated = copy.handle();
     auto moved = std::move(copy);
     // Owned's move contract explicitly leaves the source empty and valid() only reads that handle.
@@ -14495,8 +14407,8 @@ static int useObjects() {
       ++failures;
     }
 
-    // Giving up ownership without closing, for a handle about to be handed to something that will
-    // close it. What comes back has to still name the reservation.
+    // Giving up ownership without closing, for a handle about to be passed to something that will
+    // close it. The result must still name the reservation.
     auto released = moved.release();
     if (moved.valid()) {
       debugf("Releasing a wrapper left it holding something.\n");
@@ -14510,14 +14422,14 @@ static int useObjects() {
     return 1;
   }
 
-  // The scope is over, so the destructor has run. kBadFile is EBADF, which is 9: the handle names
-  // nothing, which is what closing it exactly once looks like from here.
+  // The scope has ended, so the destructor has run. kBadFile is EBADF, 9: the handle names nothing,
+  // which shows it was closed exactly once.
   debugf("Closing the reservation the destructor already closed: %ld.\n",
          static_cast<long>(desktop::base::handleClose(abandoned)));
 
-  // Each of the failures below is caught by the type it should be rather than by std::exception.
-  // Matching by type is the claim; a catch that fell through to the base would prove nothing about
-  // which exception arrived, or about whose typeinfo it was compared against.
+  // Each failure below is caught by its specific type rather than std::exception. A catch that fell
+  // through to the base class would say nothing about which exception arrived or whose typeinfo it
+  // was compared against.
   auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPages * kPageSize);
 
   try {
@@ -14536,8 +14448,8 @@ static int useObjects() {
     debugf("Allocating outside the reservation did not raise.\n");
     ++failures;
   } catch (const desktop::OutOfBoundsException &thrown) {
-    // And the way back: the code the call originally returned, which is what a catch site reports
-    // when it has to answer in the error-code convention. ERANGE, which is 34.
+    // The reverse: the code the call originally returned, which a catch site reports when it must
+    // answer with an error code. ERANGE, 34.
     debugf("Allocating outside the reservation: OutOfBoundsException, which is %ld again.\n",
            static_cast<long>(desktop::base::errorOf(thrown)));
   } catch (const std::exception &thrown) {
@@ -14569,8 +14481,8 @@ static int useObjects() {
     ++failures;
   }
 
-  // check() on its own, over a call this layer has no wrapper for. A reserved handle holds no
-  // reference, so there is nothing for closing it to release.
+  // check() on its own, over a call with no wrapper. A reserved handle holds no reference, so
+  // closing it releases nothing.
   try {
     desktop::base::check(desktop::base::handleClose(desktop::kCurrentProcess));
     debugf("Closing a reserved handle did not raise.\n");
@@ -14582,8 +14494,8 @@ static int useObjects() {
     ++failures;
   }
 
-  // Still running, so there is no exit code to read. It is an answer rather than a failure, and
-  // tryExitCode is the form that says so.
+  // Still running, so there is no exit code. tryExitCode reports that as an answer rather than a
+  // failure.
   desktop::base::ProcessRef self(desktop::kCurrentProcess);
   long code = 0;
   if (self.tryExitCode(&code)) {
@@ -14593,8 +14505,8 @@ static int useObjects() {
     debugf("Asking this process for its exit code while it runs: not yet, and no exception.\n");
   }
 
-  // The same shape on a channel and on a port: nothing there is false rather than a throw, which is
-  // what lets a caller drain either in a loop.
+  // The same pattern on a channel and a port: an empty source returns false rather than throwing,
+  // so a caller can drain either in a loop.
   auto channels = desktop::base::ChannelRef::create();
   unsigned char buffer[64];
   desktop::HandleInfo carried[4];
@@ -14667,11 +14579,10 @@ static int useObjects() {
   return failures;
 }
 
-// The shell somebody is left sitting in front of once the tests are done.
+// The interactive shell left running once the tests are done.
 //
-// No stream is chosen for it and nothing is captured: a process given none opens the console
-// itself, which is the keyboard and the screen. That is the difference between this and useZsh,
-// which hands zsh a channel of its own so a script's output can be read back.
+// No stream is given and nothing is captured: a process given none opens the console, the keyboard
+// and screen. useZsh, by contrast, gives zsh its own channel so a script's output can be read back.
 static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
                                          desktop::rpc::Loader::Client &loader) {
   auto request = loader.launchRequest();
@@ -14683,16 +14594,14 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
 
-  // The one shell here whose home is a place it can write. /Home is the namespace's link to a
-  // directory on the configured home volume, so this is where .zshrc is read from and where the
-  // history is kept -- and it is why this shell's settings survive a reboot and the scripted ones
-  // above, which keep HOME=/, still do not have any.
+  // The only shell here whose home is writable. /Home is the namespace's link to a directory on the
+  // home volume, so .zshrc is read from there and history is kept there, which is why this shell's
+  // settings survive a reboot; the scripted shells above keep HOME=/ and have none.
   environment.set(1, "HOME=/Home");
 
-  // The terminal ports/zsh/termcap.c describes, which is the one the console is. This is what puts
-  // the shell on its own line editor: the scripted runs above stay on TERM=dumb, where zsh cannot
-  // find a terminal and reads a line the plain way, so their output stays byte for byte what it
-  // was.
+  // The terminal ports/zsh/termcap.c describes, which is what the console is. This enables zsh's
+  // line editor; the scripted runs above use TERM=dumb, where zsh finds no terminal and reads lines
+  // plainly, so their output is predictable.
   environment.set(2, "TERM=xterm-256color");
   environment.set(3, "PWD=/Home");
   environment.set(4, "COLORTERM=truecolor");
@@ -14719,8 +14628,8 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
 
 // What the boot command line asked this run to end with: "off", "restart" or "none".
 //
-// Read here rather than through a library because nothing else wants it: tools/run.py writes it on
-// every run, and what it decides is whether the machine stops itself or starts a shell.
+// Read here rather than through a library since nothing else uses it. tools/run.py sets it on every
+// run, and it decides whether the machine stops itself or starts a shell.
 static std::string endingRequested() {
   size_t length = 0;
   if (desktop::base::systemCommandLine(nullptr, 0, &length) != desktop::SystemCallError::kSuccess) {
@@ -14736,7 +14645,7 @@ static std::string endingRequested() {
 
   line.resize(reported);
 
-  // The last one wins, which is the rule the whole line is read under.
+  // The last occurrence wins, as for every option on the line.
   std::string answer = "none";
   size_t at = 0;
   while ((at = line.find("power=", at)) != std::string::npos) {
@@ -14748,12 +14657,12 @@ static std::string endingRequested() {
   return answer;
 }
 
-// Stops the machine through the power service, which is the last thing a headless run does.
+// Stops the machine through the power service, the last thing a headless run does.
 //
-// **This is the only end-to-end check of the stop there is**, and it cannot be an ordinary test
-// case: what it asserts is that this process and everything beside it stop existing, which nothing
-// inside them can report. tools/run.py watches for the QMP event instead, and the marker above is
-// what tells it to. See services/power.md.
+// This is the only end-to-end check of the stop, and it cannot be an ordinary test case: it expects
+// this process and everything else to stop existing, which nothing inside them can report.
+// tools/run.py watches for the QMP event instead, prompted by the marker above. See
+// services/power.md.
 static desktop::base::Task stopCaller(desktop::base::Executor &executor,
                                       desktop::rpc::Power::Client &power, bool restarting) {
   if (restarting) {
@@ -14815,28 +14724,24 @@ static void startShell() {
   desktop::base::handleClose(channel);
 }
 
-// A program that asks for memory and never gives any back, inside a bound it puts on itself.
+// A program that allocates memory and never frees it, under a limit it sets on itself.
 //
-// Reaching the end of this is the failure: it runs until the system ends it, and a return means
-// something let it out of the loop.
+// Returning is the failure: it should run until the system ends it.
 //
-// The bound is what makes this a test rather than a stress. Without one the child takes every page
-// the machine has, and while it does, every other process -- DesktopFs, Volumes, the Compositor --
-// is being refused allocations across paths that are not all hardened for them, so a run that
-// failed was as likely to be a service dying as anything about the kill path. With one, the pages
-// it is ended over are its own, the machine keeps its memory throughout, and the fault that ends it
-// arrives after a known number of them.
+// The limit keeps this a test rather than a stress run. Without one, the child takes every page on
+// the machine, and meanwhile every other process (DesktopFs, Volumes, the Compositor) is refused
+// allocations on paths not all hardened for that, so a failure was as likely to be a service dying
+// as a problem in the kill path. With a limit, the pages it is ended over are its own, the machine
+// keeps its memory, and the fault arrives after a known number of pages.
 //
-// It bounds itself rather than being bounded by the test, because a limit set from outside races
-// this loop: the child would be free to take whatever it could until the call landed.
+// It sets the limit itself because a limit set from outside would race this loop.
 static int exhaustMemoryChild() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kChunkPages = 512;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
 
-  // Enough to be well past what the image and stacks cost, so the pages it is ended over are the
-  // ones it asked for; small enough to be reached in a fraction of a second and to be nothing
-  // beside what the machine has.
+  // Well past what the image and stacks cost, so the limit is reached by pages it asked for, but
+  // small enough to reach in a fraction of a second.
   constexpr uint64_t kLimitPages = 8192;
 
   uint64_t previous = 0;
@@ -14846,7 +14751,7 @@ static int exhaustMemoryChild() {
     return 4;
   }
 
-  // Every process starts unbounded, so anything else here means the limit is not this one's.
+  // Every process starts unlimited, so any other value means the limit was set by something else.
   if (previous) {
     return 5;
   }
@@ -14854,12 +14759,12 @@ static int exhaustMemoryChild() {
   for (;;) {
     auto chunk = mmap(nullptr, kChunkPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
     if (chunk == MAP_FAILED) {
-      // Address space is not what runs out here, and a refusal means the mapping call itself failed
-      // for some other reason. The limit is not answered this way: it ends the process at a fault.
+      // Address space does not run out here, so a refusal means the mapping call failed for another
+      // reason. The limit is not reported this way: it ends the process at a fault.
       return 3;
     }
 
-    // Touched, because a page nothing touches costs nothing and this is trying to cost something.
+    // Touched, since an untouched page costs nothing.
     auto bytes = static_cast<volatile char *>(chunk);
     for (size_t page = 0; page < kChunkPages; ++page) {
       bytes[page * kPageSize] = 1;
@@ -14869,13 +14774,12 @@ static int exhaustMemoryChild() {
 
 // What happens when a process asks for more than it may have.
 //
-// The child bounds itself and runs past the bound, so the fault path ends it -- the same teardown
-// an out-of-memory kill runs, under the same reserve, reached from the same place. What this
-// asserts is that it went, that nothing else did, and that the machine still works afterwards.
+// The child limits itself and runs past the limit, so the fault path ends it: the same teardown an
+// out-of-memory kill runs, under the same reserve, from the same place. This checks that it ended,
+// that nothing else did, and that the machine still works afterwards.
 //
-// What it no longer covers is Process::largest() choosing between processes, which needed the
-// machine itself to be empty to reach. That is a kernel function and is tested as one; see
-// kernel/process/largest_test.cpp.
+// Process::largest(), which chooses between processes, needs an otherwise empty machine to reach,
+// so it is tested as a kernel function in kernel/process/largest_test.cpp.
 static desktop::base::Task killerClient(desktop::base::Executor &executor,
                                         desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.launchRequest();
@@ -14904,9 +14808,9 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
     co_return;
   }
 
-  // Ended, and ended by the limit. The small codes above are the child's own way of saying the
-  // limit would not be set or was already set, and a zero would mean it returned from a loop that
-  // has no way out; -1 is what the kernel ends a process over its limit with.
+  // Ended by the limit. The small codes above are the child reporting that the limit could not be
+  // set or was already set, zero would mean it left a loop with no exit, and -1 is what the kernel
+  // ends a process over its limit with.
   long code = 0;
   desktop::base::processGetExitCode(started, &code);
   if (code != -1) {
@@ -14917,8 +14821,8 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
 
   desktop::base::handleClose(started);
 
-  // And the machine is still here. Memory the child was holding came back with it, so this asks for
-  // some and expects to get it.
+  // The machine is still working. The child's memory was returned when it ended, so an allocation
+  // here should succeed.
   desktop::SystemMemoryInfo after = {};
   if (desktop::base::systemMemoryInfo(&after) != desktop::SystemCallError::kSuccess) {
     ++failures;
@@ -14934,8 +14838,8 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
     munmap(proof, kProof);
   }
 
-  // Nothing else was ended to feed it. Every service this suite has spoken to is still there to be
-  // spoken to, which the tests after this one would find out the hard way.
+  // Nothing else was ended to make room. Every service this suite has used is still reachable,
+  // which the later tests would otherwise discover.
   desktop::base::logInfo("The bounded child was ended with %ld; %llu page(s) free afterwards.",
                          code, static_cast<unsigned long long>(after.freePages));
   executor.stop();
@@ -15310,10 +15214,10 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   auto afterVolumeAddition = copyNames(volumeAdded.results().getVolumes());
   auto addedDevices = difference(afterDeviceAddition, afterDeviceRemoval);
   auto addedVolumes = difference(afterVolumeAddition, afterVolumeRemoval);
-  // The mount point is the same path as before and the volume behind it is not: a name is only
-  // spoken for while something is mounted under it, so a stick that has been out and comes back is
-  // at /Volumes/USBTEST again -- while its device, its mount point inode and its registry names are
-  // all new, because it is a different volume that happens to be labelled the same.
+  // The mount point is the same path as before but the volume behind it is new. A name is reserved
+  // only while something is mounted under it, so a stick that is removed and reinserted is at
+  // /Volumes/USBTEST again, with a new device, mount point inode and registry names, since it is a
+  // different volume with the same label.
   if ((addedDevices.size() != 1) || (addedVolumes.size() != 1) || removedDevices.empty() ||
       removedVolumes.empty() || (addedDevices[0] == removedDevices[0]) ||
       (addedVolumes[0] == removedVolumes[0]) || (secondIdentity.st_dev == firstIdentity.st_dev) ||
@@ -15385,10 +15289,9 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
 
 // Asks the firmware about the machine's power, through the same interface evaluateAcpiObject uses.
 //
-// Whether there is a battery is the machine's business: neither QEMU machine has one and a laptop
-// does, so either answer passes. What is asserted is what the service promises about any reading
-// it sends -- see Battery in services/power/power.capnp -- and each reading is logged, because
-// whether the figures match the machine is something only a person can check.
+// Neither QEMU machine has a battery and a laptop does, so either answer passes. This checks the
+// rules the service promises for any reading (see Battery in services/power/power.capnp) and logs
+// each reading, since only a person can check the figures against the machine.
 static int readAcpiBatteries() {
 #ifndef __x86_64__
   return 0;
@@ -15450,7 +15353,7 @@ static int readAcpiBatteries() {
             battery.getPercent(), battery.getRate(), battery.getSeconds(),
             battery.getModel().cStr(), battery.getSerial().cStr());
 
-        // The path is what tells two batteries apart.
+        // The path distinguishes two batteries.
         if (path.empty() || (std::find(paths.begin(), paths.end(), path) != paths.end())) {
           desktop::base::logError("ACPI-POWER: a battery has an empty or repeated path.");
           ++failures;
@@ -15463,20 +15366,20 @@ static int readAcpiBatteries() {
           ++failures;
         }
 
-        // A percentage is only worked out against a last full charge the firmware gave.
+        // A percentage requires a last full charge from the firmware.
         if ((percent != 255) && (battery.getLastFull() == 0)) {
           desktop::base::logError("ACPI-POWER: %s has a percentage and no last full charge.",
                                   path.c_str());
           ++failures;
         }
 
-        // A time is only worked out from a rate the firmware gave.
+        // A time requires a rate from the firmware.
         if ((battery.getRate() == 0) && (battery.getSeconds() != 0)) {
           desktop::base::logError("ACPI-POWER: %s has a time remaining and no rate.", path.c_str());
           ++failures;
         }
 
-        // An empty bay is not read, so every figure has to be the default.
+        // An empty bay is not read, so every figure must be the default.
         if (!battery.getInstalled() &&
             ((percent != 255) || battery.getRemaining() || battery.getLastFull() ||
              battery.getDesignCapacity() || battery.getRate() || battery.getSeconds() ||
@@ -15498,7 +15401,7 @@ static int readAcpiBatteries() {
       bool online = adapter.results().getOnline();
       desktop::base::logInfo("ACPI-POWER: AC adapter present=%d online=%d", present, online);
 
-      // `online` means nothing without an adapter, and the service leaves it false.
+      // `online` is meaningless without an adapter, and the service leaves it false.
       if (!present && online) {
         desktop::base::logError("ACPI-POWER: no AC adapter and one reported online.");
         ++failures;
@@ -15515,14 +15418,13 @@ static int readAcpiBatteries() {
 #endif
 }
 
-// Asks the firmware to evaluate a namespace object, through the interface the ACPI service answers
-// on firmware/0.
+// Asks the firmware to evaluate a namespace object, through the ACPI service's interface on
+// firmware/0.
 //
-// What it proves is the path an ordinary caller takes and the hop the service makes underneath it:
-// the call arrives on the service's executor, is handed to the thread that owns the interpreter,
-// and the reply is written back on the executor once that thread is done. A service that ran the
-// interpreter on its executor would answer this too, and would stop answering anything else while a
-// control method slept.
+// Checks the path an ordinary caller takes and the handoff underneath it: the call arrives on the
+// service's executor, is passed to the thread that owns the interpreter, and the reply is written
+// on the executor once that thread finishes. A service that ran the interpreter on its executor
+// would also answer this, but would stop answering everything else while a control method slept.
 static int evaluateAcpiObject() {
 #ifndef __x86_64__
   return 0;
@@ -15563,10 +15465,9 @@ static int evaluateAcpiObject() {
   transport.start();
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
                     int &failures) -> desktop::base::Task {
-    // Three shapes out of one namespace, which is the whole of what evaluate has to carry: an
-    // integer, a buffer, and a package with packages in it. All three are on any machine that has
-    // an ACPI namespace at all, so what is checked is the encoding rather than what a particular
-    // firmware chose to put behind a name.
+    // The three shapes evaluate must carry: an integer, a buffer, and a package containing
+    // packages. Every machine with an ACPI namespace has all three, so this checks the encoding
+    // rather than what a particular firmware returns.
     struct Expectation {
       const char *path;
       ::Value::Which shape;
@@ -15616,8 +15517,8 @@ static int evaluateAcpiObject() {
         break;
 
       case ::Value::Which::PACKAGE: {
-        // Every entry of a routing table is itself a package of four, which is what says the
-        // nesting survived the encoding rather than being flattened.
+        // Every routing table entry is a package of four, which shows the nesting survived encoding
+        // rather than being flattened.
         auto entries = result.getPackage();
         auto nested = entries.size() && (entries[0].which() == ::Value::Which::PACKAGE);
         if (!nested) {
@@ -15638,8 +15539,8 @@ static int evaluateAcpiObject() {
       }
     }
 
-    // An object that is not there has to be refused rather than answered with something somebody
-    // could mistake for a reading.
+    // A missing object must be refused rather than answered with something that could be mistaken
+    // for a reading.
     auto missing = firmware.evaluateRequest();
     missing.setPath("\\_SB.NOPE._STA");
     if ((co_await missing.send()).ok()) {
@@ -15657,23 +15558,23 @@ static int evaluateAcpiObject() {
 #endif
 }
 
-// Asks the emulator to press the power button, and waits for the ACPI service to say it happened.
+// Has the emulator press the power button and waits for the ACPI service to report it.
 //
-// This is the whole event path, end to end and asserted rather than logged: QEMU raises the fixed
-// event, the kernel delivers the line to the interrupt object the Device Manager minted, the
-// service's interrupt thread wakes and calls into the interpreter, ACPICA dispatches to the handler
-// that counts the press, and a caller parked in watch() is woken through the executor's own port.
+// This checks the whole event path: QEMU raises the fixed event, the kernel delivers the line to
+// the interrupt object the Device Manager created, the service's interrupt thread wakes and calls
+// into the interpreter, ACPICA dispatches to the handler that counts the press, and a caller parked
+// in watch() is woken through the executor's port.
 //
-// A deadlock anywhere in that would hang the service rather than answer, so this gives up after a
-// while and fails instead of waiting for the harness to time the boot out. A failure that says
-// which step is reached beats one that says the boot stopped.
+// A deadlock anywhere there would hang the service, so this gives up after a timeout and fails
+// rather than waiting for the harness to time out the boot, which would not say which step was
+// reached.
 static int watchAcpiPowerButton() {
 #ifndef __x86_64__
   return 0;
 #else
-  // run.py attaches this fixture only for a headless test run, where it also watches the console
-  // through QMP and can act on the marker below. A physical machine has nobody outside the guest
-  // to synthesize a button press, so there is no event-path test to perform there.
+  // run.py attaches this fixture only for a headless test run, where it watches the console and
+  // acts on the marker below through QMP. On a physical machine nothing outside the guest can press
+  // the button, so the test is skipped.
   struct stat harness = {};
   if (stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
     return 0;
@@ -15722,16 +15623,15 @@ static int watchAcpiPowerButton() {
 
   bool answered = false;
 
-  // Parked before the button is pressed, which is not required -- watch answers straight away for
-  // an event that has already happened -- but is the order a caller would use and so the one worth
-  // exercising.
+  // Parked before the button is pressed. This is not required, since watch answers at once for an
+  // event that already happened, but it is the order a caller would use.
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
                     bool &answered, int &failures) -> desktop::base::Task {
     auto request = firmware.watchRequest();
     request.setSeen(0);
 
-    // Only now, because the harness presses the button when it reads this and there is no reason to
-    // have it do so before there is anybody listening.
+    // Only now, since the harness presses the button when it reads this, and nothing should be
+    // pressed before a listener is waiting.
     desktop::base::logInfo("ACPI-EVENT power-button");
 
     auto told = co_await request.send();
@@ -15764,7 +15664,7 @@ static int watchAcpiPowerButton() {
     }
   }(executor, timer, answered, failures));
 
-  // Generous, because what is being waited for crosses a process, three threads and an emulator.
+  // Generous, since the path crosses a process, three threads and an emulator.
   desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 10000000, 0);
 
   executor.run();
@@ -15886,15 +15786,13 @@ int main(int argc, char *argv[], char *[]) {
   debugf("%lld seconds since the epoch, %lld since boot.\n", static_cast<long long>(now.tv_sec),
          static_cast<long long>(since.tv_sec));
 
-  // Three handles that name nothing. What is being checked is that the call refuses them rather
-  // than acting on whatever the value happens to index: zero, which a caller who never initialised
-  // the value passes; a well formed handle for generation one of the last slot there can be, which
-  // the table would have to be full to have reached; and a value too wide to be a handle at all.
-  // All three are kBadFile, which is EBADF, which is 9.
+  // Three handles that name nothing, which the call must refuse rather than act on whatever the
+  // value indexes: zero, which a caller that never initialized the value passes; a well-formed
+  // handle for generation one of the last possible slot, which the table would have to be full to
+  // reach; and a value too wide to be a handle. All three are kBadFile, EBADF, 9.
   //
-  // The last slot rather than the first, which the C library's reservation occupies: a handle that
-  // names nothing has to be one nothing will fill, and slot zero goes to whatever a process opens
-  // first.
+  // The last slot rather than the first, which the C library's reservation occupies: the handle
+  // must be one nothing will fill, and slot zero goes to whatever a process opens first.
   debugf("Closing handles named nothing: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0))),
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x1ffff))),
@@ -15920,8 +15818,8 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // After the calls it wraps and before everything else, so that a failure here is read as the
-  // wrappers rather than as whatever they were pointed at.
+  // After the calls it wraps and before everything else, so a failure here points at the wrappers
+  // rather than what they call.
   if (auto result = runTest("useObjects", useObjects)) {
     return result;
   }
@@ -16004,18 +15902,17 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Last of the system exercises, because they are the only ones that need something outside this
-  // process to answer: everything above holds both ends of whatever it is testing.
+  // The last system exercises, since they need something outside this process to answer; everything
+  // above holds both ends of what it tests.
   //
-  // The namespace comes first because it is what everything below is reached through, and because
-  // this program is already proof that the handover happened: the Loader mounts /Desktop and adopts
-  // its catalog before it starts anything, so an image running at all came off the volume.
+  // The namespace is first because everything below is reached through it. That this program is
+  // running already shows the handover happened: the Loader mounts /Desktop and adopts its catalog
+  // before starting anything, so a running image came from the volume.
   if (auto result = runTest("useNamespace", useNamespace)) {
     return result;
   }
 
-  // And writing through it, which is the same namespace and the one volume on this machine that
-  // allows it.
+  // Writing through the namespace, to the one writable volume on this machine.
   if (auto result = runTest("useWritableFiles", useWritableFiles)) {
     return result;
   }
@@ -16032,9 +15929,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // After the Loader has been asked to start a program and before anything is asked of the system
-  // volume, because opening an object is the same walk a launch makes and this is where a failure
-  // reads as that rather than as whatever came next.
+  // After the Loader has launched a program and before anything is asked of the system volume:
+  // opening an object uses the same walk as a launch, so a failure here points at that walk rather
+  // than at whatever comes next.
   if (auto result = runTest("runtime objects", desktop::testRuntimeObjects)) {
     return result;
   }
@@ -16159,8 +16056,8 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // After the namespace, because this is the namespace reached through the C library rather than
-  // through its own interface.
+  // After the namespace, since this reaches the namespace through the C library rather than its own
+  // interface.
   if (auto result = runTest("useSnapshots", useSnapshots)) {
     return result;
   }
@@ -16169,17 +16066,17 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // And writing through it, which is the same descriptors in the other direction.
+  // Writing through the same descriptors.
   if (auto result = runTest("usePosixWrites", usePosixWrites)) {
     return result;
   }
 
-  // And the table those descriptors live in, which is what a shell redirects through.
+  // The descriptor table, which shell redirection uses.
   if (auto result = runTest("usePosixDescriptors", usePosixDescriptors)) {
     return result;
   }
 
-  // And what a program raises at itself, which reaches the same table from inside a handler.
+  // Signals a program raises at itself, which use the same table from inside a handler.
   if (auto result = runTest("useSignals", useSignals)) {
     return result;
   }
@@ -16212,9 +16109,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Last, because these two are what drop the file cache and end a process, and nothing after them
-  // should have to allow for either. Neither takes the machine's memory away from anything else:
-  // one pretends the memory is gone and the other bounds a process of its own.
+  // Last, since these drop the file cache and end a process, and nothing after them should have to
+  // allow for either. Neither takes memory from anything else: one simulates a shortage and the
+  // other limits a process of its own.
   if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
     return result;
   }
@@ -16223,18 +16120,18 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Everything traced during the run, on its way out. Nothing on a kernel trace path flushes and a
-  // program's own buffer drains only when it fills, so without this the last of both is whatever
-  // was still buffered when the machine stopped. A `trace` program is what would do this in a
-  // production build; here the suite is the only thing running.
+  // Flush everything traced during the run. Kernel trace paths never flush, and a program's own
+  // buffer drains only when full, so without this the last events would be lost when the machine
+  // stops. In a production build a `trace` program would do this; here the suite is the only thing
+  // running.
   desktop::base::traceFlush();
   desktop::base::traceFlushKernel();
 
   auto ending = endingRequested();
 
-  // Said before the success line, so that the harness has set its expectation before that line can
-  // match. A run that ends in a stop is not over when the suite passes; it is over when the machine
-  // is gone, and only the harness can see that.
+  // Logged before the success line, so the harness sets its expectation before that line can match.
+  // A run that ends in a stop is over when the machine is gone, not when the suite passes, and only
+  // the harness can see that.
   if (ending != "none") {
     desktop::base::logInfo("POWER-STOP requested");
   }
@@ -16243,13 +16140,12 @@ int main(int argc, char *argv[], char *[]) {
   printf("All system tests passed.\n");
 
   if (ending != "none") {
-    // Does not come back when it works, which is what the harness asserts.
+    // Does not return when it works, which the harness checks.
     stopMachine(ending == "restart");
     return 1;
   }
 
-  // What the tests were for: everything above is proof that the shell has a system to run on, and
-  // this is somebody sitting down in front of it.
+  // Start the interactive shell.
   startShell();
   return 0;
 }

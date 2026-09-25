@@ -183,8 +183,8 @@ void controls() {
         "an enum button takes a click");
   check(rotation->content.get() == "90", "the enum button set its property");
 
-  // The array's elements are in a scroll of their own, which is what keeps a long one from pushing
-  // the rest of the form off the window.
+  // The array's elements scroll on their own, so a long array does not push the rest of the form
+  // off the window.
   tree.update(form.view());
   while (tree.focus() != "apps.example.flags-7" && tree.key(ui::Key::Tab)) {
   }
@@ -550,8 +550,8 @@ int tests(const char *output) {
     tree.layout(kBarWidth, 36, 4);
     check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
 
-    // Pressing the power icon is what opens the menu, so it has to be hit-testable -- which is the
-    // whole reason an icon is an element rather than something painted beside the tree.
+    // Pressing the power icon opens the menu, so the icon is an element that can be hit-tested
+    // rather than something painted beside the tree.
     bool asked = false;
     model.menu = [&] { asked = true; };
     tree.update(model.view());

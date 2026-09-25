@@ -22,17 +22,17 @@
 #define VPATH ""
 #define PY_SUPPORT_TIER 0
 
-// VERSION is not here. apps/meson.build reads it out of upstream's Include/patchlevel.h and
-// passes it, because the standard library is named after it too and one of the two would
-// otherwise be left behind by a submodule bump. SOABI is not here for the same shape of reason:
-// it names the architecture, and the extension modules on the volume are named after it.
+// VERSION is not here. apps/meson.build reads it from upstream's Include/patchlevel.h and passes
+// it, because the standard library is named after it too and a hand-written copy would fall behind
+// on a submodule bump. SOABI is passed the same way: it names the architecture, and the extension
+// modules on the volume are named after it.
 
-// Where a library would be under the prefix, which nothing here reads: Modules/getpath.c insists
-// the macro exist and uses it to build the candidate paths it searches, and ports/python/main.c
-// sets module_search_paths outright so that search never runs.
+// The library directory under the prefix, which nothing reads: Modules/getpath.c requires the macro
+// to build its candidate paths, and ports/python/main.c sets module_search_paths so that search
+// never runs.
 #define PLATLIBDIR "lib"
 
-// The name of the macOS framework this was built as, which is none.
+// The macOS framework name, which is none.
 #define _PYTHONFRAMEWORK ""
 
 // The seven-bit-clean subset, which is all a hand-written config should claim.
@@ -76,17 +76,16 @@
 #define HAVE_SSIZE_T 1
 #define HAVE_USABLE_WCHAR_T 1
 
-// The x87 control word is a thing only x86 has. aarch64 rounds through FPCR, which CPython does
-// not reach for; nothing replaces this entry there.
+// The x87 control word exists only on x86. aarch64 rounds through FPCR, which CPython does not use,
+// so nothing replaces this entry there.
 #if defined(__x86_64__)
 #define HAVE_GCC_ASM_FOR_X87 1
 #define HAVE_GCC_ASM_FOR_X64 1
 #endif
 
 /* ---- Headers ----------------------------------------------------------------------------- */
-//
-// Each of these was compiled against the target include path. A header being present says only
-// that its declarations exist; whether the call behind one works is the section after this.
+// Each of these was compiled against the target include path. A header being present means only
+// that its declarations exist; whether the calls work is the next section's concern.
 
 #define HAVE_ALLOCA_H 1
 #define HAVE_DIRENT_H 1
@@ -122,9 +121,8 @@
 #define HAVE_WCHAR_H 1
 
 /* ---- Files ------------------------------------------------------------------------------- */
-//
-// services/files.md is the system this rests on. A file is a pageset, a descriptor table lives in
-// library/base-cpp/files.cpp, and /Desktop is sealed read-only while /Home and /Volumes are not.
+// See services/files.md. A file is a pageset, the descriptor table lives in
+// library/base-cpp/files.cpp, and /Desktop is read-only while /Home and /Volumes are writable.
 
 #define HAVE_DUP 1
 #define HAVE_DUP2 1
@@ -163,25 +161,24 @@
 #define HAVE_GETC_UNLOCKED 1
 #define HAVE_SETVBUF 1
 
-// mmap is real on both counts: anonymous pages come from the kernel zeroed, and a file-backed
-// mapping is vmarMap of the file's own pageset. See the VmMap sysdep.
+// mmap works for both kinds: anonymous pages come from the kernel zeroed, and a file-backed mapping
+// is vmarMap of the file's pageset. See the VmMap sysdep.
 #define HAVE_MMAP 1
 
-// Readiness, both spellings. poll() walks the descriptor table asking each file whether it is
-// ready; select() is the Pselect sysdep, which converts the bitmaps and then calls that same loop.
-// The header macros above are not these: without HAVE_POLL, selectmodule.c compiles without
-// select.poll at all, which is the one of the two that costs nothing to answer.
+// Readiness, both forms. poll() asks each file in the descriptor table whether it is ready;
+// select() is the Pselect sysdep, which converts the bitmaps and calls the same loop. These differ
+// from the header macros above: without HAVE_POLL, selectmodule.c omits select.poll.
 #define HAVE_POLL 1
 #define HAVE_SELECT 1
 
-// Two descriptors over a buffer in this process, waited on with the descriptor table's lock let
-// go -- see services/files.md. pipe2() takes O_CLOEXEC and ignores it, because nothing here execs;
-// it refuses O_NONBLOCK, because F_SETFL cannot deliver it either.
+// Two descriptors over a buffer in this process, waited on with the descriptor table's lock
+// released; see services/files.md. pipe2() accepts and ignores O_CLOEXEC, since nothing execs, and
+// refuses O_NONBLOCK, since F_SETFL cannot provide it either.
 #define HAVE_PIPE 1
 #define HAVE_PIPE2 1
 
-// Only a child this process started, and only by its own id: there is no process tree here to
-// walk and no group to wait on, so -1 is not answerable. That is what subprocess asks for.
+// Only a child this process started, and only by its id: there is no process tree or process group,
+// so -1 is not supported. That is what subprocess uses.
 #define HAVE_WAITPID 1
 
 /* ---- Time -------------------------------------------------------------------------------- */
@@ -199,27 +196,24 @@
 #define HAVE_WCSFTIME 1
 
 /* ---- Threads ----------------------------------------------------------------------------- */
-//
-// Real pthreads over real kernel futexes -- library/base/mlibc/thread.cpp -- so the GIL and
-// threading work rather than being emulated. 2 MiB stacks with a guard page.
+// pthreads over kernel futexes (library/base/mlibc/thread.cpp), so the GIL and threading work
+// natively. 2 MiB stacks with a guard page.
 
 #define WITH_THREAD 1
 
 /* ---- Signals ----------------------------------------------------------------------------- */
-//
-// user-include/base/signal.h is the whole of it: sigaction records a disposition and exactly two
-// signals are ever delivered, SIGWINCH and SIGINT, synchronously out of a blocking terminal read
-// before it returns EINTR. That is the shape PyErr_CheckSignals is written for, so Ctrl-C at the
-// prompt raises KeyboardInterrupt -- and nothing else about signals is true here.
+// See user-include/base/signal.h. sigaction records a disposition, and only SIGWINCH and SIGINT are
+// delivered, synchronously from a blocking terminal read before it returns EINTR.
+// PyErr_CheckSignals handles that, so Ctrl-C at the prompt raises KeyboardInterrupt. No other
+// signal behaviour is supported.
 
 #define HAVE_SIGACTION 1
 #define HAVE_STRSIGNAL 1
 #define HAVE_SIGINFO_T_SI_BAND 1
 
 /* ---- Process identity -------------------------------------------------------------------- */
-//
-// Identity, not creation. There is no fork and no exec; a process is built by the Loader out of
-// an image and a set of channels -- services/loader/loader.capnp.
+// Identity only. There is no fork or exec; the Loader builds a process from an image and a set of
+// channels (services/loader/loader.capnp).
 
 #define HAVE_GETEGID 1
 #define HAVE_GETEUID 1
@@ -269,10 +263,8 @@
 #define HAVE_LOG2 1
 
 /* ---- Randomness -------------------------------------------------------------------------- */
-//
-// The one that decides whether the interpreter starts at all: Python/bootstrap_hash.c has to seed
-// the hash randomisation before anything else and gives up if it cannot. getentropy is real here,
-// over the kernel's generator -- kernel/random.md.
+// Required for the interpreter to start: Python/bootstrap_hash.c seeds hash randomization first and
+// fails if it cannot. getentropy uses the kernel's generator (kernel/random.md).
 
 #define HAVE_GETENTROPY 1
 
@@ -280,21 +272,21 @@
 
 #define WITH_PYMALLOC 1
 
-// Extension modules that are not in the interpreter are objects on the volume beside it, opened by
-// Python/dynload_shlib.c over this system's dlopen -- which takes the path the importer found, not
-// a soname; see library/loader.md. HAVE_DYNAMIC_LOADING is what gives _imp create_dynamic() and
-// importlib its ExtensionFileLoader. ports/python/modules.list says which modules are which.
+// Extension modules outside the interpreter are objects on the volume beside it, opened by
+// Python/dynload_shlib.c through this system's dlopen, which takes the path the importer found
+// rather than a soname; see library/loader.md. HAVE_DYNAMIC_LOADING provides _imp.create_dynamic()
+// and importlib's ExtensionFileLoader. ports/python/modules.list says which modules are built in.
 //
-// Not a shared libpython: the interpreter is one image and exports its API out of that image, which
-// is what an opened module binds against. apps/meson.build passes SOABI, and the file names on the
-// volume are built from the same string.
+// There is no shared libpython: the interpreter is one image and exports its API, which opened
+// modules bind against. apps/meson.build passes SOABI, and the file names on the volume use the
+// same string.
 
 #define HAVE_DYNAMIC_LOADING 1
 #define HAVE_DLOPEN 1
 #define HAVE_DLFCN_H 1
 
-// Both are asked with #if rather than #ifdef, and pycore_import.h picks the interpreter's default
-// dlopen flags off the first: RTLD_NOW, which is what binding is here whatever is asked for.
+// Both are tested with #if rather than #ifdef, and pycore_import.h takes the default dlopen flags
+// from the first: RTLD_NOW, which is how binding always works here.
 #define HAVE_DECL_RTLD_NOW 1
 #define HAVE_DECL_RTLD_LAZY 1
 

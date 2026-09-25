@@ -171,9 +171,9 @@ int main() {
       R"({"program":"Program","services":["service"],"devices":["virtio,mmio"],"class":"c"})",
       "namespace");
 
-  // A file system names the formats it reads. Which is not what matches it to a volume -- a volume
-  // says what it is in its first block and every file system is asked -- so unlike `devices` there
-  // is nothing that has to be declared alongside it.
+  // A file system names the formats it reads. That is not what matches it to a volume (every file
+  // system is asked to recognise a volume's first block), so unlike `devices` nothing else has to
+  // be declared with it.
   failures +=
       expectFileSystem(R"({"program":"Program","services":["service"],"filesystems":["fat"]})");
 

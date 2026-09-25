@@ -121,15 +121,7 @@ libcxx_config.set('_LIBCPP_HARDENING_MODE_DEFAULT', '_LIBCPP_HARDENING_MODE_NONE
 libcxx_config.set('_LIBCPP_ASSERTION_SEMANTIC_DEFAULT', '_LIBCPP_ASSERTION_SEMANTIC_IGNORE')
 
 libcxx_config.set('_LIBCPP_ABI_DEFINES', '')
-
-# Re-enables std::unary_function and std::binary_function, removed in C++17. No first-party code
-# uses them now (the vendored JSON library that needed them is gone); removing this needs a full
-# build of every consumer to confirm nothing else does. Upstream will eventually drop the escape
-# hatch.
-libcxx_config.set(
-  '_LIBCPP_EXTRA_SITE_DEFINES',
-  '#define _LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION',
-)
+libcxx_config.set('_LIBCPP_EXTRA_SITE_DEFINES', '')
 
 configure_file(
   input: 'llvm-project/libcxx/include/__config_site.in',

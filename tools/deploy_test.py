@@ -40,7 +40,7 @@ PARTITIONS = [
 
 
 def stick(**overrides) -> dict:
-    """What diskutil says about a USB stick, which is the one thing that may be written."""
+    """What diskutil reports for a USB stick, the only kind of disk that may be written."""
     info = {
         "DeviceIdentifier": "disk4",
         "Internal": False,
@@ -115,7 +115,7 @@ class LayoutTest(unittest.TestCase):
 
 
 class ArgumentTest(unittest.TestCase):
-    """Which build gets written, which is the one thing here that must never be inferred."""
+    """Which build is written, which must never be inferred."""
 
     def run_deploy(self, *arguments: str) -> tuple[int, str]:
         result = subprocess.run(
@@ -131,7 +131,7 @@ class ArgumentTest(unittest.TestCase):
         self.assertIn("say which build", output)
 
     def test_a_word_that_is_not_a_build_is_refused(self) -> None:
-        """It used to be accepted and ignored, so `write test` wrote the production image."""
+        """An extra word must not be ignored, or `write test` would write the production image."""
         code, output = self.run_deploy("write", "test", "x86_64", "extra", "--disk", "/dev/disk99")
         self.assertNotEqual(code, 0)
         self.assertIn("unrecognized", output)

@@ -188,17 +188,17 @@ void checkSummary() {
   check("free", std::to_string(summary.freeBytes), std::to_string(400ull * 4096));
   check("cached", std::to_string(summary.cachedBytes), std::to_string(100ull * 4096));
 
-  // The cache is not counted as used, because the machine can have it back for the asking.
+  // The cache is not counted as used, since the machine can reclaim it on demand.
   check("used", std::to_string(summary.usedBytes), std::to_string(500ull * 4096));
 
   // A cache larger than the machine cannot happen, but a reader that wrapped rather than clamped
-  // would report eighteen exabytes rather than nothing when it did.
+  // would report eighteen exabytes rather than zero if it did.
   Memory crossed = {.totalPages = 10, .freePages = 8, .cachedPages = 8, .pageSize = 4096};
   check("more spare than there is", std::to_string(text::summarise(crossed).usedBytes), "0");
 
-  // What is held compressed is what it would be as pages, and what holds it is what it costs. The
-  // second is inside used already -- the store's pages come from the allocator like anything
-  // else -- so naming it changes no total, which is what the check below says.
+  // Compressed memory is reported at its uncompressed size, and the store at what it costs. The
+  // store is already inside used, since its pages come from the allocator, so reporting it changes
+  // no total.
   check("compressed", std::to_string(summary.compressedBytes), std::to_string(60ull * 4096));
   check("store", std::to_string(summary.storeBytes), std::to_string(8ull * 4096));
   check("naming the store moved nothing", std::to_string(summary.usedBytes),
@@ -267,12 +267,11 @@ void checkEnumeration() {
 
   check("something was enumerated", !names.empty(), true);
 
-  // No two entries share a name. This is the assertion that gives the table its teeth: a duplicate
-  // would mean one of the two is unreachable and nothing else would say so.
+  // No two entries share a name; a duplicate would make one of them unreachable, and nothing else
+  // would catch that.
   check("every name is distinct", seen.size() == names.size(), true);
 
-  // And every name enumerated resolves by itself, which is what says the two paths through the
-  // table agree.
+  // Every enumerated name resolves on its own, so the two lookup paths agree.
   for (const auto &name : names) {
     std::string value;
     if (!text::namedValue(from, name.c_str(), value)) {
@@ -298,8 +297,8 @@ void checkEnumeration() {
                        [&](const std::string &, const std::string &) { ++underProcessor; });
   check("both processors are enumerated", underProcessor == 2 * 4, true);
 
-  // "process" must not reach "processors", which is a component of "machine" -- but it is the kind
-  // of near-collision a substring match would get wrong.
+  // "process" must not match "processors", a component under "machine": a substring match would get
+  // this wrong.
   size_t underProcess = 0;
   text::eachNamedValue(from, "process", [&](const std::string &name, const std::string &) {
     ++underProcess;
