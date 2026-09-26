@@ -97,6 +97,21 @@ void fillCell(unsigned column, unsigned row, uint32_t value) {
   }
 }
 
+// Fills a span of one row with one color, in chunks so the source run stays on the stack.
+void fillSpan(unsigned x, unsigned y, unsigned count, uint32_t value) {
+  uint32_t chunk[64];
+  for (auto &entry : chunk) {
+    entry = value;
+  }
+
+  while (count) {
+    auto length = count < 64 ? count : 64;
+    writeRun(x, y, chunk, length);
+    x += length;
+    count -= length;
+  }
+}
+
 void clearRow(unsigned row) {
   for (unsigned column = 0; column < Console.columns; ++column) {
     fillCell(column, row, Console.background);
@@ -207,16 +222,22 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
     return;
   }
 
-  Console.foreground = pack(layout, 0xc0, 0xc0, 0xc0);
-  Console.background = pack(layout, 0x00, 0x00, 0x00);
+  // The desktop's default background colour, so the screen does not change colour between the
+  // console and the compositor. White rather than grey text keeps enough contrast against it.
+  Console.foreground = pack(layout, 0xff, 0xff, 0xff);
+  Console.background = pack(layout, 0x3a, 0x6e, 0xa5);
 
-  // Remapping the same display keeps the cursor and contents; a new mapping starts clean.
+  // Remapping the same display keeps the cursor and contents; a new mapping starts clean. The
+  // first clear covers the whole screen, not just the cell grid, so the margins the grid leaves
+  // are not whatever the firmware left there.
   if (!moved) {
     Console.column = 0;
     Console.row = 0;
-    for (unsigned row = 0; row < Console.rows; ++row) {
-      clearRow(row);
+    for (unsigned y = 0; y < layout.height; ++y) {
+      fillSpan(0, y, layout.width, Console.background);
     }
+
+    completeWrites();
   }
 }
 
