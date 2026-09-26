@@ -15,12 +15,12 @@ The runtime sets UTM's MoltenVK ICD, ANGLE Metal backend, framework search path 
 render-server path explicitly. Startup checks the required files, a hardware
 Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties
 before the VM starts. It does not require a particular UTM version.
-The guest presentation path is not ready, so `auto` and `cpu` currently use
-ordinary QEMU and the existing framebuffer drivers. `vulkan` runs the host probe
-and boots this runtime, which is how the guest Vulkan stack is developed; a
-headless run fails unless the guest reports "Vulkan presentation is ready.",
-which nothing reports yet. Once accelerated presentation is available, `auto`
-will run the host probe and fall back to ordinary QEMU if it fails.
+QEMU on macOS cannot scan out a Vulkan image, so this runtime is for offscreen
+Vulkan work: the guest still draws the screen with the CPU and 2D commands.
+`auto` and `cpu` use ordinary QEMU and the existing framebuffer drivers.
+`vulkan` runs the host probe and boots this runtime, where the test suite
+requires a working Vulkan device. GPU presentation is planned for hosts that can
+scan out blobs, such as Linux with an AMD GPU.
 
 The accelerated QEMU device remains compatible with the existing virtio-gpu 2D
 driver, so the CPU desktop can boot and scan out while the guest Vulkan stack is

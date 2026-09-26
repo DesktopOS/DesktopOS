@@ -25,13 +25,14 @@ The control queue carries one command at a time, and a fenced `submit` holds it 
 work completes. Meanwhile `Display.flush` fails with `kNotReady`, so CPU presentation stalls
 behind GPU work.
 
-QEMU on macOS hosts cannot scan out Venus blobs, so `present` has no host to run on yet; there
-the display has to come from 2D resources.
+QEMU on macOS hosts cannot scan out Venus blobs, so the UTM machine is used for offscreen
+Vulkan only and its display comes from 2D resources. `present` is for hosts that can scan out
+blobs and has not run on one.
 
 The compositor currently runs an allocation, mapping and revocation probe when this service
 is present, then continues with CPU drawing and 2D presentation. The optional
 [Mesa Venus ICD](../ports/mesa/README.md) uses this service, but Vulkan rendering,
 shared application images and accelerated compositor scanout are not available yet.
 `--graphics=auto` therefore selects the CPU QEMU path. `--graphics=vulkan` boots the
-accelerated machine, where [vkinfo](../apps/vulkan/vkinfo.cpp) runs, and a headless run
-fails its presentation check.
+UTM machine, where the test suite requires [vkinfo](../apps/vulkan/vkinfo.cpp) to complete a
+submission.

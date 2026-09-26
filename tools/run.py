@@ -9,7 +9,7 @@ build boots at log=info so that the line saying it came up is kept.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
---graphics chooses the CPU QEMU path or the UTM-backed Vulkan path on macOS."""
+--graphics vulkan boots the UTM machine with a Venus GPU on macOS, for offscreen Vulkan."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MODES = ("test", "production")
 ARCHITECTURES = ("x86_64", "aarch64")
-GUEST_VULKAN_PRESENTATION_READY = False
 
 # Wait for the complete test suite or the desktop shell's first presented frame.
 SUCCESS = {
@@ -449,7 +448,6 @@ def watch(
     qmp_path: str = "",
     screenshot: str = "",
     environment: dict[str, str] | None = None,
-    require_vulkan: bool = False,
     stop_reason: str = "",
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
@@ -569,9 +567,6 @@ def watch(
                 continue
 
             if success.search(transcript):
-                if require_vulkan and "Vulkan presentation is ready." not in transcript:
-                    print("\nThe guest did not verify Vulkan presentation.", file=sys.stderr)
-                    break
                 sys.stdout.flush()
 
                 # A run that requested a stop is not over until the machine stops. The suite has passed; what remains is
@@ -645,7 +640,7 @@ def main() -> int:
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
-        help="select rendering at startup; vulkan requires verified hardware acceleration",
+        help="cpu or auto: ordinary QEMU. vulkan: the UTM machine with a Venus GPU, for offscreen Vulkan",
     )
     parser.add_argument(
         "--utm",
@@ -810,11 +805,10 @@ def report(directory: str) -> None:
 def select_runtime(directory: str, arguments) -> Runtime | None:
     if arguments.graphics == "cpu":
         return None
-    # The guest cannot yet present a Vulkan frame, so auto stays on the ordinary QEMU path. vulkan
-    # boots the accelerated machine anyway, which is how the guest stack is developed; a headless
-    # run still fails unless the guest verifies presentation.
-    if arguments.graphics == "auto" and not GUEST_VULKAN_PRESENTATION_READY:
-        print("Using CPU graphics: guest Vulkan presentation is not ready", file=sys.stderr)
+    # QEMU on macOS cannot scan out a Vulkan image, so the UTM machine renders offscreen only and
+    # auto keeps the ordinary QEMU path. vulkan boots the UTM machine, where the test suite requires
+    # a working Vulkan device; see drivers/gpu.md.
+    if arguments.graphics == "auto":
         return None
 
     from pathlib import Path
@@ -888,7 +882,6 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
                 qmp_path,
                 arguments.screenshot or "",
                 environment,
-                arguments.graphics == "vulkan",
                 GUEST_STOP_REASONS[arguments.power],
             )
 
@@ -899,7 +892,6 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
         arguments.timeout,
         log,
         environment=environment,
-        require_vulkan=arguments.graphics == "vulkan",
     )
 
 

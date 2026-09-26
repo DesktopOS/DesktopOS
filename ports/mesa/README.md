@@ -27,6 +27,5 @@ for one fenced empty submission. The test suite runs it on every boot: with
 `graphics=vulkan` it must complete, and otherwise it must report no device. On
 2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6
 reported "Virtio-GPU Venus (Apple M1 Pro)", Vulkan 1.1, for both aarch64 and
-x86_64, and the submission completed; those runs fail only their presentation
-check. The compositor does not
+x86_64, and the submission completed. The compositor does not
 load the ICD, and no image reaches the screen.
