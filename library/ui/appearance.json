@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Appearance",
+  "description": "Colours and fonts for controls and window frames. See library/ui/style.md for where each is used.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "colors": {
+      "type": "object",
+      "title": "Colours",
+      "additionalProperties": false,
+      "properties": {
+        "face": {
+          "type": "string", "format": "color", "default": "#D4D0C8",
+          "title": "Face",
+          "description": "Control faces, window borders, menus and the panel."
+        },
+        "window": {
+          "type": "string", "format": "color", "default": "#FFFFFF",
+          "title": "Window",
+          "description": "Fields, combo boxes, lists and drop-down lists."
+        },
+        "text": {
+          "type": "string", "format": "color", "default": "#000000",
+          "title": "Text",
+          "description": "Text and glyphs."
+        },
+        "grayText": {
+          "type": "string", "format": "color", "default": "#808080",
+          "title": "Disabled text",
+          "description": "Text and glyphs of a disabled control."
+        },
+        "highlight": {
+          "type": "string", "format": "color", "default": "#FFFFFF",
+          "title": "Highlight",
+          "description": "The light half of a raise or sink, and of an etched line."
+        },
+        "shadow": {
+          "type": "string", "format": "color", "default": "#808080",
+          "title": "Shadow",
+          "description": "The one-unit rule around a control at rest, and the dark half of an etched line."
+        },
+        "raiseShadow": {
+          "type": "string", "format": "color", "default": "#606060",
+          "title": "Raise shadow",
+          "description": "The dark half of a one-unit raise or sink: a control under the pointer or pressed."
+        },
+        "darkShadow": {
+          "type": "string", "format": "color", "default": "#404040",
+          "title": "Dark shadow",
+          "description": "The rule around the default push button."
+        },
+        "latched": {
+          "type": "string", "format": "color", "default": "#E6E3DD",
+          "title": "Latched",
+          "description": "The fill of a latched toolbar button, and the scroll bar and trackbar channel."
+        },
+        "pointedRule": {
+          "type": "string", "format": "color", "default": "#7488AD",
+          "title": "Pointed rule",
+          "description": "The rule around a check box or radio button under the pointer."
+        },
+        "selection": {
+          "type": "string", "format": "color", "default": "#0A246A",
+          "title": "Selection",
+          "description": "Selected text and the highlighted menu row."
+        },
+        "selectionText": {
+          "type": "string", "format": "color", "default": "#FFFFFF",
+          "title": "Selection text",
+          "description": "Text drawn on the selection colour."
+        },
+        "selectionRow": {
+          "type": "string", "format": "color", "default": "#C8D3E8",
+          "title": "Selection row",
+          "description": "The row behind a selected list item in the focused window."
+        },
+        "inactiveSelectionRow": {
+          "type": "string", "format": "color", "default": "#E4E2DD",
+          "title": "Unfocused selection row",
+          "description": "The row behind a selected list item in any other window. Its label sits on the face colour."
+        },
+        "scrollThumb": {
+          "type": "string", "format": "color", "default": "#ADA9A0",
+          "title": "Scroll thumb",
+          "description": "The scroll bar thumb while the pointer is elsewhere."
+        },
+        "scrollThumbPointed": {
+          "type": "string", "format": "color", "default": "#404040",
+          "title": "Pointed scroll thumb",
+          "description": "The scroll bar thumb while the pointer is anywhere on its bar."
+        },
+        "desktop": {
+          "type": "string", "format": "color", "default": "#3A6EA5",
+          "title": "Desktop",
+          "description": "The screen where no window covers it."
+        },
+        "caption": {
+          "type": "object",
+          "title": "Title bars",
+          "description": "Each title bar is a left-to-right gradient from its start colour to its end colour.",
+          "additionalProperties": false,
+          "properties": {
+            "activeStart": {"type": "string", "format": "color", "default": "#0A246A", "title": "Focused, left"},
+            "activeEnd": {"type": "string", "format": "color", "default": "#A6CAF0", "title": "Focused, right"},
+            "activeText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Focused title"},
+            "inactiveStart": {"type": "string", "format": "color", "default": "#808080", "title": "Unfocused, left"},
+            "inactiveEnd": {"type": "string", "format": "color", "default": "#C0C0C0", "title": "Unfocused, right"},
+            "inactiveText": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused title"}
+          }
+        }
+      }
+    },
+    "fonts": {
+      "type": "object",
+      "title": "Fonts",
+      "description": "Sizes are in logical units, so display scaling applies to them.",
+      "additionalProperties": false,
+      "properties": {
+        "ui": {
+          "type": "object",
+          "title": "Window text",
+          "additionalProperties": false,
+          "properties": {
+            "family": {"type": "string", "enum": ["Noto Sans"], "default": "Noto Sans", "title": "Family"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
+          }
+        },
+        "caption": {
+          "type": "object",
+          "title": "Title bar text",
+          "additionalProperties": false,
+          "properties": {
+            "family": {"type": "string", "enum": ["Noto Sans"], "default": "Noto Sans", "title": "Family"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"},
+            "bold": {"type": "boolean", "default": true, "title": "Bold"}
+          }
+        }
+      }
+    }
+  }
+}

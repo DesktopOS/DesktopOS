@@ -67,4 +67,6 @@ settings_test = executable(
     '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + toml_include + first_party_warning_flags,
 )
-test('settings configuration', settings_test)
+# Schemas kept in the source tree but not yet installed are checked here, since no build step reads
+# them. An installed schema is checked when the Registry loads it.
+test('settings configuration', settings_test, args: files('../ui/appearance.json'))

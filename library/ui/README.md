@@ -56,7 +56,8 @@ disabled. Buttons draw a flat outline at rest and a raised bevel while hovered, 
 the same width, so a button does not move or change size under the pointer. Checkboxes
 and text fields darken their outline instead, since their fill is the highlight color
 and a bevel's light half would be invisible against it. There is no pressed
-appearance, because a press activates immediately.
+appearance, because a press activates immediately. [The visual style](style.md) describes the look
+these controls are moving to, which does have one.
 
 ## Icons and alignment
 

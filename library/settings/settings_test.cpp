@@ -84,6 +84,65 @@ std::string readAll(const char *path) {
   std::fclose(file);
   return result;
 }
+// `format: "color"` is asserted; any other format is only an annotation.
+void formatTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Schema;
+  using desktop::settings::Value;
+
+  Schema schema;
+  Diagnostic error;
+  check(Schema::parse(R"json({"type": "object", "properties": {
+          "face": {"type": "string", "format": "color", "default": "#D4D0C8"},
+          "when": {"type": "string", "format": "date-time"}}})json",
+                      schema, error),
+        "a schema with formats was refused");
+
+  auto accepts = [&](const char *color) {
+    Value value(Value::Object{});
+    value.set("face", Value(std::string(color)));
+    std::vector<Diagnostic> diagnostics;
+    return schema.validate(value, diagnostics);
+  };
+  check(accepts("#D4D0C8") && accepts("#0a246a"), "a #RRGGBB colour was refused");
+  check(!accepts("#D4D0C") && !accepts("D4D0C8") && !accepts("#D4D0C8F") && !accepts("#GGGGGG"),
+        "a malformed colour was accepted");
+
+  Value annotated(Value::Object{});
+  annotated.set("when", Value(std::string("not a date")));
+  std::vector<Diagnostic> diagnostics;
+  check(schema.validate(annotated, diagnostics), "a format other than color was asserted");
+
+  check(!Schema::parse(R"json({"type": "string", "format": 3})json", schema, error),
+        "a non-string format was accepted");
+}
+
+// A schema file from the source tree: it parses, and its defaults satisfy it.
+void schemaFileTests(const char *path) {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Schema;
+  using desktop::settings::Value;
+
+  auto text = readAll(path);
+  Schema schema;
+  Diagnostic error;
+  if (text.empty() || !Schema::parse(text, schema, error)) {
+    std::fprintf(stderr, "%s: %s\n", path, error.format().c_str());
+    ++failures;
+    return;
+  }
+
+  Value defaults(Value::Object{});
+  schema.applyDefaults(defaults);
+  std::vector<Diagnostic> diagnostics;
+  if (!schema.validate(defaults, diagnostics)) {
+    for (const auto &diagnostic : diagnostics) {
+      std::fprintf(stderr, "%s: %s\n", path, diagnostic.format().c_str());
+    }
+    ++failures;
+  }
+}
+
 // The domain layout: name-to-path mapping, schema discovery, fully-qualified keys, and which layer
 // a value comes from. See library/settings.md.
 void registryTests() {
@@ -207,7 +266,7 @@ void registryTests() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   using desktop::settings::Diagnostic;
   using desktop::settings::Schema;
   using desktop::settings::Store;
@@ -282,6 +341,10 @@ int main() {
   ::unlink(path);
 
   registryTests();
+  formatTests();
+  for (int index = 1; index < argc; ++index) {
+    schemaFileTests(argv[index]);
+  }
 
   Value json;
   check(desktop::settings::parseJson(R"({"enabled":true,"count":3})", json, error),

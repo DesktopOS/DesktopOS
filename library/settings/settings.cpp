@@ -283,6 +283,15 @@ void addDiagnostic(std::vector<Diagnostic> &diagnostics, std::string_view path,
   diagnostics.push_back({std::string(path), std::move(message)});
 }
 
+// The one `format` the validator asserts: a colour written `#RRGGBB`. Other formats, such as
+// `date-time`, remain annotations for the GUI and tooling.
+bool isColor(std::string_view text) {
+  return text.size() == 7 && text[0] == '#' &&
+         std::all_of(text.begin() + 1, text.end(), [](char c) {
+           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+         });
+}
+
 bool validateNode(const Value &value, const Value &schema, std::string_view path,
                   std::vector<Diagnostic> &diagnostics) {
   if (!schema.isObject()) {
@@ -366,6 +375,12 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
     }
     if (numberKeyword(schema, "maxLength", limit) && value.asString().size() > limit) {
       addDiagnostic(diagnostics, path, "is longer than the schema maximum length");
+      valid = false;
+    }
+    if (const auto *format = keyword(schema, "format"); format && format->isString() &&
+                                                        format->asString() == "color" &&
+                                                        !isColor(value.asString())) {
+      addDiagnostic(diagnostics, path, "must be a colour written #RRGGBB");
       valid = false;
     }
   }
@@ -800,6 +815,10 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
     }
     if (const auto *flag = node.find("readOnly"); flag && !flag->isBoolean()) {
       error = {std::string(path), "schema readOnly must be a boolean"};
+      return false;
+    }
+    if (const auto *format = node.find("format"); format && !format->isString()) {
+      error = {std::string(path), "schema format must be a string"};
       return false;
     }
     for (const char *keywordName : {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}) {

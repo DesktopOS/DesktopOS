@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+// Compiled-in colours. The agreed style (library/ui/style.md) replaces these with the settings in
+// library/ui/appearance.json.
 namespace desktop::ui::theme {
 inline constexpr uint32_t face = 0x00d4d0c8;
 inline constexpr uint32_t background = 0x00ffffff;

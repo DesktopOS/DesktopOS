@@ -156,6 +156,9 @@ do not predict GPU performance.
 
 ## DesktopOS framework
 
+The agreed look for controls and window frames, and what the current drawing lacks of it, is in
+[the visual style](ui/style.md).
+
 The framework is owned by DesktopOS. Reusing Skia leaves control over the
 application model, native conventions and public UI API with the OS project.
 Layout, control state, accessibility and async work belong in the framework;

@@ -14,8 +14,9 @@ a string with a JSON Schema `format` annotation.
 
 `Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
 types, properties, required members, additional properties, array items, enum and const values,
-numeric and collection limits, defaults, and `readOnly` (see
-[Read-only domains](#read-only-domains)). Presentation annotations such as `x-ui-control` are
+numeric and collection limits, defaults, `readOnly` (see
+[Read-only domains](#read-only-domains)), and one `format`: `"color"`, a string written `#RRGGBB`.
+Any other `format` is an annotation only. Presentation annotations such as `x-ui-control` are
 retained in the schema document for GUI and tooling consumers; `apps/settings/README.md` lists the
 `x-ui-` annotations the Settings window reads.
 
