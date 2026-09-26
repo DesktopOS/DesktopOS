@@ -16,10 +16,11 @@ render-server path explicitly. Startup checks the required files, a hardware
 Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties
 before the VM starts. It does not require a particular UTM version.
 The guest presentation path is not ready, so `auto` and `cpu` currently use
-ordinary QEMU and the existing framebuffer drivers. `vulkan` fails before boot
-with the missing guest capability. Once accelerated presentation is available,
-`auto` will run the host probe and fall back to ordinary QEMU if it fails;
-`vulkan` will also reject a guest boot that fails its presentation check.
+ordinary QEMU and the existing framebuffer drivers. `vulkan` runs the host probe
+and boots this runtime, which is how the guest Vulkan stack is developed; a
+headless run fails unless the guest reports "Vulkan presentation is ready.",
+which nothing reports yet. Once accelerated presentation is available, `auto`
+will run the host probe and fall back to ordinary QEMU if it fails.
 
 The accelerated QEMU device remains compatible with the existing virtio-gpu 2D
 driver, so the CPU desktop can boot and scan out while the guest Vulkan stack is

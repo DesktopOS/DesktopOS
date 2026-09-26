@@ -279,6 +279,13 @@ program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['shutdown']
 
+# Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
+# links nothing Vulkan and runs, and says so, on a machine with no ICD.
+program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
+program_schemas += {'vkinfo': ['service_registry', 'console', 'logger']}
+program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
+app_programs += ['vkinfo']
+
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}

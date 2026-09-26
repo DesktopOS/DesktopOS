@@ -10,6 +10,7 @@ child environments.
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `keepconsole=1` | none | Keep drawing kernel output after a display driver takes the screen |
+| `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 
 `keepconsole=`: Setting this keeps the kernel drawing. The driver then draws
 over the kernel and the kernel over the driver, which is why it is off unless

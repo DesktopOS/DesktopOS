@@ -19,10 +19,14 @@ The resulting `libvulkan_virtio.so` and ICD manifest are installed on the system
 volume. The Khronos loader opens the ICD only when an application requests
 Vulkan; CPU drawing does not load it.
 
-This port has not passed a guest Vulkan instance smoke test. On the UTM 5.0.5
-runtime, aarch64 command submission reached host MoltenVK instance creation, but
-the guest did not receive the Venus reply. UTM 5.0.6 passed host capability
-probes and CPU guest boots; the guest Vulkan instance has not been retested on
-that version. The compositor does not load the ICD during startup. GPU drawing
-and scanout require the transport issue to be resolved and the image sharing
-and presentation contracts to be implemented.
+Mesa reads `program_invocation_name` while creating an instance, so the C
+library must set it; see [program_name.h](../../library/base/mlibc/program_name.h).
+
+[vkinfo](../../apps/vulkan/vkinfo.cpp) creates an instance and a device and waits
+for one fenced empty submission. The test suite runs it on every boot: with
+`graphics=vulkan` it must complete, and otherwise it must report no device. On
+2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6
+reported "Virtio-GPU Venus (Apple M1 Pro)", Vulkan 1.1, for both aarch64 and
+x86_64, and the submission completed; those runs fail only their presentation
+check. The compositor does not
+load the ICD, and no image reaches the screen.

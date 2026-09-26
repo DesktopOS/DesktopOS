@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+// A GNU extension, which <errno.h> declares only under _GNU_SOURCE.
+extern "C" char *program_invocation_short_name;
+
 // A program for another program to start.
 //
 // The test suite asks the Loader to launch this over RPC and waits for it, so it must be a third
@@ -20,7 +23,10 @@
 // the C library started; the exit code is what the caller reads back, and an odd nonzero value
 // distinguishes it from a process that ended some other way.
 int main(int argc, char *argv[], char *[]) {
-  printf("Hello from %s, started by the Loader.\n", argv[0]);
+  // The C library's name for the program rather than argv[0], so the suite's check of this line
+  // also checks that the C library recorded it: ports such as Mesa copy it without a null check.
+  printf("Hello from %s, started by the Loader.\n",
+         program_invocation_short_name ? program_invocation_short_name : "(unnamed)");
 
   // Its bootstrap channel, provided like any process's and unused. Printed as evidence that
   // launching over RPC builds a process the same way as launching directly.

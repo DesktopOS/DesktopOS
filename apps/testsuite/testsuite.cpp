@@ -4531,20 +4531,26 @@ private:
   size_t position_ = 0;
 };
 
-// Launches Hello with a stream this program serves, waits for it, and reads back its output.
+// Launches a program with streams this program serves, waits for it, and reads back its output and
+// exit code. A null error stream leaves the child's errors on the console.
 static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
-                                              desktop::ChannelHandle stream, int &failures) {
+                                              const char *name, desktop::ChannelHandle stream,
+                                              desktop::ChannelHandle errors, long &code,
+                                              int &failures) {
   auto request = loader.launchRequest();
-  request.setName("Hello");
+  request.setName(name);
 
   // Moved, not shared: the far end goes into the child's table as the process is created, and this
   // end is served above.
   request.handles.standardOut = desktop::base::ChannelRef(stream);
+  if (errors.isValid()) {
+    request.handles.standardError = desktop::base::ChannelRef(errors);
+  }
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
-    debugf("  launching Hello with a stream of our own failed with %ld.\n",
+    debugf("  launching %s with a stream of our own failed with %ld.\n", name,
            static_cast<long>(launched.status()));
     ++failures;
     executor.stop();
@@ -4557,8 +4563,10 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
   // each reply this program sent acknowledged a write that had already arrived.
   auto ended = co_await desktop::base::Awaitable(executor, child.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
-    debugf("  waiting for the redirected Hello failed with %ld.\n", static_cast<long>(ended));
+    debugf("  waiting for the redirected %s failed with %ld.\n", name, static_cast<long>(ended));
     ++failures;
+  } else {
+    desktop::base::processGetExitCode(child.handle(), &code);
   }
 
   executor.stop();
@@ -4614,6 +4622,44 @@ static int refusesToEndPrograms() {
   return failures;
 }
 
+// The value of one boot command line option, or `fallback` when it is absent.
+//
+// Read here rather than through a library since only the suite reads these: tools/run.py sets
+// power= and graphics= on every run to tell the suite what the run expects.
+static std::string bootOption(const char *name, const char *fallback) {
+  size_t length = 0;
+  if (desktop::base::systemCommandLine(nullptr, 0, &length) != desktop::SystemCallError::kSuccess) {
+    return fallback;
+  }
+
+  std::string line(length + 1, '\0');
+  size_t reported = 0;
+  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
+      desktop::SystemCallError::kSuccess) {
+    return fallback;
+  }
+
+  line.resize(reported);
+
+  // The last occurrence wins, as for every option on the line. Only whole words match, so
+  // "power=" does not find "xpower=".
+  std::string answer = fallback;
+  std::string key = std::string(name) + "=";
+  size_t at = 0;
+  while ((at = line.find(key, at)) != std::string::npos) {
+    if (at && line[at - 1] != ' ') {
+      at += key.size();
+      continue;
+    }
+
+    at += key.size();
+    auto end = line.find(' ', at);
+    answer = line.substr(at, (end == std::string::npos) ? std::string::npos : (end - at));
+  }
+
+  return answer;
+}
+
 // Exercises redirection: a program's output going where its parent chose rather than to the
 // console.
 static int useRedirection() {
@@ -4641,7 +4687,9 @@ static int useRedirection() {
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
-  executor.spawn(redirectedLauncher(executor, loader, pair.second.release(), failures));
+  long code = -1;
+  executor.spawn(redirectedLauncher(executor, loader, "Hello", pair.second.release(),
+                                    desktop::ChannelHandle{}, code, failures));
   executor.run();
 
   desktop::base::handleClose(channel);
@@ -4671,6 +4719,65 @@ static int useRedirection() {
     start = end + 1;
   }
 
+  return failures;
+}
+
+// Runs vkinfo, which creates a Vulkan device and waits for one empty submission.
+//
+// A run with graphics=vulkan booted the accelerated machine, so the submission must complete. Any
+// other run has no Venus device: vkinfo must still start, load the loader and ICD, and say there is
+// no device rather than crash. See drivers/gpu.md.
+static int useVulkan() {
+  auto accelerated = bootOption("graphics", "auto") == "vulkan";
+  debugf("Running vkinfo, %s:\n",
+         accelerated ? "expecting a Vulkan device" : "expecting no Vulkan device");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto output = desktop::base::Channel::create();
+  auto errors = desktop::base::Channel::create();
+
+  CapturedStream captured;
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  desktop::rpc::Stream::Server errorServer(executor, errors.first.handle(), captured);
+  outputServer.start();
+  errorServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  long code = -1;
+  executor.spawn(redirectedLauncher(executor, loader, "vkinfo", output.second.release(),
+                                    errors.second.release(), code, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+
+  const auto &text = captured.captured();
+  size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find('\n', start);
+    end = (end == std::string::npos) ? text.size() : end;
+    debugf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
+    start = end + 1;
+  }
+
+  // 0 is a completed submission, 2 is no device, and anything else is a failure.
+  constexpr long kNoDevice = 2;
+  auto expected = accelerated ? 0 : kNoDevice;
+  debugf("  vkinfo exited with %ld, expecting %ld.\n", code, expected);
+  failures += code != expected;
   return failures;
 }
 
@@ -14649,34 +14756,9 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
 
 // What the boot command line asked this run to end with: "off", "restart" or "none".
 //
-// Read here rather than through a library since nothing else uses it. tools/run.py sets it on every
-// run, and it decides whether the machine stops itself or starts a shell.
-static std::string endingRequested() {
-  size_t length = 0;
-  if (desktop::base::systemCommandLine(nullptr, 0, &length) != desktop::SystemCallError::kSuccess) {
-    return "none";
-  }
-
-  std::string line(length + 1, '\0');
-  size_t reported = 0;
-  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
-      desktop::SystemCallError::kSuccess) {
-    return "none";
-  }
-
-  line.resize(reported);
-
-  // The last occurrence wins, as for every option on the line.
-  std::string answer = "none";
-  size_t at = 0;
-  while ((at = line.find("power=", at)) != std::string::npos) {
-    at += 6;
-    auto end = line.find(' ', at);
-    answer = line.substr(at, (end == std::string::npos) ? std::string::npos : (end - at));
-  }
-
-  return answer;
-}
+// tools/run.py sets it on every run, and it decides whether the machine stops itself or starts a
+// shell.
+static std::string endingRequested() { return bootOption("power", "none"); }
 
 // Stops the machine through the power service, the last thing a headless run does.
 //
@@ -15970,6 +16052,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStreamHangup", useStreamHangup)) {
+    return result;
+  }
+
+  if (auto result = runTest("useVulkan", useVulkan)) {
     return result;
   }
 

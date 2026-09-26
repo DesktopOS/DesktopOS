@@ -716,9 +716,6 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
-    if arguments.graphics == "vulkan" and not arguments.build_only and not GUEST_VULKAN_PRESENTATION_READY:
-        raise SystemExit("Vulkan graphics unavailable: guest rendering and presentation are not ready")
-
     if arguments.usb and arguments.headless:
         raise SystemExit(
             "--usb is for plugging a device in by hand, and --headless stops the machine as soon as it"
@@ -813,11 +810,11 @@ def report(directory: str) -> None:
 def select_runtime(directory: str, arguments) -> Runtime | None:
     if arguments.graphics == "cpu":
         return None
-    # The Venus ICD is installed, but the guest cannot yet render and present a Vulkan
-    # frame. Do not select the accelerated machine until that entire path passes its
-    # startup smoke test. The explicit mode must fail for both headless and windowed runs.
-    if not GUEST_VULKAN_PRESENTATION_READY:
-        print("Using CPU graphics: guest Vulkan rendering and presentation are not ready", file=sys.stderr)
+    # The guest cannot yet present a Vulkan frame, so auto stays on the ordinary QEMU path. vulkan
+    # boots the accelerated machine anyway, which is how the guest stack is developed; a headless
+    # run still fails unless the guest verifies presentation.
+    if arguments.graphics == "auto" and not GUEST_VULKAN_PRESENTATION_READY:
+        print("Using CPU graphics: guest Vulkan presentation is not ready", file=sys.stderr)
         return None
 
     from pathlib import Path

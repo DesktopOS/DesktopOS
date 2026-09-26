@@ -11,6 +11,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "program_name.h"
+
 // The step between _start and main. __dlapi_enter is the C library's initialization; in a
 // statically linked image it is the dynamic linker's startup path, which allocates the thread
 // control block, lays out thread-local storage from PT_TLS and runs .init_array. It finds the
@@ -33,6 +35,7 @@ extern "C" {
 extern "C" void __mlibc_entry(uintptr_t *entryStack,
                               int (*mainFunction)(int argc, char *argv[], char *env[])) {
   desktop::base::recordProcessHandles(entryStack);
+  desktop::base::recordProgramName(entryStack);
 
   __dlapi_enter(entryStack);
 

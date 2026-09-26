@@ -30,6 +30,8 @@
 #include <string.h>
 #include <tcb.h>
 
+#include "program_name.h"
+
 // Runtime startup for dynamically linked programs. The Loader has already applied
 // relocations. This file initializes TLS, runs constructors, exposes program headers
 // to the unwinder, and supplies the dynamic-linker hooks expected by mlibc.
@@ -254,6 +256,7 @@ void __dlapi_exit() {}
 void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char **)) {
   EntryStack = entryStack;
   desktop::base::recordProcessHandles(entryStack);
+  desktop::base::recordProgramName(entryStack);
   Modules = reinterpret_cast<const desktop::base::Modules *>(
       desktop::base::auxiliaryValue(entryStack, desktop::base::kAuxModules));
 
