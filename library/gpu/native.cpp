@@ -1,4 +1,5 @@
 #include <gpu/native.h>
+#include <gpu/progress.h>
 
 #include <base/channel.h>
 #include <base/executor.h>
@@ -6,6 +7,7 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/system/futex.h>
 #include <base/vmar.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -43,6 +45,11 @@ struct desktop_gpu_context {
   std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::GpuContext::Client> client;
+
+  // The driver's progress page, mapped read-only. Read without the call lock.
+  desktop::base::Pageset progressPages;
+  desktop::base::Vmar progressMapping;
+  desktop_gpu_progress *progress = nullptr;
 };
 
 struct desktop_gpu_resource {
@@ -152,6 +159,20 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
   if (created.ok()) {
     auto context = std::make_unique<desktop_gpu_context>();
     context->gpu = &gpu;
+    try {
+      constexpr size_t kPage = 0x1000;
+      context->progressPages =
+          desktop::base::Pageset{desktop::base::PagesetRef(created.handles.progress, kPage)};
+      context->progressMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPage);
+      context->progress = reinterpret_cast<desktop_gpu_progress *>(context->progressMapping.map(
+          context->progressPages, kPage, desktop::MemoryPermissions::kRead,
+          desktop::MemoryCache::kWriteBack, 0, context->progressMapping.start()));
+    } catch (const std::exception &error) {
+      desktop::base::logWarning("Mapping GPU context %s's progress page failed: %s", name,
+                                error.what());
+      gpu.executor.stop();
+      co_return;
+    }
     context->channel = std::make_unique<desktop::base::Channel>(
         desktop::base::ChannelRef(created.handles.context));
     context->transport = std::make_unique<desktop::base::rpc::Client>(
@@ -461,4 +482,37 @@ int desktop_gpu_mapping_invalidate(void *address, size_t size) {
     return -1;
   }
   return 0;
+}
+
+int desktop_gpu_completed(desktop_gpu_context *context, uint32_t timeline, uint64_t completion) {
+  if (!context || timeline >= DESKTOP_GPU_MAX_TIMELINES) {
+    return -1;
+  }
+  auto *progress = context->progress;
+  auto sequence = static_cast<uint32_t>(completion);
+  if (__atomic_load_n(&progress->completed[timeline], __ATOMIC_ACQUIRE) >= sequence) {
+    return 1;
+  }
+  return __atomic_load_n(&progress->lost, __ATOMIC_ACQUIRE) ? -1 : 0;
+}
+
+uint32_t desktop_gpu_progress_generation(desktop_gpu_context *context) {
+  return context ? __atomic_load_n(&context->progress->generation, __ATOMIC_ACQUIRE) : 0;
+}
+
+int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation, uint64_t timeout) {
+  if (!context) {
+    return -1;
+  }
+
+  // Microseconds, rounded up so a short wait still waits, and -1 for none.
+  int64_t micros = -1;
+  if (timeout != UINT64_MAX) {
+    auto rounded = timeout / 1000 + (timeout % 1000 != 0);
+    micros = rounded > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(rounded);
+  }
+
+  auto status = desktop::base::futexWait(reinterpret_cast<int *>(&context->progress->generation),
+                                         static_cast<int>(generation), micros);
+  return status == desktop::SystemCallError::kTimedOut ? 1 : 0;
 }

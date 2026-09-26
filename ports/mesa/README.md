@@ -10,10 +10,11 @@ hard-linked source tree and replaces only Venus's renderer backend. The pinned
 submodule remains unmodified.
 
 The DesktopOS renderer uses `libgpu.so` for Venus capset discovery, context and
-blob creation, bounded mappings, command submission and completion. Submissions
-are serialized in this version, so a successful submit has completed before its
-timeline values are published. External memory and external synchronization are
-not advertised yet.
+blob creation, bounded mappings, command submission and completion. A submit returns
+once the command is queued; its sync values are published when the driver's progress
+page reports it complete, which any wait or sync read checks first. Waits block on the
+progress page in slices of at most 2 ms, since a sync written by the CPU changes nothing
+the driver reports. External memory and external synchronization are not advertised yet.
 
 The resulting `libvulkan_virtio.so` and ICD manifest are installed on the system
 volume. The Khronos loader opens the ICD only when an application requests

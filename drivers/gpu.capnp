@@ -15,8 +15,12 @@ interface Gpu {
 
   # One host rendering context. `timelines` includes timeline zero, which Venus reserves for host
   # command processing. Context and resource channels are capabilities, not numeric device ids.
+  #
+  # `progress` is one read-only page laid out as <gpu/progress.h>'s desktop_gpu_progress, which
+  # the driver updates as this context's submissions complete.
   createContext @1 (name :Text, timelines :UInt32)
-                   -> (context :UInt32 $Rpc.handle(channel));
+                   -> (context :UInt32 $Rpc.handle(channel),
+                       progress :UInt32 $Rpc.handle(pageset));
 }
 
 interface GpuContext {
@@ -25,8 +29,11 @@ interface GpuContext {
   createBlob @0 (memory :UInt32, flags :UInt32, blobId :UInt64, size :UInt64)
                 -> (resource :UInt32 $Rpc.handle(channel));
 
-  # The returned token completes after the fenced host response, including GPU execution on the
-  # selected timeline. Dependencies name earlier tokens from this context.
+  # Answers once the command is queued to the device, before the host processes it, so a later
+  # call from this client reaches the device after it. The token's low 32 bits are its sequence:
+  # the submission has completed, host processing and GPU work on the timeline included, once the
+  # progress page's `completed` entry for the timeline reaches it. Dependencies name completed
+  # tokens from this context.
   submit @1 (command :Data, timeline :UInt8, dependencies :List(UInt64))
              -> (completion :UInt64);
 

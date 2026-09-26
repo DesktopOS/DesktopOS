@@ -21,6 +21,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/futex.h>
 #include <base/vmar.h>
 #include <coroutine>
 #include <deque>
@@ -30,6 +31,7 @@
 #include <display.rpc.h>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
+#include <gpu/progress.h>
 #include <limits>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -96,6 +98,9 @@ constexpr size_t kSmallRequestExtent = 3 * kPageSize / 4;
 constexpr size_t kSmallResponseExtent = kPageSize - kSmallRequestExtent;
 constexpr size_t kMaximumSmallSlots = kQueueSize / 2 - 1;
 
+// Small slots fenced commands may not take, kept for commands the host answers at once.
+constexpr size_t kUnfencedSlots = 4;
+
 static_assert(kFrameSize % kPageSize == 0);
 
 // The two resources used alternately. A resize creates the one the scanout does not show, shows it,
@@ -120,6 +125,7 @@ struct Slot {
   size_t responseExtent = 0;
 
   bool held = false;
+  bool fenced = false;
   bool outstanding = false;
   bool done = false;
   uint16_t head = 0;
@@ -130,6 +136,7 @@ struct Slot {
 // A command waiting for a free slot of its size. Slots are handed to waiters in arrival order.
 struct SlotWaiter {
   bool large = false;
+  bool fenced = false;
   Slot *granted = nullptr;
   std::coroutine_handle<> handle;
 };
@@ -188,6 +195,10 @@ struct BoundDevice {
   // Slot zero is the large one. See Slot.
   std::vector<Slot> slots;
   std::deque<SlotWaiter *> slotWaiters;
+
+  // Small slots held by fenced commands, which the host holds until GPU work completes. Capped
+  // below the number of small slots, so a flush always finds one. See kUnfencedSlots.
+  size_t fencedHeld = 0;
 
   // The framebuffer, owned by this driver rather than carved from the pool.
   //
@@ -284,39 +295,73 @@ bool fits(const Slot &slot, size_t length, size_t expected) {
   return (length <= slot.requestExtent) && (expected <= slot.responseExtent);
 }
 
-// Returns a slot to the pool, or hands it straight to the first waiter it suits, so a waiter
-// resumed through the ready queue cannot find it taken by a later arrival.
-void releaseSlot(BoundDevice &device, Slot &slot) {
-  auto large = &slot == &device.slots.front();
-  for (auto waiter = device.slotWaiters.begin(); waiter != device.slotWaiters.end(); ++waiter) {
-    if ((*waiter)->large == large) {
-      auto *taker = *waiter;
-      device.slotWaiters.erase(waiter);
-      taker->granted = &slot;
-      device.executor.ready(taker->handle);
-      return;
+// A free slot of the class a command needs, or null. A fenced command also needs room under the cap
+// on fenced slots; with too few small slots for the cap, fenced commands take turns on one.
+Slot *freeSlot(BoundDevice &device, bool large, bool fenced) {
+  if (fenced) {
+    auto small = device.slots.size() - 1;
+    auto limit = small > kUnfencedSlots ? small - kUnfencedSlots : 1;
+    if (device.fencedHeld >= limit) {
+      return nullptr;
     }
   }
 
-  slot.held = false;
+  auto first = large ? device.slots.begin() : device.slots.begin() + 1;
+  auto last = large ? device.slots.begin() + 1 : device.slots.end();
+  for (auto slot = first; slot != last; ++slot) {
+    if (!slot->held) {
+      return &*slot;
+    }
+  }
+  return nullptr;
 }
 
-// Takes a free slot of the size a command needs, waiting in arrival order if every one is held.
+void take(BoundDevice &device, Slot &slot, bool fenced) {
+  slot.held = true;
+  slot.fenced = fenced;
+  device.fencedHeld += fenced;
+}
+
+// Returns a slot to the pool, then hands free slots to waiters in arrival order. A waiter that
+// cannot be served, such as a fenced command at the cap, does not hold up those behind it. Handed
+// over directly, so a waiter resumed through the ready queue cannot find its slot taken by a later
+// arrival.
+void releaseSlot(BoundDevice &device, Slot &slot) {
+  slot.held = false;
+  if (slot.fenced) {
+    slot.fenced = false;
+    --device.fencedHeld;
+  }
+
+  for (auto waiter = device.slotWaiters.begin(); waiter != device.slotWaiters.end();) {
+    auto *free = freeSlot(device, (*waiter)->large, (*waiter)->fenced);
+    if (!free) {
+      ++waiter;
+      continue;
+    }
+
+    auto *taker = *waiter;
+    waiter = device.slotWaiters.erase(waiter);
+    take(device, *free, taker->fenced);
+    taker->granted = free;
+    device.executor.ready(taker->handle);
+  }
+}
+
+// Takes a free slot of the size a command needs, waiting in arrival order if none can be had.
 struct SlotAwaiter {
   BoundDevice &device;
   SlotWaiter waiter;
 
   bool await_ready() {
-    auto first = waiter.large ? device.slots.begin() : device.slots.begin() + 1;
-    auto last = waiter.large ? device.slots.begin() + 1 : device.slots.end();
-    for (auto slot = first; slot != last; ++slot) {
-      if (!slot->held) {
-        slot->held = true;
-        waiter.granted = &*slot;
-        return true;
-      }
+    auto *free = freeSlot(device, waiter.large, waiter.fenced);
+    if (!free) {
+      return false;
     }
-    return false;
+
+    take(device, *free, waiter.fenced);
+    waiter.granted = free;
+    return true;
   }
 
   void await_suspend(std::coroutine_handle<> handle) {
@@ -351,14 +396,25 @@ public:
   // Sends `length` bytes of the built command and waits for `expected` bytes of response. False if
   // the device refused, responded unexpectedly, or the queue rejected the chain.
   desktop::base::Async<bool> send(size_t length, size_t expected) {
+    if (!co_await begin(length, expected)) {
+      co_return false;
+    }
+    co_return co_await end();
+  }
+
+  // The first half of send: queues the command, so a command queued after this returns reaches the
+  // device after it. end() must follow, and nothing else may be built here in between.
+  desktop::base::Async<bool> begin(size_t length, size_t expected) {
     if ((length > request_.size()) || (length > kRequestExtent) || (expected > kResponseExtent)) {
       desktop::base::logError("%s's command buffers are too small for the request.",
                               device_.name.c_str());
       co_return false;
     }
 
+    auto fenced = (reinterpret_cast<const desktop::virtiogpu::Header *>(request_.data())->flags &
+                   desktop::virtiogpu::kFlagFence) != 0;
     auto large = !fits(device_.slots.back(), length, expected);
-    auto &slot = co_await SlotAwaiter{device_, {large, nullptr, {}}};
+    auto &slot = co_await SlotAwaiter{device_, {large, fenced, nullptr, {}}};
 
     __builtin_memcpy(slot.request, request_.data(), length);
 
@@ -381,20 +437,28 @@ public:
 
     slot.outstanding = true;
     device_.transport->notify(kControlQueue);
+    slot_ = &slot;
+    expected_ = expected;
+    co_return true;
+  }
+
+  // The second half of send: waits for the queued command's response.
+  desktop::base::Async<bool> end() {
+    auto &slot = *std::exchange(slot_, nullptr);
 
     // The interrupt belongs to pump(). A configuration change shares the line with command
     // completion, and waiting here would consume and lose a resize notification.
     co_await CompletionAwaiter{slot};
 
     auto written = slot.written;
-    response_.resize(expected);
-    __builtin_memcpy(response_.data(), slot.response, expected);
+    response_.resize(expected_);
+    __builtin_memcpy(response_.data(), slot.response, expected_);
     releaseSlot(device_, slot);
 
-    if (written < expected) {
+    if (written < expected_) {
       desktop::base::logError("%s returned a %u-byte response; %llu were required.",
                               device_.name.c_str(), written,
-                              static_cast<unsigned long long>(expected));
+                              static_cast<unsigned long long>(expected_));
       co_return false;
     }
 
@@ -432,6 +496,10 @@ private:
   BoundDevice &device_;
   std::vector<uint8_t> request_;
   std::vector<uint8_t> response_;
+
+  // The command begin() queued and end() has yet to wait for.
+  Slot *slot_ = nullptr;
+  size_t expected_ = 0;
 };
 
 namespace {
@@ -780,12 +848,37 @@ struct GpuContextState {
   bool closing = false;
   bool closed = false;
 
+  // The page the client reads completions from; see <gpu/progress.h>. Owned by the context service.
+  desktop_gpu_progress *progress = nullptr;
+
+  // Records a completed submission for the client, and wakes any client waiting for a change.
+  void publish(uint32_t timeline, uint32_t sequence) {
+    auto *completed = &progress->completed[timeline];
+    if (sequence > __atomic_load_n(completed, __ATOMIC_RELAXED)) {
+      __atomic_store_n(completed, sequence, __ATOMIC_RELEASE);
+    }
+    changed();
+  }
+
+  // Marks the context lost after a submission failed, so a client waiting on it stops.
+  void lose() {
+    __atomic_store_n(&progress->lost, 1u, __ATOMIC_RELEASE);
+    changed();
+  }
+
   bool completed(uint32_t sequence) const {
     return sequence && (sequence < nextSequence) &&
            (std::find(pending.begin(), pending.end(), sequence) == pending.end());
   }
 
   void finish(uint32_t sequence) { std::erase(pending, sequence); }
+
+private:
+  void changed() {
+    __atomic_fetch_add(&progress->generation, 1u, __ATOMIC_RELEASE);
+    desktop::base::futexWake(reinterpret_cast<int *>(&progress->generation),
+                             std::numeric_limits<size_t>::max());
+  }
 };
 
 // Counts a command against its context for as long as this lives. See GpuContextState::inFlight.
@@ -1090,9 +1183,14 @@ private:
 
 class GpuContextService : public desktop::rpc::GpuContext::Service {
 public:
+  // `progress` is this context's progress page, mapped into this process at `mapping`.
   GpuContextService(desktop::base::Executor &executor, BoundDevice &device, uint32_t id,
-                    uint32_t timelines)
-      : executor_(executor), device_(device), state_{id, timelines} {}
+                    uint32_t timelines, desktop::base::Pageset progress,
+                    desktop::base::Vmar mapping)
+      : executor_(executor), device_(device), state_{id, timelines},
+        progressPages_(std::move(progress)), progressMapping_(std::move(mapping)) {
+    state_.progress = reinterpret_cast<desktop_gpu_progress *>(progressMapping_.start());
+  }
 
   desktop::base::rpc::Handled createBlob(CreateBlobContext context) override {
     if (state_.closing || state_.closed) {
@@ -1191,8 +1289,9 @@ public:
     auto completion = (static_cast<uint64_t>(state_.id) << 32) | sequence;
     state_.pending.push_back(sequence);
 
-    // The host holds the answer until the GPU work on this timeline completes. Other commands,
-    // including this context's on other timelines, proceed meanwhile in their own slots.
+    // The host holds its answer until the GPU work on this timeline completes, so the caller is
+    // answered once the command is queued, and the progress page reports completion. Other
+    // commands, including this context's on other timelines, proceed meanwhile in their own slots.
     InFlight counted(executor_, state_);
     Commands commands(device_, sizeof(desktop::virtiogpu::Submit3d) + data.size());
     auto &submitted = commands.as<desktop::virtiogpu::Submit3d>(desktop::virtiogpu::kCmdSubmit3d);
@@ -1203,21 +1302,30 @@ public:
     submitted.size = static_cast<uint32_t>(data.size());
     __builtin_memcpy(&submitted + 1, data.begin(), data.size());
 
-    auto okay =
-        co_await commands.send(sizeof(submitted) + data.size(), sizeof(desktop::virtiogpu::Header));
-    if (okay) {
-      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
-      okay = (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == completion);
-    }
-    state_.finish(sequence);
-    if (!okay) {
+    if (!co_await commands.begin(sizeof(submitted) + data.size(),
+                                 sizeof(desktop::virtiogpu::Header))) {
+      state_.finish(sequence);
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
     context.results().setCompletion(completion);
     context.reply();
-    co_return;
+
+    auto okay = co_await commands.end();
+    if (okay) {
+      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
+      okay = (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == completion);
+    }
+
+    state_.finish(sequence);
+    if (okay) {
+      state_.publish(timeline, sequence);
+    } else {
+      desktop::base::logError("%s lost GPU context %u: submission %u on timeline %u failed.",
+                              device_.name.c_str(), state_.id, sequence, timeline);
+      state_.lose();
+    }
   }
 
   desktop::base::rpc::Handled destroy(DestroyContext context) override {
@@ -1276,6 +1384,8 @@ private:
   desktop::base::Executor &executor_;
   BoundDevice &device_;
   GpuContextState state_;
+  desktop::base::Pageset progressPages_;
+  desktop::base::Vmar progressMapping_;
   std::vector<ResourceEntry> resources_;
 };
 
@@ -1295,7 +1405,7 @@ public:
         capnp::Data::Reader(device_.venusCapset.data(), device_.venusCapset.size()));
     context.results().setApertureSize(device_.apertureSize);
     context.results().setBlobAlignment(device_.blobAlignment);
-    context.results().setMaxTimelines(64);
+    context.results().setMaxTimelines(DESKTOP_GPU_MAX_TIMELINES);
     context.reply();
     co_return;
   }
@@ -1307,7 +1417,7 @@ public:
       context.fail(desktop::SystemCallError::kCanceled);
       co_return;
     }
-    if (!timelines || (timelines > 64) || (name.size() > 63)) {
+    if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -1316,6 +1426,30 @@ public:
     auto id = device_.nextContextId++;
     if (!id) {
       context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    // The progress page: written here, and read-only to the client. Made first, so failing to
+    // make it leaves no context on the device.
+    desktop::base::Pageset progress;
+    desktop::base::Vmar mapping;
+    desktop::PagesetHandle shared;
+    try {
+      progress = desktop::base::PagesetRef::create(kPageSize);
+      progress.alloc(0, kPageSize);
+      mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPageSize);
+      auto *page = reinterpret_cast<void *>(
+          mapping.map(progress, kPageSize, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+      __builtin_memset(page, 0, kPageSize);
+      shared = progress
+                   .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
+                              desktop::PagesetRights::kObserve)
+                   .release();
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("Could not make a progress page for GPU context %u: %s.", id,
+                              thrown.what());
+      context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
 
@@ -1333,7 +1467,8 @@ public:
       co_return;
     }
 
-    auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines);
+    auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines,
+                                                       std::move(progress), std::move(mapping));
     auto server = std::make_unique<desktop::rpc::GpuContext::Server>(executor_, pair.first.handle(),
                                                                      *service);
     server->onEnded([](void *opaque) { static_cast<GpuContextService *>(opaque)->scheduleClose(); },
@@ -1343,6 +1478,7 @@ public:
     contexts_.push_back({std::move(service), std::move(server)});
 
     context.handles.context = pair.second.release();
+    context.handles.progress = shared;
     context.reply();
     co_return;
   }

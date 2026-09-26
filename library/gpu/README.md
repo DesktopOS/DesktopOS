@@ -2,7 +2,10 @@
 
 `libgpu.so` is the C boundary between rendering ports and the DesktopOS GPU
 service. It opens `display/0`, obtains its accelerator capability and serializes
-RPC calls on a private executor. Contexts and resources are opaque process-local
+RPC calls on a private executor. `desktop_gpu_submit` returns once the command is queued.
+`desktop_gpu_completed` reads the context's progress page, sending no message, and
+`desktop_gpu_wait_progress` blocks on it until a submission completes; see the
+[GPU service](../../drivers/gpu.md). Contexts and resources are opaque process-local
 objects. A resource's command ID is valid only in command streams submitted on
 its parent context.
 

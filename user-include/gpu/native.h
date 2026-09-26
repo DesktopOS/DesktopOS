@@ -29,9 +29,26 @@ Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabiliti
 Export desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,
                                                        uint32_t timelines);
 Export void desktop_gpu_context_destroy(desktop_gpu_context *context);
+// Returns once the command is queued to the device, ahead of anything this process queues after it.
+// `completion` identifies the submission to desktop_gpu_completed.
 Export int desktop_gpu_submit(desktop_gpu_context *context, const void *command, size_t size,
                               uint32_t timeline, const uint64_t *dependencies,
                               size_t dependency_count, uint64_t *completion);
+
+// Whether a submission made on `timeline` has completed, GPU work included: 1 if it has, 0 if not
+// yet, and -1 if the context was lost. Sends no message.
+Export int desktop_gpu_completed(desktop_gpu_context *context, uint32_t timeline,
+                                 uint64_t completion);
+
+// A value that changes whenever a submission of the context completes or the context is lost.
+// Read it, check what desktop_gpu_completed says, and if unmet wait for it to change.
+Export uint32_t desktop_gpu_progress_generation(desktop_gpu_context *context);
+
+// Waits until the progress generation differs from `generation`, or `timeout` nanoseconds pass
+// (UINT64_MAX waits indefinitely). Returns 1 on timeout and 0 otherwise, including early wakeups,
+// so callers recheck their condition.
+Export int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation,
+                                     uint64_t timeout);
 
 Export desktop_gpu_resource *desktop_gpu_resource_create(desktop_gpu_context *context,
                                                          uint32_t memory, uint32_t flags,

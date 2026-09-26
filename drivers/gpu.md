@@ -8,9 +8,14 @@ Firmware displays and incomplete virtio devices answer `kNoCall`. `Display.frame
 
 The service exposes context and resource capabilities. Virtio context and resource
 identifiers stay inside `VirtioGpu`; clients transfer channels, metadata and completion
-tokens. A fenced `submit` reply means host command processing and GPU work on the selected
-timeline have completed. `present` returns after the fenced `SET_SCANOUT_BLOB` response.
-Submission dependencies must be completed tokens from the same context.
+tokens. `submit` answers once the command is queued to the device, so anything the client
+queues afterwards reaches the device after it. Completion is reported through the context's
+progress page, a read-only page laid out as [`desktop_gpu_progress`](../user-include/gpu/progress.h):
+when the host answers the fenced command, meaning host processing and GPU work on its timeline
+have finished, the driver raises that timeline's completed sequence, increments a generation
+word and wakes futex waiters on it. A failed submission marks the context lost instead. `present`
+returns after the fenced `SET_SCANOUT_BLOB` response. Submission dependencies must be completed
+tokens from the same context.
 
 Mappable host blobs receive ranges from the host-visible aperture when `map` is called.
 The returned pageset covers only that range and enforces the cache mode returned by
@@ -24,8 +29,10 @@ of each affected cache line; the cache operations do not synchronize GPU work.
 Commands to the device run concurrently, each in its own slot of the driver's DMA pool: one
 large slot for attach-backing and capsets, and up to fifteen one-page slots for everything else.
 The host answers a fenced `submit` only when its GPU work completes, which holds that slot but
-nothing else, so `Display.flush` proceeds while GPU work runs. Commands wait for a free slot
-rather than failing. Flushes, resizes and `present` take turns on the displayed resource; a
+nothing else, so `Display.flush` proceeds while GPU work runs. Fenced commands may hold all but
+four small slots, so unfenced commands always find one however much GPU work is queued. Commands
+wait for a free slot rather than failing; a client queuing faster than the GPU finishes has its
+`submit` answered late. Flushes, resizes and `present` take turns on the displayed resource; a
 resource's own `map`, `unmap`, `present` and destruction take turns with each other; and a
 context's destruction waits for its commands in flight. Completion tokens can complete out of
 order, so a dependency is checked against the context's unanswered tokens rather than its latest.

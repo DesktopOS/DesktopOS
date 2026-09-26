@@ -51,13 +51,18 @@ thread-safe.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
-CPU and with Graphite, and compares them. On 2026-09-26, `tools/run.py test aarch64
---headless --graphics vulkan` on UTM 5.0.6 (an Apple M1 Pro host) created the context in
-413 ms. The first 256x256 frame, which compiles each pipeline, took 852 ms to draw and
-read back, and the second took 5.4 ms. 435 of 65,536 pixels differed from the CPU
+CPU and with Graphite, and compares them: twice with a readback after each frame, then 20
+frames submitted without waiting and one readback. Every result must match the CPU
+drawing except at anti-aliased edges.
+
+On 2026-09-26, `tools/run.py test aarch64 --headless --graphics vulkan` on UTM 5.0.6 (an
+Apple M1 Pro host, TCG guest) created the context in about 400 ms. The first 256x256
+frame, which compiles each pipeline, took 390 ms to draw and read back, the second 4.6
+ms, and the 20 queued frames 37 ms in all. 435 of 65,536 pixels differed from the CPU
 drawing by more than 16 in some channel, all at anti-aliased edges, with a mean
-difference of 0.2 per channel. x86_64 gave the same pixel differences, 768 ms and 17.6
-ms. These timings are for the TCG guest and include a synchronous readback.
+difference of 0.2 per channel. With the driver, `libgpu` and Mesa backend of commit
+b3c043be, where each submission waits for the GPU, the same test took 5.4 ms and 66 ms. x86_64 gave the same pixel differences, and 13 ms and 86 ms. Each
+figure is one run, and the timings include synchronous readbacks.
 
 `libdrawing.so` links the font and Skia libraries and is installed on the system
 volume. None is needed by the boot archive. The font library remains independent

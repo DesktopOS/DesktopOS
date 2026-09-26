@@ -10,7 +10,9 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/effects/SkGradient.h"
+#include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
+#include <algorithm>
 
 namespace desktop {
 namespace {
@@ -112,24 +114,8 @@ int testGraphite(bool accelerated) {
 
   auto failures = 0;
 
-  // Twice: the first frame includes compiling each pipeline, and the second is what drawing costs
-  // once they are cached.
-  for (auto frame = 0; frame < 2; ++frame) {
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    auto surface = SkSurfaces::RenderTarget(recorder.get(), info);
-    if (!surface) {
-      base::logError("Graphite: no render target.");
-      return 1;
-    }
-
-    drawScene(*surface->getCanvas());
-    if (!context->readPixels(*recorder, *surface,
-                             SkPixmap(info, gpu.data(), kSize * sizeof(uint32_t)))) {
-      base::logError("Graphite: reading the frame back failed.");
-      return 1;
-    }
-    auto drawn = microsecondsSince(start);
-
+  // Compares what the GPU drew with the CPU drawing, and reports it with how long it took.
+  auto compare = [&](const char *what, uint64_t drawn) {
     auto differing = 0;
     auto largest = 0;
     uint64_t total = 0;
@@ -145,9 +131,9 @@ int testGraphite(bool accelerated) {
       largest = worst > largest ? worst : largest;
     }
 
-    base::logInfo("Graphite: frame %d drawn and read back in %llu us; %d of %d pixels differ by "
-                  "more than %d, the largest by %d, mean %.3f per channel.",
-                  frame, static_cast<unsigned long long>(drawn), differing, kSize * kSize,
+    base::logInfo("Graphite: %s in %llu us; %d of %d pixels differ by more than %d, the largest "
+                  "by %d, mean %.3f per channel.",
+                  what, static_cast<unsigned long long>(drawn), differing, kSize * kSize,
                   kEdgeTolerance, largest, static_cast<double>(total) / (kSize * kSize * 4));
 
     // Away from every edge, both must produce exactly the same color.
@@ -160,7 +146,58 @@ int testGraphite(bool accelerated) {
       base::logError("Graphite: too many pixels differ from the CPU drawing.");
     }
     failures += !inside || (differing > kSize * kSize * kEdgeFraction);
+  };
+
+  auto pixels = SkPixmap(info, gpu.data(), kSize * sizeof(uint32_t));
+
+  // Twice, each waited for: the first frame includes compiling each pipeline, and the second is
+  // what drawing costs once they are cached.
+  const char *frames[] = {"frame 0 drawn and read back", "frame 1 drawn and read back"};
+  for (auto *frame : frames) {
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    auto surface = SkSurfaces::RenderTarget(recorder.get(), info);
+    if (!surface) {
+      base::logError("Graphite: no render target.");
+      return 1;
+    }
+
+    drawScene(*surface->getCanvas());
+    if (!context->readPixels(*recorder, *surface, pixels)) {
+      base::logError("Graphite: reading the frame back failed.");
+      return 1;
+    }
+    compare(frame, microsecondsSince(start));
   }
+
+  // Then a run of frames submitted without waiting, so each is queued while the GPU works on the
+  // last, and one readback of the result.
+  constexpr int kQueued = 20;
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  auto surface = SkSurfaces::RenderTarget(recorder.get(), info);
+  if (!surface) {
+    base::logError("Graphite: no render target.");
+    return 1;
+  }
+
+  for (auto frame = 0; frame < kQueued; ++frame) {
+    drawScene(*surface->getCanvas());
+    auto recording = recorder->snap();
+    skgpu::graphite::InsertRecordingInfo inserted;
+    inserted.fRecording = recording.get();
+    if (!recording ||
+        context->graphite().insertRecording(inserted) != skgpu::graphite::InsertStatus::kSuccess ||
+        !context->graphite().submit()) {
+      base::logError("Graphite: queuing frame %d failed.", frame);
+      return failures + 1;
+    }
+  }
+
+  std::fill(gpu.begin(), gpu.end(), 0xdeadbeef);
+  if (!context->readPixels(*recorder, *surface, pixels)) {
+    base::logError("Graphite: reading the queued frames back failed.");
+    return failures + 1;
+  }
+  compare("20 frames queued without waiting, then read back,", microsecondsSince(start));
 
   return failures;
 }

@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "util/list.h"
 #include "util/os_time.h"
+#include "util/simple_mtx.h"
 #include "virtio/virtio-gpu/venus_hw.h"
 #include "vn_renderer_internal.h"
 
@@ -16,6 +18,11 @@
 #define DESKTOP_BLOB_MEMORY_HOST3D 2
 #define DESKTOP_BLOB_MAPPABLE 1
 
+/* The longest a wait blocks on GPU progress before rechecking. A sync can also be written by
+ * the CPU, which changes nothing the driver's progress page reports, so a wait for such a value
+ * finds it at the next recheck. */
+#define DESKTOP_WAIT_SLICE_NS 2000000ull
+
 struct desktop_renderer {
   struct vn_renderer base;
   struct vn_instance *instance;
@@ -23,6 +30,24 @@ struct desktop_renderer {
   desktop_gpu_context *context;
   struct desktop_gpu_capabilities capabilities;
   struct vn_renderer_shmem_cache shmem_cache;
+
+  /* Submissions whose syncs are set once the driver reports them complete, in submission order.
+   * Guarded by pending_lock, as is each sync's membership in them. */
+  simple_mtx_t pending_lock;
+  struct list_head pending;
+  bool lost;
+};
+
+struct desktop_sync;
+
+/* One submission's sync updates, waiting for it to complete. */
+struct desktop_pending {
+  struct list_head link;
+  uint32_t timeline;
+  uint64_t completion;
+  uint32_t count;
+  struct desktop_sync **syncs;
+  uint64_t *values;
 };
 
 struct desktop_shmem {
@@ -48,17 +73,79 @@ static size_t desktop_aligned_size(const struct desktop_renderer *renderer, size
   return (size + alignment - 1) & ~(alignment - 1);
 }
 
+/* Applies the sync values of every submission that has completed. Returns false once the
+ * context is lost. */
+static bool desktop_retire(struct desktop_renderer *desktop) {
+  simple_mtx_lock(&desktop->pending_lock);
+  list_for_each_entry_safe(struct desktop_pending, pending, &desktop->pending, link) {
+    const int completed =
+        desktop_gpu_completed(desktop->context, pending->timeline, pending->completion);
+    if (completed < 0) {
+      desktop->lost = true;
+      break;
+    }
+    if (!completed)
+      continue;
+
+    for (uint32_t i = 0; i < pending->count; i++) {
+      if (pending->syncs[i])
+        atomic_store_explicit(&pending->syncs[i]->value, pending->values[i], memory_order_release);
+    }
+    list_del(&pending->link);
+    free(pending);
+  }
+  const bool lost = desktop->lost;
+  simple_mtx_unlock(&desktop->pending_lock);
+  return !lost;
+}
+
+/* Returns once the command is queued. Its syncs are set by desktop_retire once the GPU has
+ * finished it. */
 static VkResult desktop_submit(struct vn_renderer *renderer,
                                const struct vn_renderer_submit_batch *batch) {
   struct desktop_renderer *desktop = (struct desktop_renderer *)renderer;
-  uint64_t completion = 0;
-  if (batch->cs_size && desktop_gpu_submit(desktop->context, batch->cs_data, batch->cs_size,
-                                           batch->ring_idx, NULL, 0, &completion))
+  if (desktop->lost)
     return VK_ERROR_DEVICE_LOST;
 
-  for (uint32_t i = 0; i < batch->sync_count; i++) {
-    struct desktop_sync *sync = (struct desktop_sync *)batch->syncs[i];
-    atomic_store_explicit(&sync->value, batch->sync_values[i], memory_order_release);
+  /* A batch of syncs alone follows no queued work, so they are set at once. */
+  if (!batch->cs_size) {
+    for (uint32_t i = 0; i < batch->sync_count; i++) {
+      struct desktop_sync *sync = (struct desktop_sync *)batch->syncs[i];
+      atomic_store_explicit(&sync->value, batch->sync_values[i], memory_order_release);
+    }
+    return VK_SUCCESS;
+  }
+
+  struct desktop_pending *pending = NULL;
+  if (batch->sync_count) {
+    pending = malloc(sizeof(*pending) +
+                     batch->sync_count * (sizeof(*pending->syncs) + sizeof(*pending->values)));
+    if (!pending)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    pending->timeline = batch->ring_idx;
+    pending->count = batch->sync_count;
+    pending->values = (uint64_t *)(pending + 1);
+    pending->syncs = (struct desktop_sync **)(pending->values + batch->sync_count);
+    for (uint32_t i = 0; i < batch->sync_count; i++) {
+      pending->syncs[i] = (struct desktop_sync *)batch->syncs[i];
+      pending->values[i] = batch->sync_values[i];
+    }
+  }
+
+  /* Queued and recorded under the lock, so pending stays in submission order. */
+  simple_mtx_lock(&desktop->pending_lock);
+  uint64_t completion = 0;
+  const int failed = desktop_gpu_submit(desktop->context, batch->cs_data, batch->cs_size,
+                                        batch->ring_idx, NULL, 0, &completion);
+  if (!failed && pending) {
+    pending->completion = completion;
+    list_addtail(&pending->link, &desktop->pending);
+  }
+  simple_mtx_unlock(&desktop->pending_lock);
+
+  if (failed) {
+    free(pending);
+    return VK_ERROR_DEVICE_LOST;
   }
   return VK_SUCCESS;
 }
@@ -75,17 +162,29 @@ static bool desktop_wait_ready(const struct vn_renderer_wait *wait) {
 }
 
 static VkResult desktop_wait(struct vn_renderer *renderer, const struct vn_renderer_wait *wait) {
-  (void)renderer;
+  struct desktop_renderer *desktop = (struct desktop_renderer *)renderer;
   if (!wait->sync_count)
     return VK_SUCCESS;
 
   const uint64_t start = os_time_get_nano();
-  while (!desktop_wait_ready(wait)) {
-    if (wait->timeout != UINT64_MAX && (uint64_t)(os_time_get_nano() - start) >= wait->timeout)
-      return VK_TIMEOUT;
-    thrd_yield();
+  for (;;) {
+    /* Read before checking, so a completion after the check changes it and ends the wait. */
+    const uint32_t generation = desktop_gpu_progress_generation(desktop->context);
+    if (!desktop_retire(desktop))
+      return VK_ERROR_DEVICE_LOST;
+    if (desktop_wait_ready(wait))
+      return VK_SUCCESS;
+
+    uint64_t slice = DESKTOP_WAIT_SLICE_NS;
+    if (wait->timeout != UINT64_MAX) {
+      const uint64_t elapsed = os_time_get_nano() - start;
+      if (elapsed >= wait->timeout)
+        return VK_TIMEOUT;
+      if (wait->timeout - elapsed < slice)
+        slice = wait->timeout - elapsed;
+    }
+    desktop_gpu_wait_progress(desktop->context, generation, slice);
   }
-  return VK_SUCCESS;
 }
 
 static VkResult desktop_sync_create(struct vn_renderer *renderer, uint64_t initial_value,
@@ -100,7 +199,15 @@ static VkResult desktop_sync_create(struct vn_renderer *renderer, uint64_t initi
 }
 
 static void desktop_sync_destroy(struct vn_renderer *renderer, struct vn_renderer_sync *sync) {
-  (void)renderer;
+  struct desktop_renderer *desktop = (struct desktop_renderer *)renderer;
+  simple_mtx_lock(&desktop->pending_lock);
+  list_for_each_entry(struct desktop_pending, pending, &desktop->pending, link) {
+    for (uint32_t i = 0; i < pending->count; i++) {
+      if (pending->syncs[i] == (struct desktop_sync *)sync)
+        pending->syncs[i] = NULL;
+    }
+  }
+  simple_mtx_unlock(&desktop->pending_lock);
   free(sync);
 }
 
@@ -113,7 +220,8 @@ static VkResult desktop_sync_reset(struct vn_renderer *renderer, struct vn_rende
 
 static VkResult desktop_sync_read(struct vn_renderer *renderer, struct vn_renderer_sync *sync,
                                   uint64_t *value) {
-  (void)renderer;
+  if (!desktop_retire((struct desktop_renderer *)renderer))
+    return VK_ERROR_DEVICE_LOST;
   const struct desktop_sync *desktop = (const struct desktop_sync *)sync;
   *value = atomic_load_explicit(&desktop->value, memory_order_acquire);
   return VK_SUCCESS;
@@ -284,6 +392,8 @@ static void desktop_init_renderer_info(struct desktop_renderer *desktop) {
 
 static void desktop_destroy(struct vn_renderer *renderer, const VkAllocationCallbacks *alloc) {
   struct desktop_renderer *desktop = (struct desktop_renderer *)renderer;
+  list_for_each_entry_safe(struct desktop_pending, pending, &desktop->pending, link) free(pending);
+  simple_mtx_destroy(&desktop->pending_lock);
   vn_renderer_shmem_cache_fini(&desktop->shmem_cache);
   desktop_gpu_context_destroy(desktop->context);
   desktop_gpu_close(desktop->gpu);
@@ -298,6 +408,8 @@ VkResult vn_renderer_create_desktop(struct vn_instance *instance,
   if (!desktop)
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   desktop->instance = instance;
+  simple_mtx_init(&desktop->pending_lock, mtx_plain);
+  list_inithead(&desktop->pending);
   vn_renderer_shmem_cache_init(&desktop->shmem_cache, &desktop->base, desktop_shmem_destroy_now);
   desktop->gpu = desktop_gpu_open();
   if (!desktop->gpu || desktop_gpu_get_capabilities(desktop->gpu, &desktop->capabilities) ||
