@@ -177,9 +177,9 @@ void controls() {
   check(!tree.text("\n") && !tree.text("\xc3\xa9"), "field rejects unsupported composed text");
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
-  check(!notifications->flag.get(), "keyboard toggles binding");
-  check(!tree.key(ui::Key::Space, false, true) && !notifications->flag.get(),
-        "repeat cannot retoggle");
+  check(!tree.key(ui::Key::Space, false, true), "a held Space repeats nothing");
+  check(tree.keyUp(ui::Key::Space) && !notifications->flag.get(),
+        "keyboard toggles binding on Space's release");
   tree.update(form.view());
   check(tree.focus() == "apps.example.enabled", "checkbox focus survives state update");
 
@@ -679,6 +679,51 @@ int tests(const char *output) {
     fields.layout(200, 40, 4);
     check(fields.press(12, 12) && fields.focus() == "name" && fields.pressed().empty(),
           "a text field takes focus on the press and holds nothing");
+  }
+  {
+    // Space holds the focused control and acts on its release, as in Windows; Enter acts at once.
+    ui::Lifetime owner;
+    ui::State<bool> ticked(false);
+    int went = 0;
+    ui::Tree tree;
+    tree.update(ui::row("bar", {ui::button("go", "Go", {owner.token(), [&] { ++went; }}),
+                                ui::checkbox("tick", "Tick", ticked.bind())}));
+    tree.layout(400, 40, 4);
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "go", "Tab reaches the button");
+
+    check(tree.key(ui::Key::Space) && went == 0, "pressing Space does not act");
+    check(tree.held("go") && tree.hovered().empty(),
+          "it holds the button, drawn pressed with no pointer over it");
+    check(tree.keyUp(ui::Key::Space) && went == 1 && !tree.held("go"),
+          "releasing Space acts and lets go");
+    check(!tree.keyUp(ui::Key::Space) && went == 1, "a second release does nothing");
+
+    check(tree.key(ui::Key::Enter) && went == 2, "Enter acts on the press");
+
+    tree.key(ui::Key::Space);
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "tick" && tree.pressed().empty(), "another key drops the hold");
+    check(!tree.keyUp(ui::Key::Space) && went == 2 && !ticked.get(),
+          "so Space's release acts on nothing");
+
+    tree.key(ui::Key::Space);
+    auto go = tree.find("go")->bounds;
+    tree.hover(go.x + 2, go.y + 2);
+    tree.unhover();
+    check(tree.held("tick"), "the pointer leaving does not drop a Space hold");
+    check(tree.keyUp(ui::Key::Space) && ticked.get(), "and the checkbox toggles on the release");
+
+    tree.key(ui::Key::Space);
+    check(tree.press(go.x + 2, go.y + 2) && tree.pressed() == "go",
+          "a pointer press takes over from a Space hold");
+    check(!tree.keyUp(ui::Key::Space), "so Space's release no longer acts");
+    check(tree.release(go.x + 2, go.y + 2) && went == 3 && ticked.get(),
+          "and the pointer's release does");
+
+    tree.key(ui::Key::Space);
+    check(tree.cancel() && !tree.keyUp(ui::Key::Space) && went == 3,
+          "losing focus or input drops a Space hold");
   }
   controls();
   cursors();

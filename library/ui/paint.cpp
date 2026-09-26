@@ -113,7 +113,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   auto color = enabled(e) || e.role == Role::Label ? theme::text : theme::shadow;
   bool focused = tree.active() && tree.focus() == e.id;
   bool pointed = enabled(e) && tree.hovered() == e.id;
-  bool held = pointed && tree.pressed() == e.id;
+  bool held = enabled(e) && tree.held(e.id);
   auto look = held ? Look::Sunken : pointed ? Look::Raised : Look::Rest;
   // A held button's contents move one unit down and right, so it reads as pushed in.
   float shift = held ? 1 : 0;

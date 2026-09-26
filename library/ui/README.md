@@ -42,8 +42,10 @@ offset after changes, clips drawing and hit testing, and shows a position indica
 Width-dependent intrinsic measurement and virtualization remain future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
-new focus through enclosing scroll regions. Enter and Space activate buttons and
-checkboxes; repeats do not reactivate them. Up/Down and Page Up/Down scroll the
+new focus through enclosing scroll regions. Enter activates the focused button or
+checkbox on the key press. Space holds it, drawn pressed, and activates it on the
+key's release, as Windows does; any other key, a pointer press, or the window losing
+focus drops the hold first. Repeats do neither. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
 pointer.
 
@@ -55,15 +57,15 @@ motion and release that follow a press in it even outside its bounds (see
 [grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
 mid-press. The pointer leaving, the window losing keyboard focus, lost input and the
 held control being removed or disabled each drop the press without activating it,
-so a press cannot stay stuck. Keys still activate on the key press.
+so a press cannot stay stuck.
 
 `Tree::hover` records the enabled control under the pointer and answers whether that
 changed, so callers repaint on a crossing rather than on every motion report.
 `Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
 Hover is independent of window focus and clears when its control is removed or
-disabled. While a press is held, only the held control can be hovered, so nothing else
+disabled. While the pointer holds a press, only the held control can be hovered, so nothing else
 lights up under a pointer dragged off it. Buttons draw a flat outline at rest, a raised
-bevel while hovered and a sunken one while held with the pointer over them, all the
+bevel while hovered and a sunken one while held by Space or by the pointer over them, all the
 same width, so a button does not move or change size; a held button's label moves one
 unit down and right. Checkboxes and text fields darken their outline instead of raising,
 since their fill is the highlight color and a bevel's light half would be invisible

@@ -156,7 +156,10 @@ class Export Tree {
 public:
   bool update(Element root);
   void layout(float width, float height, float padding = 16);
+  // A key press on the focused control. Space holds a button, checkbox or icon, which the matching
+  // keyUp activates, as Windows does; Enter activates at once. Any other key drops a Space hold.
   bool key(Key key, bool reverse = false, bool repeat = false);
+  bool keyUp(Key key);
   bool text(std::string value);
   bool wheel(float x, float y, float distance);
 
@@ -170,19 +173,24 @@ public:
   bool press(float x, float y);
   bool release(float x, float y);
 
-  // Drops a held press without activating it: the pointer left, the window stopped being typed at,
-  // or queued input was lost and the release may be among it.
+  // Drops a held press, by pointer or Space, without activating it: the window stopped being typed
+  // at, or queued input was lost and the release may be among it.
   bool cancel();
 
-  // The control a press is holding, or empty. It is drawn pressed only while it is also hovered(),
-  // that is, while the pointer is still over it.
+  // The control a press is holding, or empty.
   const Id &pressed() const { return pressed_; }
+
+  // Whether a control is drawn pressed: held by Space, or held by the pointer while the pointer is
+  // still over it.
+  bool held(const Id &id) const {
+    return !id.empty() && pressed_ == id && (pressedByKey_ || hovered_ == id);
+  }
 
   // Updates which enabled control is under the pointer and returns whether it changed, so callers
   // only repaint on a change. Hover follows the pointer, not the keyboard: it survives focus loss
-  // and is only cleared when the pointer leaves or queued input was lost. While a press is held,
-  // only the held control can be hovered, so nothing else lights up under a pointer dragged off it.
-  // Leaving also cancels a held press.
+  // and is only cleared when the pointer leaves or queued input was lost. While the pointer holds a
+  // press, only the held control can be hovered, so nothing else lights up under a pointer dragged
+  // off it. Leaving also cancels a press the pointer holds.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
@@ -205,6 +213,7 @@ private:
   Id focus_;
   Id hovered_;
   Id pressed_;
+  bool pressedByKey_ = false;
   float width_ = 0, height_ = 0, padding_ = 16;
   bool active_ = true;
 };

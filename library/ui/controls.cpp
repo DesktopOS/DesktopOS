@@ -272,7 +272,7 @@ bool Tree::update(Element root) {
   }
   auto held = findMutable(pressed_);
   if (!held || !enabled(held->element)) {
-    pressed_.clear();
+    cancel();
   }
   layout(width_, height_, padding_);
   return true;
@@ -312,6 +312,11 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   if (!active_) {
     return false;
   }
+  // Any other key abandons a Space hold, so its release does not act on a control the user has
+  // moved on from.
+  if (pressedByKey_ && key != Key::Space) {
+    cancel();
+  }
   if (key == Key::Tab) {
     std::vector<Id> order;
     visit(root_, [&](Node &n) {
@@ -339,6 +344,11 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   if ((key == Key::Space || key == Key::Enter) && role != Role::TextField) {
     if (repeat) {
       return false;
+    }
+    if (key == Key::Space) {
+      pressed_ = node->element.id;
+      pressedByKey_ = true;
+      return true;
     }
     activate(*node);
     return true;
@@ -393,6 +403,19 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   node->element.text.set(std::move(value));
   return true;
 }
+bool Tree::keyUp(Key key) {
+  if (key != Key::Space || !pressedByKey_) {
+    return false;
+  }
+  auto held = std::move(pressed_);
+  pressed_.clear();
+  pressedByKey_ = false;
+  auto node = findMutable(held);
+  if (node && enabled(node->element) && focus_ == held) {
+    activate(*node);
+  }
+  return true;
+}
 bool Tree::text(std::string value) {
   auto node = findMutable(focus_);
   if (!active_ || !node || !enabled(node->element) || node->element.role != Role::TextField ||
@@ -419,15 +442,16 @@ bool Tree::press(float x, float y) {
   focus_ = node->element.id;
   if (node->element.role == Role::TextField) {
     node->caret = node->element.text.get().size();
-    pressed_.clear();
+    cancel();
   } else {
     pressed_ = node->element.id;
+    pressedByKey_ = false;
     hovered_ = pressed_;
   }
   return true;
 }
 bool Tree::release(float x, float y) {
-  if (pressed_.empty()) {
+  if (pressed_.empty() || pressedByKey_) {
     return false;
   }
   auto held = std::move(pressed_);
@@ -445,18 +469,19 @@ bool Tree::cancel() {
     return false;
   }
   pressed_.clear();
+  pressedByKey_ = false;
   return true;
 }
 bool Tree::hover(float x, float y) {
   auto node = hit(root_, x, y, false);
   auto id = node ? node->element.id : Id{};
-  if (!pressed_.empty() && id != pressed_) {
+  if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
   return exchangeHover(std::move(id));
 }
 bool Tree::unhover() {
-  bool dropped = cancel();
+  bool dropped = !pressedByKey_ && cancel();
   return exchangeHover({}) || dropped;
 }
 std::string_view Tree::cursor() const {

@@ -73,6 +73,10 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   default:
     break;
   }
+  // Space acts on its release, so its release is the one key-up the tree hears.
+  if (physical == ::Key::SPACE && !press) {
+    return tree.keyUp(Key::Space);
+  }
   if (!press || leftControl_ || rightControl_ || leftAlt_ || rightAlt_) {
     return false;
   }
