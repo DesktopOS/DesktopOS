@@ -14,8 +14,10 @@ submodule. SkSL's checked-in generated module data is used without regeneration.
 The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V generation,
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
 decoding and the bundled skcms color management implementation. Ganesh, native font discovery, Skia's
-FreeType adapter, shaping, PDF/SVG, other codecs, Perfetto and GPU dependencies
-are not enabled. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) integrates existing
+FreeType adapter, shaping, PDF/SVG, other codecs and Perfetto are not enabled. The one
+GPU dependency is AMD's Vulkan Memory Allocator (VMA), the allocator behind Skia's own
+`VulkanMemoryAllocator`, pinned in `external/vulkanmemoryallocator` at the revision
+Skia's `DEPS` names; its license is in that directory. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) integrates existing
 DesktopOS FreeType glyph coverage with Skia.
 
 Skia is compiled with Clang at `-O3`, `SK_RELEASE`, little-endian BGRA channel
@@ -26,6 +28,12 @@ choices are part of the measured configuration, not a claim of optimal tuning.
 `SK_GRAPHITE` and `SK_VULKAN` are compiled into the same library as raster. Vulkan
 entry points are supplied through `VulkanBackendContext`; the library does not require
 a Vulkan loader merely to load or create a raster surface.
+
+[vulkan.cpp](vulkan.cpp), compiled into `libskia.so`, exports two functions declared in
+[skia/vulkan.h](../../user-include/skia/vulkan.h). Skia's VMA allocator factory is private,
+and `ContextFactory::MakeVulkan`, although declared `SK_API`, is defined in a file that
+never includes that declaration, so hidden visibility keeps it out of the export table.
+The [drawing library's Vulkan context](../../library/drawing/README.md#vulkan) uses both.
 Host tests use the same CPU sources, with the host allocator and C++ runtime.
 On macOS only the allocator source uses the upstream macOS capacity query.
 

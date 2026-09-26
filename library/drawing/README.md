@@ -35,6 +35,30 @@ buffer until its release boundary. A GPU path will need imported resources and
 render/release fences rather than retaining these borrowed CPU views. See the
 [UI architecture](../ui.md#rendering-and-text).
 
+## Vulkan
+
+[`drawing::VulkanContext`](../../user-include/drawing/vulkan.h) owns a Vulkan instance, a
+device on the first Vulkan 1.1 physical device with a graphics queue, and a Skia Graphite
+context on it. It opens `libvulkan.so.1` only when created, so CPU-only programs never
+load the loader. Skia chooses the instance extensions and device features it can use.
+Memory comes from Skia's VMA-based allocator. Creation fails with a reason when there is
+no loader, instance or device, which is the answer on every machine without a Venus GPU.
+
+Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `readPixels`
+inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
+tests and measurement. Nothing presents a Graphite surface yet, and the context is not
+thread-safe.
+
+The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
+anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
+CPU and with Graphite, and compares them. On 2026-09-26, `tools/run.py test aarch64
+--headless --graphics vulkan` on UTM 5.0.6 (an Apple M1 Pro host) created the context in
+413 ms. The first 256x256 frame, which compiles each pipeline, took 852 ms to draw and
+read back, and the second took 5.4 ms. 435 of 65,536 pixels differed from the CPU
+drawing by more than 16 in some channel, all at anti-aliased edges, with a mean
+difference of 0.2 per channel. x86_64 gave the same pixel differences, 768 ms and 17.6
+ms. These timings are for the TCG guest and include a synchronous readback.
+
 `libdrawing.so` links the font and Skia libraries and is installed on the system
 volume. None is needed by the boot archive. The font library remains independent
 of Skia and supplies file mapping, metrics and FreeType glyph coverage.

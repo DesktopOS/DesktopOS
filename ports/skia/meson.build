@@ -37,7 +37,12 @@ skia_public_flags = [
   '-I' + skia_root,
   '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
-skia_flags = ['-std=c++20', '-O3'] + skia_public_flags
+# Skia's Vulkan memory allocator is AMD's VMA, at the revision Skia's DEPS pins. Its headers are
+# private to the Skia build; clients reach it through ports/skia/vulkan.cpp.
+skia_flags = ['-std=c++20', '-O3'] + skia_public_flags + [
+  '-I' + skia_root / 'src' / 'gpu' / 'vk' / 'vulkanmemoryallocator',
+  '-I' + src_root / 'external' / 'vulkanmemoryallocator' / 'include',
+]
 skia_native_sources = []
 foreach source : skia_sources
   if not source.full_path().endswith('/SkMemory_malloc.cpp')

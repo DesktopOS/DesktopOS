@@ -55,3 +55,6 @@
 [submodule "external/vulkan-loader"]
 	path = external/vulkan-loader
 	url = https://github.com/KhronosGroup/Vulkan-Loader.git
+[submodule "external/vulkanmemoryallocator"]
+	path = external/vulkanmemoryallocator
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git

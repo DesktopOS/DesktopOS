@@ -129,9 +129,10 @@ GPU rendering remains incomplete. The virtio-gpu driver now exposes the
 [native GPU service](../drivers/gpu.md), including Venus capabilities, fenced submission,
 host-visible blob mappings and direct blob scanout. The compositor validates allocation and
 mapping at startup but still draws and presents through the CPU framebuffer. The
-[Mesa Venus ICD](../ports/mesa/README.md) is installed as an optional driver and
-completes a device submission on the UTM runtime, where Vulkan is offscreen only because
-QEMU on macOS cannot scan out a Vulkan image. Keep scene
+[Mesa Venus ICD](../ports/mesa/README.md) is installed as an optional driver. On the UTM
+runtime, where Vulkan is offscreen only because QEMU on macOS cannot scan out a Vulkan
+image, Skia Graphite draws through it and matches the CPU drawing except at
+anti-aliased edges; see the [drawing library](drawing/README.md#vulkan). Keep scene
 commands independent of CPU pixel mappings and window transport. Scene
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See

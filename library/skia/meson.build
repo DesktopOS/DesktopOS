@@ -1,6 +1,6 @@
 skia_library = static_library(
   'skia',
-  skia_sources,
+  skia_sources + files('../../ports/skia/vulkan.cpp'),
   cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + [
     '-fvisibility=hidden',
     '-DSKIA_DLL',

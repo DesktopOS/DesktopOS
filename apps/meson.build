@@ -191,6 +191,7 @@ program_sources += {
     'testsuite/testsuite.cpp',
     'testsuite/objects.cpp',
     'testsuite/window.cpp',
+    'testsuite/graphite.cpp',
     '../services/compositor/scene.cpp',
     '../services/console/screen.cpp',
     'ui-demo/drawing.cpp',

@@ -24,7 +24,7 @@ groups = {
         "skia_sksl_pipeline_sources",
         "skia_sksl_codegen_sources",
     ],
-    "gpu": ["skia_shared_gpu_sources", "skia_shared_vk_sources"],
+    "gpu": ["skia_shared_gpu_sources", "skia_shared_vk_sources", "skia_vma_sources"],
     "graphite": ["skia_graphite_sources", "skia_graphite_vk_sources"],
     "ports": ["skia_ports_sources"],
     "pathops": ["skia_pathops_sources"],
@@ -58,6 +58,7 @@ paths.update(
         "src/codec/SkAndroidCodec.cpp",
         "src/codec/SkAndroidCodecAdapter.cpp",
         "src/codec/SkSampledCodec.cpp",
+        "src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorWrapper.cpp",
         "modules/skcms/skcms.cc",
         "modules/skcms/src/skcms_TransformBaseline.cc",
     ]
