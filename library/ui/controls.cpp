@@ -574,10 +574,14 @@ bool Tree::text(std::string value) {
   return true;
 }
 ScrollBar ScrollBar::of(const Node &region) {
+  if (region.element.role != Role::Scroll) {
+    return {};
+  }
+  return in(region.bounds, region.contentHeight, region.offset);
+}
+ScrollBar ScrollBar::in(Rect b, float content, float offset) {
   ScrollBar result;
-  const auto &b = region.bounds;
-  if (region.element.role != Role::Scroll || region.contentHeight <= b.height || b.height <= 0 ||
-      b.width < kWidth) {
+  if (content <= b.height || b.height <= 0 || b.width < kWidth) {
     return result;
   }
   result.shown = true;
@@ -586,12 +590,11 @@ ScrollBar ScrollBar::of(const Node &region) {
   result.down = {result.bar.x, b.y + b.height - result.up.height, kWidth, result.up.height};
   result.channel = {result.bar.x, result.up.y + result.up.height, kWidth,
                     std::max(0.0f, b.height - 2 * result.up.height)};
-  float length = std::min(
-      result.channel.height,
-      std::max(kMinimumThumb, std::round(result.channel.height * b.height / region.contentHeight)));
+  float length =
+      std::min(result.channel.height,
+               std::max(kMinimumThumb, std::round(result.channel.height * b.height / content)));
   float travel = result.channel.height - length;
-  float top =
-      result.channel.y + std::round(travel * region.offset / (region.contentHeight - b.height));
+  float top = result.channel.y + std::round(travel * offset / (content - b.height));
   result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
   return result;
 }
@@ -643,6 +646,10 @@ DropDown Tree::dropDown() const {
   result.count = std::min(total, fits);
   result.first = std::min(first_, total - result.count);
   result.list = {b.x, top, b.width, static_cast<float>(result.count) * DropDown::kRow + 2};
+  result.bar = ScrollBar::in({result.list.x + 1, result.list.y + 1, result.list.width - 2,
+                              static_cast<float>(result.count) * DropDown::kRow},
+                             static_cast<float>(total) * DropDown::kRow,
+                             static_cast<float>(result.first) * DropDown::kRow);
   result.shown = true;
   return result;
 }
@@ -663,7 +670,42 @@ bool Tree::close() {
   if (opened_.empty()) {
     return false;
   }
+  if (scrollHeld_ == opened_) {
+    dropScroll();
+  }
+  if (scrollPointed_ == opened_) {
+    scrollPointed_.clear();
+  }
   opened_.clear();
+  return true;
+}
+// A press on an open list's scroll bar, which scrolls the rows as a region's bar scrolls content:
+// an arrow moves a row, the channel a page, and the thumb is held for dragging. The highlight
+// stays.
+bool Tree::pressListBar(float x, float y) {
+  auto shown = dropDown();
+  const auto &bar = shown.bar;
+  if (!bar.shown || !bar.bar.contains(x, y)) {
+    return false;
+  }
+  const size_t limit = find(opened_)->element.choices.size() - shown.count;
+  scrollHeld_ = opened_;
+  if (bar.up.contains(x, y)) {
+    scrollPart_ = ScrollPart::Up;
+    first_ = shown.first > 0 ? shown.first - 1 : 0;
+  } else if (bar.down.contains(x, y)) {
+    scrollPart_ = ScrollPart::Down;
+    first_ = std::min(limit, shown.first + 1);
+  } else if (bar.thumb.contains(x, y)) {
+    scrollPart_ = ScrollPart::Thumb;
+    grab_ = y - bar.thumb.y;
+    first_ = shown.first;
+  } else {
+    scrollHeld_.clear();
+    const size_t page = shown.count > 1 ? shown.count - 1 : 1;
+    first_ = y < bar.thumb.y ? shown.first - std::min(shown.first, page)
+                             : std::min(limit, shown.first + page);
+  }
   return true;
 }
 // Scrolls the open list the least that shows the highlighted row.
@@ -744,6 +786,9 @@ bool Tree::press(float x, float y) {
   // With a list open, a press on the list is chosen by its release, a press on the box closes the
   // list again, and a press anywhere else only closes it.
   if (!opened_.empty()) {
+    if (pressListBar(x, y)) {
+      return true;
+    }
     auto shown = dropDown();
     if (shown.shown && shown.list.contains(x, y)) {
       return true;
@@ -812,7 +857,18 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
-  // A dragged thumb follows the pointer, keeping the point it was taken by under it.
+  // A dragged thumb follows the pointer, keeping the point it was taken by under it. An open list's
+  // thumb moves its rows, a whole row at a time.
+  if (scrollPart_ == ScrollPart::Thumb && !opened_.empty() && scrollHeld_ == opened_) {
+    auto shown = dropDown();
+    float travel = shown.bar.channel.height - shown.bar.thumb.height;
+    if (travel > 0) {
+      float along = std::clamp(y - grab_ - shown.bar.channel.y, 0.0f, travel);
+      auto hidden = static_cast<float>(find(opened_)->element.choices.size() - shown.count);
+      first_ = static_cast<size_t>(std::lround(along / travel * hidden));
+    }
+    return true;
+  }
   if (scrollPart_ == ScrollPart::Thumb) {
     if (auto node = findMutable(scrollHeld_)) {
       auto bar = ScrollBar::of(*node);
@@ -840,8 +896,13 @@ bool Tree::hover(float x, float y) {
   }
 
   auto region = barAt(root_, x, y);
+  auto pointed = region ? region->element.id : Id{};
+  if (!opened_.empty()) {
+    auto shown = dropDown();
+    pointed = shown.bar.shown && shown.bar.bar.contains(x, y) ? opened_ : Id{};
+  }
   bool barChanged = false;
-  if (auto pointed = region ? region->element.id : Id{}; pointed != scrollPointed_) {
+  if (pointed != scrollPointed_) {
     scrollPointed_ = std::move(pointed);
     barChanged = true;
   }

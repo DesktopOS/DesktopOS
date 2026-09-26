@@ -165,14 +165,19 @@ struct Export ScrollBar {
   Rect bar, up, down, channel, thumb;
 
   static ScrollBar of(const Node &region);
+
+  // The bar at the right edge of `area` for `content` units scrolled `offset` into it, which is
+  // how a scroll region's and an open combo box's lists are both laid out.
+  static ScrollBar in(Rect area, float content, float offset);
 };
 
 // What a press on a scroll bar is holding.
 enum class ScrollPart : uint8_t { None, Up, Down, Thumb };
 
 // An open combo box's list, below its field and as wide: a one-unit rule around 18-unit rows,
-// `count` of them from choice `first`, as many as fit in the tree below the field. Drawn over
-// everything else in the window.
+// `count` of them from choice `first`, as many as fit in the tree below the field. When that is
+// fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a time. Drawn
+// over everything else in the window.
 struct DropDown {
   static constexpr float kRow = 18;
 
@@ -180,10 +185,12 @@ struct DropDown {
   Rect list;
   size_t first = 0;
   size_t count = 0;
+  ScrollBar bar;
 
-  // The row showing choice `first + index`.
+  // The row showing choice `first + index`, beside the bar when there is one.
   Rect row(size_t index) const {
-    return {list.x + 1, list.y + 1 + static_cast<float>(index) * kRow, list.width - 2, kRow};
+    float width = list.width - 2 - (bar.shown ? ScrollBar::kWidth : 0);
+    return {list.x + 1, list.y + 1 + static_cast<float>(index) * kRow, width, kRow};
   }
 };
 enum class Key {
@@ -292,6 +299,7 @@ private:
   Node *findMutable(const Id &id);
   void revealFocus();
   bool pressBar(float x, float y);
+  bool pressListBar(float x, float y);
   bool open(Node &combo);
   bool close();
   bool choose(Node &combo, size_t index);

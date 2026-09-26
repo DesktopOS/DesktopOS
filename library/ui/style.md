@@ -138,9 +138,9 @@ describes the pipeline.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes and
   scroll regions. Radio buttons, spin boxes, trackbars, group boxes, menus, toolbars, list views and
   status bars are still to come; a menu is currently a column of buttons in an overlay window.
-- **Combo box list.** The list is drawn inside the window, so it shows as many rows as fit below the
-  box, and scrolls by keys and wheel but has no scroll bar. An overlay window would let it extend
-  past the window's edge.
+- **Combo box list.** The list is drawn inside the window, so it shows only as many rows as fit
+  below the box, with a scroll bar for the rest. An overlay window would let it extend past the
+  window's edge.
 - **Scroll bar.** A held arrow moves once rather than repeating.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.

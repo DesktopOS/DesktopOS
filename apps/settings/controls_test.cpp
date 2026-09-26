@@ -910,6 +910,44 @@ int tests(const char *output) {
     tree.key(ui::Key::End);
     shown = tree.dropDown();
     check(shown.first == 4, "and scrolls to keep the highlight in view");
+
+    // The rows that do not fit are reached with a scroll bar inside the list's rule.
+    check(shown.bar.shown &&
+              shown.bar.bar.x + shown.bar.bar.width == shown.list.x + shown.list.width - 1,
+          "a list with more choices than rows has a scroll bar inside its rule");
+    check(shown.row(0).x + shown.row(0).width == shown.bar.bar.x, "and its rows stop at the bar");
+    auto up = shown.bar.up;
+    check(tree.press(up.x + 2, up.y + 2) && tree.dropDown().first == 3 &&
+              tree.scrollPart() == ui::ScrollPart::Up,
+          "its up arrow scrolls a row and is held");
+    check(tree.release(up.x + 2, up.y + 2) && tree.opened() == "pick" && value.get() == "Five" &&
+              tree.highlighted() == 6,
+          "and releasing it neither chooses nor closes");
+    check(tree.hover(up.x + 2, up.y + 2) && tree.scrollPointed() == "pick",
+          "the pointer on the list's bar marks it pointed at");
+
+    shown = tree.dropDown();
+    float grab = shown.bar.thumb.y + 1;
+    check(tree.press(shown.bar.thumb.x + 2, grab) && tree.scrollPart() == ui::ScrollPart::Thumb,
+          "a press takes hold of the list's thumb");
+    tree.update(view());
+    tree.hover(shown.bar.thumb.x + 2, grab - 100);
+    check(tree.dropDown().first == 0, "dragging it scrolls the rows, a whole row at a time");
+    tree.release(shown.bar.thumb.x + 2, grab - 100);
+    check(tree.opened() == "pick", "and the list stays open");
+
+    shown = tree.dropDown();
+    auto below = shown.bar.thumb.y + shown.bar.thumb.height + 1;
+    check(below < shown.bar.down.y && tree.press(shown.bar.bar.x + 2, below) &&
+              tree.dropDown().first == 2,
+          "a press in the channel below the thumb scrolls a page");
+    tree.key(ui::Key::Escape);
+    check(tree.scrollPointed().empty() && tree.scrollHeld().empty(),
+          "closing the list lets go of its bar");
+
+    tree.layout(300, 400);
+    tree.key(ui::Key::Space);
+    check(!tree.dropDown().bar.shown, "a list whose rows all fit has no bar");
     tree.key(ui::Key::Escape);
 
     ui::Tree empty;

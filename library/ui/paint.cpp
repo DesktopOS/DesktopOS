@@ -136,14 +136,14 @@ struct Writer {
 
 // Encarta 96's bar: face-grey arrow buttons and a flat thumb on the latched channel. While the
 // pointer is anywhere on the bar, both arrows raise and the thumb darkens; a held arrow sinks.
-void drawScrollBar(SkCanvas &canvas, const Tree &tree, const Node &node, const Colors &colors) {
-  auto bar = ScrollBar::of(node);
+// `owner` is the scroll region or open combo box the bar belongs to.
+void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, const Id &owner,
+                   const Colors &colors) {
   if (!bar.shown) {
     return;
   }
-  const auto &id = node.element.id;
-  bool pointed = tree.scrollPointed() == id;
-  auto part = tree.scrollHeld() == id ? tree.scrollPart() : ScrollPart::None;
+  bool pointed = tree.scrollPointed() == owner;
+  auto part = tree.scrollHeld() == owner ? tree.scrollPart() : ScrollPart::None;
 
   box(canvas, bar.channel, colors.latched);
   for (auto [where, up] : {std::pair{bar.up, true}, std::pair{bar.down, false}}) {
@@ -318,7 +318,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
       drawNode(canvas, tree, child, writer, pictures, colors, entered);
     }
     if (e.role == Role::Scroll) {
-      drawScrollBar(canvas, tree, node, colors);
+      drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, colors);
     }
     break;
   }
@@ -358,6 +358,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictur
       writer.draw(choices[index], where.x + 3, where.y, where.height,
                   lit ? colors.selectionText : colors.text);
     }
+    drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
   }
   return text.valid();
 }

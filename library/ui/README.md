@@ -69,7 +69,9 @@ the list; Up, Down, Page Up, Page Down, Home and End move the highlight; Enter o
 chooses it; Escape closes the list without choosing; and Tab closes it and moves on. On
 a closed, focused box, the arrows, Home and End choose at once. The list is drawn over
 the rest of the window, below the box and as wide, with as many 18-unit rows as fit
-(`Tree::dropDown`), scrolling to keep the highlight in view. Losing window focus or
+(`Tree::dropDown`), scrolling to keep the highlight in view. When some choices do not fit,
+the list has a scroll bar inside its rule that works as a scroll region's does, a row at a
+time, without moving the highlight or closing the list; the wheel scrolls it too. Losing window focus or
 input closes it. A box with no choices cannot be focused, and a button-sized natural
 width (its widest choice plus its inset, drop button and ring, at least 72) applies once
 the tree has a text measure. Up/Down and Page Up/Down scroll the
