@@ -189,8 +189,7 @@ void buildDeviceTable() {
 int initializationThread(void *context) {
   loadBootArchive();
 
-  printf("Desktop Operating System\n");
-  printf("Copyright (C) Andrew Harper\n\n");
+  printf("Desktop Operating System is starting...\n");
 
   // Start the other processors from the MADT. The tables read here also give buildDeviceTable below
   // the firmware's event interrupt.
@@ -246,8 +245,6 @@ void startup(const BootInfo *bootInfo) {
   if (bootFramebuffer(framebuffer, extent, layout)) {
     consoleInitialize(archMapBootAperture(framebuffer, extent), layout);
   }
-
-  printf("Desktop starting\n");
 
   describeMemory();
   markKernelPages();
