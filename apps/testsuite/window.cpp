@@ -255,7 +255,8 @@ base::Task consoleTests(Harness &test) {
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
              "attach Console window");
   console::Screen screen;
-  test.check(screen.attach(test.window), "allocate Console backing image");
+  test.check(screen.attach(test.window, ui::Appearance{}.monospace),
+             "allocate Console backing image");
   if (!screen.valid()) {
     test.executor.stop();
     co_return;
@@ -278,6 +279,15 @@ base::Task consoleTests(Harness &test) {
   test.check(screen.resize(), "rebuild Console reference from retained cells");
   test.check(co_await screen.show(), "present complete Console reference");
   test.check(test.pixels == delayed, "incremental Console output matches complete redraw");
+
+  // A larger console font makes larger cells, so fewer of them fit the same window.
+  auto columns = screen.columns();
+  auto larger = ui::Appearance{}.monospace;
+  larger.size *= 2;
+  test.check(screen.restyle(larger) && screen.columns() < columns,
+             "a larger console font lays out fewer columns");
+  test.check(screen.restyle(ui::Appearance{}.monospace) && screen.columns() == columns,
+             "and the default font lays them out again");
   for (uint32_t scale : {120u, 150u, 180u, 240u}) {
     test.service.reconfigure(127, 95, scale);
     test.check(co_await test.window.reconfigured(), "receive Console scale change");

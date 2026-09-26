@@ -135,6 +135,16 @@
             "size": {"type": "integer", "minimum": 8, "maximum": 12, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 12, the largest that fits the 18-unit title bar at every scale (Frame::kLargestTitle)."},
             "bold": {"type": "boolean", "default": true, "title": "Bold"}
           }
+        },
+        "monospace": {
+          "type": "object",
+          "title": "Console text",
+          "description": "The fixed-width font the Console draws its cells in. A larger size gives fewer columns and rows in the same window.",
+          "additionalProperties": false,
+          "properties": {
+            "family": {"type": "string", "enum": ["Cascadia Code"], "default": "Cascadia Code", "title": "Family"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
+          }
         }
       }
     }

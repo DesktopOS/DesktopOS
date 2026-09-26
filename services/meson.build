@@ -73,10 +73,11 @@ program_sources += {
   'Stats': files('stats/stats.cpp'),
 }
 
-# The Console draws, so it links the window client library. The Compositor implements the other side
-# of that interface and does not.
+# The Console draws, so it links the window client library, and takes its font from the appearance
+# settings through the UI library. The Compositor implements the other side of that interface and
+# does not link the window library.
 program_libraries += {
-  'Console': ['window', 'font', 'skia', 'drawing'],
+  'Console': ['window', 'font', 'skia', 'drawing', 'settings', 'ui'],
   'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
@@ -110,8 +111,8 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  # vfs and filesystem are needed to open a file, which the Console does once at startup for its
-  # cell font.
+  # vfs and filesystem are needed to open a file, which the Console does for its cell font, at startup
+  # and again when the appearance names another family.
   'Console': [
     'loader',
     'console',

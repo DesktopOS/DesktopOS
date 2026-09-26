@@ -421,7 +421,7 @@ bool Screen::resize() {
   // Recreated rather than kept, since a face has one size. The file is mapped once, so this costs a
   // face and an empty cache.
   text_.reset();
-  face_ = font_ ? font_->at(desktop::window::pixelsFor(kCellSize, window_->configuration().scale))
+  face_ = font_ ? font_->at(desktop::window::pixelsFor(fontSize_, window_->configuration().scale))
                 : nullptr;
   if (face_ == nullptr) {
     desktop::base::logError("No font face to draw cells with.");
@@ -518,17 +518,38 @@ bool Screen::resize() {
   return true;
 }
 
-bool Screen::attach(desktop::window::Window &window) {
+bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &font) {
   window_ = &window;
 
   // Opened once here rather than per mode, since a resize only recreates the face. Without a font
   // the console cannot draw cells and reports it, unlike a caption, which just goes without a
   // title.
-  font_ = desktop::font::Font::open(kCellFont);
+  fontFile_ = font.file();
+  fontSize_ = font.size;
+  font_ = desktop::font::Font::open(fontFile_);
   if (font_ == nullptr) {
+    desktop::base::logError("Could not open the console font %s.", fontFile_.c_str());
     return false;
   }
 
+  return resize();
+}
+
+bool Screen::restyle(const desktop::ui::Font &font) {
+  if (auto file = font.file(); file != fontFile_) {
+    auto reopened = desktop::font::Font::open(file);
+    if (!reopened) {
+      desktop::base::logError("Could not open the font %s; keeping %s", file.c_str(),
+                              fontFile_.c_str());
+    } else {
+      // The face reads the old mapping, so it goes first.
+      text_.reset();
+      face_.reset();
+      font_ = std::move(reopened);
+      fontFile_ = std::move(file);
+    }
+  }
+  fontSize_ = font.size;
   return resize();
 }
 

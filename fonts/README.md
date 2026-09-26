@@ -4,8 +4,8 @@
 |---|---|
 | `NotoSans-Regular.ttf` | Window text |
 | `NotoSans-Bold.ttf` | Window captions (the default `system.appearance` caption font) |
-| `CascadiaCode-Regular.ttf` | Console cells |
-| `CascadiaCode-Bold.ttf` | Bold console text |
+| `CascadiaCode-Regular.ttf` | Console cells (the default `system.appearance` monospace font) |
+| `CascadiaCode-Bold.ttf` | Installed for bold console text, which the Console does not draw yet |
 
 The system image installs these files under `/Desktop/Fonts`. The font library maps
 them read-only. Built font assets are committed directly; licenses and source

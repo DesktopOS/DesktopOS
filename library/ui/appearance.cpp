@@ -84,6 +84,7 @@ Appearance Appearance::from(const Store &store) {
   color(store, "caption.inactiveText", c.caption.inactiveText);
   font(store, "ui", result.ui);
   font(store, "caption", result.caption);
+  font(store, "monospace", result.monospace);
   return result;
 }
 } // namespace desktop::ui

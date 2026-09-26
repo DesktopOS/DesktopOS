@@ -46,7 +46,8 @@ A raise or sink is one unit. The Windows 2000 two-unit bevel is not used.
 
 Noto Sans at 12 units for window text (`fonts.ui`). Title bars use the same face and size in bold
 (`fonts.caption`), so the title never reads smaller than the text below it. Single-line text is
-centred in its row: 22 for controls, 18 for list and check rows.
+centred in its row: 22 for controls, 18 for list and check rows. The Console draws its cells in
+Cascadia Code at 12 units (`fonts.monospace`).
 
 ## Controls
 

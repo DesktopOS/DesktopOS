@@ -201,8 +201,9 @@ program_sources += {
 }
 
 # TestSuite draws into its own window, which makes the compositor's behavior checkable with two
-# clients rather than one. font is for drawing captions with compositor_frame_source above.
-program_libraries += {'TestSuite': ['window', 'font', 'skia', 'drawing']}
+# clients rather than one. font is for drawing captions with compositor_frame_source above, and ui
+# for the console font the Console's screen takes from ui::Appearance.
+program_libraries += {'TestSuite': ['window', 'font', 'skia', 'drawing', 'settings', 'ui']}
 
 # Both sides of an interface name it: the test service serves testservice, the Loader serves loader
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.

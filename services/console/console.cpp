@@ -34,6 +34,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <ui/appearance.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -405,6 +406,20 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
   }
 }
 
+// Redraws the screen in a changed console font. The cell size changes with it, so readers hear
+// about it as they would a window resize.
+desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
+                            StreamService &streams, desktop::ui::Font font) {
+  if (!screen.restyle(font)) {
+    desktop::base::logError("Could not lay out the console in %s at %u units.", font.file().c_str(),
+                            font.size);
+    executor.stop();
+    co_return;
+  }
+
+  (void)co_await streams.resized();
+}
+
 // Asks the compositor for a window, then stops the executor so main can continue.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                bool &opened) {
@@ -537,8 +552,10 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
 
+  // The console font, and changes to it while the console runs.
+  desktop::ui::AppearanceSettings appearance;
   Screen screen;
-  if (!screen.attach(window)) {
+  if (!screen.attach(window, appearance.current().monospace)) {
     return 1;
   }
 
@@ -561,6 +578,15 @@ int main(int argc, char *argv[], char *envp[]) {
   }
 
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
+  auto font = appearance.current().monospace;
+  appearance.follow(executor, [&] {
+    // Colours and the other fonts change too, and the console uses none of them.
+    if (stopping || appearance.current().monospace == font) {
+      return;
+    }
+    font = appearance.current().monospace;
+    executor.spawn(restyle(executor, screen, streams, font));
+  });
   executor.spawn(readInput(executor, window, streams, answering));
   executor.run();
 

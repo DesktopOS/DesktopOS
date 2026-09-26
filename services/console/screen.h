@@ -2,6 +2,7 @@
 #include "escape.h"
 #include <drawing/raster.h>
 #include <drawing/skia.h>
+#include <ui/appearance.h>
 #include <vector>
 #include <window/window.h>
 
@@ -17,10 +18,6 @@ class Screen : public desktop::console::Surface {
   // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
   static constexpr uint32_t kTabWidth = 8;
 
-  // Filename lookup and unshaped glyphs; see library/font/README.md.
-  static constexpr const char *kCellFont = "CascadiaCode-Regular";
-  static constexpr uint32_t kCellSize = 14;
-
   // Retained cells preserve text across image reallocation.
   struct Cell {
     char character = ' ';
@@ -29,8 +26,13 @@ class Screen : public desktop::console::Surface {
   };
 
 public:
-  // Attaches a window and allocates a private image for its configuration.
-  bool attach(desktop::window::Window &window);
+  // Attaches a window and allocates a private image for its configuration, drawing cells in `font`:
+  // Appearance::monospace, unshaped (see library/font/README.md). False if the font will not open.
+  bool attach(desktop::window::Window &window, const desktop::ui::Font &font);
+
+  // Draws cells in a changed font, keeping the current one if the new family will not open, and
+  // lays the screen out again for the new cell size, as resize() does.
+  bool restyle(const desktop::ui::Font &font);
 
   // Draws one character and moves the cursor. Nothing reaches the display until flush().
   void put(char character) override;
@@ -122,9 +124,11 @@ private:
   uint8_t *pixels_ = nullptr;
   uint32_t imageGeneration_ = 0;
 
-  // The font file and the face at this window's scale. The mapping must outlive every face made
-  // from it, since a Face reads the bytes without owning them, so they are declared in this order.
-  // See <font/font.h>.
+  // The font file, its name and the size to draw it at, and the face at this window's scale. The
+  // mapping must outlive every face made from it, since a Face reads the bytes without owning them,
+  // so they are declared in this order. See <font/font.h>.
+  std::string fontFile_;
+  uint32_t fontSize_ = 0;
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> face_;
   std::unique_ptr<desktop::drawing::Text> text_;

@@ -460,15 +460,20 @@ void appearance() {
         "the built-in appearance is the schema's defaults");
 
   Store edited(schema);
-  check(edited.loadText("", "[colors]\nface = \"#102030\"\n[fonts.ui]\nsize = 14\n", error),
+  check(edited.loadText("",
+                        "[colors]\nface = \"#102030\"\n[fonts.ui]\nsize = 14\n"
+                        "[fonts.monospace]\nsize = 16\n",
+                        error),
         "a user appearance loads");
   auto look = ui::Appearance::from(edited);
-  check(look.colors.face == 0x00102030 && look.ui.size == 14, "user values are read");
+  check(look.colors.face == 0x00102030 && look.ui.size == 14 && look.monospace.size == 16,
+        "user values are read");
   check(look.colors.text == ui::Colors{}.text && look.caption.bold,
         "and everything else keeps its default");
 
   check(ui::Font{}.file() == "NotoSans-Regular" &&
-            ui::Font{"Noto Sans", 12, true}.file() == "NotoSans-Bold",
+            ui::Font{"Noto Sans", 12, true}.file() == "NotoSans-Bold" &&
+            ui::Appearance{}.monospace.file() == "CascadiaCode-Regular",
         "a family and weight name an installed font file");
 }
 

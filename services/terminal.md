@@ -91,7 +91,9 @@ moves can be deferred until drawing or a blocking read requires it to be visible
 ## Resizing and presentation
 
 The screen stores cells and their attributes, then repaints them when its window
-changes size or scale. Shrinking keeps the cursor visible by shifting rows up as
+changes size or scale, or when the `fonts.monospace` appearance setting changes the
+cell font or its size; the grid is laid out again for the new cell size, as for a resize,
+and readers are told the window changed. Shrinking keeps the cursor visible by shifting rows up as
 needed. Growing adds blank cells. Lines are not reflowed; narrowing truncates their
 ends. The final row and column extend their background into leftover pixel strips.
 
