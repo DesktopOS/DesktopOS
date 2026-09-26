@@ -104,7 +104,7 @@ public:
   // 20-unit caption at any scale from 0.5 to 4, and clipping that pixel takes at most the bottom of
   // a descender. appearance.json's maximum for fonts.caption.size; the window frames host test
   // checks it.
-  static constexpr uint32_t kLargestTitle = 12;
+  static constexpr uint32_t kLargestTitle = 14;
 
   // Suffix for a truncated title. Three periods rather than U+2026, since a single ellipsis glyph
   // is narrower than the three dots a reader expects at this size.
