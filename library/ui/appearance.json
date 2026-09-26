@@ -132,7 +132,7 @@
           "additionalProperties": false,
           "properties": {
             "family": {"type": "string", "enum": ["Noto Sans"], "default": "Noto Sans", "title": "Family"},
-            "size": {"type": "integer", "minimum": 8, "maximum": 12, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 12, the largest that fits the 18-unit title bar at every scale (Frame::kLargestTitle)."},
+            "size": {"type": "integer", "minimum": 8, "maximum": 12, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 12, the largest that fits the 20-unit title bar at every scale (Frame::kLargestTitle)."},
             "bold": {"type": "boolean", "default": true, "title": "Bold"}
           }
         },

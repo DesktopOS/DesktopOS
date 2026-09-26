@@ -83,15 +83,16 @@ struct Chrome {
 // between the content and border. Drawing needs no I/O and can be tested on the host.
 class Frame {
 public:
-  // Windows 2000's own metrics, in logical units at scale 1.0: an 18-unit caption, buttons 16 wide
-  // and 14 tall inset 2 from the right with a 2-unit gap before close, and a 16-unit icon at the
-  // left. The glyph cell is 16 tall with one unit above and below it in the caption.
+  // In logical units at scale 1.0: a 3-unit border and a 20-unit caption, a unit thinner and two
+  // taller than Windows 2000's, with its buttons 16 wide and 14 tall inset 2 from the right with a
+  // 2-unit gap before close, and a 16-unit icon at the left. The buttons and icon are centred in
+  // the caption, so the icon has two units above and below it.
   //
   // There is no maximize button: windows are tiled and already have all the space available. See
   // layout.h.
   static constexpr uint32_t kRing = 1;
-  static constexpr uint32_t kRings = 4;
-  static constexpr uint32_t kCaptionHeight = 18;
+  static constexpr uint32_t kRings = 3;
+  static constexpr uint32_t kCaptionHeight = 20;
   static constexpr uint32_t kButtonWidth = 16;
   static constexpr uint32_t kButtonHeight = 14;
   static constexpr uint32_t kButtonInset = 2;
@@ -100,7 +101,7 @@ public:
   static constexpr uint32_t kCaptionPadding = 2;
 
   // The largest caption font size, in logical units: its ink is at most one pixel taller than the
-  // 18-unit caption at any scale from 0.5 to 4, and clipping that pixel takes at most the bottom of
+  // 20-unit caption at any scale from 0.5 to 4, and clipping that pixel takes at most the bottom of
   // a descender. appearance.json's maximum for fonts.caption.size; the window frames host test
   // checks it.
   static constexpr uint32_t kLargestTitle = 12;
@@ -126,7 +127,7 @@ public:
   // so requiring one would prevent either from constructing a Frame until it had a font. Borrowed;
   // must outlive the frame.
   //
-  // The face is sized by the caller, from the system.appearance caption font; the caption is 18
+  // The face is sized by the caller, from the system.appearance caption font; the caption is 20
   // units whatever the size, and a title taller than that is centred and clipped.
   //
   // `pictures` is the Window icon set (icons/window.json), for button glyphs and the caption icon.

@@ -406,7 +406,7 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(clip));
 
-  // Outside in: a one-unit rule, then three rings of face as the grab margin, as flat as the
+  // Outside in: a one-unit rule, then two rings of face as the grab margin, as flat as the
   // controls inside. No rule separates frame and caption, since it would box in the caption; the
   // area around the client is the client's to draw.
   bevel(canvas, frame, clip, colors_.shadow, colors_.shadow);

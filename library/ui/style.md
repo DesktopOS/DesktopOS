@@ -116,11 +116,11 @@ radio button.
 
 ## Windows and the panel
 
-A window's border is 4 units, the outer one a rule. The title bar is 18 tall: a 16-unit icon 2 in
+A window's border is 3 units, the outer one a rule. The title bar is 20 tall: a 16-unit icon 2 in
 and centred, the title in `fonts.caption`, and 16 × 14 minimize and close buttons 2 from the right
 edge with 2 between them, drawn like push buttons. Their glyphs are 8 × 8, so they sit 4 and 3 in.
 The bar is a gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when
-the window is unfocused. Neighbouring tiles share one 4-unit splitter with etched edges and a grip,
+the window is unfocused. Neighbouring tiles share one 3-unit splitter with etched edges and a grip,
 rather than each drawing a full border.
 
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The
@@ -136,8 +136,8 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **Splitter.** Tiles each draw a full border, so neighbours have 8 units of border between them
-  rather than sharing one 4-unit splitter.
+- **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
+  rather than sharing one 3-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes and
   scroll regions. Radio buttons, spin boxes, trackbars, group boxes, menus, toolbars, list views and
