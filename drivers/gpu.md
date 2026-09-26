@@ -21,9 +21,18 @@ On cacheable mappings, clients write back dirty lines before host access and
 invalidate lines after host writes are complete. They must coordinate ownership
 of each affected cache line; the cache operations do not synchronize GPU work.
 
-The control queue carries one command at a time, and a fenced `submit` holds it until the GPU
-work completes. Meanwhile `Display.flush` fails with `kNotReady`, so CPU presentation stalls
-behind GPU work.
+Commands to the device run concurrently, each in its own slot of the driver's DMA pool: one
+large slot for attach-backing and capsets, and up to fifteen one-page slots for everything else.
+The host answers a fenced `submit` only when its GPU work completes, which holds that slot but
+nothing else, so `Display.flush` proceeds while GPU work runs. Commands wait for a free slot
+rather than failing. Flushes, resizes and `present` take turns on the displayed resource; a
+resource's own `map`, `unmap`, `present` and destruction take turns with each other; and a
+context's destruction waits for its commands in flight. Completion tokens can complete out of
+order, so a dependency is checked against the context's unanswered tokens rather than its latest.
+
+On 2026-09-26, with the UTM 5.0.6 aarch64 test build, a temporary test kept the GPU busy with
+submissions of about 100 ms each while making 60 small `Display.flush` calls. All 60 completed,
+with a mean of 0.85 ms and a maximum of 3.1 ms.
 
 QEMU on macOS hosts cannot scan out Venus blobs, so the UTM machine is used for offscreen
 Vulkan only and its display comes from 2D resources. `present` is for hosts that can scan out

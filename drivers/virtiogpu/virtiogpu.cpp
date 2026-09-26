@@ -10,6 +10,7 @@
 #include <virtio/queue.h>
 #include <virtio/transport.h>
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -21,6 +22,8 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <coroutine>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <display.capnp.h>
@@ -33,6 +36,7 @@
 #include <service_registry.rpc.h>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // A display: the same virtio device on both machines on different buses (virtio-gpu-pci on the PC,
@@ -47,9 +51,8 @@ constexpr size_t kPageSize = 0x1000;
 // cursor.
 constexpr uint16_t kControlQueue = 0;
 
-// Well below any device's maximum. Only one command is outstanding at a time, since each is a round
-// trip the caller waits for.
-constexpr uint16_t kQueueSize = 8;
+// Two descriptors per command slot. See Slot.
+constexpr uint16_t kQueueSize = 32;
 
 // Allocate the framebuffer once at the maximum supported mode. Resizes reuse it because clients may
 // retain mapped frame handles. Scattered pages avoid the physical allocator's 4 MiB contiguous
@@ -76,15 +79,22 @@ constexpr unsigned kFeatureBlobAlignment = 5;
 // is fixed.
 constexpr uint32_t strideFor(uint32_t width) { return width * kBytesPerPixel; }
 
-// Where the rings end and the command buffers begin in the DMA pool. Most commands fit in their
-// header, but attach-backing carries one entry per physical run. Reserving for the worst case
-// (every framebuffer page separate) keeps fragmentation from affecting whether the command fits.
+// The DMA pool: the rings in the first page, then one large command slot, then small ones.
+//
+// Most commands fit in a small slot. Attach-backing carries one entry per physical run, and
+// reserving for the worst case (every framebuffer page separate) keeps fragmentation from
+// affecting whether it fits; a capset needs a large response. Those take the large slot, one at a
+// time. A small slot is one page: its request, then its response.
 constexpr size_t kAttachCommandSize = sizeof(desktop::virtiogpu::ResourceAttachBacking) +
                                       kFramePages * sizeof(desktop::virtiogpu::MemoryEntry);
 constexpr size_t kRequestOffset = kPageSize;
 constexpr size_t kRequestExtent = (kAttachCommandSize + kPageSize - 1) & ~(kPageSize - 1);
 constexpr size_t kResponseOffset = kRequestOffset + kRequestExtent;
 constexpr size_t kResponseExtent = 16 * kPageSize;
+constexpr size_t kSmallSlotOffset = kResponseOffset + kResponseExtent;
+constexpr size_t kSmallRequestExtent = 3 * kPageSize / 4;
+constexpr size_t kSmallResponseExtent = kPageSize - kSmallRequestExtent;
+constexpr size_t kMaximumSmallSlots = kQueueSize / 2 - 1;
 
 static_assert(kFrameSize % kPageSize == 0);
 
@@ -96,9 +106,65 @@ constexpr uint32_t kFirstResourceId = 1;
 constexpr uint32_t kSecondResourceId = 2;
 constexpr uint32_t kScanoutId = 0;
 
+// Where one command is built and answered, in device-reachable memory.
+//
+// Commands are outstanding at once, each in its own slot, so a fenced submission the host holds
+// until the GPU finishes does not stop a flush behind it. The pump finds a completion's slot by its
+// head descriptor and resumes the command waiting on it.
+struct Slot {
+  uint8_t *request = nullptr;
+  uint64_t requestAddress = 0;
+  size_t requestExtent = 0;
+  uint8_t *response = nullptr;
+  uint64_t responseAddress = 0;
+  size_t responseExtent = 0;
+
+  bool held = false;
+  bool outstanding = false;
+  bool done = false;
+  uint16_t head = 0;
+  uint32_t written = 0;
+  std::coroutine_handle<> waiter;
+};
+
+// A command waiting for a free slot of its size. Slots are handed to waiters in arrival order.
+struct SlotWaiter {
+  bool large = false;
+  Slot *granted = nullptr;
+  std::coroutine_handle<> handle;
+};
+
+// Coroutines waiting for a condition this process changes, woken together to recheck it. The
+// executor is single-threaded, so nothing changes between the check and the suspension.
+class Waiters {
+public:
+  struct Awaiter {
+    Waiters &waiters;
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> handle) { waiters.handles_.push_back(handle); }
+    void await_resume() const noexcept {}
+  };
+
+  Awaiter wait() { return Awaiter{*this}; }
+
+  void wake(desktop::base::Executor &executor) {
+    auto woken = std::move(handles_);
+    handles_.clear();
+    for (auto handle : woken) {
+      executor.ready(handle);
+    }
+  }
+
+private:
+  std::vector<std::coroutine_handle<>> handles_;
+};
+
 // One device this driver took.
 struct BoundDevice {
+  explicit BoundDevice(desktop::base::Executor &executor) : executor(executor), display(executor) {}
+
   std::string name;
+  desktop::base::Executor &executor;
 
   desktop::virtio::Transport *transport = nullptr;
   desktop::virtio::MmioTransport mmio;
@@ -119,11 +185,9 @@ struct BoundDevice {
   desktop::base::Pageset dma;
   desktop::base::Vmar dmaMapping;
 
-  // Where commands are written and responses land, in device-reachable memory.
-  uint8_t *request = nullptr;
-  uint64_t requestAddress = 0;
-  uint8_t *response = nullptr;
-  uint64_t responseAddress = 0;
+  // Slot zero is the large one. See Slot.
+  std::vector<Slot> slots;
+  std::deque<SlotWaiter *> slotWaiters;
 
   // The framebuffer, owned by this driver rather than carved from the pool.
   //
@@ -161,19 +225,13 @@ struct BoundDevice {
   };
   std::vector<ApertureRange> apertureFree;
 
-  // The single request buffer and its current holder. Every command is built in the same memory, so
-  // flushes and resizes take turns; idleWrite signals release.
-  bool busy = false;
-  desktop::base::Channel idleRead;
-  desktop::base::Channel idleWrite;
+  // Held while the displayed resource or mode is read or changed: by a flush, a resize, and a blob
+  // scanout. Commands otherwise run concurrently.
+  desktop::base::AsyncMutex display;
 
-  // What the pump reports: a completed command and a configuration change, each a flag plus a
-  // channel to wake the waiter, which this tree uses instead of a condition variable. See
+  // What the pump reports of a configuration change: a flag plus a channel to wake the waiter,
+  // which this tree uses instead of a condition variable. See
   // drivers/virtiokeyboard/virtiokeyboard.cpp.
-  bool completed = false;
-  uint32_t completedBytes = 0;
-  desktop::base::Channel doneRead;
-  desktop::base::Channel doneWrite;
   bool changed = false;
   desktop::base::Channel changeRead;
   desktop::base::Channel changeWrite;
@@ -221,69 +279,126 @@ void drain(desktop::base::Channel &end) {
 }
 } // namespace
 
-// Sends one command and waits for it.
+namespace {
+bool fits(const Slot &slot, size_t length, size_t expected) {
+  return (length <= slot.requestExtent) && (expected <= slot.responseExtent);
+}
+
+// Returns a slot to the pool, or hands it straight to the first waiter it suits, so a waiter
+// resumed through the ready queue cannot find it taken by a later arrival.
+void releaseSlot(BoundDevice &device, Slot &slot) {
+  auto large = &slot == &device.slots.front();
+  for (auto waiter = device.slotWaiters.begin(); waiter != device.slotWaiters.end(); ++waiter) {
+    if ((*waiter)->large == large) {
+      auto *taker = *waiter;
+      device.slotWaiters.erase(waiter);
+      taker->granted = &slot;
+      device.executor.ready(taker->handle);
+      return;
+    }
+  }
+
+  slot.held = false;
+}
+
+// Takes a free slot of the size a command needs, waiting in arrival order if every one is held.
+struct SlotAwaiter {
+  BoundDevice &device;
+  SlotWaiter waiter;
+
+  bool await_ready() {
+    auto first = waiter.large ? device.slots.begin() : device.slots.begin() + 1;
+    auto last = waiter.large ? device.slots.begin() + 1 : device.slots.end();
+    for (auto slot = first; slot != last; ++slot) {
+      if (!slot->held) {
+        slot->held = true;
+        waiter.granted = &*slot;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void await_suspend(std::coroutine_handle<> handle) {
+    waiter.handle = handle;
+    device.slotWaiters.push_back(&waiter);
+  }
+
+  Slot &await_resume() const noexcept { return *waiter.granted; }
+};
+
+// Suspends until the pump reports the slot's command complete.
+struct CompletionAwaiter {
+  Slot &slot;
+  bool await_ready() const noexcept { return slot.done; }
+  void await_suspend(std::coroutine_handle<> handle) noexcept { slot.waiter = handle; }
+  void await_resume() const noexcept {}
+};
+} // namespace
+
+// Builds commands and sends each to the device, waiting for its response.
 //
-// Each command is a round trip: a request buffer the device reads and a response buffer it writes,
-// chained as one descriptor pair. Not the fastest possible, but adequate: a mode is set once, and a
-// flush is one command per frame.
+// A command is built in this object's own memory and copied into a free slot when sent, so
+// several of these can be sending at once. Each send is a round trip: the caller waits for its
+// response, but not for any other command. The response is copied back before the slot is
+// released, so answer() stays valid until the next send.
 class Commands {
 public:
-  Commands(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  // `capacity` bounds the largest command built here.
+  explicit Commands(BoundDevice &device, size_t capacity = kSmallRequestExtent)
+      : device_(device), request_(capacity) {}
 
-  // Sends `length` bytes of the request buffer and waits for `expected` bytes of response. False if
+  // Sends `length` bytes of the built command and waits for `expected` bytes of response. False if
   // the device refused, responded unexpectedly, or the queue rejected the chain.
   desktop::base::Async<bool> send(size_t length, size_t expected) {
-    if ((length > kRequestExtent) || (expected > kResponseExtent)) {
+    if ((length > request_.size()) || (length > kRequestExtent) || (expected > kResponseExtent)) {
       desktop::base::logError("%s's command buffers are too small for the request.",
                               device_.name.c_str());
       co_return false;
     }
 
-    desktop::virtio::Queue::Buffer buffers[2] = {
-        {device_.requestAddress, static_cast<uint32_t>(length), false},
-        {device_.responseAddress, static_cast<uint32_t>(expected), true},
-    };
+    auto large = !fits(device_.slots.back(), length, expected);
+    auto &slot = co_await SlotAwaiter{device_, {large, nullptr, {}}};
+
+    __builtin_memcpy(slot.request, request_.data(), length);
 
     // The response is cleared before sending, so a response type read back was written by the
-    // device, not left by the previous command.
-    __builtin_memset(device_.response, 0, expected);
+    // device, not left by the previous command in this slot.
+    __builtin_memset(slot.response, 0, expected);
 
-    // Both cleared before offering the descriptor, the one moment nothing is outstanding: any flag
-    // or signal present belongs to the previous command.
-    device_.completed = false;
-    device_.completedBytes = 0;
-    drain(device_.doneRead);
+    desktop::virtio::Queue::Buffer buffers[2] = {
+        {slot.requestAddress, static_cast<uint32_t>(length), false},
+        {slot.responseAddress, static_cast<uint32_t>(expected), true},
+    };
 
-    uint16_t head = 0;
-    if (!device_.queue.offer(buffers, 2, head)) {
+    slot.done = false;
+    slot.written = 0;
+    slot.waiter = {};
+    if (!device_.queue.offer(buffers, 2, slot.head)) {
+      releaseSlot(device_, slot);
       co_return false;
     }
 
+    slot.outstanding = true;
     device_.transport->notify(kControlQueue);
 
     // The interrupt belongs to pump(). A configuration change shares the line with command
-    // completion, and waiting here would consume and lose a resize notification to learn that a
-    // flush had completed.
-    while (!device_.completed) {
-      auto status = co_await desktop::base::Awaitable(executor_, device_.doneRead.handle());
-      if (status != desktop::SystemCallError::kSuccess) {
-        co_return false;
-      }
+    // completion, and waiting here would consume and lose a resize notification.
+    co_await CompletionAwaiter{slot};
 
-      drain(device_.doneRead);
-    }
+    auto written = slot.written;
+    response_.resize(expected);
+    __builtin_memcpy(response_.data(), slot.response, expected);
+    releaseSlot(device_, slot);
 
-    device_.completed = false;
-
-    if (device_.completedBytes < expected) {
+    if (written < expected) {
       desktop::base::logError("%s returned a %u-byte response; %llu were required.",
-                              device_.name.c_str(), device_.completedBytes,
+                              device_.name.c_str(), written,
                               static_cast<unsigned long long>(expected));
       co_return false;
     }
 
-    auto type = reinterpret_cast<const desktop::virtiogpu::Header *>(device_.response)->type;
+    auto type = reinterpret_cast<const desktop::virtiogpu::Header *>(response_.data())->type;
     if (!desktop::virtiogpu::succeeded(type)) {
       desktop::base::logError("%s rejected the command with %x.", device_.name.c_str(), type);
       co_return false;
@@ -292,9 +407,13 @@ public:
     co_return true;
   }
 
-  // The request buffer, typed as the command being built.
+  // The command being built, typed as the command. Bytes past it (a submission's payload, a list of
+  // memory entries) follow it in the same buffer, up to the capacity.
   template <typename T> T &as(uint32_t type) {
-    auto &command = *reinterpret_cast<T *>(device_.request);
+    if (sizeof(T) > request_.size()) {
+      request_.resize(sizeof(T));
+    }
+    auto &command = *reinterpret_cast<T *>(request_.data());
     __builtin_memset(&command, 0, sizeof(T));
     command.header.type = type;
     return command;
@@ -302,16 +421,17 @@ public:
 
   // A command consisting only of its header, such as get-display-info.
   void bare(uint32_t type) {
-    auto &header = *reinterpret_cast<desktop::virtiogpu::Header *>(device_.request);
+    auto &header = *reinterpret_cast<desktop::virtiogpu::Header *>(request_.data());
     __builtin_memset(&header, 0, sizeof(header));
     header.type = type;
   }
 
-  const uint8_t *answer() const { return device_.response; }
+  const uint8_t *answer() const { return response_.data(); }
 
 private:
-  desktop::base::Executor &executor_;
   BoundDevice &device_;
+  std::vector<uint8_t> request_;
+  std::vector<uint8_t> response_;
 };
 
 namespace {
@@ -340,20 +460,31 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 
     device.interrupt.acknowledge();
 
-    // Drain the queue regardless of the status bits. At most one command is outstanding, but taking
-    // it is what frees the descriptor, and reading the ring only when a bit is set would fill it if
-    // the status were misread.
+    // Drain the queue regardless of the status bits. Taking a completion is what frees its
+    // descriptors, and reading the ring only when a bit is set would fill it if the status were
+    // misread. Fenced commands complete when their fence retires, so completions arrive in any
+    // order; each is matched to its slot by the head descriptor.
     uint16_t descriptor = 0;
     uint32_t written = 0;
-    auto finished = false;
     while (device.queue.take(descriptor, written)) {
-      finished = true;
-      device.completedBytes = written;
-    }
+      auto matched = false;
+      for (auto &slot : device.slots) {
+        if (slot.outstanding && (slot.head == descriptor)) {
+          slot.outstanding = false;
+          slot.done = true;
+          slot.written = written;
+          if (slot.waiter) {
+            executor.ready(std::exchange(slot.waiter, {}));
+          }
+          matched = true;
+          break;
+        }
+      }
 
-    if (finished) {
-      device.completed = true;
-      signal(device, device.doneWrite, "a finished command");
+      if (!matched) {
+        desktop::base::logWarning("%s completed descriptor %u, which no command holds.",
+                                  device.name.c_str(), descriptor);
+      }
     }
 
     if (!(raised & desktop::virtio::Transport::kInterruptConfigurationChanged)) {
@@ -377,29 +508,6 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
       signal(device, device.changeWrite, "a display change");
     }
   }
-}
-
-// Takes the request buffer, waiting for its holder.
-//
-// One waiter by design: a flush finding the buffer taken refuses rather than queues, so only the
-// resize handler ever waits here. A second waiter would need counted rather than drained signals.
-desktop::base::Async<bool> acquire(desktop::base::Executor &executor, BoundDevice &device) {
-  while (device.busy) {
-    auto status = co_await desktop::base::Awaitable(executor, device.idleRead.handle());
-    if (status != desktop::SystemCallError::kSuccess) {
-      co_return false;
-    }
-
-    drain(device.idleRead);
-  }
-
-  device.busy = true;
-  co_return true;
-}
-
-void release(BoundDevice &device) {
-  device.busy = false;
-  signal(device, device.idleWrite, "an idle device");
 }
 
 uint64_t allocateAperture(BoundDevice &device, uint64_t size) {
@@ -585,7 +693,7 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
 }
 
 desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, BoundDevice &device) {
-  Commands commands(executor, device);
+  Commands commands(device);
   auto count =
       device.transport->readConfiguration(offsetof(desktop::virtiogpu::Configuration, capsetCount));
 
@@ -659,9 +767,45 @@ struct GpuContextState {
   uint32_t id = 0;
   uint32_t timelines = 0;
   uint32_t nextSequence = 1;
-  uint32_t completedSequence = 0;
+
+  // Sequences issued and not yet answered. Fenced commands complete out of order, so a token is
+  // complete when it was issued and is not here, not when it is below the latest completion.
+  std::vector<uint32_t> pending;
+
+  // Commands of this context sent and not yet answered, which closing waits out: the host must not
+  // see the context destroyed under a fence it has still to retire.
+  uint32_t inFlight = 0;
+  Waiters idle;
+
   bool closing = false;
   bool closed = false;
+
+  bool completed(uint32_t sequence) const {
+    return sequence && (sequence < nextSequence) &&
+           (std::find(pending.begin(), pending.end(), sequence) == pending.end());
+  }
+
+  void finish(uint32_t sequence) { std::erase(pending, sequence); }
+};
+
+// Counts a command against its context for as long as this lives. See GpuContextState::inFlight.
+class InFlight {
+public:
+  InFlight(desktop::base::Executor &executor, GpuContextState &context)
+      : executor_(executor), context_(context) {
+    ++context_.inFlight;
+  }
+  InFlight(const InFlight &) = delete;
+  InFlight &operator=(const InFlight &) = delete;
+  ~InFlight() {
+    if (!--context_.inFlight) {
+      context_.idle.wake(executor_);
+    }
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  GpuContextState &context_;
 };
 
 class GpuResourceService : public desktop::rpc::GpuResource::Service {
@@ -686,6 +830,7 @@ public:
   }
 
   desktop::base::rpc::Handled map(MapContext context) override {
+    auto held = co_await lock_.lock();
     if (closed_ || context_.closing) {
       context.fail(desktop::SystemCallError::kCanceled);
       co_return;
@@ -702,13 +847,8 @@ public:
         co_return;
       }
 
-      if (!co_await acquire(executor_, device_)) {
-        releaseAperture(device_, offset, size_);
-        context.fail(desktop::SystemCallError::kCanceled);
-        co_return;
-      }
-
-      Commands commands(executor_, device_);
+      InFlight counted(executor_, context_);
+      Commands commands(device_);
       auto &command =
           commands.as<desktop::virtiogpu::ResourceMapBlob>(desktop::virtiogpu::kCmdResourceMapBlob);
       command.header.contextId = context_.id;
@@ -729,7 +869,6 @@ public:
           }
         }
       }
-      release(device_);
 
       if (!mapped) {
         // The host may have accepted the mapping and returned unusable metadata. Keep its range
@@ -769,6 +908,7 @@ public:
   }
 
   desktop::base::rpc::Handled unmap(UnmapContext context) override {
+    auto held = co_await lock_.lock();
     if (closed_ || context_.closing) {
       context.fail(desktop::SystemCallError::kCanceled);
       co_return;
@@ -782,6 +922,7 @@ public:
   }
 
   desktop::base::rpc::Handled present(PresentContext context) override {
+    auto held = co_await lock_.lock();
     if (closed_ || context_.closing) {
       context.fail(desktop::SystemCallError::kCanceled);
       co_return;
@@ -801,12 +942,11 @@ public:
     if (!sequence) {
       co_return;
     }
-    if (!co_await acquire(executor_, device_)) {
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
-    }
 
-    Commands commands(executor_, device_);
+    // The scanout is the display's, which a flush or resize also changes.
+    auto shownLock = co_await device_.display.lock();
+    InFlight counted(executor_, context_);
+    Commands commands(device_);
     auto &command =
         commands.as<desktop::virtiogpu::SetScanoutBlob>(desktop::virtiogpu::kCmdSetScanoutBlob);
     command.header.flags = desktop::virtiogpu::kFlagFence;
@@ -827,13 +967,12 @@ public:
       shown =
           (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == token(sequence));
     }
-    release(device_);
+    context_.finish(sequence);
     if (!shown) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
-    context_.completedSequence = sequence;
     context.results().setCompletion(token(sequence));
     context.reply();
     co_return;
@@ -863,9 +1002,12 @@ public:
     }
     closing_ = true;
 
+    // After any map, unmap or present of this resource finishes.
+    auto held = co_await lock_.lock();
     auto okay = co_await unmapResource();
-    if (co_await acquire(executor_, device_)) {
-      Commands commands(executor_, device_);
+    {
+      InFlight counted(executor_, context_);
+      Commands commands(device_);
       auto &detached = commands.as<desktop::virtiogpu::ContextResource>(
           desktop::virtiogpu::kCmdContextDetachResource);
       detached.header.contextId = context_.id;
@@ -876,9 +1018,6 @@ public:
           commands.as<desktop::virtiogpu::ResourceUnref>(desktop::virtiogpu::kCmdResourceUnref);
       released.resourceId = id_;
       okay = (co_await commands.send(sizeof(released), sizeof(desktop::virtiogpu::Header))) && okay;
-      release(device_);
-    } else {
-      okay = false;
     }
 
     closed_ = true;
@@ -897,6 +1036,7 @@ private:
       context.fail(desktop::SystemCallError::kOutOfBounds);
       return 0;
     }
+    context_.pending.push_back(sequence);
     return sequence;
   }
 
@@ -912,17 +1052,13 @@ private:
     }
     mappedView_ = {};
 
-    if (!co_await acquire(executor_, device_)) {
-      mapped_ = false;
-      co_return false;
-    }
-    Commands commands(executor_, device_);
+    InFlight counted(executor_, context_);
+    Commands commands(device_);
     auto &command = commands.as<desktop::virtiogpu::ResourceUnmapBlob>(
         desktop::virtiogpu::kCmdResourceUnmapBlob);
     command.header.contextId = context_.id;
     command.resourceId = id_;
     auto unmapped = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::Header));
-    release(device_);
 
     if (unmapped) {
       releaseAperture(device_, mappedOffset_, size_);
@@ -944,6 +1080,10 @@ private:
   uint64_t mappedOffset_ = 0;
   desktop::MemoryCache cache_ = desktop::MemoryCache::kStrongUncacheable;
   desktop::base::Pageset mappedView_;
+
+  // Held by map, unmap, present and close, each of which reads and changes the mapping across a
+  // command's round trip.
+  desktop::base::AsyncMutex lock_{executor_};
   bool closing_ = false;
   bool closed_ = false;
 };
@@ -980,11 +1120,8 @@ public:
       co_return;
     }
 
-    if (!co_await acquire(executor_, device_)) {
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
-    }
-    Commands commands(executor_, device_);
+    auto counted = std::make_unique<InFlight>(executor_, state_);
+    Commands commands(device_);
     auto &created = commands.as<desktop::virtiogpu::ResourceCreateBlob>(
         desktop::virtiogpu::kCmdResourceCreateBlob);
     created.header.contextId = state_.id;
@@ -1002,7 +1139,7 @@ public:
       attached.resourceId = id;
       okay = co_await commands.send(sizeof(attached), sizeof(desktop::virtiogpu::Header));
     }
-    release(device_);
+    counted.reset();
 
     if (!okay) {
       context.fail(desktop::SystemCallError::kUnexpected);
@@ -1040,8 +1177,7 @@ public:
     }
 
     for (auto dependency : context.params().getDependencies()) {
-      if ((dependency >> 32 != state_.id) ||
-          (static_cast<uint32_t>(dependency) > state_.completedSequence)) {
+      if ((dependency >> 32 != state_.id) || !state_.completed(static_cast<uint32_t>(dependency))) {
         context.fail(desktop::SystemCallError::kNotReady);
         co_return;
       }
@@ -1053,12 +1189,12 @@ public:
       co_return;
     }
     auto completion = (static_cast<uint64_t>(state_.id) << 32) | sequence;
+    state_.pending.push_back(sequence);
 
-    if (!co_await acquire(executor_, device_)) {
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
-    }
-    Commands commands(executor_, device_);
+    // The host holds the answer until the GPU work on this timeline completes. Other commands,
+    // including this context's on other timelines, proceed meanwhile in their own slots.
+    InFlight counted(executor_, state_);
+    Commands commands(device_, sizeof(desktop::virtiogpu::Submit3d) + data.size());
     auto &submitted = commands.as<desktop::virtiogpu::Submit3d>(desktop::virtiogpu::kCmdSubmit3d);
     submitted.header.flags = desktop::virtiogpu::kFlagFence | desktop::virtiogpu::kFlagRingIndex;
     submitted.header.fenceId = completion;
@@ -1073,13 +1209,12 @@ public:
       const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
       okay = (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == completion);
     }
-    release(device_);
+    state_.finish(sequence);
     if (!okay) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
-    state_.completedSequence = sequence;
     context.results().setCompletion(completion);
     context.reply();
     co_return;
@@ -1109,22 +1244,21 @@ public:
     }
     state_.closing = true;
 
+    // Requests already under way finish first; closing refuses new ones.
+    while (state_.inFlight) {
+      co_await state_.idle.wait();
+    }
+
     auto okay = true;
     for (auto &resource : resources_) {
       okay = (co_await resource.service->close()) && okay;
     }
 
-    if (co_await acquire(executor_, device_)) {
-      Commands commands(executor_, device_);
-      auto &destroyed =
-          commands.as<desktop::virtiogpu::ContextDestroy>(desktop::virtiogpu::kCmdContextDestroy);
-      destroyed.header.contextId = state_.id;
-      okay =
-          (co_await commands.send(sizeof(destroyed), sizeof(desktop::virtiogpu::Header))) && okay;
-      release(device_);
-    } else {
-      okay = false;
-    }
+    Commands commands(device_);
+    auto &destroyed =
+        commands.as<desktop::virtiogpu::ContextDestroy>(desktop::virtiogpu::kCmdContextDestroy);
+    destroyed.header.contextId = state_.id;
+    okay = (co_await commands.send(sizeof(destroyed), sizeof(desktop::virtiogpu::Header))) && okay;
 
     state_.closed = true;
     state_.closing = false;
@@ -1185,11 +1319,7 @@ public:
       co_return;
     }
 
-    if (!co_await acquire(executor_, device_)) {
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
-    }
-    Commands commands(executor_, device_);
+    Commands commands(device_);
     auto &created =
         commands.as<desktop::virtiogpu::ContextCreate>(desktop::virtiogpu::kCmdContextCreate);
     created.header.contextId = id;
@@ -1197,7 +1327,6 @@ public:
     created.initialization = desktop::virtiogpu::kCapsetVenus;
     __builtin_memcpy(created.name, name.begin(), name.size());
     auto okay = co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header));
-    release(device_);
 
     if (!okay) {
       context.fail(desktop::SystemCallError::kUnexpected);
@@ -1250,7 +1379,7 @@ private:
 class DisplayService : public desktop::rpc::Display::Service {
 public:
   DisplayService(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), commands_(executor, device) {}
+      : executor_(executor), device_(device), commands_(device) {}
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
     context.results().setWidth(device_.width);
@@ -1276,8 +1405,8 @@ public:
     co_return;
   }
 
-  // Called by the resize task once the device shows the new mode and the request buffer is
-  // released, so a caller drawing immediately does not have its first flush refused.
+  // Called by the resize task once the device shows the new mode and the display is unlocked, so a
+  // caller drawing immediately does not wait for the resize.
   void changed() {
     auto waiting = std::move(watchers_);
     watchers_.clear();
@@ -1309,22 +1438,16 @@ public:
   }
 
   desktop::base::rpc::Handled flush(FlushContext context) override {
-    // One command at a time: each is a round trip, and there is one request buffer, so a second
-    // flush mid-flight would overwrite the command the device is reading. Acquired before clipping,
+    // Waits for a resize or another flush rather than refusing. GPU commands do not take this lock,
+    // so the wait is at most a resize's few round trips. Taken before clipping,
     // since the clip uses the mode, which a resize changes.
-    if (device_.busy) {
-      context.fail(desktop::SystemCallError::kNotReady);
-      co_return;
-    }
-
-    device_.busy = true;
+    auto held = co_await device_.display.lock();
 
     // Clipped rather than rejected, so a caller that rounded outward need not be exact.
     auto x = context.params().getX();
     auto y = context.params().getY();
 
     if ((x >= device_.width) || (y >= device_.height)) {
-      release(device_);
       context.reply();
       co_return;
     }
@@ -1335,7 +1458,6 @@ public:
     height = (height > device_.height - y) ? device_.height - y : height;
 
     if (!width || !height) {
-      release(device_);
       context.reply();
       co_return;
     }
@@ -1351,7 +1473,6 @@ public:
     transfer.resourceId = device_.resourceId;
 
     if (!co_await commands_.send(sizeof(transfer), sizeof(desktop::virtiogpu::Header))) {
-      release(device_);
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
@@ -1362,12 +1483,10 @@ public:
     shown.resourceId = device_.resourceId;
 
     if (!co_await commands_.send(sizeof(shown), sizeof(desktop::virtiogpu::Header))) {
-      release(device_);
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
-    release(device_);
     context.reply();
     co_return;
   }
@@ -1423,7 +1542,7 @@ namespace {
 // device reports when asked.
 desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &device,
                             DisplayService &service) {
-  Commands commands(executor, device);
+  Commands commands(device, kRequestExtent);
 
   for (;;) {
     while (!device.changed) {
@@ -1439,22 +1558,18 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
 
     device.changed = false;
 
-    if (!co_await acquire(executor, device)) {
-      co_return;
-    }
-
     uint32_t width = 0;
     uint32_t height = 0;
     auto moved = false;
 
-    if (co_await readDisplayInfo(commands, device, width, height) && width &&
-        ((width != device.width) || (height != device.height))) {
-      moved = co_await reshape(commands, device, width, height);
+    // Unlocked before notifying anyone, so a console repainting as soon as it hears does not wait.
+    {
+      auto held = co_await device.display.lock();
+      if (co_await readDisplayInfo(commands, device, width, height) && width &&
+          ((width != device.width) || (height != device.height))) {
+        moved = co_await reshape(commands, device, width, height);
+      }
     }
-
-    // Release the request buffer before notifying anyone. A console repaints as soon as it hears,
-    // and a flush arriving while this still held the buffer would be refused needlessly.
-    release(device);
 
     if (moved) {
       desktop::base::logInfo("%s is now %ux%u.", device.name.c_str(), width, height);
@@ -1499,7 +1614,7 @@ public:
     desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
 
     // Claimed first, so every exit path closes them; a decline leaves nothing behind.
-    auto device = std::make_unique<BoundDevice>();
+    auto device = std::make_unique<BoundDevice>(executor_);
     device->name = name;
     device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
         context.paramHandles.registers,
@@ -1725,7 +1840,7 @@ private:
   // memory, and the two command buffers.
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
-    if (extent < kResponseOffset + kResponseExtent) {
+    if (extent < kSmallSlotOffset + kPageSize) {
       desktop::base::logError("%s was given too little memory for its command buffers.",
                               device.name.c_str());
       return false;
@@ -1778,22 +1893,30 @@ private:
       return false;
     }
 
-    device.request = base + kRequestOffset;
-    device.requestAddress = description.getDmaAddress() + kRequestOffset;
-    device.response = base + kResponseOffset;
-    device.responseAddress = description.getDmaAddress() + kResponseOffset;
+    // Every slot's command is two descriptors, so there are never more outstanding than the queue
+    // holds. The small slots fill what the pool has after the large one.
+    auto physical = description.getDmaAddress();
+    device.slots.push_back({base + kRequestOffset, physical + kRequestOffset, kRequestExtent,
+                            base + kResponseOffset, physical + kResponseOffset, kResponseExtent});
+    auto small = std::min((extent - kSmallSlotOffset) / kPageSize,
+                          std::min(kMaximumSmallSlots, static_cast<size_t>(size / 2 - 1)));
+    for (size_t index = 0; index < small; ++index) {
+      auto offset = kSmallSlotOffset + index * kPageSize;
+      device.slots.push_back({base + offset, physical + offset, kSmallRequestExtent,
+                              base + offset + kSmallRequestExtent,
+                              physical + offset + kSmallRequestExtent, kSmallResponseExtent});
+    }
 
-    // The pump's two signals and the request buffer's one, each a channel with both ends held by
-    // this process. See signal() and drain().
-    auto done = desktop::base::Channel::create();
-    device.doneRead = std::move(done.first);
-    device.doneWrite = std::move(done.second);
+    if (small == 0) {
+      desktop::base::logError("%s's queue is too short for command slots.", device.name.c_str());
+      return false;
+    }
+
+    // The pump's signal of a configuration change, a channel with both ends held by this process.
+    // See signal() and drain().
     auto change = desktop::base::Channel::create();
     device.changeRead = std::move(change.first);
     device.changeWrite = std::move(change.second);
-    auto idle = desktop::base::Channel::create();
-    device.idleRead = std::move(idle.first);
-    device.idleWrite = std::move(idle.second);
 
     device.transport->startQueue(kControlQueue, size, device.queue.layout().descriptors,
                                  device.queue.layout().driverRing,
@@ -1804,7 +1927,7 @@ private:
 
   // The display: a resource, its backing memory, and a scanout showing it.
   desktop::base::Async<bool> present(BoundDevice &device) {
-    Commands commands(executor_, device);
+    Commands commands(device, kRequestExtent);
 
     auto scanouts = device.transport->readConfiguration(
         offsetof(desktop::virtiogpu::Configuration, scanoutCount));
