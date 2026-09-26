@@ -306,11 +306,10 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   // anyway, since a button drawn differently from its neighbor looks broken.
   auto pressed = chrome.pressed == part;
 
-  // Buttons have no fill: the caption gradient shows behind them, as behind the title, so a button
-  // is only its edge and glyph: a flat outline when the pointer is elsewhere, and a bevel in the
-  // same ring when it arrives. Both occupy one ring, so the button does not move or resize between
-  // states. The raise and sink use the toolkit's colours, so frame buttons and in-window buttons
-  // look alike.
+  // Drawn like the toolkit's push buttons, so frame buttons and in-window buttons look alike: a
+  // face fill with a rule at rest, a raise under the pointer and a sink while held, all in one
+  // ring, so the button does not move or resize between states.
+  fill(canvas, where, clip, colors_.face);
   if (pressed) {
     bevel(canvas, where, clip, colors_.raiseShadow, colors_.highlight);
   } else if (chrome.hovered == part) {
@@ -407,22 +406,16 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(clip));
 
-  // Outside in: a raised outer edge, a raised inner edge, and two rings of face color as the grab
-  // margin. No rule separates frame and caption, since it would box in the caption; the area around
-  // the client is the client's to draw.
-  bevel(canvas, frame, clip, colors_.highlight, colors_.darkShadow);
+  // Outside in: a one-unit rule, then three rings of face as the grab margin, as flat as the
+  // controls inside. No rule separates frame and caption, since it would box in the caption; the
+  // area around the client is the client's to draw.
+  bevel(canvas, frame, clip, colors_.shadow, colors_.shadow);
 
-  Rectangle inner{frame.x + ring_, frame.y + ring_, frame.width - 2 * ring_,
-                  frame.height - 2 * ring_};
-  bevel(canvas, inner, clip, colors_.face, colors_.shadow);
-
-  Rectangle margin{inner.x + ring_, inner.y + ring_, inner.width - 2 * ring_,
-                   inner.height - 2 * ring_};
-  bevel(canvas, margin, clip, colors_.face, colors_.face);
-
-  Rectangle rule{margin.x + ring_, margin.y + ring_, margin.width - 2 * ring_,
-                 margin.height - 2 * ring_};
-  bevel(canvas, rule, clip, colors_.face, colors_.face);
+  auto face = frame;
+  for (uint32_t ring = 1; ring < kRings; ++ring) {
+    face = {face.x + ring_, face.y + ring_, face.width - 2 * ring_, face.height - 2 * ring_};
+    bevel(canvas, face, clip, colors_.face, colors_.face);
+  }
 
   paintCaption(canvas, frame, chrome, clip);
 

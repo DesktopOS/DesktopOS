@@ -132,10 +132,8 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **Frames.** Frames still have Windows 2000's two-unit bevelled border rather than a one-unit
-  rule, and tiles each draw a full border rather than sharing a splitter. The close glyph
-  ([close.svg](../../icons/window/close.svg)) is 8 × 7, so it sits half a unit off centre in its
-  14-unit button.
+- **Splitter.** Tiles each draw a full border, so neighbours have 8 units of border between them
+  rather than sharing one 4-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
 - **Default button.** The toolkit has no default-button declaration, so none is drawn with the
   `darkShadow` rule.
@@ -147,4 +145,4 @@ describes the pipeline.
   the centring rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** The font library has no family lookup, so `fonts.*.family` accepts only
   families the system installs.
-- **Icons.** The Window set is drawn in an earlier style, and there is no 32-unit set.
+- **Icons.** There is no 32-unit set, and no icons yet for the toolbar, menu and list controls.

@@ -137,7 +137,6 @@ struct Picture {
 constexpr desktop::ui::Colors kColors;
 constexpr uint32_t kFace = kColors.face;
 constexpr uint32_t kHighlight = kColors.highlight;
-constexpr uint32_t kDarkShadow = kColors.darkShadow;
 constexpr uint32_t kActiveLeft = kColors.caption.activeStart;
 // A resting button's flat outline is the toolkit's resting rule, and its raise the toolkit's raise,
 // so frame buttons and in-window controls look alike.
@@ -277,8 +276,8 @@ void painting() {
 
   paint(frame, output, whole, chrome, whole);
 
-  check("the outer edge is the highlight", picture.at(0, 0) == kHighlight);
-  check("the far edge is the dark shadow", picture.at(399, 299) == kDarkShadow);
+  check("the outer edge is a rule", picture.at(0, 0) == kFlat);
+  check("on the far side too", picture.at(399, 299) == kFlat);
   check("the sizing margin is the face", picture.at(4, 150) == kFace);
   check("and it is face all the way to the caption", picture.at(frame.border() - 1, 150) == kFace);
 
@@ -300,17 +299,15 @@ void painting() {
 
   check("an inactive caption is not the active colour",
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
-  check("an inactive border is the same border", inactive.at(0, 0) == kHighlight);
+  check("an inactive border is the same border", inactive.at(0, 0) == kFlat);
 
-  // Caption buttons have no fill: the gradient shows inside the ring, shown by the two pictures
-  // differing inside the same button.
+  // Caption buttons are drawn like push buttons, with a face of their own whatever the caption.
   auto close = frame.buttonOf(whole, Part::kClose);
   auto inside = Rectangle{close.x + frame.border() / 2, close.y + close.height / 2, 1, 1};
   check("a resting button wears a flat rule",
         picture.at(close.x, close.y + close.height / 2) == kFlat);
-  check("and shows the caption through it",
-        picture.at(inside.x, inside.y) != inactive.at(inside.x, inside.y));
-  check("rather than a face of its own", picture.at(inside.x, inside.y) != kFace);
+  check("and a face of its own", picture.at(inside.x, inside.y) == kFace);
+  check("the same on an unfocused caption", inactive.at(inside.x, inside.y) == kFace);
 
   // Hovering raises a button, and leaving lowers it again.
   Picture over(400, 300, kNothing);
@@ -322,8 +319,7 @@ void painting() {
   check("a raised button is lit along its top", over.at(close.x, close.y) == kHighlight);
   check("and shadowed along its bottom",
         over.at(close.right() - 1, close.bottom() - 1) == kRaiseShadow);
-  check("and still shows the caption through it",
-        over.at(inside.x, inside.y) == picture.at(inside.x, inside.y));
+  check("and keeps its face", over.at(inside.x, inside.y) == kFace);
 
   // A pressed button draws differently from an unpressed one, which is what makes a click visible.
   Picture pressed(400, 300, kNothing);
