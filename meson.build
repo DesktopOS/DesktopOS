@@ -801,6 +801,46 @@ test_plugin_library = custom_target(
   ],
 )
 
+# A second fixture, which needs the first; see apps/testsuite/dependent.cpp.
+test_dependent_object = static_library(
+  'testdependent',
+  files('apps/testsuite/dependent.cpp'),
+  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  pic: true,
+)
+
+test_dependent_library = custom_target(
+  'libtestdependent.so',
+  output: ['libtestdependent.so', 'libtestdependent.so.dbg'],
+  input: [test_dependent_object, test_plugin_library[0]],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libtestdependent.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
 # The link address: page-aligned, well above zero so null dereferences fault, and in the lower half.
 #
 # Given as the image base rather than .text's address, so it describes the whole image. Specifying
@@ -1083,6 +1123,7 @@ system_libraries = {
   'libwindow.so': window_shared_library[0],
   'libfont.so': font_shared_library[0],
   'libtestplugin.so': test_plugin_library[0],
+  'libtestdependent.so': test_dependent_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_venus_icd[0],

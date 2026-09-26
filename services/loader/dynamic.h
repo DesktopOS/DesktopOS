@@ -25,6 +25,10 @@ struct Object {
   // archive entry name for the executable.
   std::string name;
 
+  // The path it was opened by, for an object opened by a name containing a slash, and otherwise
+  // empty. An open names an object by this or by `name`; see requestedAs.
+  std::string path;
+
   // Its bytes in this process's mapping, and the pageset holding them. Per object rather than per
   // graph, since a program from a volume has one pageset per file while an archive program shares
   // one.

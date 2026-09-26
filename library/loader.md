@@ -90,11 +90,14 @@ resolved from the library directory. This lets programs that locate their own ob
 such as CPython's importer, open them.
 
 Objects are identified by the name they were requested under; files are not compared.
+Opening the same soname, or the same path, again answers with the object already placed.
 The same file opened once by soname and once by path becomes two objects, placed twice
 with separate data. Refer to each file consistently to avoid this.
 
 `RTLD_GLOBAL` and `RTLD_LOCAL` are honored: a locally opened object is visible through
-its own handle and the objects loaded with it, but not through `RTLD_DEFAULT`. Opening
+its own handle and its dependencies, but not through `RTLD_DEFAULT`. An object binds
+against the global scope and then its own dependencies, including any an earlier local
+open already placed. Opening
 it again with `RTLD_GLOBAL` promotes it. `RTLD_NOLOAD` succeeds only for an object that
 is already loaded. `RTLD_LAZY` and `RTLD_NOW` are accepted and ignored, since binding is
 eager. `dlvsym` always fails, since no object here is versioned.

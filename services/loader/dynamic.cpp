@@ -6,6 +6,7 @@
  *   Desktop Loader
  **********************************************************/
 #include "dynamic.h"
+#include <algorithm>
 
 #include <base/handle.h>
 #include <base/log.h>
@@ -99,6 +100,17 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
 // objects that define the same name each bind to their own dependencies.
 using Scope = std::vector<const Object *>;
 
+// The object a DT_NEEDED name refers to, or null.
+const Object *byName(const std::vector<Object> &objects, const std::string &name) {
+  for (const auto &object : objects) {
+    if (object.name == name) {
+      return &object;
+    }
+  }
+
+  return nullptr;
+}
+
 Scope scopeFor(const std::vector<Object> &objects, size_t group) {
   Scope scope;
   scope.reserve(objects.size());
@@ -120,11 +132,23 @@ Scope scopeFor(const std::vector<Object> &objects, size_t group) {
     }
   }
 
-  // A local group is searched after everything visible, and only for itself.
+  // A local group is searched after everything visible, and only for itself and what it needs: a
+  // dependency an earlier local open already placed is in that open's group, not this one, and
+  // must still be reachable from here.
   if (!reachable) {
+    auto first = scope.size();
     for (auto i = objects.size(); i-- > 0;) {
       if (objects[i].group == group) {
         scope.push_back(&objects[i]);
+      }
+    }
+
+    for (auto at = first; at < scope.size(); ++at) {
+      for (const auto &name : scope[at]->needed) {
+        auto *needed = byName(objects, name);
+        if (needed && (std::find(scope.begin(), scope.end(), needed) == scope.end())) {
+          scope.push_back(needed);
+        }
       }
     }
   }
@@ -468,9 +492,11 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 
   // A name the process already has resolves to the existing object. Opening one twice is normal
   // (two libraries needing a third do so), and the second open must bind to the first object rather
-  // than place another copy.
+  // than place another copy. A path names the object opened by that path, and a soname the object
+  // with that soname, so the same file opened both ways is two objects; see library/loader.md.
+  auto byPath = name.find('/') != std::string::npos;
   for (size_t i = 0; i < objects.size(); ++i) {
-    if (objects[i].name != name) {
+    if ((byPath ? objects[i].path : objects[i].name) != name) {
       continue;
     }
 
@@ -516,6 +542,9 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 
   opened.group = group;
   opened.global = global;
+  if (byPath) {
+    opened.path = name;
+  }
   objects.push_back(std::move(opened));
 
   // Breadth first from the requested object, over the new objects only; existing objects already

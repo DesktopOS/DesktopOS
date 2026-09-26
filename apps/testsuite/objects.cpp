@@ -38,6 +38,9 @@ constexpr const char *kPlugin = "libtestplugin.so";
 // nothing else on the volume that nothing links against, and what is being checked is the naming
 // rather than the file.
 constexpr const char *kPluginPath = "/Desktop/Libraries/libtestplugin.so";
+
+// Needs libtestplugin.so. See apps/testsuite/dependent.cpp.
+constexpr const char *kDependent = "libtestdependent.so";
 constexpr const char *kVulkanLoader = "libvulkan.so.1";
 
 int report(const char *what) {
@@ -192,6 +195,18 @@ int desktop::testRuntimeObjects() {
   }
   failures += said("dlsym did not say why a local object was not found globally");
 
+  // A second local open whose object needs the first. The plugin is in the first open's group and
+  // not global, and must still be what this object binds to.
+  auto *dependent = dlopen(kDependent, RTLD_NOW);
+  if (!dependent) {
+    failures += report("an object needing a locally opened object could not be opened");
+  } else {
+    auto *dependentAnswer = reinterpret_cast<int (*)()>(dlsym(dependent, "dependentAnswer"));
+    if (!dependentAnswer || (dependentAnswer() != 43)) {
+      failures += report("an object did not reach a dependency another local open placed");
+    }
+  }
+
   // And now with it, which promotes what is already there rather than placing a second copy.
   auto *shared = dlopen(kPlugin, RTLD_NOW | RTLD_GLOBAL);
   if (shared != handle) {
@@ -222,6 +237,12 @@ int desktop::testRuntimeObjects() {
 
   if (atPath == handle) {
     failures += report("an object opened by path answered with the handle of one opened by soname");
+  }
+
+  // The same path again names the same object, as a soname does.
+  auto *atPathAgain = dlopen(kPluginPath, RTLD_NOW);
+  if (atPathAgain != atPath) {
+    failures += report("opening the same path twice answered with two different handles");
   }
 
   auto *copy = reinterpret_cast<int (*)()>(dlsym(atPath, "pluginAnswer"));
@@ -270,6 +291,7 @@ int desktop::testRuntimeObjects() {
   }
 
   if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(atPath) || dlclose(self) ||
+      (atPathAgain && dlclose(atPathAgain)) || (dependent && dlclose(dependent)) ||
       (vulkan && dlclose(vulkan))) {
     failures += report("closing an open handle failed");
   }

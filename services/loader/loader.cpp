@@ -1411,7 +1411,7 @@ public:
     std::unique_ptr<MappedImage> file;
     auto byPath = name.find('/') != std::string::npos;
     for (const auto &object : launched.objects) {
-      byPath = byPath && (object.name != name);
+      byPath = byPath && (object.path != name);
     }
 
     if (byPath) {
