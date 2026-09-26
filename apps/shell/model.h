@@ -109,7 +109,6 @@ public:
   // than acting, since it may have been pressed accidentally.
   ui::Element dialogView() {
     std::vector<ui::Element> children;
-    children.push_back(ui::label("asked", "The power button was pressed."));
     for (auto &action : actions(true, kDialogWidth)) {
       children.push_back(std::move(action));
     }
