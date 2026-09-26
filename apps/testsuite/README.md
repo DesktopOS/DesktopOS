@@ -44,10 +44,11 @@ Host compositor and UI tests cover local calculations. [Window integration
 tests](window.cpp) additionally exercise protocol ordering, buffer leases, and
 presentation completion; successful drawing alone does not check those contracts.
 
-`useVulkan` and the [Graphite test](graphite.cpp) read `graphics=` from the boot command
-line. With `tools/run.py --graphics vulkan` they require a working Venus device: a fenced
-submission from [vkinfo](../vulkan/vkinfo.cpp), and Graphite drawing that matches the CPU.
-Otherwise they require both to report no device cleanly.
+`useVulkan`, the [GPU threads test](gpu.cpp) and the [Graphite test](graphite.cpp) read
+`graphics=` from the boot command line. With `tools/run.py --graphics vulkan` they require a
+working Venus device: a fenced submission from [vkinfo](../vulkan/vkinfo.cpp), libgpu calls
+from four threads at once all succeeding, and Graphite drawing that matches the CPU.
+Otherwise they require each to report no device cleanly.
 
 Some older probes only log observed values without making mismatches fail the
 suite. Do not treat incidental execution by another test as equivalent coverage:

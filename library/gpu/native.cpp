@@ -19,16 +19,46 @@
 #include <service_registry.rpc.h>
 
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
+namespace {
+struct Completion;
+} // namespace
+
+// Every RPC runs on `executor`, which whichever thread is making a call drives while no other
+// thread is: an uncontended call runs on its own thread, as a single-threaded client would. A call
+// made while another thread drives is queued to that driver, which runs it alongside its own, and
+// its thread waits for it alone. When the driver's own call ends with others outstanding, one of
+// their threads takes over. See call().
 struct desktop_gpu {
   desktop::base::Executor executor;
-  std::mutex calls;
+
+  // Guards the fields below it, up to epoch.
+  std::mutex lock;
+
+  // Calls not yet started on the executor, and whether a packet has been sent to wake the driver
+  // for them.
+  std::vector<std::function<void()>> queued;
+  bool woken = false;
+
+  // Whether a thread is driving the executor, and how many calls are queued or running.
+  bool driving = false;
+  uint32_t outstanding = 0;
+
+  // A futex word changed whenever a call ends or the driver stops driving, which is what a waiting
+  // thread waits for.
+  int epoch = 0;
+
+  // The driver's own call, whose end stops the executor. Used only by the driving thread.
+  Completion *driverCall = nullptr;
+
   std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Gpu::Client> client;
@@ -66,10 +96,37 @@ struct desktop_gpu_resource {
 
 namespace {
 
-desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
+// One call's end, signaled by its task on the driving thread and waited for by the thread that made
+// the call.
+struct Completion {
+  explicit Completion(desktop_gpu &gpu) : gpu(gpu) {}
+
+  // The caller may return as soon as `done` is set, so nothing here is touched after it.
+  void signal() {
+    auto &owner = gpu;
+    auto mine = owner.driverCall == this;
+    {
+      std::lock_guard held(owner.lock);
+      --owner.outstanding;
+    }
+    __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    if (mine) {
+      owner.executor.stop();
+    }
+    __atomic_fetch_add(&owner.epoch, 1, __ATOMIC_RELEASE);
+    desktop::base::futexWake(&owner.epoch, std::numeric_limits<size_t>::max());
+  }
+
+  bool finished() const { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
+
+  desktop_gpu &gpu;
+  int done = 0;
+};
+
+desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay, Completion &done) {
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
-    gpu.executor.stop();
+    done.signal();
     co_return;
   }
 
@@ -85,7 +142,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
     desktop::base::logWarning("Opening the device registry for GPU access failed with %ld.",
                               static_cast<long>(devices.status()));
     registryTransport.stop();
-    gpu.executor.stop();
+    done.signal();
     co_return;
   }
 
@@ -103,7 +160,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
                               static_cast<long>(display.status()));
     devicesTransport.stop();
     registryTransport.stop();
-    gpu.executor.stop();
+    done.signal();
     co_return;
   }
 
@@ -118,7 +175,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
     displayTransport.stop();
     devicesTransport.stop();
     registryTransport.stop();
-    gpu.executor.stop();
+    done.signal();
     co_return;
   }
 
@@ -147,11 +204,11 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay) {
   displayTransport.stop();
   devicesTransport.stop();
   registryTransport.stop();
-  gpu.executor.stop();
+  done.signal();
 }
 
 desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t timelines,
-                                  desktop_gpu_context *&result) {
+                                  desktop_gpu_context *&result, Completion &done) {
   auto request = gpu.client->createContextRequest();
   request.setName(name);
   request.setTimelines(timelines);
@@ -170,7 +227,7 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
     } catch (const std::exception &error) {
       desktop::base::logWarning("Mapping GPU context %s's progress page failed: %s", name,
                                 error.what());
-      gpu.executor.stop();
+      done.signal();
       co_return;
     }
     context->channel = std::make_unique<desktop::base::Channel>(
@@ -184,22 +241,22 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
     desktop::base::logWarning("Creating GPU context %s failed with %ld.", name,
                               static_cast<long>(created.status()));
   }
-  gpu.executor.stop();
+  done.signal();
 }
 
-desktop::base::Task destroyContext(desktop_gpu_context &context, bool &okay) {
+desktop::base::Task destroyContext(desktop_gpu_context &context, bool &okay, Completion &done) {
   auto destroyed = co_await context.client->destroyRequest().send();
   okay = destroyed.ok();
   if (!okay) {
     desktop::base::logWarning("Destroying a GPU context failed with %ld.",
                               static_cast<long>(destroyed.status()));
   }
-  context.gpu->executor.stop();
+  done.signal();
 }
 
 desktop::base::Task submit(desktop_gpu_context &context, const void *command, size_t size,
                            uint32_t timeline, const uint64_t *dependencies, size_t dependencyCount,
-                           uint64_t &completion, bool &okay) {
+                           uint64_t &completion, bool &okay, Completion &done) {
   auto request = context.client->submitRequest();
   request.setCommand(capnp::Data::Reader(static_cast<const uint8_t *>(command), size));
   request.setTimeline(static_cast<uint8_t>(timeline));
@@ -216,11 +273,12 @@ desktop::base::Task submit(desktop_gpu_context &context, const void *command, si
                               static_cast<unsigned long long>(size), timeline,
                               static_cast<long>(submitted.status()));
   }
-  context.gpu->executor.stop();
+  done.signal();
 }
 
 desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory, uint32_t flags,
-                                   uint64_t blobId, uint64_t size, desktop_gpu_resource *&result) {
+                                   uint64_t blobId, uint64_t size, desktop_gpu_resource *&result,
+                                   Completion &done) {
   auto request = context.client->createBlobRequest();
   request.setMemory(memory);
   request.setFlags(flags);
@@ -231,7 +289,7 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     desktop::base::logWarning("Creating a %llu-byte GPU blob in memory class %u failed with %ld.",
                               static_cast<unsigned long long>(size), memory,
                               static_cast<long>(created.status()));
-    context.gpu->executor.stop();
+    done.signal();
     co_return;
   }
 
@@ -258,20 +316,21 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     }
     resource->transport->stop();
   }
-  context.gpu->executor.stop();
+  done.signal();
 }
 
-desktop::base::Task destroyResource(desktop_gpu_resource &resource, bool &okay) {
+desktop::base::Task destroyResource(desktop_gpu_resource &resource, bool &okay, Completion &done) {
   auto destroyed = co_await resource.client->destroyRequest().send();
   okay = destroyed.ok();
   if (!okay) {
     desktop::base::logWarning("Destroying a GPU blob failed with %ld.",
                               static_cast<long>(destroyed.status()));
   }
-  resource.context->gpu->executor.stop();
+  done.signal();
 }
 
-desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested, bool &okay) {
+desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested, bool &okay,
+                                Completion &done) {
   auto mapped = co_await resource.client->mapRequest().send();
   if (mapped.ok() && mapped.results().getSize() == resource.size) {
     try {
@@ -296,17 +355,144 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
   } else {
     desktop::base::logWarning("The GPU blob mapping has the wrong size.");
   }
-  resource.context->gpu->executor.stop();
+  done.signal();
 }
 
-desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay) {
+desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay, Completion &done) {
   auto unmapped = co_await resource.client->unmapRequest().send();
   okay = unmapped.ok();
   if (!okay) {
     desktop::base::logWarning("Revoking a GPU blob mapping failed with %ld.",
                               static_cast<long>(unmapped.status()));
   }
-  resource.context->gpu->executor.stop();
+  done.signal();
+}
+
+// Runs plain work on the executor thread, for what must not race the transports: stopping them and
+// destroying the objects that hold them.
+desktop::base::Task perform(std::function<void()> work, Completion &done) {
+  work();
+  done.signal();
+  co_return;
+}
+
+// Starts the queued calls. Runs on the driving thread.
+void startQueued(desktop_gpu &gpu) {
+  std::vector<std::function<void()>> taken;
+  {
+    std::lock_guard held(gpu.lock);
+    taken.swap(gpu.queued);
+    gpu.woken = false;
+  }
+
+  for (auto &start : taken) {
+    start();
+  }
+}
+
+// A packet from a thread that queued a call while this one drives. It belongs to no binding, so the
+// executor hands it here.
+void takeQueued(const desktop::PortPacket &packet) {
+  if (packet.type == desktop::PortPacket::Type::kUser) {
+    startQueued(*reinterpret_cast<desktop_gpu *>(packet.key));
+  }
+}
+
+// Drives the executor until `mine` ends, running every call queued meanwhile, then leaves the
+// executor to a waiting thread if calls are still outstanding.
+void drive(desktop_gpu &gpu, Completion &mine) {
+  gpu.driverCall = &mine;
+  for (;;) {
+    startQueued(gpu);
+    if (mine.finished()) {
+      break;
+    }
+    gpu.executor.run(takeQueued);
+    if (mine.finished()) {
+      break;
+    }
+  }
+  gpu.driverCall = nullptr;
+
+  auto others = false;
+  {
+    std::lock_guard held(gpu.lock);
+    gpu.driving = false;
+    others = gpu.outstanding != 0;
+  }
+
+  if (others) {
+    __atomic_fetch_add(&gpu.epoch, 1, __ATOMIC_RELEASE);
+    desktop::base::futexWake(&gpu.epoch, std::numeric_limits<size_t>::max());
+  }
+}
+
+// Makes one call: `make` builds its task on the driving thread, and this returns once the task has
+// signaled. Calls from one thread run in order; calls from different threads overlap.
+void call(desktop_gpu &gpu, const std::function<desktop::base::Task(Completion &)> &make) {
+  Completion done(gpu);
+  auto leading = false;
+  auto wake = false;
+  {
+    std::lock_guard held(gpu.lock);
+    gpu.queued.push_back([&gpu, &make, &done] { gpu.executor.spawn(make(done)); });
+    ++gpu.outstanding;
+    if (!gpu.driving) {
+      gpu.driving = true;
+      leading = true;
+    } else {
+      wake = !std::exchange(gpu.woken, true);
+    }
+  }
+
+  // One packet per batch, so a burst of calls cannot fill the port.
+  if (wake) {
+    desktop::PortPacket packet{};
+    packet.key = reinterpret_cast<uintptr_t>(&gpu);
+    packet.type = desktop::PortPacket::Type::kUser;
+    auto status = desktop::base::portSend(gpu.executor.port(), &packet);
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("Waking the thread driving GPU calls failed with %ld.",
+                              static_cast<long>(status));
+      std::terminate();
+    }
+  }
+
+  while (!leading) {
+    // Read first, so a change after the checks below ends the wait.
+    auto epoch = __atomic_load_n(&gpu.epoch, __ATOMIC_ACQUIRE);
+    if (done.finished()) {
+      return;
+    }
+
+    {
+      std::lock_guard held(gpu.lock);
+      if (!gpu.driving) {
+        gpu.driving = true;
+        leading = true;
+        break;
+      }
+    }
+
+    desktop::base::futexWait(&gpu.epoch, epoch, -1);
+  }
+
+  drive(gpu, done);
+}
+
+// Stops every transport, then runs what stopping them queued. Called with no other call in flight,
+// so nothing is left for another thread to drive.
+void stopCalls(desktop_gpu &gpu) {
+  call(gpu, [&gpu](Completion &done) {
+    return perform(
+        [&gpu] {
+          if (gpu.transport) {
+            gpu.transport->stop();
+          }
+        },
+        done);
+  });
+  gpu.executor.drain();
 }
 
 } // namespace
@@ -318,12 +504,9 @@ desktop_gpu *desktop_gpu_open() {
   }
 
   bool okay = false;
-  gpu->executor.spawn(openGpu(*gpu, okay));
-  gpu->executor.run();
+  call(*gpu, [&](Completion &done) { return openGpu(*gpu, okay, done); });
   if (!okay) {
-    if (gpu->transport) {
-      gpu->transport->stop();
-    }
+    stopCalls(*gpu);
     return nullptr;
   }
   return gpu.release();
@@ -333,12 +516,7 @@ void desktop_gpu_close(desktop_gpu *gpu) {
   if (!gpu) {
     return;
   }
-  {
-    std::lock_guard held(gpu->calls);
-    if (gpu->transport) {
-      gpu->transport->stop();
-    }
-  }
+  stopCalls(*gpu);
   delete gpu;
 }
 
@@ -346,7 +524,6 @@ int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *cap
   if (!gpu || !capabilities) {
     return -1;
   }
-  std::lock_guard held(gpu->calls);
   capabilities->device = gpu->device.c_str();
   capabilities->capset = gpu->capset.data();
   capabilities->capset_size = gpu->capset.size();
@@ -362,10 +539,8 @@ desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *na
   if (!gpu || !name || !timelines || timelines > gpu->maxTimelines) {
     return nullptr;
   }
-  std::lock_guard held(gpu->calls);
   desktop_gpu_context *context = nullptr;
-  gpu->executor.spawn(createContext(*gpu, name, timelines, context));
-  gpu->executor.run();
+  call(*gpu, [&](Completion &done) { return createContext(*gpu, name, timelines, context, done); });
   return context;
 }
 
@@ -374,12 +549,16 @@ void desktop_gpu_context_destroy(desktop_gpu_context *context) {
     return;
   }
   auto &gpu = *context->gpu;
-  std::lock_guard held(gpu.calls);
   bool okay = false;
-  gpu.executor.spawn(destroyContext(*context, okay));
-  gpu.executor.run();
-  context->transport->stop();
-  delete context;
+  call(gpu, [&](Completion &done) { return destroyContext(*context, okay, done); });
+  call(gpu, [&](Completion &done) {
+    return perform(
+        [context] {
+          context->transport->stop();
+          delete context;
+        },
+        done);
+  });
 }
 
 int desktop_gpu_submit(desktop_gpu_context *context, const void *command, size_t size,
@@ -389,12 +568,11 @@ int desktop_gpu_submit(desktop_gpu_context *context, const void *command, size_t
       (dependencyCount && !dependencies)) {
     return -1;
   }
-  auto &gpu = *context->gpu;
-  std::lock_guard held(gpu.calls);
   bool okay = false;
-  gpu.executor.spawn(
-      submit(*context, command, size, timeline, dependencies, dependencyCount, *completion, okay));
-  gpu.executor.run();
+  call(*context->gpu, [&](Completion &done) {
+    return submit(*context, command, size, timeline, dependencies, dependencyCount, *completion,
+                  okay, done);
+  });
   return okay ? 0 : -1;
 }
 
@@ -403,11 +581,10 @@ desktop_gpu_resource *desktop_gpu_resource_create(desktop_gpu_context *context, 
   if (!context || !size) {
     return nullptr;
   }
-  auto &gpu = *context->gpu;
-  std::lock_guard held(gpu.calls);
   desktop_gpu_resource *resource = nullptr;
-  gpu.executor.spawn(createResource(*context, memory, flags, blobId, size, resource));
-  gpu.executor.run();
+  call(*context->gpu, [&](Completion &done) {
+    return createResource(*context, memory, flags, blobId, size, resource, done);
+  });
   return resource;
 }
 
@@ -419,12 +596,16 @@ void desktop_gpu_resource_destroy(desktop_gpu_resource *resource) {
     (void)desktop_gpu_resource_unmap(resource);
   }
   auto &gpu = *resource->context->gpu;
-  std::lock_guard held(gpu.calls);
   bool okay = false;
-  gpu.executor.spawn(destroyResource(*resource, okay));
-  gpu.executor.run();
-  resource->transport->stop();
-  delete resource;
+  call(gpu, [&](Completion &done) { return destroyResource(*resource, okay, done); });
+  call(gpu, [&](Completion &done) {
+    return perform(
+        [resource] {
+          resource->transport->stop();
+          delete resource;
+        },
+        done);
+  });
 }
 
 uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *resource) {
@@ -435,11 +616,9 @@ void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, si
   if (!resource || resource->address) {
     return nullptr;
   }
-  auto &gpu = *resource->context->gpu;
-  std::lock_guard held(gpu.calls);
   bool okay = false;
-  gpu.executor.spawn(mapResource(*resource, address, okay));
-  gpu.executor.run();
+  call(*resource->context->gpu,
+       [&](Completion &done) { return mapResource(*resource, address, okay, done); });
   if (!okay) {
     return nullptr;
   }
@@ -453,14 +632,12 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   if (!resource || !resource->address) {
     return resource ? 0 : -1;
   }
-  auto &gpu = *resource->context->gpu;
-  std::lock_guard held(gpu.calls);
   resource->address = nullptr;
   resource->mapping = {};
   resource->pages = {};
   bool okay = false;
-  gpu.executor.spawn(unmapResource(*resource, okay));
-  gpu.executor.run();
+  call(*resource->context->gpu,
+       [&](Completion &done) { return unmapResource(*resource, okay, done); });
   return okay ? 0 : -1;
 }
 

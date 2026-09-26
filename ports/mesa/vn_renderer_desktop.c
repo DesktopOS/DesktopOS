@@ -31,8 +31,8 @@ struct desktop_renderer {
   struct desktop_gpu_capabilities capabilities;
   struct vn_renderer_shmem_cache shmem_cache;
 
-  /* Submissions whose syncs are set once the driver reports them complete, in submission order.
-   * Guarded by pending_lock, as is each sync's membership in them. */
+  /* Submissions whose syncs are set once the driver reports them complete. Guarded by
+   * pending_lock, as is each sync's membership in them. */
   simple_mtx_t pending_lock;
   struct list_head pending;
   bool lost;
@@ -73,6 +73,16 @@ static size_t desktop_aligned_size(const struct desktop_renderer *renderer, size
   return (size + alignment - 1) & ~(alignment - 1);
 }
 
+/* Raises a sync to a completed submission's value. Submissions from different threads can
+ * complete in either order, and a sync's value only moves forward except by reset or write. */
+static void desktop_sync_raise(struct desktop_sync *sync, uint64_t value) {
+  uint_fast64_t current = atomic_load_explicit(&sync->value, memory_order_relaxed);
+  while (current < value &&
+         !atomic_compare_exchange_weak_explicit(&sync->value, &current, value, memory_order_release,
+                                                memory_order_relaxed))
+    ;
+}
+
 /* Applies the sync values of every submission that has completed. Returns false once the
  * context is lost. */
 static bool desktop_retire(struct desktop_renderer *desktop) {
@@ -89,7 +99,7 @@ static bool desktop_retire(struct desktop_renderer *desktop) {
 
     for (uint32_t i = 0; i < pending->count; i++) {
       if (pending->syncs[i])
-        atomic_store_explicit(&pending->syncs[i]->value, pending->values[i], memory_order_release);
+        desktop_sync_raise(pending->syncs[i], pending->values[i]);
     }
     list_del(&pending->link);
     free(pending);
@@ -132,20 +142,20 @@ static VkResult desktop_submit(struct vn_renderer *renderer,
     }
   }
 
-  /* Queued and recorded under the lock, so pending stays in submission order. */
-  simple_mtx_lock(&desktop->pending_lock);
+  /* Queued without the lock, so other threads' submits and waits proceed meanwhile. Recorded
+   * after: a submission that completes first is found complete at the next retire. */
   uint64_t completion = 0;
-  const int failed = desktop_gpu_submit(desktop->context, batch->cs_data, batch->cs_size,
-                                        batch->ring_idx, NULL, 0, &completion);
-  if (!failed && pending) {
-    pending->completion = completion;
-    list_addtail(&pending->link, &desktop->pending);
-  }
-  simple_mtx_unlock(&desktop->pending_lock);
-
-  if (failed) {
+  if (desktop_gpu_submit(desktop->context, batch->cs_data, batch->cs_size, batch->ring_idx, NULL, 0,
+                         &completion)) {
     free(pending);
     return VK_ERROR_DEVICE_LOST;
+  }
+
+  if (pending) {
+    pending->completion = completion;
+    simple_mtx_lock(&desktop->pending_lock);
+    list_addtail(&pending->link, &desktop->pending);
+    simple_mtx_unlock(&desktop->pending_lock);
   }
   return VK_SUCCESS;
 }

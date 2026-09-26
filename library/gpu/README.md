@@ -1,8 +1,22 @@
 # Native GPU client
 
 `libgpu.so` is the C boundary between rendering ports and the DesktopOS GPU
-service. It opens `display/0`, obtains its accelerator capability and serializes
-RPC calls on a private executor. `desktop_gpu_submit` returns once the command is queued.
+service. It opens `display/0` and obtains its accelerator capability. Calls may be
+made from any thread. Each `desktop_gpu` has one executor for its RPCs, driven by
+whichever thread is making a call while no other thread is, so a call nothing else
+contends with runs on its own thread with no hand-off. A call made while another
+thread drives is queued to that driver, which runs it alongside its own, and the
+calling thread waits for its answer alone; calls from different threads are in flight
+together. When the driver's own call ends with others outstanding, one of their
+threads takes over. Calls from one thread stay in order.
+
+The alternative, a thread of its own running the executor, measured about twice as
+slow for single-threaded clients under TCG, since every call then costs two extra
+thread wakeups: on 2026-09-26, 20 queued frames of the
+[Graphite test](../../apps/testsuite/graphite.cpp) took 71 ms that way and 38 ms this
+way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
+
+`desktop_gpu_submit` returns once the command is queued.
 `desktop_gpu_completed` reads the context's progress page, sending no message, and
 `desktop_gpu_wait_progress` blocks on it until a submission completes; see the
 [GPU service](../../drivers/gpu.md). Contexts and resources are opaque process-local

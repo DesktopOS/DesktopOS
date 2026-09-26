@@ -128,6 +128,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testGraphite(bool accelerated);
+int testGpuThreads(bool accelerated);
 } // namespace desktop
 
 // System integration tests, running in a dynamically linked process built by Loader.
@@ -16057,6 +16058,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVulkan", useVulkan)) {
+    return result;
+  }
+
+  if (auto result = runTest("GPU threads", [] {
+        return desktop::testGpuThreads(bootOption("graphics", "auto") == "vulkan");
+      })) {
     return result;
   }
 

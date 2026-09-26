@@ -192,6 +192,7 @@ program_sources += {
     'testsuite/objects.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',
+    'testsuite/gpu.cpp',
     '../services/compositor/scene.cpp',
     '../services/console/screen.cpp',
     'ui-demo/drawing.cpp',
@@ -204,7 +205,7 @@ program_sources += {
 # TestSuite draws into its own window, which makes the compositor's behavior checkable with two
 # clients rather than one. font is for drawing captions with compositor_frame_source above, and ui
 # for the console font the Console's screen takes from ui::Appearance.
-program_libraries += {'TestSuite': ['window', 'font', 'skia', 'drawing', 'settings', 'ui']}
+program_libraries += {'TestSuite': ['window', 'font', 'skia', 'drawing', 'settings', 'ui', 'gpu']}
 
 # Both sides of an interface name it: the test service serves testservice, the Loader serves loader
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
