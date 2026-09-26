@@ -933,8 +933,19 @@ int tests(const char *output) {
     tree.key(ui::Key::Space);
     check(tree.press(250, other.y + 2) && tree.opened().empty() && tree.pressed().empty(),
           "a press outside the list only closes it");
+    // The open list covers the button, so neither it nor anything beside the list hovers.
+    tree.hover(other.x + 2, other.y + 2);
+    check(tree.hovered() == "other", "the button hovers while the list is closed");
     tree.key(ui::Key::Space);
+    check(tree.hovered().empty(), "opening the list drops the hover it covers");
+    tree.hover(250, other.y + 2);
+    check(tree.hovered().empty(), "and nothing outside the list hovers while it is open");
+    auto box = tree.find("pick")->bounds;
+    check(tree.hover(box.x + 2, box.y + 2) && tree.hovered() == "pick",
+          "but its own box still does");
     check(tree.cancel() && tree.opened().empty(), "losing focus or input closes the list");
+    check(tree.hover(other.x + 2, other.y + 2) && tree.hovered() == "other",
+          "and hover follows the pointer again once it closes");
 
     // A window too short for every row shows as many as fit and scrolls to the highlight.
     tree.layout(300, 8 + 22 + 2 + 3 * 18 + 8);

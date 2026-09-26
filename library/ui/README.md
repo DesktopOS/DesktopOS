@@ -101,7 +101,9 @@ changed, so callers repaint on a crossing rather than on every motion report.
 `Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
 Hover is independent of window focus and clears when its control is removed or
 disabled. While the pointer holds a press, only the held control can be hovered, so nothing else
-lights up under a pointer dragged off it. Buttons draw a flat outline at rest, a raised
+lights up under a pointer dragged off it. While a combo box's list is open, only that box can be
+hovered: the list covers what is below it and a press anywhere else only closes it, so nothing
+there lights up or sets the cursor until the pointer moves after the list closes. Buttons draw a flat outline at rest, a raised
 bevel while hovered and a sunken one while held by Space or by the pointer over them, all the
 same width, so a button does not move or change size; a held button's label moves one
 unit down and right. Checkboxes and text fields darken their outline instead of raising,

@@ -747,6 +747,9 @@ bool Tree::open(Node &combo) {
   }
   focus_ = combo.element.id;
   opened_ = combo.element.id;
+  if (hovered_ != opened_) {
+    hovered_.clear();
+  }
   auto found = std::find(choices.begin(), choices.end(), combo.element.text.get());
   highlight_ = found == choices.end() ? 0 : static_cast<size_t>(found - choices.begin());
   first_ = highlight_;
@@ -995,6 +998,11 @@ bool Tree::hover(float x, float y) {
   auto node = hit(root_, x, y, false);
   auto id = node ? node->element.id : Id{};
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
+    id.clear();
+  }
+  // An open list is drawn over the controls and takes every press, so only its own box, which a
+  // press closes it on, can be hovered.
+  if (!opened_.empty() && id != opened_) {
     id.clear();
   }
   return exchangeHover(std::move(id)) || barChanged || listChanged || sunkChanged;

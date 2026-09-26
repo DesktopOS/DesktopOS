@@ -280,7 +280,10 @@ public:
   // only repaint on a change. Hover follows the pointer, not the keyboard: it survives focus loss
   // and is only cleared when the pointer leaves or queued input was lost. While the pointer holds a
   // press, only the held control can be hovered, so nothing else lights up under a pointer dragged
-  // off it. Leaving also cancels a press the pointer holds.
+  // off it. While a combo box's list is open, only that box can be hovered, so nothing the list
+  // covers or the next press would only close it over lights up or sets the cursor; hover returns
+  // with the pointer's next move after the list closes. Leaving also cancels a press the pointer
+  // holds.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
