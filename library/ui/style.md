@@ -77,11 +77,13 @@ with 5 × 3 arrows 3 in on every side.
 rule is `pointedRule` under the pointer, and the fill is `face` while pressed. The tick is 8 × 8, 3
 in; the radio dot is 6, 4 in.
 
-**Scroll bar.** 15 wide. Arrow buttons 15 × 16 in `face`, with a 7 × 4 arrow 4 in from the sides
-and 6 from top and bottom. The channel is `latched`. The thumb is inset one unit from each side,
-13 wide, in `scrollThumb`; its length is the visible fraction of the content, at least 8. While
-the pointer is anywhere on the bar, both arrows raise and the thumb turns `scrollThumbPointed`. A
-pressed arrow sinks.
+**Scroll bar.** 15 wide, in `latched`. Each end has a 15 × 16 arrow area holding a 13 × 14
+button in `face`, inset one unit so the channel shows around it. The button's arrow is a smooth
+block arrow, 7 × 7: a 7 × 4 head over a 3 × 3 stem, 3 in from the sides and ends. The thumb is
+inset one unit from each side, 13 wide, in `scrollThumb`; its length is the visible fraction of
+the content, at least 8. While the pointer is anywhere on the bar, both buttons raise and the thumb
+turns `scrollThumbPointed`. A pressed arrow sinks while the pointer is over it, and repeats after
+400 ms and every 50 ms after that.
 
 **Trackbar.** A four-unit sunken channel in `latched` and an 11 × 17 pointed thumb, with a rule at
 rest and a raise when pointed at. Ticks fall on the thumb's centre column.
@@ -141,7 +143,7 @@ describes the pipeline.
 - **Combo box list.** The list is drawn inside the window, so it shows only as many rows as fit
   below the box, with a scroll bar for the rest. An overlay window would let it extend past the
   window's edge.
-- **Scroll bar.** A held arrow moves once rather than repeating.
+- **Scroll bar.** A held press on the channel moves one page rather than repeating.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** The font library has no family lookup, so `fonts.*.family` accepts only

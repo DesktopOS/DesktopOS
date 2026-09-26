@@ -1000,8 +1000,27 @@ int tests(const char *output) {
     check(tree.press(bar.down.x + 2, bar.down.y + 2) && tree.find("list")->offset == 18 &&
               tree.scrollPart() == ui::ScrollPart::Down,
           "the down arrow moves a row and is held");
-    check(tree.release(bar.down.x + 2, bar.down.y + 2) && tree.scrollHeld().empty(),
+    check(tree.repeating() && tree.arrowSunk() && tree.repeat() && tree.find("list")->offset == 36,
+          "a held arrow repeats");
+    tree.update(view());
+    check(tree.repeating(), "an update keeps the arrow held");
+    check(tree.hover(bar.channel.x + 2, bar.channel.y + 30) && !tree.arrowSunk() &&
+              !tree.repeat() && tree.find("list")->offset == 36,
+          "off the arrow, it rises and pauses");
+    check(tree.hover(bar.down.x + 2, bar.down.y + 2) && tree.repeat() &&
+              tree.find("list")->offset == 54,
+          "and back on it, carries on");
+    check(tree.release(bar.down.x + 2, bar.down.y + 2) && tree.scrollHeld().empty() &&
+              !tree.repeating(),
           "and lets go on release");
+    tree.press(bar.up.x + 2, bar.up.y + 2);
+    while (tree.repeat()) {
+    }
+    check(tree.find("list")->offset == 0 && tree.repeating(),
+          "repeating stops moving at the end, while still held");
+    tree.release(bar.up.x + 2, bar.up.y + 2);
+    tree.press(bar.down.x + 2, bar.down.y + 2);
+    tree.release(bar.down.x + 2, bar.down.y + 2);
 
     bar = ui::ScrollBar::of(*tree.find("list"));
     float grab = bar.thumb.y + 2;

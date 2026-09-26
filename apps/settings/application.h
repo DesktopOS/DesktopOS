@@ -76,6 +76,7 @@ public:
       fail("Could not load the Settings font.");
       co_return;
     }
+    repeatTimer_ = base::Timer::create();
     invalidate();
     executor_.spawn(render());
     executor_.spawn(input());
@@ -87,6 +88,7 @@ public:
     form.lifetime.cancel();
     window_.stop();
     timer_.close();
+    repeatTimer_.close();
     changed_.set();
     if (!work) {
       executor_.stop();
@@ -175,8 +177,33 @@ private:
           invalidate();
         }
       }
+      // A newly held scroll arrow starts the repeat's first, longer delay.
+      if (running_ && tree.repeating() && !repeatHeld_) {
+        repeatTimer_.set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatDelay);
+        if (!repeatWaiting_) {
+          executor_.spawn(repeat());
+        }
+      }
+      repeatHeld_ = tree.repeating();
       co_await followCursor();
     }
+  }
+  // Scrolls again on ScrollBar's schedule while an arrow is held. Only one runs at a time; a new
+  // hold rearms its timer rather than starting another.
+  base::Task repeat() {
+    Work held(*this);
+    repeatWaiting_ = true;
+    while (running_) {
+      auto status = co_await base::Awaitable(executor_, repeatTimer_.handle());
+      if (!running_ || status != SystemCallError::kSuccess || !tree.repeating()) {
+        break;
+      }
+      if (tree.repeat()) {
+        invalidate();
+      }
+      repeatTimer_.set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatInterval);
+    }
+    repeatWaiting_ = false;
   }
   base::Task configure() {
     Work held(*this);
@@ -323,6 +350,8 @@ private:
   window::Window window_;
   Wake changed_;
   base::Timer timer_;
+  base::Timer repeatTimer_;
+  bool repeatHeld_ = false, repeatWaiting_ = false;
   ui::Input input_;
   std::string_view cursor_;
   ui::Appearance appearance_;

@@ -628,8 +628,8 @@ ScrollBar ScrollBar::in(Rect b, float content, float offset) {
   result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
   return result;
 }
-// A press on a scroll bar: an arrow moves a row, the channel either side of the thumb a page, and
-// the thumb is held for dragging.
+// A press on a scroll bar: an arrow moves a row and is held so repeat() can move more, the channel
+// either side of the thumb a page, and the thumb is held for dragging.
 bool Tree::pressBar(float x, float y) {
   auto node = barAt(root_, x, y);
   if (!node) {
@@ -637,13 +637,12 @@ bool Tree::pressBar(float x, float y) {
   }
   auto bar = ScrollBar::of(*node);
   scrollHeld_ = node->element.id;
-  if (bar.up.contains(x, y)) {
-    scrollPart_ = ScrollPart::Up;
-    node->offset -= kLine;
-  } else if (bar.down.contains(x, y)) {
-    scrollPart_ = ScrollPart::Down;
-    node->offset += kLine;
-  } else if (bar.thumb.contains(x, y)) {
+  if (bar.up.contains(x, y) || bar.down.contains(x, y)) {
+    scrollPart_ = bar.up.contains(x, y) ? ScrollPart::Up : ScrollPart::Down;
+    step();
+    return true;
+  }
+  if (bar.thumb.contains(x, y)) {
     scrollPart_ = ScrollPart::Thumb;
     grab_ = y - bar.thumb.y;
   } else {
@@ -654,6 +653,40 @@ bool Tree::pressBar(float x, float y) {
   layout(width_, height_, padding_);
   return true;
 }
+// The held arrow of the bar a press is holding, or nothing when the press is not on an arrow.
+Rect Tree::heldArrow() const {
+  if (scrollPart_ != ScrollPart::Up && scrollPart_ != ScrollPart::Down) {
+    return {};
+  }
+  ScrollBar bar;
+  if (!opened_.empty() && scrollHeld_ == opened_) {
+    bar = dropDown().bar;
+  } else if (const auto *node = find(scrollHeld_)) {
+    bar = ScrollBar::of(*node);
+  }
+  return scrollPart_ == ScrollPart::Up ? bar.up : bar.down;
+}
+// Moves what the held arrow scrolls by one step: a row of an open list, or kLine units of a
+// region. Returns whether it moved, which it does not at either end.
+bool Tree::step() {
+  bool up = scrollPart_ == ScrollPart::Up;
+  if (!opened_.empty() && scrollHeld_ == opened_) {
+    auto shown = dropDown();
+    const size_t limit = find(opened_)->element.choices.size() - shown.count;
+    first_ = up ? (shown.first > 0 ? shown.first - 1 : 0) : std::min(limit, shown.first + 1);
+    return first_ != shown.first;
+  }
+  auto node = findMutable(scrollHeld_);
+  if (!node) {
+    return false;
+  }
+  float before = node->offset;
+  node->offset += up ? -kLine : kLine;
+  layout(width_, height_, padding_);
+  return node->offset != before;
+}
+bool Tree::arrowSunk() const { return heldArrow().contains(pointerX_, pointerY_); }
+bool Tree::repeat() { return arrowSunk() && step(); }
 bool Tree::dropScroll() {
   if (scrollHeld_.empty()) {
     return false;
@@ -710,8 +743,8 @@ bool Tree::close() {
   return true;
 }
 // A press on an open list's scroll bar, which scrolls the rows as a region's bar scrolls content:
-// an arrow moves a row, the channel a page, and the thumb is held for dragging. The highlight
-// stays.
+// an arrow moves a row and is held, the channel a page, and the thumb is held for dragging. The
+// highlight stays.
 bool Tree::pressListBar(float x, float y) {
   auto shown = dropDown();
   const auto &bar = shown.bar;
@@ -720,12 +753,9 @@ bool Tree::pressListBar(float x, float y) {
   }
   const size_t limit = find(opened_)->element.choices.size() - shown.count;
   scrollHeld_ = opened_;
-  if (bar.up.contains(x, y)) {
-    scrollPart_ = ScrollPart::Up;
-    first_ = shown.first > 0 ? shown.first - 1 : 0;
-  } else if (bar.down.contains(x, y)) {
-    scrollPart_ = ScrollPart::Down;
-    first_ = std::min(limit, shown.first + 1);
+  if (bar.up.contains(x, y) || bar.down.contains(x, y)) {
+    scrollPart_ = bar.up.contains(x, y) ? ScrollPart::Up : ScrollPart::Down;
+    step();
   } else if (bar.thumb.contains(x, y)) {
     scrollPart_ = ScrollPart::Thumb;
     grab_ = y - bar.thumb.y;
@@ -813,6 +843,8 @@ bool Tree::comboKey(Key key) {
   return true;
 }
 bool Tree::press(float x, float y) {
+  pointerX_ = x;
+  pointerY_ = y;
   // With a list open, a press on the list is chosen by its release, a press on the box closes the
   // list again, and a press anywhere else only closes it.
   if (!opened_.empty()) {
@@ -887,6 +919,12 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
+  // A held arrow sinks and repeats only while the pointer is over it, so moving on or off it
+  // repaints.
+  bool wasSunk = arrowSunk();
+  pointerX_ = x;
+  pointerY_ = y;
+  bool sunkChanged = arrowSunk() != wasSunk;
   // A dragged thumb follows the pointer, keeping the point it was taken by under it. An open list's
   // thumb moves its rows, a whole row at a time.
   if (scrollPart_ == ScrollPart::Thumb && !opened_.empty() && scrollHeld_ == opened_) {
@@ -942,7 +980,7 @@ bool Tree::hover(float x, float y) {
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  return exchangeHover(std::move(id)) || barChanged || listChanged;
+  return exchangeHover(std::move(id)) || barChanged || listChanged || sunkChanged;
 }
 bool Tree::unhover() {
   bool dropped = !pressedByKey_ && cancel();

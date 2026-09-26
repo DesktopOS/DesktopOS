@@ -163,13 +163,20 @@ struct Node {
 };
 
 // A scroll region's bar, in the same coordinates as its bounds: 15 units wide at its right edge,
-// with 15 x 16 arrow buttons at each end and between them the channel the thumb moves in. The
-// thumb is inset one unit from each side of the channel, and its length is the visible fraction of
-// the content, at least 8. `shown` is false when everything fits and there is no bar.
+// with 15 x 16 arrow areas at each end and between them the channel the thumb moves in. `up` and
+// `down` are where a press takes the arrow; the button drawn there is inset one unit, so the
+// channel shows around it. The thumb is inset one unit from each side of the channel, and its
+// length is the visible fraction of the content, at least 8. `shown` is false when everything fits
+// and there is no bar.
 struct Export ScrollBar {
   static constexpr float kWidth = 15;
   static constexpr float kArrow = 16;
   static constexpr float kMinimumThumb = 8;
+
+  // A held arrow moves once when pressed, again after kRepeatDelay and then every
+  // kRepeatInterval, in microseconds: Windows' scroll bar timings.
+  static constexpr uint64_t kRepeatDelay = 400000;
+  static constexpr uint64_t kRepeatInterval = 50000;
 
   bool shown = false;
   Rect bar, up, down, channel, thumb;
@@ -291,6 +298,17 @@ public:
   const Id &scrollHeld() const { return scrollHeld_; }
   ScrollPart scrollPart() const { return scrollPart_; }
 
+  // A held arrow keeps scrolling until it is released. The tree has no clock, so its owner calls
+  // repeat() on ScrollBar's schedule for as long as repeating() says an arrow is held. Each call
+  // moves one more step if the pointer is still over the arrow, and returns whether anything
+  // moved; off the arrow, the arrow is drawn raised and repeating pauses until the pointer returns.
+  bool repeating() const {
+    return scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::Down;
+  }
+  bool repeat();
+  // Whether the held arrow is drawn sunken: the pointer is still over it.
+  bool arrowSunk() const;
+
   // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
   // over a text field, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
   std::string_view cursor() const;
@@ -310,6 +328,8 @@ private:
   void revealFocus();
   bool pressBar(float x, float y);
   bool pressListBar(float x, float y);
+  Rect heldArrow() const;
+  bool step();
   bool open(Node &combo);
   bool close();
   bool choose(Node &combo, size_t index);
@@ -328,7 +348,8 @@ private:
   Id scrollPointed_;
   Id scrollHeld_;
   ScrollPart scrollPart_ = ScrollPart::None;
-  float grab_ = 0; // how far down the thumb the drag took hold
+  float grab_ = 0;                    // how far down the thumb the drag took hold
+  float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   float width_ = 0, height_ = 0, padding_ = 8;
   bool active_ = true;

@@ -1,3 +1,4 @@
+#include "include/core/SkPathBuilder.h"
 #include "include/effects/SkDashPathEffect.h"
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,24 @@ void arrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
   }
 }
 
+// A scroll bar's block arrow, 7 wide and 7 tall: a 7 x 4 head over a 3 x 3 stem, pointing up or
+// down, with its top-left corner at `x`, `y`. A path rather than pixels, so the head's slopes are
+// smooth at every scale.
+void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
+  // Rows from the tip: the head widens to 7 over 4, then the stem runs 3 more.
+  const SkPoint outline[] = {{3.5f, 0}, {7, 4}, {5, 4}, {5, 7}, {2, 7}, {2, 4}, {0, 4}};
+  SkPathBuilder path;
+  for (size_t i = 0; i < std::size(outline); ++i) {
+    SkPoint point = {x + outline[i].fX, up ? y + outline[i].fY : y + 7 - outline[i].fY};
+    i == 0 ? path.moveTo(point) : path.lineTo(point);
+  }
+  path.close();
+  SkPaint p;
+  p.setColor(drawing::opaque(color));
+  p.setAntiAlias(true);
+  canvas.drawPath(path.detach(), p);
+}
+
 // A battery, filled in proportion to `level` across the rectangle its picture reserves. A negative
 // level leaves it empty: the firmware did not report a level, which must not look like a flat
 // battery. The charging bolt is drawn over the fill so it reads against both the filled and empty
@@ -134,9 +153,10 @@ struct Writer {
   }
 };
 
-// Encarta 96's bar: face-grey arrow buttons and a flat thumb on the latched channel. While the
-// pointer is anywhere on the bar, both arrows raise and the thumb darkens; a held arrow sinks.
-// `owner` is the scroll region or open combo box the bar belongs to.
+// Encarta 96's bar: face-grey arrow buttons and a flat thumb on the latched channel, the buttons
+// inset one unit so the channel shows around them. While the pointer is anywhere on the bar, both
+// arrows raise and the thumb darkens; a held arrow sinks while the pointer is over it. `owner` is
+// the scroll region or open combo box the bar belongs to.
 void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, const Id &owner,
                    const Colors &colors) {
   if (!bar.shown) {
@@ -145,18 +165,19 @@ void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, con
   bool pointed = tree.scrollPointed() == owner;
   auto part = tree.scrollHeld() == owner ? tree.scrollPart() : ScrollPart::None;
 
-  box(canvas, bar.channel, colors.latched);
+  box(canvas, bar.bar, colors.latched);
   for (auto [where, up] : {std::pair{bar.up, true}, std::pair{bar.down, false}}) {
-    bool sunk = part == (up ? ScrollPart::Up : ScrollPart::Down);
-    box(canvas, where, colors.face);
+    bool sunk = part == (up ? ScrollPart::Up : ScrollPart::Down) && tree.arrowSunk();
+    auto button = inset(where, 1);
+    box(canvas, button, colors.face);
     if (sunk) {
-      sink(canvas, where, colors);
+      sink(canvas, button, colors);
     } else if (pointed) {
-      raise(canvas, where, colors);
+      raise(canvas, button, colors);
     }
     float shift = sunk ? 1 : 0;
-    arrow(canvas, where.x + std::floor((where.width - 7) / 2) + shift,
-          where.y + std::floor((where.height - 4) / 2) + shift, up, colors.text);
+    blockArrow(canvas, button.x + std::floor((button.width - 7) / 2) + shift,
+               button.y + std::floor((button.height - 7) / 2) + shift, up, colors.text);
   }
   bool dark = pointed || part == ScrollPart::Thumb;
   box(canvas, bar.thumb, dark ? colors.scrollThumbPointed : colors.scrollThumb);
