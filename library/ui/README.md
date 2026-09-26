@@ -45,19 +45,30 @@ Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Enter and Space activate buttons and
 checkboxes; repeats do not reactivate them. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
-pointer. Pointer presses activate controls immediately and place a field's caret
-at the end. There is no held button or release-triggered action to become stuck.
+pointer.
+
+A pointer press focuses the control under it. A text field takes the caret, placed at
+the end. Any other control is held: `Tree::release` activates it only if the pointer
+is still over it, so a press dragged off a button and released elsewhere does nothing,
+and dragging back before releasing still counts. The compositor sends a window the
+motion and release that follow a press in it even outside its bounds (see
+[grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
+mid-press. The pointer leaving, the window losing keyboard focus, lost input and the
+held control being removed or disabled each drop the press without activating it,
+so a press cannot stay stuck. Keys still activate on the key press.
 
 `Tree::hover` records the enabled control under the pointer and answers whether that
 changed, so callers repaint on a crossing rather than on every motion report.
 `Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
 Hover is independent of window focus and clears when its control is removed or
-disabled. Buttons draw a flat outline at rest and a raised bevel while hovered, with
-the same width, so a button does not move or change size under the pointer. Checkboxes
-and text fields darken their outline instead, since their fill is the highlight color
-and a bevel's light half would be invisible against it. There is no pressed
-appearance, because a press activates immediately. [The visual style](style.md) describes the look
-these controls are moving to, which does have one.
+disabled. While a press is held, only the held control can be hovered, so nothing else
+lights up under a pointer dragged off it. Buttons draw a flat outline at rest, a raised
+bevel while hovered and a sunken one while held with the pointer over them, all the
+same width, so a button does not move or change size; a held button's label moves one
+unit down and right. Checkboxes and text fields darken their outline instead of raising,
+since their fill is the highlight color and a bevel's light half would be invisible
+against it, and a held checkbox fills with the face color. [The visual style](style.md)
+describes the look these controls are moving to.
 
 ## Icons and alignment
 

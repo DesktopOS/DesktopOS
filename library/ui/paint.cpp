@@ -13,9 +13,9 @@ void box(SkCanvas &canvas, Rect r, uint32_t color, bool stroke = false) {
   p.setStrokeWidth(1);
   canvas.drawRect(rect(r), p);
 }
-// A one-unit ring that reads as raised: light along the top and left, dark along the bottom and
-// right. It sits exactly where the flat outline does, so a control under the pointer pops out
-// without moving or changing size.
+// A one-unit ring, light along the top and left and dark along the bottom and right: raised as
+// given, sunken with the colours swapped. It sits exactly where the flat outline does, so a control
+// under the pointer pops out or sinks without moving or changing size.
 void bevel(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   if (r.width <= 1 || r.height <= 1) {
     return;
@@ -25,12 +25,23 @@ void bevel(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   box(canvas, {r.x, r.y + r.height - 1, r.width, 1}, dark);
   box(canvas, {r.x + r.width - 1, r.y, 1, r.height}, dark);
 }
-// A button's edge: a flat rule at rest and a raised bevel while the pointer is over it.
-void edge(SkCanvas &canvas, Rect r, bool raised) {
-  if (raised) {
+// How a pressable control looks: at rest, under the pointer, or held down with the pointer still on
+// it.
+enum class Look { Rest, Raised, Sunken };
+
+// A button's edge: a flat rule at rest, a raised bevel under the pointer and a sunken one while
+// held.
+void edge(SkCanvas &canvas, Rect r, Look look) {
+  switch (look) {
+  case Look::Raised:
     bevel(canvas, r, theme::background, theme::shadow);
-  } else {
+    break;
+  case Look::Sunken:
+    bevel(canvas, r, theme::shadow, theme::background);
+    break;
+  case Look::Rest:
     bevel(canvas, r, theme::outline, theme::outline);
+    break;
   }
 }
 // A well's edge, used by checkbox boxes and fields. A well cannot be raised: its fill is the
@@ -101,19 +112,24 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   };
   auto color = enabled(e) || e.role == Role::Label ? theme::text : theme::shadow;
   bool focused = tree.active() && tree.focus() == e.id;
-  bool raised = enabled(e) && tree.hovered() == e.id;
+  bool pointed = enabled(e) && tree.hovered() == e.id;
+  bool held = pointed && tree.pressed() == e.id;
+  auto look = held ? Look::Sunken : pointed ? Look::Raised : Look::Rest;
+  // A held button's contents move one unit down and right, so it reads as pushed in.
+  float shift = held ? 1 : 0;
   switch (e.role) {
   case Role::Label:
     drawText(e.label, b.x, b.y + 18, color);
     break;
   case Role::Button:
     box(canvas, b, theme::face);
-    edge(canvas, b, raised);
-    drawText(e.label, b.x + 10, b.y + 21, color);
+    edge(canvas, b, look);
+    drawText(e.label, b.x + 10 + shift, b.y + 21 + shift, color);
     break;
   case Role::Checkbox: {
-    box(canvas, {b.x + 2, b.y + 8, 16, 16}, theme::background);
-    well(canvas, {b.x + 2, b.y + 8, 16, 16}, raised);
+    // A held box fills with the face colour, as Windows 2000's did.
+    box(canvas, {b.x + 2, b.y + 8, 16, 16}, held ? theme::face : theme::background);
+    well(canvas, {b.x + 2, b.y + 8, 16, 16}, pointed);
     if (e.checked.get() && pictures.check) {
       picture(canvas, *pictures.check, {b.x + 2, b.y + 8, 16, 16}, palette(color));
     }
@@ -126,7 +142,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     }
     Rect field{b.x, e.compact ? b.y : b.y + 25, b.width, e.compact ? b.height : 32};
     box(canvas, field, theme::background);
-    well(canvas, field, raised);
+    well(canvas, field, pointed);
     SkAutoCanvasRestore fieldRestore(&canvas, true);
     canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10),
                           std::max(0.0f, field.height - 4)}));
@@ -141,13 +157,15 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     break;
   }
   case Role::Icon: {
-    // The same raised ring as a button, so the picture does not move or resize under the pointer.
-    // An icon with no action is a status display rather than a control: it has no ring and uses the
-    // normal color rather than the greyed one, since greying it would suggest the reading is not
-    // valid.
+    // The same ring as a button, so the picture does not move or resize under the pointer, and the
+    // same one-unit shift while held. An icon with no action is a status display rather than a
+    // control: it has no ring and uses the normal color rather than the greyed one, since greying
+    // it would suggest the reading is not valid.
     if (e.action.valid()) {
-      edge(canvas, b, raised);
+      edge(canvas, b, look);
     }
+    SkAutoCanvasRestore pushed(&canvas, true);
+    canvas.translate(shift, shift);
 
     auto tint = (e.action.valid() && !e.enabled) ? theme::shadow : theme::text;
     if (e.icon == Icon::Battery) {

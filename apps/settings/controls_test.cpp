@@ -24,6 +24,12 @@ void check(bool condition, const char *message) {
   }
 }
 
+// A press and a release in the same place, which is what activates a control.
+bool click(ui::Tree &tree, float x, float y) {
+  bool pressed = tree.press(x, y);
+  return tree.release(x, y) && pressed;
+}
+
 // A schema tree this test owns. Its domains are fixtures, not proposed settings: what is being
 // checked is that each schema shape produces the control it should, so one of each shape has to
 // exist somewhere, and the installed tree declares only what the system actually has.
@@ -178,8 +184,8 @@ void controls() {
   check(tree.focus() == "apps.example.enabled", "checkbox focus survives state update");
 
   // Pressing an enum button is the schema-driven way to set that property.
-  check(tree.pointer(tree.find("apps.example.rotation-90")->bounds.x + 2,
-                     tree.find("apps.example.rotation-90")->bounds.y + 2),
+  check(click(tree, tree.find("apps.example.rotation-90")->bounds.x + 2,
+              tree.find("apps.example.rotation-90")->bounds.y + 2),
         "an enum button takes a click");
   check(rotation->content.get() == "90", "the enum button set its property");
 
@@ -499,7 +505,7 @@ int tests(const char *output) {
     tree.layout(320, 36, 4);
     check(tree.root().bounds.x == 4 && tree.root().bounds.height == 28,
           "compact field fits the bar");
-    check(tree.pointer(12, 12) && tree.text("Console"), "compact field receives launcher input");
+    check(tree.press(12, 12) && tree.text("Console"), "compact field receives launcher input");
     tree.key(ui::Key::Left);
     tree.key(ui::Key::Backspace);
     check(value.get() == "Consoe", "compact field retains native editing");
@@ -527,7 +533,7 @@ int tests(const char *output) {
     auto button = tree.find("launch");
     check(button && button->bounds.width == 80 && button->bounds.height == 28,
           "launch button fits beside the field");
-    check(tree.pointer(button->bounds.x + 2, 15), "launch button receives clicks");
+    check(click(tree, button->bounds.x + 2, 15), "launch button receives clicks");
     model.submit();
     check(launched == std::vector<std::string>{"Console", "Settings"},
           "button and Enter share submission; empty submits do nothing");
@@ -559,7 +565,7 @@ int tests(const char *output) {
     auto icon = tree.find("power")->bounds;
     check(tree.hover(icon.x + 2, icon.y + 2) && tree.hovered() == "power",
           "the pointer raises the power icon");
-    check(tree.pointer(icon.x + 2, icon.y + 2) && asked, "pressing the power icon opens the menu");
+    check(click(tree, icon.x + 2, icon.y + 2) && asked, "clicking the power icon opens the menu");
 
     // And a reading the firmware would not give is drawn as no reading rather than as empty.
     model.reading.percent = 255;
@@ -581,7 +587,7 @@ int tests(const char *output) {
     menu.layout(shell::Model::kMenuWidth, shell::Model::kMenuHeight, 8);
     check(menu.find("shutdown") && menu.find("restart"), "the menu offers both actions");
     check(menu.find("cancel") == nullptr, "and no way out, because clicking away is the way out");
-    check(menu.pointer(menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
+    check(click(menu, menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
               (restarted == 1),
           "a menu item does what it says");
 
@@ -589,10 +595,9 @@ int tests(const char *output) {
     dialog.update(model.dialogView());
     dialog.layout(shell::Model::kDialogWidth, shell::Model::kDialogHeight, 8);
     check(dialog.find("cancel") != nullptr, "the power-button dialog can be refused");
-    check(
-        dialog.pointer(dialog.find("cancel")->bounds.x + 2, dialog.find("cancel")->bounds.y + 2) &&
-            (dismissed == 1),
-        "and refusing it stops nothing");
+    check(click(dialog, dialog.find("cancel")->bounds.x + 2, dialog.find("cancel")->bounds.y + 2) &&
+              (dismissed == 1),
+          "and refusing it stops nothing");
     check((stopped == 0) && (restarted == 1), "nothing was stopped by drawing either of them");
   }
   {
@@ -618,6 +623,62 @@ int tests(const char *output) {
     check(tree.hovered() == "go", "hover outlives the window's keyboard focus");
     tree.update(view(false));
     check(tree.hovered().empty(), "a disabled control cannot stay raised");
+  }
+  {
+    // Controls act on release, over the control that was pressed.
+    ui::Lifetime owner;
+    ui::State<bool> ticked(false);
+    int went = 0;
+    ui::Tree tree;
+    auto view = [&](bool available) {
+      return ui::row("bar", {ui::button("go", "Go", {owner.token(), [&] { ++went; }}, available),
+                             ui::checkbox("tick", "Tick", ticked.bind())});
+    };
+    tree.update(view(true));
+    tree.layout(400, 40, 4);
+    auto go = tree.find("go")->bounds;
+    auto tick = tree.find("tick")->bounds;
+
+    check(tree.press(go.x + 2, go.y + 2) && went == 0, "a press alone does nothing");
+    check(tree.pressed() == "go" && tree.hovered() == "go" && tree.focus() == "go",
+          "a press holds, points at and focuses its control");
+    check(tree.release(go.x + 3, go.y + 3) && went == 1, "the release over it acts");
+    check(tree.pressed().empty() && tree.hovered() == "go",
+          "and leaves it pointed at but no longer held");
+
+    tree.press(go.x + 2, go.y + 2);
+    check(tree.hover(tick.x + 2, tick.y + 2) && tree.hovered().empty(),
+          "dragged off, the held button looks released and nothing else lights up");
+    check(tree.pressed() == "go", "while the press is still held");
+    check(tree.hover(go.x + 2, go.y + 2) && tree.hovered() == "go",
+          "dragged back, it is pressed again");
+    tree.hover(tick.x + 2, tick.y + 2);
+    check(tree.release(tick.x + 2, tick.y + 2) && went == 1 && !ticked.get(),
+          "released elsewhere, neither the pressed control nor the one under it acts");
+    check(tree.hovered() == "tick", "and hover follows the pointer again");
+
+    check(click(tree, tick.x + 2, tick.y + 2) && ticked.get(), "a checkbox toggles on release");
+
+    tree.press(go.x + 2, go.y + 2);
+    check(tree.unhover() && tree.pressed().empty(), "leaving the window drops the press");
+    check(!tree.release(go.x + 2, go.y + 2) && went == 1, "so a later release does nothing");
+
+    tree.press(go.x + 2, go.y + 2);
+    check(tree.cancel() && !tree.cancel(), "a press can be cancelled once");
+    check(!tree.release(go.x + 2, go.y + 2) && went == 1, "and a cancelled press does not act");
+
+    tree.press(go.x + 2, go.y + 2);
+    tree.update(view(false));
+    check(tree.pressed().empty(), "disabling the held control drops the press");
+    check(!tree.release(go.x + 2, go.y + 2) && went == 1, "and it does not act");
+    tree.update(view(true));
+
+    ui::State<std::string> text("");
+    ui::Tree fields;
+    fields.update(ui::field("name", "Name", text.bind(), true));
+    fields.layout(200, 40, 4);
+    check(fields.press(12, 12) && fields.focus() == "name" && fields.pressed().empty(),
+          "a text field takes focus on the press and holds nothing");
   }
   controls();
   cursors();

@@ -71,7 +71,7 @@ struct Action {
 enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
-// share the behavior (a fixed hit-tested square that hovers and activates on press), which is
+// share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
 // better written once.
 enum class Icon : uint8_t {
   None,
@@ -158,12 +158,31 @@ public:
   void layout(float width, float height, float padding = 16);
   bool key(Key key, bool reverse = false, bool repeat = false);
   bool text(std::string value);
-  bool pointer(float x, float y);
   bool wheel(float x, float y, float distance);
+
+  // The left button. A press focuses the control under it; a text field takes the caret there, and
+  // any other control is held. The release activates the held control only if it is over that same
+  // control, so a press dragged off a button and released elsewhere does nothing. Each returns
+  // whether anything changed, as the other input methods do.
+  //
+  // The compositor keeps sending a window the pointer's motion and the release after a press that
+  // began in it, including outside it, so a release is not lost by leaving the window mid-press.
+  bool press(float x, float y);
+  bool release(float x, float y);
+
+  // Drops a held press without activating it: the pointer left, the window stopped being typed at,
+  // or queued input was lost and the release may be among it.
+  bool cancel();
+
+  // The control a press is holding, or empty. It is drawn pressed only while it is also hovered(),
+  // that is, while the pointer is still over it.
+  const Id &pressed() const { return pressed_; }
 
   // Updates which enabled control is under the pointer and returns whether it changed, so callers
   // only repaint on a change. Hover follows the pointer, not the keyboard: it survives focus loss
-  // and is only cleared when the pointer leaves or queued input was lost.
+  // and is only cleared when the pointer leaves or queued input was lost. While a press is held,
+  // only the held control can be hovered, so nothing else lights up under a pointer dragged off it.
+  // Leaving also cancels a held press.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
@@ -185,6 +204,7 @@ private:
   Node root_;
   Id focus_;
   Id hovered_;
+  Id pressed_;
   float width_ = 0, height_ = 0, padding_ = 16;
   bool active_ = true;
 };

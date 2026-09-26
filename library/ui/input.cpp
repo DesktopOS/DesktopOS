@@ -9,6 +9,11 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     leftShift_ = rightShift_ = caps_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
     tree.focusWindow(event.kind == window::Input::kFocused);
+    // A held press ends with the window's focus, and with lost input, which may have held its
+    // release.
+    if (event.kind != window::Input::kFocused) {
+      tree.cancel();
+    }
     if (event.kind == window::Input::kReset) {
       tree.unhover();
     }
@@ -24,9 +29,13 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     return tree.unhover();
   }
   if (event.kind == window::Input::kButton &&
-      event.button == static_cast<uint16_t>(::Button::LEFT) &&
-      event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
-    return tree.pointer(event.x, event.y);
+      event.button == static_cast<uint16_t>(::Button::LEFT)) {
+    if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
+      return tree.press(event.x, event.y);
+    }
+    if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::RELEASE)) {
+      return tree.release(event.x, event.y);
+    }
   }
   if (event.kind == window::Input::kScroll) {
     return tree.wheel(event.x, event.y, -float(event.scrollVertical) * 40);

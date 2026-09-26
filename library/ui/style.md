@@ -136,10 +136,6 @@ describes the pipeline.
   the colours. `appearance.json` is not installed yet, because installing it would put keys in the
   Settings window that nothing reads. It is checked by the `settings configuration` host test.
   Installing it and reading it in the toolkit and compositor are the next step.
-- **Controls activate on press.** The toolkit has no pressed appearance because a press activates
-  immediately ([README](README.md#layout-and-interaction)). The style's pressed states need
-  activation on release, with the press cancelled if the pointer leaves first, as the compositor's
-  caption buttons already do.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes and scroll regions.
   Radio buttons, combo boxes, spin boxes, trackbars, group boxes, menus, toolbars, list views and
   status bars are still to come; a menu is currently a column of buttons in an overlay window.

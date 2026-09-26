@@ -188,6 +188,15 @@ Node *hit(Node &node, float x, float y, bool scrolling) {
   }
   return (scrolling ? node.element.role == Role::Scroll : enabled(node.element)) ? &node : nullptr;
 }
+// What pressing Space on a control, or releasing the pointer on it, does. The action is copied
+// before it runs, since it may replace the tree and the node with it.
+void activate(Node &node) {
+  auto action = node.element.action;
+  if (node.element.role == Role::Checkbox) {
+    node.element.checked.set(!node.element.checked.get());
+  }
+  action.invoke();
+}
 bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
   parents.push_back(&node);
   if (node.element.id == id) {
@@ -261,6 +270,10 @@ bool Tree::update(Element root) {
   if (!pointed || !enabled(pointed->element)) {
     hovered_.clear();
   }
+  auto held = findMutable(pressed_);
+  if (!held || !enabled(held->element)) {
+    pressed_.clear();
+  }
   layout(width_, height_, padding_);
   return true;
 }
@@ -327,11 +340,7 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     if (repeat) {
       return false;
     }
-    auto action = node->element.action;
-    if (role == Role::Checkbox) {
-      node->element.checked.set(!node->element.checked.get());
-    }
-    action.invoke();
+    activate(*node);
     return true;
   }
   if (key == Key::Up || key == Key::Down || key == Key::PageUp || key == Key::PageDown) {
@@ -402,27 +411,54 @@ bool Tree::text(std::string value) {
   node->element.text.set(std::move(current));
   return true;
 }
-bool Tree::pointer(float x, float y) {
+bool Tree::press(float x, float y) {
   auto node = hit(root_, x, y, false);
   if (!node) {
-    return false;
+    return cancel();
   }
   focus_ = node->element.id;
   if (node->element.role == Role::TextField) {
     node->caret = node->element.text.get().size();
+    pressed_.clear();
+  } else {
+    pressed_ = node->element.id;
+    hovered_ = pressed_;
   }
-  auto action = node->element.action;
-  if (node->element.role == Role::Checkbox) {
-    node->element.checked.set(!node->element.checked.get());
+  return true;
+}
+bool Tree::release(float x, float y) {
+  if (pressed_.empty()) {
+    return false;
   }
-  action.invoke();
+  auto held = std::move(pressed_);
+  pressed_.clear();
+  auto node = hit(root_, x, y, false);
+  if (node && node->element.id == held) {
+    activate(*node);
+  }
+  // Hover follows the pointer again, over whatever the action left in the tree.
+  hover(x, y);
+  return true;
+}
+bool Tree::cancel() {
+  if (pressed_.empty()) {
+    return false;
+  }
+  pressed_.clear();
   return true;
 }
 bool Tree::hover(float x, float y) {
   auto node = hit(root_, x, y, false);
-  return exchangeHover(node ? node->element.id : Id{});
+  auto id = node ? node->element.id : Id{};
+  if (!pressed_.empty() && id != pressed_) {
+    id.clear();
+  }
+  return exchangeHover(std::move(id));
 }
-bool Tree::unhover() { return exchangeHover({}); }
+bool Tree::unhover() {
+  bool dropped = cancel();
+  return exchangeHover({}) || dropped;
+}
 std::string_view Tree::cursor() const {
   const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);
   return pointed && pointed->element.role == Role::TextField ? icons::cursors::kText
