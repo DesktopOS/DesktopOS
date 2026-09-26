@@ -16,7 +16,6 @@
 #include <string>
 #include <ui/input.h>
 #include <ui/paint.h>
-#include <ui/theme.h>
 #include <utility>
 #include <window/window.h>
 
@@ -83,11 +82,13 @@ public:
       fail("Could not open desktop panel");
       co_return;
     }
-    font_ = font::Font::open("NotoSans-Regular");
+    fontFile_ = appearance_.current().ui.file();
+    font_ = font::Font::open(fontFile_);
     if (!font_) {
       fail("Could not open desktop font");
       co_return;
     }
+    appearance_.follow(executor_, [this] { restyle(); });
     tree_.update(model_.view());
     tree_.layout(400, 36, 4);
     tree_.key(ui::Key::Tab);
@@ -401,6 +402,27 @@ private:
     executor_.spawn(surfaceInputLoop());
   }
 
+  // A saved change to the appearance: a new family reopens the font, a new size resizes the face at
+  // the next frame, and both windows redraw in the new colours. A family that will not open keeps
+  // the old one.
+  void restyle() {
+    auto file = appearance_.current().ui.file();
+    text_.reset();
+    if (file != fontFile_) {
+      if (auto reopened = font::Font::open(file)) {
+        face_.reset();
+        font_ = std::move(reopened);
+        fontFile_ = std::move(file);
+      } else {
+        base::logError("Could not open the font %s; keeping %s", file.c_str(), fontFile_.c_str());
+      }
+    }
+    invalidate();
+    if (surface_) {
+      invalidateSurface();
+    }
+  }
+
   void closeSurface() {
     if (!surface_) {
       return;
@@ -486,14 +508,15 @@ private:
 
         // The overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
         // would be an unbounded patch of the panel's color.
-        canvas.clear(drawing::opaque(ui::theme::face));
+        const auto &colors = appearance_.current().colors;
+        canvas.clear(drawing::opaque(colors.face));
         surfaceTree_.layout(configuration.width, configuration.height, 8);
-        if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, scale_ / 120.0f)) {
+        if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, colors, scale_ / 120.0f)) {
           break;
         }
 
         SkPaint outline;
-        outline.setColor(drawing::opaque(ui::theme::outline));
+        outline.setColor(drawing::opaque(colors.shadow));
         outline.setStyle(SkPaint::kStroke_Style);
         canvas.drawRect(
             SkRect::MakeWH(static_cast<float>(view.width), static_cast<float>(view.height)),
@@ -530,14 +553,15 @@ private:
     }
   }
 
-  // The font face and glyph cache both windows draw with, at the compositor's scale.
+  // The font face and glyph cache both windows draw with, at the compositor's scale and the
+  // appearance's size. restyle() drops them when the size or family changes.
   bool sizeText(uint32_t scale) {
     if (text_ && (scale_ == scale)) {
       return true;
     }
 
     text_.reset();
-    face_ = font_->at(window::pixelsFor(14, scale));
+    face_ = font_->at(window::pixelsFor(appearance_.current().ui.size, scale));
     if (!face_) {
       fail("Could not size desktop font");
       return false;
@@ -579,14 +603,15 @@ private:
         }
         auto &canvas = *raster->getCanvas();
         float scale = scale_ / 120.0f;
+        const auto &colors = appearance_.current().colors;
         auto label = [&](std::string_view value, int x, int y) {
-          text_->draw(canvas, value, x * scale, y * scale, drawing::opaque(0x182535));
+          text_->draw(canvas, value, x * scale, y * scale, drawing::opaque(colors.text));
         };
         // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
         // clock and icons at the right edge. Nothing is positioned manually, which gives the icons
         // hit testing.
         tree_.layout(configuration.width, configuration.height, 4);
-        if (!ui::paint(canvas, tree_, *text_, pictures_, scale)) {
+        if (!ui::paint(canvas, tree_, *text_, pictures_, colors, scale)) {
           fail("Could not paint the bar");
           break;
         }
@@ -649,6 +674,8 @@ private:
   base::Channel powerChannel_;
   std::unique_ptr<base::rpc::Client> powerTransport_;
   std::unique_ptr<rpc::Power::Client> powerClient_;
+  ui::AppearanceSettings appearance_;
+  std::string fontFile_;
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> face_;
   std::unique_ptr<drawing::Text> text_;

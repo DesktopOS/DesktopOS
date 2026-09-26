@@ -1323,6 +1323,7 @@ endforeach
 # paths, for services that read them before this volume is mounted.
 settings_schemas = {
   'system.boot': boot_configuration,
+  'system.appearance': files('library/ui/appearance.json')[0],
   'system.display': files('services/compositor/display.json')[0],
   'system.log': log_configuration,
 }

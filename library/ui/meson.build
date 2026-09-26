@@ -1,6 +1,6 @@
 ui_library = static_library(
   'ui',
-  files('controls.cpp', 'paint.cpp', 'pictures.cpp'),
+  files('appearance.cpp', 'appearance_settings.cpp', 'controls.cpp', 'paint.cpp', 'pictures.cpp'),
   sources: icon_headers,
   cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,
@@ -10,6 +10,7 @@ ui_shared_library = custom_target(
   output: ['libui.so', 'libui.so.dbg'],
   input: [
     ui_library,
+    settings_shared_library[0],
     drawing_shared_library[0],
     font_shared_library[0],
     skia_shared_library[0],
@@ -42,6 +43,7 @@ ui_shared_library = custom_target(
     '@INPUT3@',
     '@INPUT4@',
     '@INPUT5@',
+    '@INPUT6@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',

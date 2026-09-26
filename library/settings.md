@@ -155,8 +155,9 @@ A key is fully qualified, so `Settings get system.display.scale` names its domai
 within it, and `Settings list` prints every key every installed schema declares. `set` and `reset`
 write the owning domain's user file.
 
-The system declares `system.display.scale`, which can be changed, and the read-only `system.boot`
-and `system.log` domains. The layering, the CLI and the generated window are general; what is
+The system declares `system.display.scale` and the `system.appearance` colours and fonts
+([library/ui/style.md](ui/style.md)), which can be changed, and the read-only `system.boot` and
+`system.log` domains. The layering, the CLI and the generated window are general; what is
 installed is only what the system actually has.
 
 The executable is installed as `/Apps/Settings`; it runs the GUI with no command and the CLI with a

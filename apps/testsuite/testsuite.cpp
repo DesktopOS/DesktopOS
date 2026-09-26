@@ -6151,6 +6151,27 @@ static int useSettingsCommand() {
     listed.push_back(keys.substr(at, end - at));
   }
   std::sort(listed.begin(), listed.end());
+
+  // system.appearance has dozens of keys, and library/ui/appearance.json is their list, so it is
+  // checked by a key from each level of its nesting rather than copied here.
+  std::vector<std::string> appearance;
+  std::erase_if(listed, [&](const std::string &key) {
+    if (!key.starts_with("system.appearance.")) {
+      return false;
+    }
+    appearance.push_back(key);
+    return true;
+  });
+  for (const char *key :
+       {"system.appearance.colors", "system.appearance.colors.face",
+        "system.appearance.colors.caption", "system.appearance.colors.caption.activeStart",
+        "system.appearance.fonts.ui.size"}) {
+    if (std::find(appearance.begin(), appearance.end(), key) == appearance.end()) {
+      desktop::base::logError("  Settings list printed no %s: %s", key, keys.c_str());
+      ++failures;
+    }
+  }
+
   const std::vector<std::string> installed = {
       "system.boot.bootVolume",     "system.boot.homeVolume",   "system.boot.initialEnvironment",
       "system.boot.initialProgram", "system.boot.systemVolume", "system.boot.traceCategories",

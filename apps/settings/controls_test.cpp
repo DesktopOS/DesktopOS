@@ -10,8 +10,8 @@
 #include <icons/cursors.h>
 #include <iterator>
 #include <sys/stat.h>
+#include <ui/appearance.h>
 #include <ui/paint.h>
-#include <ui/theme.h>
 #include <unistd.h>
 
 namespace desktop::settings {
@@ -350,7 +350,8 @@ void icons(const std::vector<unsigned char> &bytes) {
     ui::Tree tree;
     tree.update(ui::row("bar", {std::move(element)}));
     tree.layout(kExtent, kExtent, 0);
-    check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), 1.0f), "icon painted");
+    check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), ui::Colors{}, 1.0f),
+          "icon painted");
 
     size_t drawn = 0;
     for (auto pixel : pixels) {
@@ -368,24 +369,52 @@ void icons(const std::vector<unsigned char> &bytes) {
   };
 
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
-                ui::theme::text) > 0,
+                ui::Colors{}.text) > 0,
         "the power glyph marks the square it was given");
 
-  auto empty = battery(0.0f, false, ui::theme::text);
-  auto half = battery(0.5f, false, ui::theme::text);
-  auto full = battery(1.0f, false, ui::theme::text);
+  auto empty = battery(0.0f, false, ui::Colors{}.text);
+  auto half = battery(0.5f, false, ui::Colors{}.text);
+  auto full = battery(1.0f, false, ui::Colors{}.text);
   check(empty > 0, "an empty battery still has an outline");
   check(half > empty, "a half-full battery is more filled in than an empty one");
   check(full > half, "and a full one more than a half-full one");
 
   // Negative is no reading, which draws the body and leaves it alone: the same as empty, and
   // deliberately not less, because an outline nobody can see is not a reading either.
-  check(battery(-1.0f, false, ui::theme::text) == empty,
+  check(battery(-1.0f, false, ui::Colors{}.text) == empty,
         "no reading draws the body and nothing in it");
 
   // The bolt is the accent colour, so that it reads over the filled part and the empty one alike.
-  check(battery(0.5f, false, ui::theme::accent) == 0, "a battery that is not charging has no bolt");
-  check(battery(0.5f, true, ui::theme::accent) > 0, "charging adds the bolt");
+  check(battery(0.5f, false, ui::Colors{}.selection) == 0,
+        "a battery that is not charging has no bolt");
+  check(battery(0.5f, true, ui::Colors{}.selection) > 0, "charging adds the bolt");
+}
+
+// The installed system.appearance schema and ui::Appearance's built-in defaults describe the same
+// appearance, and a store's values reach it.
+void appearance() {
+  std::ifstream file(APPEARANCE_SCHEMA);
+  std::string json{std::istreambuf_iterator<char>(file), {}};
+  Schema schema;
+  Diagnostic error;
+  check(Schema::parse(json, schema, error), "the appearance schema parses");
+
+  Store defaults(schema);
+  check(defaults.loadText("", "", error), "an empty appearance loads");
+  check(ui::Appearance::from(defaults) == ui::Appearance{},
+        "the built-in appearance is the schema's defaults");
+
+  Store edited(schema);
+  check(edited.loadText("", "[colors]\nface = \"#102030\"\n[fonts.ui]\nsize = 14\n", error),
+        "a user appearance loads");
+  auto look = ui::Appearance::from(edited);
+  check(look.colors.face == 0x00102030 && look.ui.size == 14, "user values are read");
+  check(look.colors.text == ui::Colors{}.text && look.caption.bold,
+        "and everything else keeps its default");
+
+  check(ui::Font{}.file() == "NotoSans-Regular" &&
+            ui::Font{"Noto Sans", 12, true}.file() == "NotoSans-Bold",
+        "a family and weight name an installed font file");
 }
 
 void raster(const std::vector<unsigned char> &bytes, const char *output) {
@@ -417,11 +446,12 @@ void raster(const std::vector<unsigned char> &bytes, const char *output) {
           return;
         }
         drawing::Text text(*face);
-        check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), scale / 120.0f),
+        check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), ui::Colors{},
+                        scale / 120.0f),
               "Settings raster painted");
         SkPictureRecorder recorder;
         check(ui::paint(*recorder.beginRecording(pw, ph), tree, text, controlPictures(),
-                        scale / 120.0f),
+                        ui::Colors{}, scale / 120.0f),
               "Settings recorded");
         picture = recorder.finishRecordingAsPicture();
       }
@@ -727,6 +757,7 @@ int tests(const char *output) {
   }
   controls();
   cursors();
+  appearance();
   std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
   std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};
   check(!bytes.empty(), "font fixture opened");

@@ -1,8 +1,8 @@
 #pragma once
 #include <cstdint>
 
-// Compiled-in colours. The agreed style (library/ui/style.md) replaces these with the settings in
-// library/ui/appearance.json.
+// The compositor's compiled-in colours. The toolkit reads them from the system.appearance settings
+// instead (ui/appearance.h); the compositor is to follow.
 namespace desktop::ui::theme {
 inline constexpr uint32_t face = 0x00d4d0c8;
 inline constexpr uint32_t background = 0x00ffffff;

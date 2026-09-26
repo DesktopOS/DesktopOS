@@ -69,7 +69,9 @@ public:
     }
     loadModel();
     follow();
-    font_ = font::Font::open("NotoSans-Regular");
+    styleFrom(registry_.domain("system.appearance"));
+    fontFile_ = appearance_.ui.file();
+    font_ = font::Font::open(fontFile_);
     if (!font_) {
       fail("Could not load the Settings font.");
       co_return;
@@ -211,9 +213,9 @@ private:
         break;
       }
       auto configuration = frame.configuration();
-      if (scale_ != configuration.scale) {
+      if (scale_ != configuration.scale || !text_) {
         text_.reset();
-        face_ = font_->at(window::pixelsFor(14, configuration.scale));
+        face_ = font_->at(window::pixelsFor(appearance_.ui.size, configuration.scale));
         if (!face_) {
           fail("Could not size the Settings font.");
           break;
@@ -227,7 +229,8 @@ private:
       {
         auto raster =
             drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-        if (!raster || !ui::paint(*raster->getCanvas(), tree, *text_, pictures_, scale_ / 120.0f)) {
+        if (!raster || !ui::paint(*raster->getCanvas(), tree, *text_, pictures_, appearance_.colors,
+                                  scale_ / 120.0f)) {
           fail("Could not paint Settings.");
           break;
         }
@@ -280,6 +283,34 @@ private:
     }
   }
 
+  // Draws in the installed appearance and follows changes to it. The registry already holds and
+  // watches the domain, so this reads that store rather than opening a second one. Without it, the
+  // built-in defaults apply.
+  void styleFrom(Store *store) {
+    if (store == nullptr) {
+      return;
+    }
+    appearance_ = ui::Appearance::from(*store);
+    store->subscribe("", [this, store](std::string_view, const Value *, const Value *) {
+      auto next = ui::Appearance::from(*store);
+      if (!running_ || next == appearance_) {
+        return;
+      }
+      appearance_ = std::move(next);
+      text_.reset();
+      if (auto file = appearance_.ui.file(); file != fontFile_ && font_) {
+        if (auto reopened = font::Font::open(file)) {
+          face_.reset();
+          font_ = std::move(reopened);
+          fontFile_ = std::move(file);
+        } else {
+          base::logError("Could not open the font %s; keeping %s", file.c_str(), fontFile_.c_str());
+        }
+      }
+      invalidate();
+    });
+  }
+
   Registry registry_;
   // Declared after the registry, so they stop before the stores they reload are destroyed.
   std::vector<std::unique_ptr<Watcher>> watchers_;
@@ -289,6 +320,8 @@ private:
   base::Timer timer_;
   ui::Input input_;
   std::string_view cursor_;
+  ui::Appearance appearance_;
+  std::string fontFile_;
   std::unique_ptr<font::Font> font_;
   std::unique_ptr<font::Face> face_;
   std::unique_ptr<drawing::Text> text_;

@@ -1,0 +1,109 @@
+#pragma once
+#include <cstdint>
+#include <desktop/export.h>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace desktop::base {
+class Executor;
+}
+
+namespace desktop::settings {
+class Store;
+class Watcher;
+} // namespace desktop::settings
+
+namespace desktop::ui {
+
+// The colours and fonts of the system.appearance settings domain, whose schema is
+// library/ui/appearance.json; library/ui/style.md says where each is used. Colours are 0x00RRGGBB,
+// as drawing::opaque takes them.
+//
+// The defaults are the schema's, so a program that cannot read the settings draws as one that
+// can. The `declarative controls` host test checks that they match.
+struct Colors {
+  uint32_t face = 0x00d4d0c8;
+  uint32_t window = 0x00ffffff;
+  uint32_t text = 0x00000000;
+  uint32_t grayText = 0x00808080;
+  uint32_t highlight = 0x00ffffff;
+  uint32_t shadow = 0x00808080;
+  uint32_t raiseShadow = 0x00606060;
+  uint32_t darkShadow = 0x00404040;
+  uint32_t latched = 0x00e6e3dd;
+  uint32_t pointedRule = 0x007488ad;
+  uint32_t selection = 0x000a246a;
+  uint32_t selectionText = 0x00ffffff;
+  uint32_t selectionRow = 0x00c8d3e8;
+  uint32_t inactiveSelectionRow = 0x00e4e2dd;
+  uint32_t scrollThumb = 0x00ada9a0;
+  uint32_t scrollThumbPointed = 0x00404040;
+  uint32_t desktop = 0x003a6ea5;
+
+  struct Caption {
+    uint32_t activeStart = 0x000a246a;
+    uint32_t activeEnd = 0x00a6caf0;
+    uint32_t activeText = 0x00ffffff;
+    uint32_t inactiveStart = 0x00808080;
+    uint32_t inactiveEnd = 0x00c0c0c0;
+    uint32_t inactiveText = 0x00d4d0c8;
+
+    bool operator==(const Caption &) const = default;
+  } caption;
+
+  bool operator==(const Colors &) const = default;
+};
+
+struct Export Font {
+  std::string family = "Noto Sans";
+  uint32_t size = 12; // logical units
+  bool bold = false;
+
+  // The installed file for this family and weight, as font::Font::open names it: the family
+  // without spaces, then -Regular or -Bold. "Noto Sans" in bold is NotoSans-Bold.
+  std::string file() const;
+
+  bool operator==(const Font &) const = default;
+};
+
+struct Export Appearance {
+  Colors colors;
+  Font ui;
+  Font caption{"Noto Sans", 12, true};
+
+  // The values a system.appearance store holds. A key that is missing, or not the shape the
+  // schema declares, keeps its default here, so a store opened on another schema cannot produce a
+  // half-read appearance.
+  static Appearance from(const settings::Store &store);
+
+  bool operator==(const Appearance &) const = default;
+};
+
+// The installed system.appearance, and changes to it while the program runs.
+//
+// Settings files that are missing or invalid leave the schema's defaults, and a missing schema
+// leaves Appearance's own; either is logged, and neither is a failure. The store and its watcher
+// belong to the thread that constructs this.
+class Export AppearanceSettings {
+public:
+  AppearanceSettings();
+  ~AppearanceSettings();
+  AppearanceSettings(const AppearanceSettings &) = delete;
+  AppearanceSettings &operator=(const AppearanceSettings &) = delete;
+
+  const Appearance &current() const { return current_; }
+
+  // Calls `changed` on the executor's thread each time the saved appearance changes, after
+  // current() has taken the new values, until this is destroyed. A save that changes several keys
+  // calls it once.
+  void follow(base::Executor &executor, std::function<void()> changed);
+
+private:
+  std::unique_ptr<settings::Store> store_;
+
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<settings::Watcher> watcher_;
+  Appearance current_;
+};
+} // namespace desktop::ui

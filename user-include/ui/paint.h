@@ -2,6 +2,7 @@
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <optional>
+#include <ui/appearance.h>
 #include <ui/controls.h>
 
 namespace desktop::ui {
@@ -23,7 +24,9 @@ struct Export Pictures {
   std::optional<drawing::Icon> power;
 };
 
-// Text uses a face at 14 * scale pixels. Canvas, text and picture resources remain caller-owned.
+// `text` is the face for Appearance::ui at `scale`: pixelsFor(size, scale) pixels, where scale is
+// in 120ths and `scale` here is that divided by 120. Canvas, text and picture resources remain
+// caller-owned.
 Export bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictures &pictures,
-                  float scale = 1);
+                  const Colors &colors, float scale = 1);
 } // namespace desktop::ui

@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <icons/controls.h>
 #include <ui/paint.h>
-#include <ui/theme.h>
 
 namespace desktop::ui {
 namespace {
@@ -31,31 +30,33 @@ enum class Look { Rest, Raised, Sunken };
 
 // A button's edge: a flat rule at rest, a raised bevel under the pointer and a sunken one while
 // held.
-void edge(SkCanvas &canvas, Rect r, Look look) {
+void edge(SkCanvas &canvas, Rect r, Look look, const Colors &colors) {
   switch (look) {
   case Look::Raised:
-    bevel(canvas, r, theme::background, theme::shadow);
+    bevel(canvas, r, colors.highlight, colors.raiseShadow);
     break;
   case Look::Sunken:
-    bevel(canvas, r, theme::shadow, theme::background);
+    bevel(canvas, r, colors.raiseShadow, colors.highlight);
     break;
   case Look::Rest:
-    bevel(canvas, r, theme::outline, theme::outline);
+    bevel(canvas, r, colors.shadow, colors.shadow);
     break;
   }
 }
 // A well's edge, used by checkbox boxes and fields. A well cannot be raised: its fill is the
-// highlight color, so a bevel's light half would be invisible against it. Its rule darkens instead.
-void well(SkCanvas &canvas, Rect r, bool pointed) {
-  bevel(canvas, r, pointed ? theme::text : theme::outline, pointed ? theme::text : theme::outline);
+// window color, so a bevel's light half would be invisible against it. Its rule changes colour
+// instead: `pointed` is the rule under the pointer.
+void well(SkCanvas &canvas, Rect r, bool hovered, uint32_t pointed, const Colors &colors) {
+  auto rule = hovered ? pointed : colors.shadow;
+  bevel(canvas, r, rule, rule);
 }
 // The colors for the Controls set's roles. `ink` is the text role's color: the normal text color,
 // or the greyed one for a disabled control.
-drawing::Palette palette(uint32_t ink) {
+drawing::Palette palette(uint32_t ink, const Colors &colors) {
   return drawing::Palette()
       .set("text", drawing::opaque(ink))
-      .set("background", drawing::opaque(theme::background))
-      .set("accent", drawing::opaque(theme::accent));
+      .set("background", drawing::opaque(colors.window))
+      .set("accent", drawing::opaque(colors.selection));
 }
 
 // Translates the canvas so an icon at its logical size is centered in `r`.
@@ -75,11 +76,11 @@ void picture(SkCanvas &canvas, const drawing::Icon &icon, Rect r, const drawing:
 // battery. The charging bolt is drawn over the fill so it reads against both the filled and empty
 // parts.
 void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, bool charging,
-             uint32_t color) {
+             uint32_t color, const Colors &theme) {
   if (!pictures.battery) {
     return;
   }
-  auto colors = palette(color);
+  auto colors = palette(color, theme);
   SkAutoCanvasRestore restore(&canvas, true);
   centre(canvas, *pictures.battery, r);
   pictures.battery->draw(canvas, colors);
@@ -99,7 +100,7 @@ void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, bo
 }
 
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Text &text,
-              const Pictures &pictures, float scale) {
+              const Pictures &pictures, const Colors &colors, float scale) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   const auto &e = node.element;
@@ -110,7 +111,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     text.draw(canvas, value, static_cast<int32_t>(x * scale),
               static_cast<int32_t>(baseline * scale), drawing::opaque(color));
   };
-  auto color = enabled(e) || e.role == Role::Label ? theme::text : theme::shadow;
+  auto color = enabled(e) || e.role == Role::Label ? colors.text : colors.grayText;
   bool focused = tree.active() && tree.focus() == e.id;
   bool pointed = enabled(e) && tree.hovered() == e.id;
   bool held = enabled(e) && tree.held(e.id);
@@ -122,16 +123,16 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     drawText(e.label, b.x, b.y + 18, color);
     break;
   case Role::Button:
-    box(canvas, b, theme::face);
-    edge(canvas, b, look);
+    box(canvas, b, colors.face);
+    edge(canvas, b, look, colors);
     drawText(e.label, b.x + 10 + shift, b.y + 21 + shift, color);
     break;
   case Role::Checkbox: {
     // A held box fills with the face colour, as Windows 2000's did.
-    box(canvas, {b.x + 2, b.y + 8, 16, 16}, held ? theme::face : theme::background);
-    well(canvas, {b.x + 2, b.y + 8, 16, 16}, pointed);
+    box(canvas, {b.x + 2, b.y + 8, 16, 16}, held ? colors.face : colors.window);
+    well(canvas, {b.x + 2, b.y + 8, 16, 16}, pointed, colors.pointedRule, colors);
     if (e.checked.get() && pictures.check) {
-      picture(canvas, *pictures.check, {b.x + 2, b.y + 8, 16, 16}, palette(color));
+      picture(canvas, *pictures.check, {b.x + 2, b.y + 8, 16, 16}, palette(color, colors));
     }
     drawText(e.label, b.x + 28, b.y + 21, color);
     break;
@@ -141,8 +142,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
       drawText(e.label, b.x, b.y + 17, color);
     }
     Rect field{b.x, e.compact ? b.y : b.y + 25, b.width, e.compact ? b.height : 32};
-    box(canvas, field, theme::background);
-    well(canvas, field, pointed);
+    box(canvas, field, colors.window);
+    well(canvas, field, pointed, colors.text, colors);
     SkAutoCanvasRestore fieldRestore(&canvas, true);
     canvas.clipRect(rect({field.x + 5, field.y + 2, std::max(0.0f, field.width - 10),
                           std::max(0.0f, field.height - 4)}));
@@ -152,7 +153,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     drawText(e.compact && value.empty() ? e.label : value, field.x + 6 - offset,
              field.y + (e.compact ? 21 : 22), color);
     if (focused) {
-      box(canvas, {field.x + 6 + caret - offset, field.y + 6, 1, 20}, theme::text);
+      box(canvas, {field.x + 6 + caret - offset, field.y + 6, 1, 20}, colors.text);
     }
     break;
   }
@@ -162,16 +163,16 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
     // control: it has no ring and uses the normal color rather than the greyed one, since greying
     // it would suggest the reading is not valid.
     if (e.action.valid()) {
-      edge(canvas, b, look);
+      edge(canvas, b, look, colors);
     }
     SkAutoCanvasRestore pushed(&canvas, true);
     canvas.translate(shift, shift);
 
-    auto tint = (e.action.valid() && !e.enabled) ? theme::shadow : theme::text;
+    auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
     if (e.icon == Icon::Battery) {
-      battery(canvas, pictures, b, e.value, e.checked.get(), tint);
+      battery(canvas, pictures, b, e.value, e.checked.get(), tint, colors);
     } else if (e.icon == Icon::Power && pictures.power) {
-      picture(canvas, *pictures.power, b, palette(tint));
+      picture(canvas, *pictures.power, b, palette(tint, colors));
     }
 
     break;
@@ -180,19 +181,19 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, drawing::Tex
   case Role::Column:
   case Role::Scroll:
     for (const auto &child : node.children) {
-      drawNode(canvas, tree, child, text, pictures, scale);
+      drawNode(canvas, tree, child, text, pictures, colors, scale);
     }
     if (e.role == Role::Scroll && node.contentHeight > b.height && b.height > 0) {
       float height = std::min(b.height, std::max(16.0f, b.height * b.height / node.contentHeight));
       float y = b.y + (b.height - height) * node.offset / (node.contentHeight - b.height);
-      box(canvas, {b.x + b.width - 6, b.y, 4, b.height}, theme::face);
-      box(canvas, {b.x + b.width - 6, y, 4, height}, theme::shadow);
+      box(canvas, {b.x + b.width - 6, b.y, 4, b.height}, colors.latched);
+      box(canvas, {b.x + b.width - 6, y, 4, height}, colors.scrollThumb);
     }
     break;
   }
   if (focused) {
-    box(canvas, {b.x + 1.5f, b.y + 1.5f, std::max(0.0f, b.width - 3), b.height - 3}, theme::accent,
-        true);
+    box(canvas, {b.x + 1.5f, b.y + 1.5f, std::max(0.0f, b.width - 3), b.height - 3},
+        colors.selection, true);
   }
 }
 } // namespace
@@ -202,14 +203,14 @@ Pictures::Pictures(const drawing::Icons &set)
       check(set.find(icons::controls::kCheck)), power(set.find(icons::controls::kPower)) {}
 
 bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictures &pictures,
-           float scale) {
+           const Colors &colors, float scale) {
   if (scale <= 0) {
     return false;
   }
   SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clear(drawing::opaque(theme::face));
+  canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
-  drawNode(canvas, tree, tree.root(), text, pictures, scale);
+  drawNode(canvas, tree, tree.root(), text, pictures, colors, scale);
   return text.valid();
 }
 } // namespace desktop::ui

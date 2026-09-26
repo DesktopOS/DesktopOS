@@ -19,8 +19,10 @@ A field's caption is the schema's `title` followed by any `minimum`, `maximum`
 and `x-ui-unit` it declares, so the range is visible before it is enforced. Adding
 a property to a schema adds a setting to this window; `form.h` names none.
 
-The only setting the window can currently change is `system.display.scale`; the
-`system.boot` and `system.log` domains are read-only and shown as labels. Schema
+The window can change `system.display.scale` and the `system.appearance` colours
+and fonts; the `system.boot` and `system.log` domains are read-only and shown as
+labels. Settings draws itself in the saved appearance and redraws when it changes,
+reading the domain through its registry rather than opening it a second time. Schema
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 

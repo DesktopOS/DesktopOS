@@ -118,11 +118,18 @@ accessibility provider and semantic change delivery remain future work.
 ## Drawing and shutdown
 
 `ui::paint` takes a caller-owned `SkCanvas`, a `drawing::Text` sized for the window
-scale and the `ui::Pictures` it draws icons with. It requires no pixel mapping or
+scale, the `ui::Pictures` it draws icons with, and the colours to draw in. It requires no pixel mapping or
 presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
-commits the lease with full damage. Its event loop blocks while idle. Shared
-[theme colors](../../user-include/ui/theme.h) supply controls and compositor chrome.
+commits the lease with full damage. Its event loop blocks while idle.
+
+The colours and fonts come from the `system.appearance` settings; [the visual style](style.md)
+says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the
+schema's defaults built in so a program that cannot read the settings draws the same. A program
+keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved
+changes; it then opens the font `Appearance::ui` names, sizes it for the window scale, and passes
+`colors` to `paint`. The Shell does this. The compositor still compiles in
+[its colours](../../user-include/ui/theme.h).
 
 Settings overlaps input, configuration, presentation and a timer-backed preview
 update on one executor. Closing first cancels the view token, stops the window,
