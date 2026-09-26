@@ -146,24 +146,54 @@ void controls() {
   check(tree.update(form.view()), "generated Settings declaration accepted");
   tree.layout(400, 600);
 
-  // The schema chose each control: a string is a field, a boolean a checkbox, and an enum a row of
-  // buttons. The caption carries the range and unit the schema declared.
-  check(scale->title == "Display scaling (0.5-4 x)", "a numeric caption carries range and unit");
-  check(tree.find("apps.example.rotation-90"), "an enum property produced a button per choice");
-  check(!ui::enabled(tree.find("apps.example.rotation-0")->element),
-        "the chosen enum value is the one that cannot be chosen again");
+  // A drop-down lists every domain, system ones first, and the form shows one domain at a time,
+  // opening on the first.
+  const auto *picker = tree.find("domain");
+  check(picker && picker->element.choices.size() == 3 && form.selected() == "system.boot",
+        "the drop-down lists each domain and the form opens on the first");
+  check(tree.find("system.boot.traceCategories") && !tree.find("system.display.scale") &&
+            !tree.find("apps.example.name"),
+        "only the chosen domain's settings are shown");
 
   // A read-only key is shown and cannot be edited, and its empty value does not hold Apply back.
   check(form.field("system.boot.traceCategories")->readOnly &&
-            tree.find("system.boot.traceCategories") && ui::enabled(tree.find("apply")->element),
+            ui::enabled(tree.find("apply")->element),
         "a read-only key is a label that leaves Apply enabled");
 
-  // System domains come before application ones, so the display scale is the first field and the
-  // example domain's controls follow it.
-  check(tree.key(ui::Key::Tab) && tree.focus() == "system.display.scale",
-        "Tab passes over a read-only key to the first editable field");
+  // Down on the focused drop-down chooses the next domain, and the form shows its settings instead.
+  check(tree.key(ui::Key::Tab) && tree.focus() == "domain", "Tab reaches the drop-down first");
+  check(tree.key(ui::Key::Down) && form.selected() == "system.display",
+        "Down on the drop-down chooses the next domain");
+  tree.update(form.view());
+  check(tree.find("system.display.scale") && !tree.find("system.boot.traceCategories"),
+        "and the form shows that domain's settings instead");
+  check(scale->title == "Display scaling (0.5-4 x)", "a numeric caption carries range and unit");
+
+  // The pointer opens the list, and a release on a row chooses it.
+  const auto box = tree.find("domain")->bounds;
+  check(tree.press(box.x + 2, box.y + 2) && tree.opened() == "domain", "a press opens the list");
+  tree.update(form.view());
+  check(tree.opened() == "domain", "and it stays open when the window rebuilds its view");
+  auto list = tree.dropDown();
+  check(list.shown && list.count == 3 && tree.highlighted() == 1,
+        "the list shows every domain with the current one highlighted");
+  auto last = list.row(2);
+  check(tree.hover(last.x + 2, last.y + 2) && tree.highlighted() == 2,
+        "the pointer highlights the row under it");
+  check(tree.release(last.x + 2, last.y + 2) && tree.opened().empty() &&
+            form.selected() == "apps.example",
+        "a release on a row chooses it and closes the list");
+  tree.update(form.view());
+  check(tree.find("apps.example.name") && !tree.find("system.display.scale"),
+        "and the chosen domain replaces the last");
+
+  // The schema chose each control: a string is a field, a boolean a checkbox, and an enum a row of
+  // buttons.
+  check(tree.find("apps.example.rotation-90"), "an enum property produced a button per choice");
+  check(!ui::enabled(tree.find("apps.example.rotation-0")->element),
+        "the chosen enum value is the one that cannot be chosen again");
   check(tree.key(ui::Key::Tab) && tree.focus() == "apps.example.name",
-        "the next domain's fields follow it");
+        "the domain's fields follow the drop-down");
   tree.key(ui::Key::Home);
   tree.text("A");
   check(name->content.get() == "AMy Desktop", "field writes the bound value");
@@ -198,8 +228,8 @@ void controls() {
         "Tab reveals clipped array items");
   tree.key(ui::Key::Tab, true);
   check(tree.focus() == "apps.example.flags-6", "reverse traversal");
-  auto list = tree.find("apps.example.flags-items")->clip;
-  tree.wheel(list.x + 2, list.y + 2, -10000);
+  auto flags = tree.find("apps.example.flags-items")->clip;
+  tree.wheel(flags.x + 2, flags.y + 2, -10000);
   tree.update(form.view());
   check(tree.find("apps.example.flags-items")->offset == 0,
         "declaration refresh preserves wheel position");
@@ -207,11 +237,15 @@ void controls() {
   check(!tree.key(ui::Key::Space), "unfocused window rejects keys");
   tree.focusWindow(true);
 
-  // Restoring defaults puts every control back to what its schema declares, across all domains.
+  // Restoring defaults puts the shown domain's controls back to what its schema declares, and
+  // leaves the domains not on screen alone.
+  scale->content.set("3");
   form.restoreDefaults();
   check(name->content.get() == "My Desktop" && notifications->flag.get() &&
-            rotation->content.get() == "0" && scale->content.get() == "2",
-        "restore defaults reads every default out of the schemas");
+            rotation->content.get() == "0",
+        "restore defaults reads the shown domain's defaults out of its schema");
+  check(scale->content.get() == "3", "and leaves another domain's edit as it was");
+  scale->content.set("2");
 
   name->content.set("");
   tree.update(form.view());
@@ -814,6 +848,108 @@ int tests(const char *output) {
     tree.update(ui::row("two", {ui::defaultButton("first", "First", {owner.token(), [] {}}),
                                 ui::defaultButton("second", "Second", {owner.token(), [] {}})}));
     check(tree.entered() == "first", "of two defaults, the first declared wins");
+  }
+  {
+    // A combo box, operated from the keyboard and dismissed without choosing.
+    ui::Lifetime owner;
+    ui::State<std::string> value("Two");
+    int changes = 0;
+    std::vector<std::string> numbers{"One", "Two", "Three", "Four", "Five", "Six", "Seven"};
+    ui::Tree tree;
+    auto view = [&] {
+      return ui::column(
+          "root", {ui::comboBox("pick", numbers, value.bind(), {owner.token(), [&] { ++changes; }}),
+                   ui::button("other", "Other", {owner.token(), [] {}})});
+    };
+    tree.update(view());
+    tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
+    tree.layout(300, 400);
+    check(tree.find("pick")->bounds.width == 72 && tree.find("pick")->bounds.height == 22,
+          "a combo box is as wide as its widest choice needs, at least 72, and 22 tall");
+
+    tree.key(ui::Key::Tab);
+    check(tree.key(ui::Key::Down) && value.get() == "Three" && changes == 1,
+          "Down on a closed box chooses the next choice at once");
+    check(tree.key(ui::Key::Home) && value.get() == "One" && tree.key(ui::Key::End) &&
+              value.get() == "Seven" && changes == 3,
+          "Home and End choose the first and last");
+    check(!tree.key(ui::Key::Down) && changes == 3, "Down past the last does nothing");
+
+    check(tree.key(ui::Key::Space) && tree.opened() == "pick" && tree.highlighted() == 6,
+          "Space opens the list on the current choice");
+    tree.update(view());
+    check(tree.opened() == "pick", "an update that keeps the box keeps its list open");
+    check(tree.key(ui::Key::Up) && tree.key(ui::Key::Up) && tree.highlighted() == 4 &&
+              value.get() == "Seven",
+          "the arrows move the highlight without choosing");
+    check(tree.key(ui::Key::Enter) && value.get() == "Five" && tree.opened().empty() &&
+              changes == 4,
+          "Enter chooses the highlighted row and closes the list");
+
+    tree.key(ui::Key::Space);
+    tree.key(ui::Key::Home);
+    check(tree.key(ui::Key::Escape) && tree.opened().empty() && value.get() == "Five",
+          "Escape closes the list without choosing");
+    tree.key(ui::Key::Space);
+    check(tree.key(ui::Key::Enter) && changes == 4, "choosing the current choice changes nothing");
+
+    // The list covers the button below the box, so the press lands beside it instead.
+    auto other = tree.find("other")->bounds;
+    tree.key(ui::Key::Space);
+    check(tree.press(250, other.y + 2) && tree.opened().empty() && tree.pressed().empty(),
+          "a press outside the list only closes it");
+    tree.key(ui::Key::Space);
+    check(tree.cancel() && tree.opened().empty(), "losing focus or input closes the list");
+
+    // A window too short for every row shows as many as fit and scrolls to the highlight.
+    tree.layout(300, 8 + 22 + 2 + 3 * 18 + 8);
+    tree.key(ui::Key::Space);
+    auto shown = tree.dropDown();
+    check(shown.count == 3 && shown.first <= 4 && 4 < shown.first + shown.count,
+          "a short window lists as many rows as fit, including the current one");
+    tree.key(ui::Key::End);
+    shown = tree.dropDown();
+    check(shown.first == 4, "and scrolls to keep the highlight in view");
+    tree.key(ui::Key::Escape);
+
+    ui::Tree empty;
+    empty.update(ui::comboBox("none", {}, value.bind()));
+    check(!empty.key(ui::Key::Tab), "a combo box with no choices cannot be focused");
+  }
+  {
+    // A scroll bar: its arrows move a row, the channel a page, and the thumb drags, including
+    // across the view rebuilds an application makes after each input.
+    std::vector<ui::Element> rows;
+    for (int index = 0; index < 40; ++index) {
+      rows.push_back(ui::label("row" + std::to_string(index), "Row"));
+    }
+    auto view = [&] { return ui::scroll("list", rows, 200); };
+    ui::Tree tree;
+    tree.update(view());
+    tree.layout(300, 216);
+    auto bar = ui::ScrollBar::of(*tree.find("list"));
+    check(bar.shown && bar.bar.width == 15 && bar.thumb.width == 13 && bar.thumb.height >= 8,
+          "overflowing content has a 15-unit bar with a thumb inset one unit");
+
+    check(tree.press(bar.down.x + 2, bar.down.y + 2) && tree.find("list")->offset == 18 &&
+              tree.scrollPart() == ui::ScrollPart::Down,
+          "the down arrow moves a row and is held");
+    check(tree.release(bar.down.x + 2, bar.down.y + 2) && tree.scrollHeld().empty(),
+          "and lets go on release");
+
+    bar = ui::ScrollBar::of(*tree.find("list"));
+    float grab = bar.thumb.y + 2;
+    check(tree.press(bar.thumb.x + 2, grab) && tree.scrollPart() == ui::ScrollPart::Thumb,
+          "a press on the thumb takes hold of it");
+    tree.update(view());
+    check(tree.scrollPart() == ui::ScrollPart::Thumb, "an update keeps the drag");
+    check(tree.hover(bar.thumb.x + 2, grab + 40) && tree.find("list")->offset > 18,
+          "and moving the pointer drags the content");
+    tree.release(bar.thumb.x + 2, grab + 40);
+
+    tree.hover(bar.bar.x + 2, bar.channel.y + bar.channel.height / 2);
+    check(tree.scrollPointed() == "list", "the pointer anywhere on the bar marks it pointed at");
+    check(tree.unhover() && tree.scrollPointed().empty(), "and leaving the window clears it");
   }
   controls();
   cursors();

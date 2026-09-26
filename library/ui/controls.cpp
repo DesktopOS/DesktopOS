@@ -55,6 +55,16 @@ Element checkbox(Id id, std::string name, Binding<bool> value) {
   result.checked = std::move(value);
   return result;
 }
+Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
+                 Action changed) {
+  Element result;
+  result.id = std::move(id);
+  result.role = Role::ComboBox;
+  result.choices = std::move(choices);
+  result.text = std::move(value);
+  result.action = std::move(changed);
+  return result;
+}
 Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Icon;
@@ -75,6 +85,8 @@ bool enabled(const Element &e) {
   switch (e.role) {
   case Role::TextField:
     return e.text.valid();
+  case Role::ComboBox:
+    return e.text.valid() && !e.choices.empty();
   case Role::Checkbox:
     return e.checked.valid();
   case Role::Button:
@@ -114,6 +126,7 @@ float heightOf(const Node &node) {
     return node.element.compact ? 22 : 18 + kGap + 22;
   case Role::Button:
   case Role::Icon:
+  case Role::ComboBox:
     return 22;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
@@ -134,13 +147,26 @@ float heightOf(const Node &node) {
   }
   return 0;
 }
-// A button's own width when it declares none: its label with 8 either side, and at least 72. Zero
-// when there is nothing to measure with, which leaves it taking the width it is given.
+// A control's own width when it declares none, and at least 72: a button's label with 8 either
+// side, or a combo box's widest choice with room for its text inset, its drop button and its ring.
+// Zero for other controls, and when there is nothing to measure with, which leaves them taking the
+// width they are given.
 float natural(const Element &element, const Measure &measure) {
-  if (element.role != Role::Button || element.width != 0 || !measure) {
+  if (element.width != 0 || !measure) {
     return 0;
   }
-  return std::max(72.0f, std::ceil(measure(element.label)) + 16);
+  if (element.role == Role::Button) {
+    return std::max(72.0f, std::ceil(measure(element.label)) + 16);
+  }
+  if (element.role == Role::ComboBox) {
+    float widest = 0;
+    for (const auto &choice : element.choices) {
+      widest = std::max(widest, measure(choice));
+    }
+    // 4 before the text, 4 between it and the 11-unit button, and the 2-unit ring after it.
+    return std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2);
+  }
+  return 0;
 }
 void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
   node.bounds = bounds;
@@ -311,12 +337,21 @@ bool Tree::update(Element root) {
   if (!pointed || !enabled(pointed->element)) {
     hovered_.clear();
   }
-  auto held = findMutable(pressed_);
-  if (!held || !enabled(held->element)) {
-    cancel();
+  // A held control that went away, or can no longer be pressed, drops only its own press: a list
+  // or a scroll drag belongs to other controls and outlives an update that keeps them.
+  if (!pressed_.empty()) {
+    if (auto held = findMutable(pressed_); !held || !enabled(held->element)) {
+      pressed_.clear();
+      pressedByKey_ = false;
+    }
   }
   if (!findMutable(scrollHeld_)) {
     dropScroll();
+  }
+  if (auto combo = findMutable(opened_); !combo || !enabled(combo->element)) {
+    close();
+  } else {
+    highlight_ = std::min(highlight_, combo->element.choices.size() - 1);
   }
   if (!findMutable(scrollPointed_)) {
     scrollPointed_.clear();
@@ -359,6 +394,16 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   if (!active_) {
     return false;
   }
+  // An open list takes the keys that move and choose in it; Tab closes it and moves on.
+  if (!opened_.empty()) {
+    if (repeat && (key == Key::Enter || key == Key::Space)) {
+      return false;
+    }
+    bool handled = comboKey(key);
+    if (handled || key != Key::Tab) {
+      return handled;
+    }
+  }
   // Any other key abandons a Space hold, so its release does not act on a control the user has
   // moved on from.
   if (pressedByKey_ && key != Key::Space) {
@@ -396,6 +441,26 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     return false;
   }
   auto role = node->element.role;
+  if (role == Role::ComboBox) {
+    auto &choices = node->element.choices;
+    auto found = std::find(choices.begin(), choices.end(), node->element.text.get());
+    size_t at = static_cast<size_t>(found - choices.begin());
+    bool chosen = found != choices.end();
+    switch (key) {
+    case Key::Space:
+      return !repeat && open(*node);
+    case Key::Up:
+      return chosen && at > 0 && choose(*node, at - 1);
+    case Key::Down:
+      return (!chosen || at + 1 < choices.size()) && choose(*node, chosen ? at + 1 : 0);
+    case Key::Home:
+      return choose(*node, 0);
+    case Key::End:
+      return choose(*node, choices.size() - 1);
+    default:
+      break;
+    }
+  }
   if (key == Key::Space && role != Role::TextField) {
     if (repeat) {
       return false;
@@ -564,7 +629,128 @@ bool Tree::dropScroll() {
   scrollPart_ = ScrollPart::None;
   return true;
 }
+DropDown Tree::dropDown() const {
+  DropDown result;
+  const auto *combo = find(opened_);
+  if (!combo || combo->element.choices.empty()) {
+    return result;
+  }
+  const auto &b = combo->bounds;
+  const size_t total = combo->element.choices.size();
+  const float top = b.y + b.height;
+  const float room = height_ - top - 2;
+  const size_t fits = room >= DropDown::kRow ? static_cast<size_t>(room / DropDown::kRow) : 1;
+  result.count = std::min(total, fits);
+  result.first = std::min(first_, total - result.count);
+  result.list = {b.x, top, b.width, static_cast<float>(result.count) * DropDown::kRow + 2};
+  result.shown = true;
+  return result;
+}
+bool Tree::open(Node &combo) {
+  auto &choices = combo.element.choices;
+  if (choices.empty()) {
+    return false;
+  }
+  focus_ = combo.element.id;
+  opened_ = combo.element.id;
+  auto found = std::find(choices.begin(), choices.end(), combo.element.text.get());
+  highlight_ = found == choices.end() ? 0 : static_cast<size_t>(found - choices.begin());
+  first_ = highlight_;
+  revealHighlight();
+  return true;
+}
+bool Tree::close() {
+  if (opened_.empty()) {
+    return false;
+  }
+  opened_.clear();
+  return true;
+}
+// Scrolls the open list the least that shows the highlighted row.
+void Tree::revealHighlight() {
+  auto shown = dropDown();
+  if (!shown.shown) {
+    return;
+  }
+  if (highlight_ < shown.first) {
+    first_ = highlight_;
+  } else if (highlight_ >= shown.first + shown.count) {
+    first_ = highlight_ + 1 - shown.count;
+  } else {
+    first_ = shown.first;
+  }
+}
+// Sets a combo box to a choice and closes its list. The action runs only if the value changed, and
+// runs last, since it may replace the tree.
+bool Tree::choose(Node &combo, size_t index) {
+  auto &e = combo.element;
+  if (index >= e.choices.size()) {
+    return false;
+  }
+  bool changed = e.text.get() != e.choices[index];
+  auto action = e.action;
+  e.text.set(e.choices[index]);
+  if (opened_ == e.id) {
+    close();
+  }
+  if (changed) {
+    action.invoke();
+  }
+  return true;
+}
+bool Tree::comboKey(Key key) {
+  auto combo = findMutable(opened_);
+  if (!combo) {
+    close();
+    return false;
+  }
+  const size_t count = combo->element.choices.size();
+  const auto shown = dropDown();
+  const size_t page = shown.count > 1 ? shown.count - 1 : 1;
+  switch (key) {
+  case Key::Up:
+    highlight_ -= highlight_ > 0 ? 1 : 0;
+    break;
+  case Key::Down:
+    highlight_ += highlight_ + 1 < count ? 1 : 0;
+    break;
+  case Key::PageUp:
+    highlight_ -= std::min(highlight_, page);
+    break;
+  case Key::PageDown:
+    highlight_ = std::min(count - 1, highlight_ + page);
+    break;
+  case Key::Home:
+    highlight_ = 0;
+    break;
+  case Key::End:
+    highlight_ = count - 1;
+    break;
+  case Key::Enter:
+  case Key::Space:
+    return choose(*combo, highlight_);
+  case Key::Escape:
+    return close();
+  case Key::Tab:
+    close();
+    return false;
+  default:
+    return false;
+  }
+  revealHighlight();
+  return true;
+}
 bool Tree::press(float x, float y) {
+  // With a list open, a press on the list is chosen by its release, a press on the box closes the
+  // list again, and a press anywhere else only closes it.
+  if (!opened_.empty()) {
+    auto shown = dropDown();
+    if (shown.shown && shown.list.contains(x, y)) {
+      return true;
+    }
+    close();
+    return true;
+  }
   cancel();
   if (pressBar(x, y)) {
     return true;
@@ -574,6 +760,9 @@ bool Tree::press(float x, float y) {
     return cancel();
   }
   focus_ = node->element.id;
+  if (node->element.role == Role::ComboBox) {
+    return open(*node);
+  }
   if (node->element.role == Role::TextField) {
     node->caret = node->element.text.get().size();
     cancel();
@@ -587,6 +776,17 @@ bool Tree::press(float x, float y) {
 bool Tree::release(float x, float y) {
   if (dropScroll()) {
     return true;
+  }
+  // A release on a row of an open list chooses it, including one ending a drag from the box, as in
+  // Windows. A release anywhere else leaves the list open.
+  if (!opened_.empty()) {
+    auto shown = dropDown();
+    for (size_t row = 0; row < shown.count; ++row) {
+      if (shown.row(row).contains(x, y)) {
+        return choose(*findMutable(opened_), shown.first + row);
+      }
+    }
+    return false;
   }
   if (pressed_.empty() || pressedByKey_) {
     return false;
@@ -603,6 +803,7 @@ bool Tree::release(float x, float y) {
 }
 bool Tree::cancel() {
   bool dropped = dropScroll();
+  dropped = close() || dropped;
   if (pressed_.empty()) {
     return dropped;
   }
@@ -625,6 +826,19 @@ bool Tree::hover(float x, float y) {
     return true;
   }
 
+  // The row under the pointer is the highlighted one while a list is open.
+  bool listChanged = false;
+  if (!opened_.empty()) {
+    auto shown = dropDown();
+    for (size_t row = 0; row < shown.count; ++row) {
+      if (shown.row(row).contains(x, y) && highlight_ != shown.first + row) {
+        highlight_ = shown.first + row;
+        first_ = shown.first;
+        listChanged = true;
+      }
+    }
+  }
+
   auto region = barAt(root_, x, y);
   bool barChanged = false;
   if (auto pointed = region ? region->element.id : Id{}; pointed != scrollPointed_) {
@@ -637,7 +851,7 @@ bool Tree::hover(float x, float y) {
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  return exchangeHover(std::move(id)) || barChanged;
+  return exchangeHover(std::move(id)) || barChanged || listChanged;
 }
 bool Tree::unhover() {
   bool dropped = !pressedByKey_ && cancel();
@@ -658,6 +872,14 @@ bool Tree::exchangeHover(Id id) {
   return true;
 }
 bool Tree::wheel(float x, float y, float distance) {
+  // Over an open list, the wheel scrolls its rows.
+  if (auto shown = dropDown(); shown.shown && shown.list.contains(x, y)) {
+    auto combo = find(opened_);
+    auto rows = static_cast<long>(std::lround(distance / DropDown::kRow));
+    auto limit = static_cast<long>(combo->element.choices.size() - shown.count);
+    first_ = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
+    return true;
+  }
   auto node = hit(root_, x, y, true);
   if (!node) {
     return false;

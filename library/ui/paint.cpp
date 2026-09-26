@@ -248,6 +248,43 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
+  case Role::ComboBox: {
+    // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus
+    // or while the list is open; and an 11 x 18 drop button flush inside it, whose one-unit edge is
+    // the field's white at rest, raises under the pointer and sinks while the list is open.
+    bool open = tree.opened() == e.id;
+    box(canvas, b, colors.face);
+    box(canvas, inset(b, 2), colors.window);
+    if (pointed || focused || open) {
+      sink(canvas, b, colors);
+    }
+    Rect drop{b.x + b.width - 2 - 11, b.y + 2, 11, std::max(0.0f, b.height - 4)};
+    box(canvas, drop, colors.face);
+    if (open) {
+      sink(canvas, drop, colors);
+    } else if (pointed) {
+      raise(canvas, drop, colors);
+    } else {
+      ring(canvas, drop, colors.window, colors.window);
+    }
+    float press = open ? 1 : 0;
+    arrow(canvas, drop.x + 2 + press, drop.y + std::floor((drop.height - 4) / 2) + press, false,
+          available ? colors.text : colors.grayText);
+
+    // The value starts 4 in. With focus and the list closed it is highlighted, as a Windows
+    // drop-down list's is, so the box reads as focused without a dotted rectangle.
+    SkAutoCanvasRestore valueRestore(&canvas, true);
+    canvas.clipRect(rect({b.x + 2, b.y + 2, std::max(0.0f, drop.x - b.x - 2), b.height - 4}));
+    auto value = e.text.get();
+    auto ink = available ? colors.text : colors.grayText;
+    if (focused && !open && available) {
+      box(canvas, {b.x + 3, b.y + 3, std::min(writer.width(value) + 2, drop.x - b.x - 4), 16},
+          colors.selection);
+      ink = colors.selectionText;
+    }
+    writer.draw(value, b.x + 4, b.y, b.height, ink);
+    break;
+  }
   case Role::Icon: {
     // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink
     // while held. An icon with no action is a reading, drawn in the normal color, since greying it
@@ -302,6 +339,26 @@ bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictur
   canvas.scale(scale, scale);
   Writer writer{canvas, text, colors, scale};
   drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
+
+  // An open combo box's list, over everything else: a one-unit rule in the text colour around
+  // 18-unit rows, the highlighted one in the selection colours.
+  if (auto shown = tree.dropDown(); shown.shown) {
+    const auto &choices = tree.find(tree.opened())->element.choices;
+    box(canvas, shown.list, colors.window);
+    ring(canvas, shown.list, colors.text, colors.text);
+    for (size_t row = 0; row < shown.count; ++row) {
+      auto where = shown.row(row);
+      auto index = shown.first + row;
+      bool lit = index == tree.highlighted();
+      if (lit) {
+        box(canvas, where, colors.selection);
+      }
+      SkAutoCanvasRestore rowRestore(&canvas, true);
+      canvas.clipRect(rect(where));
+      writer.draw(choices[index], where.x + 3, where.y, where.height,
+                  lit ? colors.selectionText : colors.text);
+    }
+  }
   return text.valid();
 }
 } // namespace desktop::ui

@@ -68,7 +68,7 @@ struct Action {
   }
 };
 
-enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon };
+enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon, ComboBox };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
 // share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
@@ -106,6 +106,9 @@ struct Element {
   Binding<bool> checked;
   Action action;
   std::vector<Element> children;
+
+  // A combo box's choices, in the order its list shows them. `text` holds the chosen one.
+  std::vector<std::string> choices;
 };
 Export Element row(Id id, std::vector<Element> children);
 Export Element column(Id id, std::vector<Element> children);
@@ -119,6 +122,12 @@ Export Element button(Id id, std::string name, Action action, bool enabled = tru
 // another push button. If a tree declares several, the first in declaration order is the default.
 Export Element defaultButton(Id id, std::string name, Action action, bool enabled = true);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
+
+// A drop-down list: a field showing `value`, which is one of `choices`, and a button that drops the
+// list below it to choose another. `changed` runs after a choice changes the value, whether from
+// the list or from Up and Down on the closed box. See Tree for how it is operated.
+Export Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
+                        Action changed = {});
 
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
 // room for text. An Icon without an action is drawn but not pressable: a reading rather than a
@@ -160,6 +169,23 @@ struct Export ScrollBar {
 
 // What a press on a scroll bar is holding.
 enum class ScrollPart : uint8_t { None, Up, Down, Thumb };
+
+// An open combo box's list, below its field and as wide: a one-unit rule around 18-unit rows,
+// `count` of them from choice `first`, as many as fit in the tree below the field. Drawn over
+// everything else in the window.
+struct DropDown {
+  static constexpr float kRow = 18;
+
+  bool shown = false;
+  Rect list;
+  size_t first = 0;
+  size_t count = 0;
+
+  // The row showing choice `first + index`.
+  Rect row(size_t index) const {
+    return {list.x + 1, list.y + 1 + static_cast<float>(index) * kRow, list.width - 2, kRow};
+  }
+};
 enum class Key {
   Tab,
   Enter,
@@ -173,7 +199,8 @@ enum class Key {
   Up,
   Down,
   PageUp,
-  PageDown
+  PageDown,
+  Escape
 };
 
 // Global IDs preserve caret, focus and scroll state only while the role also matches.
@@ -228,6 +255,16 @@ public:
   bool unhover();
   const Id &hovered() const { return hovered_; }
 
+  // A combo box's list. A press on the box opens it or closes it again, and while it is open the
+  // pointer highlights a row and a release on a row chooses it; a press elsewhere closes it. Up,
+  // Down, Page Up, Page Down, Home and End move the highlight, Enter or Space chooses it, and
+  // Escape closes the list. On a closed, focused box, Space opens the list and the arrows, Home and
+  // End choose the neighbouring, first or last choice at once. Losing window focus or input closes
+  // it.
+  const Id &opened() const { return opened_; }
+  size_t highlighted() const { return highlight_; }
+  DropDown dropDown() const;
+
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
   const Id &scrollPointed() const { return scrollPointed_; }
@@ -255,6 +292,11 @@ private:
   Node *findMutable(const Id &id);
   void revealFocus();
   bool pressBar(float x, float y);
+  bool open(Node &combo);
+  bool close();
+  bool choose(Node &combo, size_t index);
+  void revealHighlight();
+  bool comboKey(Key key);
   bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
@@ -262,6 +304,9 @@ private:
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;
+  Id opened_;
+  size_t highlight_ = 0;
+  size_t first_ = 0; // the first choice the open list shows
   Id scrollPointed_;
   Id scrollHeld_;
   ScrollPart scrollPart_ = ScrollPart::None;

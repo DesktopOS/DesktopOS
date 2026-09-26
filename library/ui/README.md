@@ -7,8 +7,8 @@
 
 ## State and identity
 
-Applications declare rows, columns, scroll regions, labels, text fields, buttons and
-checkboxes using typed C++ builders. Every element has a nonempty ID unique within
+Applications declare rows, columns, scroll regions, labels, text fields, buttons,
+checkboxes and combo boxes using typed C++ builders. Every element has a nonempty ID unique within
 the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
 preserving caret and scroll positions for matching IDs and roles. Focus remains
@@ -58,7 +58,21 @@ Enter, on the key press, activates `Tree::entered`: the focused push button or i
 or otherwise the window's default button, declared with `ui::defaultButton`. So Enter
 in a text field or on a checkbox presses the default rather than editing or toggling,
 and focusing another push button moves Enter, and the default's darker rule, to it.
-With no enabled default, Enter in a field is left to the caller. Repeats do nothing. Up/Down and Page Up/Down scroll the
+With no enabled default, Enter in a field is left to the caller. Repeats do nothing.
+
+A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
+optional action when a choice changes it. A press on the box opens its list, and a press
+on the box again, or anywhere outside the list, closes it; a release on a row chooses
+it, so a press dragged from the box to a row and released there chooses in one gesture,
+as in Windows. The row under the pointer is highlighted. From the keyboard, Space opens
+the list; Up, Down, Page Up, Page Down, Home and End move the highlight; Enter or Space
+chooses it; Escape closes the list without choosing; and Tab closes it and moves on. On
+a closed, focused box, the arrows, Home and End choose at once. The list is drawn over
+the rest of the window, below the box and as wide, with as many 18-unit rows as fit
+(`Tree::dropDown`), scrolling to keep the highlight in view. Losing window focus or
+input closes it. A box with no choices cannot be focused, and a button-sized natural
+width (its widest choice plus its inset, drop button and ring, at least 72) applies once
+the tree has a text measure. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
 pointer.
 

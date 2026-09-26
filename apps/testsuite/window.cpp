@@ -429,9 +429,11 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   compositor::Event event;
   event.kind = compositor::Input::kFocused;
   test.service.post(event);
+  // Two Tabs: the first reaches the drop-down choosing the domain, the second the name field.
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::TAB);
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  test.service.post(event);
   test.service.post(event);
   event.code = static_cast<uint16_t>(::Key::LEFT_SHIFT);
   test.service.post(event);

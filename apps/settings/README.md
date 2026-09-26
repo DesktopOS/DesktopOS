@@ -4,7 +4,9 @@ Run `Settings` from the DesktopOS shell.
 
 The window is generated from the installed schemas. [The form](form.h) walks
 every domain in `/Desktop/Settings` and builds one control per leaf key using the
-[native controls](../../library/ui/README.md). The schema chooses the control:
+[native controls](../../library/ui/README.md). A drop-down list at the top names
+each domain, and the window shows the settings of the one chosen there; choosing
+another shows its settings instead. The schema chooses each control:
 
 | Schema | Control |
 |---|---|
@@ -26,15 +28,16 @@ reading the domain through its registry rather than opening it a second time. Sc
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
-Domains are ordered with `system` first, then the rest, each alphabetically.
+The drop-down lists domains with `system` first, then the rest, each alphabetically,
+and the window opens on the first. Edits in a domain are kept while another is shown.
 Values are loaded from the installed domains and saved under `/Home/Settings`.
 Apply writes only the controls that were edited in the window, validating each
 domain's update against its JSON Schema before atomically replacing that domain's
 user file, one domain at a time. An array is written whole when any element was
-edited. Apply disables itself for an empty field or a pending update and
-completes a half-second timer-backed preview update. Restore defaults puts every
-control back to what its schema declares, without writing; a control it changes
-counts as edited. Closing during an update cancels it and drains outstanding
+edited. Apply writes every domain's edits, not only the shown one's. It disables
+itself for an empty field or a pending update and completes a half-second
+timer-backed preview update. Restore defaults puts the shown domain's controls back
+to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
 
 The settings data model, schema validator, TOML adapter, domain layout and

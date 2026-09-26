@@ -11,6 +11,9 @@ namespace desktop::settings {
 
 // The settings form, generated from the installed schemas.
 //
+// A drop-down list at the top chooses a domain, and the form shows that domain's settings. Edits in
+// a domain are kept while another is shown, and Apply writes every domain's edits.
+//
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
 // `enum` is a row of buttons, and anything else is a text field whose caption gives the title,
 // range and unit the schema declares. Objects become headed groups, and arrays of booleans become
@@ -73,7 +76,27 @@ public:
       addObject(store->schema().document(), name, *store, store->schema().readOnly({}));
       groups_.back().count = fields_.size() - groups_.back().first;
     }
+    // Keep showing the same domain across a rebuild, or the first if it has gone.
+    if (!shownGroup() && !groups_.empty()) {
+      shown_.set(groups_.front().heading);
+    }
     load(registry);
+  }
+
+  // Shows a domain's settings, by its name; a name with no group leaves the form as it is.
+  void select(std::string_view name) {
+    for (const auto &group : groups_) {
+      if (group.name == name) {
+        shown_.set(group.heading);
+        return;
+      }
+    }
+  }
+
+  // The name of the domain shown, or empty when there are none.
+  std::string selected() const {
+    const auto *group = shownGroup();
+    return group ? group->name : std::string();
   }
 
   // Fills every control from the registry's current values, discarding edits.
@@ -123,16 +146,21 @@ public:
     return changed;
   }
 
-  // Resets every control to its schema default, without writing anything.
+  // Resets the shown domain's controls to their schema defaults, without writing anything. Other
+  // domains are left as they are, since their settings are not on screen.
   void restoreDefaults() {
-    for (auto &owned : fields_) {
-      auto &field = *owned;
+    const auto *group = shownGroup();
+    if (!group) {
+      return;
+    }
+    for (size_t index = group->first; index < group->first + group->count; ++index) {
+      auto &field = *fields_[index];
       const auto *node = field.node;
       if (const auto *fallback = element(field, node ? node->find("default") : nullptr)) {
         set(field, *fallback);
       }
     }
-    status = "Preview defaults restored.";
+    status = "Preview defaults restored for " + group->heading + ".";
   }
 
   // Writes edited controls back, one domain at a time. A domain is the unit of a file and of
@@ -190,12 +218,19 @@ public:
 
   ui::Element view() {
     using namespace ui;
-    std::vector<Element> body{label("title", "Settings")};
-    if (fields_.empty()) {
+    std::vector<Element> body;
+    if (groups_.empty()) {
       body.push_back(label("empty", "No settings schemas are installed."));
+    } else {
+      std::vector<std::string> headings;
+      for (const auto &group : groups_) {
+        headings.push_back(group.heading);
+      }
+      body.push_back(label("domain-label", "Settings for"));
+      body.push_back(comboBox("domain", std::move(headings), shown_.bind()));
     }
-    for (const auto &group : groups_) {
-      body.push_back(label("group-" + std::to_string(&group - groups_.data()), group.heading));
+    if (const auto *shown = shownGroup()) {
+      const auto &group = *shown;
       for (size_t index = group.first; index < group.first + group.count;) {
         // An array's elements go in their own scroll region so a long array does not push the rest
         // of the form out of the window.
@@ -237,6 +272,16 @@ private:
     size_t first = 0;
     size_t count = 0;
   };
+
+  // The group the drop-down names, or null.
+  const Group *shownGroup() const {
+    for (const auto &group : groups_) {
+      if (group.heading == shown_.get()) {
+        return &group;
+      }
+    }
+    return nullptr;
+  }
 
   // Fields are constructed in place, since ui::State can be neither copied nor moved.
   Field &add(std::string key, std::string title, std::string type, const Value &node) {
@@ -507,6 +552,9 @@ private:
   // survive the vector growing while the form is built.
   std::vector<std::unique_ptr<Field>> fields_;
   std::vector<Group> groups_;
+
+  // The heading of the domain shown, which the drop-down binds to.
+  ui::State<std::string> shown_{std::string()};
 };
 
 } // namespace desktop::settings

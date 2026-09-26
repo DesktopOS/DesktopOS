@@ -107,6 +107,8 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     return key(Key::PageUp);
   case ::Key::PAGE_DOWN:
     return key(Key::PageDown);
+  case ::Key::ESCAPE:
+    return key(Key::Escape);
   case ::Key::SPACE:
     if (key(Key::Space)) {
       return true;
