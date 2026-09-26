@@ -224,26 +224,26 @@ class StyleTest(CompilerTest):
         layers = self.layers('<rect width="1" height="1"/>')
         self.assertEqual(len(layers), 1)
         self.assertEqual(layers[0].style, mkicons.FILL)
-        self.assertEqual(layers[0].colour, 0xFF000000)
+        self.assertEqual(layers[0].color, 0xFF000000)
 
     def test_fill_then_stroke(self):
         layers = self.layers(
             '<rect width="1" height="1" fill="#fff" stroke="#f00" stroke-linecap="round" stroke-linejoin="bevel"/>'
         )
         self.assertEqual([layer.style for layer in layers], [mkicons.FILL, mkicons.STROKE])
-        self.assertEqual(layers[1].colour, 0xFFFF0000)
+        self.assertEqual(layers[1].color, 0xFFFF0000)
         self.assertEqual((layers[1].cap, layers[1].join), (1, 2))
 
     def test_style_attribute_wins_and_properties_inherit(self):
         layers = self.layers(
             '<g fill="#00f" stroke-width="3"><rect width="1" height="1" fill="#0f0" style="fill:#f00;stroke:#000"/></g>'
         )
-        self.assertEqual(layers[0].colour, 0xFFFF0000)
+        self.assertEqual(layers[0].color, 0xFFFF0000)
         self.assertEqual(layers[1].width, 3)
 
-    def test_opacity_is_folded_into_the_colour(self):
+    def test_opacity_is_folded_into_the_color(self):
         layers = self.layers('<g opacity="0.5"><rect width="1" height="1" fill-opacity="0.5"/></g>')
-        self.assertEqual(layers[0].colour >> 24, round(0.25 * 255))
+        self.assertEqual(layers[0].color >> 24, round(0.25 * 255))
 
     def test_editor_noise_is_accepted(self):
         body = (
@@ -262,8 +262,8 @@ class StyleTest(CompilerTest):
 
     def test_what_is_outside_the_profile_is_refused(self):
         self.refuses("<text>x</text>", "<text> is not supported")
-        self.refuses('<rect width="1" height="1" fill="url(#g)"/>', "colour")
-        self.refuses('<rect width="1" height="1" fill="currentColor"/>', "colour")
+        self.refuses('<rect width="1" height="1" fill="url(#g)"/>', "color")
+        self.refuses('<rect width="1" height="1" fill="currentColor"/>', "color")
         self.refuses('<rect width="1" height="1" style="filter:url(#f)"/>', "not supported")
         self.refuses('<rect width="1" height="1" style="font-size:3"/>', "font-size")
         self.refuses('<rect width="1em" height="1"/>', "user units")
@@ -277,17 +277,17 @@ class StyleTest(CompilerTest):
 
 
 class RoleTest(CompilerTest):
-    def test_mapped_colours_carry_their_role(self):
+    def test_mapped_colors_carry_their_role(self):
         roles, icon = self.work.compile(
             '<rect width="1" height="1" fill="#FFF" stroke="#000"/><rect width="1" height="1" fill="#123456"/>',
             colors={"#000000": "text", "#ffffff": "background"},
         )
         self.assertEqual(roles, ["text", "background"])
         self.assertEqual([layer.role for layer in icon.layers], [1, 0, mkicons.NO_ROLE])
-        # The authored colour is kept, for a caller whose palette does not name the role.
-        self.assertEqual(icon.layers[0].colour, 0xFFFFFFFF)
+        # The authored color is kept, for a caller whose palette does not name the role.
+        self.assertEqual(icon.layers[0].color, 0xFFFFFFFF)
 
-    def test_bad_colour_maps_are_refused(self):
+    def test_bad_color_maps_are_refused(self):
         with self.assertRaises(mkicons.IconError):
             self.work.compile('<rect width="1" height="1"/>', colors={"#000000": "Not A Role"})
         with self.assertRaises(mkicons.IconError):

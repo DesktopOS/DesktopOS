@@ -396,7 +396,7 @@ private:
   }
 
   // A saved change to the appearance: a new family reopens the font, a new size resizes the face at
-  // the next frame, and both windows redraw in the new colours. A family that will not open keeps
+  // the next frame, and both windows redraw in the new colors. A family that will not open keeps
   // the old one.
   void restyle() {
     fonts_.restyle(appearance_.current());

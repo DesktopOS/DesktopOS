@@ -580,7 +580,7 @@ int main(int argc, char *argv[], char *envp[]) {
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
-    // Colours and the other fonts change too, and the console uses none of them.
+    // Colors and the other fonts change too, and the console uses none of them.
     if (stopping || appearance.current().monospace == font) {
       return;
     }

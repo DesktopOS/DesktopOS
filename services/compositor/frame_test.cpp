@@ -283,7 +283,7 @@ void painting() {
 
   // A gradient across the whole caption, shown by these two pixels differing.
   auto caption = frame.captionOf(whole);
-  check("the caption begins in the active colour",
+  check("the caption begins in the active color",
         picture.at(caption.x, caption.bottom() - 1) == kActiveLeft);
   check("and ends somewhere lighter",
         picture.at(caption.right() - 1, caption.bottom() - 1) != kActiveLeft);
@@ -297,7 +297,7 @@ void painting() {
   quiet.active = false;
   paint(frame, other, whole, quiet, whole);
 
-  check("an inactive caption is not the active colour",
+  check("an inactive caption is not the active color",
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
   check("an inactive border is the same border", inactive.at(0, 0) == kFlat);
 
@@ -373,8 +373,8 @@ uint32_t glyphInk(uint32_t scale) {
   // Inside the ring, so the button's own outline is not counted.
   for (uint32_t y = close.y + 2; y + 2 < close.bottom(); ++y) {
     for (uint32_t x = close.x + 2; x + 2 < close.right(); ++x) {
-      auto colour = picture.at(x, y);
-      auto dark = [&](int shift) { return ((colour >> shift) & 0xff) < 0x60; };
+      auto color = picture.at(x, y);
+      auto dark = [&](int shift) { return ((color >> shift) & 0xff) < 0x60; };
       ink += dark(16) && dark(8) && dark(0);
     }
   }

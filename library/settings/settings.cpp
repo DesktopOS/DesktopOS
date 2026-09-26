@@ -283,7 +283,7 @@ void addDiagnostic(std::vector<Diagnostic> &diagnostics, std::string_view path,
   diagnostics.push_back({std::string(path), std::move(message)});
 }
 
-// The one `format` the validator asserts: a colour written `#RRGGBB`. Other formats, such as
+// The one `format` the validator asserts: a color written `#RRGGBB`. Other formats, such as
 // `date-time`, remain annotations for the GUI and tooling.
 bool isColor(std::string_view text) {
   return text.size() == 7 && text[0] == '#' &&
@@ -380,7 +380,7 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
     if (const auto *format = keyword(schema, "format"); format && format->isString() &&
                                                         format->asString() == "color" &&
                                                         !isColor(value.asString())) {
-      addDiagnostic(diagnostics, path, "must be a colour written #RRGGBB");
+      addDiagnostic(diagnostics, path, "must be a color written #RRGGBB");
       valid = false;
     }
   }

@@ -134,7 +134,7 @@ public:
   // If null, or missing an icon, that picture is omitted. Only read here; the frame keeps the icons
   // it found, not the set.
   //
-  // `colors` are the system.appearance colours, copied.
+  // `colors` are the system.appearance colors, copied.
   explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr,
                  const drawing::Icons *pictures = nullptr, const ui::Colors &colors = {});
 
@@ -173,7 +173,7 @@ private:
   void paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
                   const Rectangle &clip) const;
 
-  // Colours for the Window set's roles, so the pictures follow the appearance.
+  // Colors for the Window set's roles, so the pictures follow the appearance.
   drawing::Palette palette() const;
 
   desktop::font::Face *title_;

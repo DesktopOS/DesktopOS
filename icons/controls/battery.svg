@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 16">
   <!-- A battery lying on its side, terminal to the right. The level anchor is not drawn: it is
        where code fills in proportion to the charge, reaching the outline so that the percentage
-       has the whole inside, and it is coloured here only to be seen. ui::Faces::kFigureSize is
+       has the whole inside, and it is colored here only to be seen. ui::Faces::kFigureSize is
        the size of figures that fit it. -->
   <rect x="0" y="0" width="26" height="16" fill="#ffffff"/>
   <rect x="0.5" y="0.5" width="25" height="15" fill="none" stroke="#000000" stroke-width="1"/>

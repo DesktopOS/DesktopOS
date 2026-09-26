@@ -280,7 +280,7 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
   // fractional scales, is clipped by the caption rather than not drawn.
   auto baseline = static_cast<int32_t>(where.y) + (static_cast<int32_t>(where.height) - ink) / 2 +
                   static_cast<int32_t>(metrics.ascent);
-  auto colour = chrome.active ? colors_.caption.activeText : colors_.caption.inactiveText;
+  auto color = chrome.active ? colors_.caption.activeText : colors_.caption.inactiveText;
 
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
@@ -289,10 +289,10 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
   auto shown = fitted(*title_, chrome.title, where.width, shortened);
 
   auto pen = text_->draw(canvas, shown, static_cast<int32_t>(where.x),
-                         static_cast<int32_t>(baseline), drawing::opaque(colour));
+                         static_cast<int32_t>(baseline), drawing::opaque(color));
   if (shortened) {
     text_->draw(canvas, std::string_view(kEllipsis), pen, static_cast<int32_t>(baseline),
-                drawing::opaque(colour));
+                drawing::opaque(color));
   }
 }
 

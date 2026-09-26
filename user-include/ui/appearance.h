@@ -16,8 +16,8 @@ class Watcher;
 
 namespace desktop::ui {
 
-// The colours and fonts of the system.appearance settings domain, whose schema is
-// library/ui/appearance.json; library/ui/style.md says where each is used. Colours are 0x00RRGGBB,
+// The colors and fonts of the system.appearance settings domain, whose schema is
+// library/ui/appearance.json; library/ui/style.md says where each is used. Colors are 0x00RRGGBB,
 // as drawing::opaque takes them.
 //
 // The defaults are the schema's, so a program that cannot read the settings draws as one that

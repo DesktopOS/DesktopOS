@@ -117,7 +117,7 @@ square, except the battery's, which is 30 wide because the battery lies on its s
 glyphs exist: a battery, filled in proportion to `Element::value`, and a power symbol.
 The battery's middle shows what `Element::supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a plug for a full battery on mains
-power. It is drawn in the fill's colour over the empty part and knocked out of the filled
+power. It is drawn in the fill's color over the empty part and knocked out of the filled
 part, so it reads across both. The pictures and the checkbox's tick come from the Controls
 [icon set](../../icons/README.md), which callers load once with
 `ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled by
@@ -161,13 +161,13 @@ accessibility provider and semantic change delivery remain future work.
 ## Drawing and shutdown
 
 `ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws text with, which
-also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colours
+also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
 presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
 
-The colours and fonts come from the `system.appearance` settings; [the visual style](style.md)
+The colors and fonts come from the `system.appearance` settings; [the visual style](style.md)
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the
 schema's defaults built in so a program that cannot read the settings draws the same. A program
 keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved

@@ -13,7 +13,7 @@
 
 namespace desktop::drawing {
 
-// The colours a caller gives an icon's roles. A role the palette does not name keeps the colour the
+// The colors a caller gives an icon's roles. A role the palette does not name keeps the color the
 // icon was drawn in, so an empty palette draws every icon as its SVG shows it. Roles are declared
 // by a set's manifest; see icons/README.md.
 class Export Palette {
@@ -52,7 +52,7 @@ private:
     SkPath path;
     std::optional<SkPath> clip;
     SkPaint paint;
-    std::string role; // empty for a colour no role names
+    std::string role; // empty for a color no role names
   };
 
   SkSize size_ = SkSize::MakeEmpty();

@@ -3,8 +3,8 @@
 
     tools/mkicons.py --manifest icons/cursors.json --output Cursors.icons --header cursors.h
 
-The manifest names each icon and its SVG, and maps authored colours to the theme roles a caller
-recolours at run time. See icons/README.md for the manifest, the SVG profile accepted here and the
+The manifest names each icon and its SVG, and maps authored colors to the theme roles a caller
+recolors at run time. See icons/README.md for the manifest, the SVG profile accepted here and the
 bundle layout, and library/drawing/icons.cpp for the reader.
 
 Everything is resolved here rather than on the running system: shapes and arcs become cubic
@@ -102,7 +102,7 @@ DEFAULTS = {
     "clip-rule": "nonzero",
     "visibility": "visible",
 }
-NAMED_COLOURS = {"black": "#000000", "white": "#ffffff"}
+NAMED_COLORS = {"black": "#000000", "white": "#ffffff"}
 
 SHAPES = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
 IGNORED = {"title", "desc", "metadata"}
@@ -546,11 +546,11 @@ def declared(element, where: str) -> dict[str, str]:
     return result
 
 
-def parse_colour(value: str, where: str) -> tuple[int, int, int] | None:
+def parse_color(value: str, where: str) -> tuple[int, int, int] | None:
     text = value.strip().lower()
     if text == "none":
         return None
-    text = NAMED_COLOURS.get(text, text)
+    text = NAMED_COLORS.get(text, text)
     if re.fullmatch(r"#[0-9a-f]{3}", text):
         return tuple(int(c * 2, 16) for c in text[1:])
     if re.fullmatch(r"#[0-9a-f]{6}", text):
@@ -560,7 +560,7 @@ def parse_colour(value: str, where: str) -> tuple[int, int, int] | None:
         channels = tuple(int(c) for c in match.groups())
         if all(0 <= c <= 255 for c in channels):
             return channels
-    raise IconError(f"{where}: the colour '{value}' is not supported; use #rrggbb")
+    raise IconError(f"{where}: the color '{value}' is not supported; use #rrggbb")
 
 
 def opacity(value: str, where: str) -> float:
@@ -577,7 +577,7 @@ class Layer:
     fill_rule: int
     cap: int
     join: int
-    colour: int  # ARGB
+    color: int  # ARGB
     role: int
     width: float
     miter: float
@@ -614,9 +614,9 @@ def encode_path(outline, where: str) -> bytes:
 
 
 class Compiler:
-    def __init__(self, source: Path, colours: dict[tuple[int, int, int], int], anchors: list[str] = ()):
+    def __init__(self, source: Path, colors: dict[tuple[int, int, int], int], anchors: list[str] = ()):
         self.source = source
-        self.colours = colours
+        self.colors = colors
         self.layers: list[Layer] = []
         self.clips: dict[str, ElementTree.Element] = {}
 
@@ -712,8 +712,8 @@ class Compiler:
             return
         path = encode_path(transform_outline(outline, matrix), where)
 
-        fill = parse_colour(properties["fill"], where)
-        stroke = parse_colour(properties["stroke"], where)
+        fill = parse_color(properties["fill"], where)
+        stroke = parse_color(properties["stroke"], where)
         width = length(properties["stroke-width"], where)
         if fill is not None and stroke is not None and width > 0 and alpha < 1:
             raise IconError(f"{where}: opacity on a shape both filled and stroked is not supported")
@@ -726,8 +726,8 @@ class Compiler:
                     fill_rule=self.rule(properties["fill-rule"], where),
                     cap=0,
                     join=0,
-                    colour=self.argb(fill, alpha * opacity(properties["fill-opacity"], where)),
-                    role=self.colours.get(fill, NO_ROLE),
+                    color=self.argb(fill, alpha * opacity(properties["fill-opacity"], where)),
+                    role=self.colors.get(fill, NO_ROLE),
                     width=0.0,
                     miter=4.0,
                     path=path,
@@ -751,8 +751,8 @@ class Compiler:
                     fill_rule=NONZERO,
                     cap=CAPS[cap],
                     join=JOINS[join],
-                    colour=self.argb(stroke, alpha * opacity(properties["stroke-opacity"], where)),
-                    role=self.colours.get(stroke, NO_ROLE),
+                    color=self.argb(stroke, alpha * opacity(properties["stroke-opacity"], where)),
+                    role=self.colors.get(stroke, NO_ROLE),
                     width=width * scale,
                     miter=length(properties["stroke-miterlimit"], where),
                     path=path,
@@ -831,18 +831,18 @@ def read_manifest(path: Path):
         raise IconError(f"{path}: a manifest holds only 'colors' and 'icons'")
 
     roles: list[str] = []
-    colours: dict[tuple[int, int, int], int] = {}
-    for colour, role in manifest.get("colors", {}).items():
-        rgb = parse_colour(colour, f"{path}: colors")
+    colors: dict[tuple[int, int, int], int] = {}
+    for color, role in manifest.get("colors", {}).items():
+        rgb = parse_color(color, f"{path}: colors")
         if rgb is None:
-            raise IconError(f"{path}: colors: 'none' is not a colour")
+            raise IconError(f"{path}: colors: 'none' is not a color")
         if not isinstance(role, str) or not ROLE_NAME.match(role):
             raise IconError(f"{path}: colors: '{role}' is not a role name")
-        if rgb in colours:
-            raise IconError(f"{path}: colors: {colour} is listed twice")
+        if rgb in colors:
+            raise IconError(f"{path}: colors: {color} is listed twice")
         if role not in roles:
             roles.append(role)
-        colours[rgb] = roles.index(role)
+        colors[rgb] = roles.index(role)
 
     icons = manifest.get("icons")
     if not isinstance(icons, dict) or not icons:
@@ -870,7 +870,7 @@ def read_manifest(path: Path):
         ):
             raise IconError(f"{where}: a hotspot is [x, y]")
         source = path.parent / entry["source"]
-        compiler = Compiler(source, colours, anchors)
+        compiler = Compiler(source, colors, anchors)
         width, height, layers = compiler.compile()
         if not layers:
             raise IconError(f"{source}: draws nothing")
@@ -944,7 +944,7 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
             layer.fill_rule,
             layer.cap,
             layer.join,
-            layer.colour,
+            layer.color,
             layer.role,
             layer.width,
             layer.miter,

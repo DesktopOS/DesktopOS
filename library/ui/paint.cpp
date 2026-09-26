@@ -21,7 +21,7 @@ void box(SkCanvas &canvas, Rect r, uint32_t color) {
   canvas.drawRect(rect(r), p);
 }
 // A one-unit ring inside `r`, light along the top and left and dark along the bottom and right:
-// raised as given, sunken with the colours swapped, a rule with both the same. Every edge is drawn
+// raised as given, sunken with the colors swapped, a rule with both the same. Every edge is drawn
 // in the same ring, so a control changes state without moving or changing size.
 void ring(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   if (r.width <= 1 || r.height <= 1) {
@@ -133,7 +133,7 @@ void supply(SkCanvas &canvas, const Pictures &pictures, Faces &faces, SkRect are
 
 // A battery, filled in proportion to `level` across the rectangle its picture reserves, with
 // `shown` in its middle. A negative level leaves it empty: the firmware did not report a level,
-// which must not look like a flat battery. What is in the middle is drawn in the fill's colour
+// which must not look like a flat battery. What is in the middle is drawn in the fill's color
 // over the empty part and the background's over the filled part, so it reads across both.
 void battery(SkCanvas &canvas, const Pictures &pictures, Faces &faces, Rect r, float level,
              Supply shown, uint32_t color, const Colors &theme) {
@@ -408,8 +408,8 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   Writer writer{canvas, faces.text(), faces, colors, scale};
   drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
 
-  // An open combo box's list, over everything else: a one-unit rule in the text colour around
-  // 18-unit rows, the highlighted one in the selection colours.
+  // An open combo box's list, over everything else: a one-unit rule in the text color around
+  // 18-unit rows, the highlighted one in the selection colors.
   if (auto shown = tree.dropDown(); shown.shown) {
     const auto &choices = tree.find(tree.opened())->element.choices;
     box(canvas, shown.list, colors.window);

@@ -9,8 +9,8 @@ The starting point is Windows 2000's scheme and metrics, with Office 2000's beha
 pointer and Encarta 96's scroll bar. Everything is drawn from lines, fills and vector paths, so it
 scales with the display.
 
-Colours and fonts are settings in the `system.appearance` domain, whose schema is
-[appearance.json](appearance.json). This document names colours by their key there (`colors.face`),
+Colors and fonts are settings in the `system.appearance` domain, whose schema is
+[appearance.json](appearance.json). This document names colors by their key there (`colors.face`),
 and the schema holds their defaults.
 
 ## Principles
@@ -20,13 +20,13 @@ and the schema holds their defaults.
   except that a pressed control's contents shift one unit down and right.
 - **Fill says what a control is.** `colors.window` (white) takes typing or a choice;
   `colors.face` (grey) is pressed.
-- **Flat colour.** The title bar's left-to-right gradient is the only gradient.
+- **Flat color.** The title bar's left-to-right gradient is the only gradient.
 - **Glyphs on whole pixels.** Wherever a glyph is centred, the box's size minus the glyph's is even
   on both axes. Arrows are pixel triangles: 7 × 4 is rows of 7, 5, 3 and 1. Lines are one unit,
   snapped to device pixels at every scale.
 - **One height, one grid.** Every control is 22 units tall. Spacing is 4 between related controls
   and 8 for margins and between groups.
-- **State isn't colour alone.** Focus is a dotted rectangle, a latched button is sunken, and a
+- **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
   selection turns grey when its window loses focus.
 
 ## Edges

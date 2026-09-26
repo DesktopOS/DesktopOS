@@ -42,8 +42,8 @@ public:
   // `window` is the Window icon set, read here and not kept. If null, frames are drawn without
   // their pictures. See Frame.
   //
-  // `colors` are the system.appearance colours for frames, the desktop and the fill behind an
-  // outdated buffer. Attaching again with new colours is how an appearance change is applied.
+  // `colors` are the system.appearance colors for frames, the desktop and the fill behind an
+  // outdated buffer. Attaching again with new colors is how an appearance change is applied.
   void attach(const Output &output, desktop::font::Face *title = nullptr,
               const drawing::Icons *window = nullptr, const ui::Colors &colors = {});
   const Output &output() const { return output_; }

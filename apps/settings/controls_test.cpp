@@ -354,13 +354,13 @@ void controls() {
   }
   check(!*pending, "owner destruction cancels a token retained by asynchronous work");
 }
-// The two icon glyphs, drawn into a raster and counted by colour.
+// The two icon glyphs, drawn into a raster and counted by color.
 //
 // They come from the Controls set as the build compiled it, and there is no reference image to
-// compare against, so what is asserted is what the drawing has to be true of. Counting one colour
+// compare against, so what is asserted is what the drawing has to be true of. Counting one color
 // rather than every pixel that is not the background is the whole trick: the battery's body is
 // opaque either way, so a count of marked pixels cannot tell a full battery from an empty one,
-// while a count of the fill's own colour can.
+// while a count of the fill's own color can.
 void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
   constexpr uint32_t kExtent = 32;
 
@@ -379,7 +379,7 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
 
   ui::Lifetime owner;
 
-  auto painted = [&](ui::Element element, uint32_t colour,
+  auto painted = [&](ui::Element element, uint32_t color,
                      const ui::Pictures &pictures = controlPictures(), ui::Faces *with = nullptr) {
     std::vector<uint32_t> pixels(size_t(kExtent) * kExtent, 0);
     auto target = drawing::wrapRaster({pixels.data(), kExtent, kExtent, kExtent * 4});
@@ -396,18 +396,18 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
 
     size_t drawn = 0;
     for (auto pixel : pixels) {
-      drawn += (pixel == drawing::opaque(colour)) ? 1 : 0;
+      drawn += (pixel == drawing::opaque(color)) ? 1 : 0;
     }
 
     return drawn;
   };
 
   // With `alone`, the battery is drawn with nothing in its middle.
-  auto battery = [&](float level, ui::Supply supply, uint32_t colour, bool alone = false) {
+  auto battery = [&](float level, ui::Supply supply, uint32_t color, bool alone = false) {
     auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level);
     element.supply = supply;
-    return alone ? painted(std::move(element), colour, bare, plain.get())
-                 : painted(std::move(element), colour);
+    return alone ? painted(std::move(element), color, bare, plain.get())
+                 : painted(std::move(element), color);
   };
 
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
@@ -430,7 +430,7 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
         "no reading draws the body and nothing in it");
   check(battery(-1.0f, ui::Supply::Battery, ink) == empty, "no reading draws no percentage");
 
-  // What is in the middle is drawn in the fill's colour over the empty part, and knocked out of
+  // What is in the middle is drawn in the fill's color over the empty part, and knocked out of
   // the fill over the filled part.
   auto percent = battery(0.0f, ui::Supply::Battery, ink);
   check(percent > empty, "the percentage is drawn in an empty battery");

@@ -228,7 +228,7 @@ public:
   // every window is laid out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colours,
+  // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
   // with the caption font it names. A caption family that will not open keeps the current one.
   bool restyle(const desktop::ui::Appearance &appearance);
 

@@ -199,13 +199,13 @@ void palettes() {
   auto unrelated = draw(close, 2.0f, Palette().set("accent", 0xffff0000));
 
   check("the X is authored black", authored.count(0xff000000) > 0);
-  check("a palette recolours its role", red.count(0xffff0000) > 0 && red.count(0xff000000) == 0);
+  check("a palette recolors its role", red.count(0xffff0000) > 0 && red.count(0xff000000) == 0);
   check("the same pixels are ink either way", red.ink() == authored.ink());
   check("another role changes nothing", unrelated.pixels == authored.pixels);
 
   // Setting a role twice keeps the second.
   auto twice = Palette().set("text", 0xff00ff00).set("text", 0xffff0000);
-  check("a role set twice is the last colour", twice.find("text") == 0xffff0000u);
+  check("a role set twice is the last color", twice.find("text") == 0xffff0000u);
   check("an unset role is not found", !twice.find("background").has_value());
 
   // The program icon's caption is a literal color, which no palette affects.
@@ -214,7 +214,7 @@ void palettes() {
   auto themed =
       draw(program, 1.0f, Palette().set("text", 0xff000000).set("background", 0xffffffff));
   check("the program icon's caption is light blue", plain.count(0xffa6caf0) > 0);
-  check("a palette of the authored colours changes nothing", plain.pixels == themed.pixels);
+  check("a palette of the authored colors changes nothing", plain.pixels == themed.pixels);
 }
 
 void anchors() {

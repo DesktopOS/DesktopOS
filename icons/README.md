@@ -66,16 +66,16 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
     defaults to the origin.
   - `anchors`: ids of shapes in the SVG that mark where code draws something the picture cannot
     know, such as a battery's level. Each becomes a named rectangle, the bounds of the shape after
-    its transforms, read with `Icon::anchor`. The shape is not drawn, so it can be given any colour
+    its transforms, read with `Icon::anchor`. The shape is not drawn, so it can be given any color
     to see it by while editing. The generated header declares the anchor names in a nested
     `anchors` namespace.
 
   Any other key is an error.
-- **colors**: authored colours that stand for theme roles. The compiler records the role on every
-  layer painted in that colour, and a caller's `drawing::Palette` supplies the role's colour at draw
-  time. The authored colour is kept too, so a role the palette does not name draws as authored.
-  Colours not listed stay literal. Mapping by colour rather than by an SVG attribute survives any
-  editor, because every editor keeps colours and some drop unknown attributes. Author with the
+- **colors**: authored colors that stand for theme roles. The compiler records the role on every
+  layer painted in that color, and a caller's `drawing::Palette` supplies the role's color at draw
+  time. The authored color is kept too, so a role the palette does not name draws as authored.
+  Colors not listed stay literal. Mapping by color rather than by an SVG attribute survives any
+  editor, because every editor keeps colors and some drop unknown attributes. Author with the
   theme's current values so the SVG previews as the system draws it.
 
 The set's installed name is the manifest's file name capitalized: `window.json` is `Window.icons`
@@ -101,7 +101,7 @@ Accepted:
 
 Refused: text, images, gradients, patterns, filters, masks, markers, `use`, CSS classes and
 `currentColor`. Units other than user units are refused too. Opacity is folded into each layer's
-colour, so `opacity` below 1 is refused on a group of more than one shape and on a shape both
+color, so `opacity` below 1 is refused on a group of more than one shape and on a shape both
 filled and stroked, where folding would not match group opacity. Gradients are left out until an
 icon needs one.
 
@@ -118,7 +118,7 @@ Little-endian, every table four-byte aligned. Offsets are from the start of the 
 | Icons, 40 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count, first anchor, anchor count; sorted by name bytes |
 | Roles, 8 bytes each | name offset and length |
 | Anchors, 24 bytes each | name offset and length, x, y, width, height (floats); each icon's sorted by name bytes |
-| Layers, 32 bytes each | style (fill or stroke), fill rule, cap, join; ARGB colour; role index or `0xffffffff`; stroke width; miter limit; path offset; clip offset or 0; clip rule |
+| Layers, 32 bytes each | style (fill or stroke), fill rule, cap, join; ARGB color; role index or `0xffffffff`; stroke width; miter limit; path offset; clip offset or 0; clip rule |
 | Paths | verb count, point count, verbs (move, line, quad, cubic, close) padded to four bytes, then x/y float pairs |
 | Strings | UTF-8 names, unterminated |
 

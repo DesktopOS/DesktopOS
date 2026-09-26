@@ -104,9 +104,9 @@ void formatTests() {
     std::vector<Diagnostic> diagnostics;
     return schema.validate(value, diagnostics);
   };
-  check(accepts("#D4D0C8") && accepts("#0a246a"), "a #RRGGBB colour was refused");
+  check(accepts("#D4D0C8") && accepts("#0a246a"), "a #RRGGBB color was refused");
   check(!accepts("#D4D0C") && !accepts("D4D0C8") && !accepts("#D4D0C8F") && !accepts("#GGGGGG"),
-        "a malformed colour was accepted");
+        "a malformed color was accepted");
 
   Value annotated(Value::Object{});
   annotated.set("when", Value(std::string("not a date")));

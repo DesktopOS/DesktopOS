@@ -52,7 +52,7 @@ out again and reconfigured with the new scale.
 A reconfigured window keeps showing the buffer it has until its client commits one
 for the new configuration. `Scene` draws that outdated buffer unscaled from the
 content's top-left corner, cropped where the content shrank and filled with the
-window face colour where it grew, rather than resampling it; see `Scene::show` in
+window face color where it grew, rather than resampling it; see `Scene::show` in
 [scene.h](compositor/scene.h). The same rule applies to every reconfiguration,
 including a divider drag and a display resize. A buffer committed for the current
 configuration at a scale other than the output's is still resampled to fill its
@@ -149,7 +149,7 @@ does not move. A divider stops where either side would fall below
 pixels before insetting content, avoiding inconsistent rounding along shared edges.
 
 Frames are drawn as [the visual style](../library/ui/style.md#windows-and-the-panel)
-describes, in the `system.appearance` colours: a flat border, gradient caption and
+describes, in the `system.appearance` colors: a flat border, gradient caption and
 minimize/close buttons.
 Minimize is drawn but has no action because there is no taskbar. There is no
 maximize button: a tiled window already has the room the screen can give it.

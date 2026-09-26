@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Appearance",
-  "description": "Colours and fonts for controls and window frames. See library/ui/style.md for where each is used.",
+  "description": "Colors and fonts for controls and window frames. See library/ui/style.md for where each is used.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "colors": {
       "type": "object",
-      "title": "Colours",
+      "title": "Colors",
       "additionalProperties": false,
       "properties": {
         "face": {
@@ -68,7 +68,7 @@
         "selectionText": {
           "type": "string", "format": "color", "default": "#FFFFFF",
           "title": "Selection text",
-          "description": "Text drawn on the selection colour."
+          "description": "Text drawn on the selection color."
         },
         "selectionRow": {
           "type": "string", "format": "color", "default": "#C8D3E8",
@@ -78,7 +78,7 @@
         "inactiveSelectionRow": {
           "type": "string", "format": "color", "default": "#E4E2DD",
           "title": "Unfocused selection row",
-          "description": "The row behind a selected list item in any other window. Its label sits on the face colour."
+          "description": "The row behind a selected list item in any other window. Its label sits on the face color."
         },
         "scrollThumb": {
           "type": "string", "format": "color", "default": "#ADA9A0",
@@ -98,7 +98,7 @@
         "caption": {
           "type": "object",
           "title": "Title bars",
-          "description": "Each title bar is a left-to-right gradient from its start colour to its end colour.",
+          "description": "Each title bar is a left-to-right gradient from its start color to its end color.",
           "additionalProperties": false,
           "properties": {
             "activeStart": {"type": "string", "format": "color", "default": "#0A246A", "title": "Focused, left"},

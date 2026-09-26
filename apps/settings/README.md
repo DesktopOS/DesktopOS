@@ -24,7 +24,7 @@ any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible be
 it is enforced. Adding
 a property to a schema adds a setting to this window; `form.h` names none.
 
-The window can change `system.display.scale` and the `system.appearance` colours
+The window can change `system.display.scale` and the `system.appearance` colors
 and fonts; the `system.boot` and `system.log` domains are read-only and shown as
 labels. Settings draws itself in the saved appearance and redraws when it changes,
 reading the domain through its registry rather than opening it a second time. Schema

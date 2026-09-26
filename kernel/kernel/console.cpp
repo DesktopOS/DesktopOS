@@ -222,7 +222,7 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
     return;
   }
 
-  // The desktop's default background colour, so the screen does not change colour between the
+  // The desktop's default background color, so the screen does not change color between the
   // console and the compositor. White rather than grey text keeps enough contrast against it.
   Console.foreground = pack(layout, 0xff, 0xff, 0xff);
   Console.background = pack(layout, 0x3a, 0x6e, 0xa5);
