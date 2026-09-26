@@ -556,13 +556,23 @@ int tests(const char *output) {
     tree.update(model.view());
 
     // The whole bar, which is the whole screen: the launcher on the left and the clock and the
-    // icons against the right edge, with the spacer between them taking what is left.
+    // icons against the right edge, with the spacer between them taking what is left. The bar is
+    // the 29-unit panel less its rule, with 3 around its 22-unit controls. Text is measured at 8
+    // units a character, so "Launch" is 48 wide and its button the 72-unit minimum.
     constexpr float kBarWidth = 1280;
-    tree.layout(kBarWidth, 36, 4);
+    tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
+    tree.layout(kBarWidth, 28, 3);
 
     auto button = tree.find("launch");
-    check(button && button->bounds.width == 80 && button->bounds.height == 28,
+    check(button && button->bounds.width == 72 && button->bounds.height == 22,
           "launch button fits beside the field");
+    tree.update(ui::row("wide", {ui::button("long", "Restore defaults", {})}));
+    tree.layout(kBarWidth, 28, 3);
+    check(tree.find("long")->bounds.width == 16 * 8 + 16,
+          "a longer label makes a button its width plus 8 either side");
+    tree.update(model.view());
+    tree.layout(kBarWidth, 28, 3);
+    button = tree.find("launch");
     check(click(tree, button->bounds.x + 2, 15), "launch button receives clicks");
     model.submit();
     check(launched == std::vector<std::string>{"Console", "Settings"},
@@ -583,7 +593,7 @@ int tests(const char *output) {
     model.battery = true;
     model.reading.percent = 62;
     tree.update(model.view());
-    tree.layout(kBarWidth, 36, 4);
+    tree.layout(kBarWidth, 28, 3);
     check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
 
     // Pressing the power icon opens the menu, so the icon is an element that can be hit-tested
@@ -591,7 +601,7 @@ int tests(const char *output) {
     bool asked = false;
     model.menu = [&] { asked = true; };
     tree.update(model.view());
-    tree.layout(kBarWidth, 36, 4);
+    tree.layout(kBarWidth, 28, 3);
     auto icon = tree.find("power")->bounds;
     check(tree.hover(icon.x + 2, icon.y + 2) && tree.hovered() == "power",
           "the pointer raises the power icon");

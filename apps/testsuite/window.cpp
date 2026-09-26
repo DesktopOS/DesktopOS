@@ -474,7 +474,8 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
                                  [&] {
-                                   return application.tree.root().bounds.width == 288 &&
+                                   // 320 less the tree's default 8 of padding each side.
+                                   return application.tree.root().bounds.width == 304 &&
                                           application.frames > frames;
                                  }),
              "Settings presents the resized declaration");

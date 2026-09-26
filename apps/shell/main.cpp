@@ -90,7 +90,7 @@ public:
     }
     appearance_.follow(executor_, [this] { restyle(); });
     tree_.update(model_.view());
-    tree_.layout(400, 36, 4);
+    tree_.layout(400, kBarHeight - kRule, kBarPadding);
     tree_.key(ui::Key::Tab);
     executor_.spawn(render());
     executor_.spawn(input());
@@ -510,7 +510,7 @@ private:
         // would be an unbounded patch of the panel's color.
         const auto &colors = appearance_.current().colors;
         canvas.clear(drawing::opaque(colors.face));
-        surfaceTree_.layout(configuration.width, configuration.height, 8);
+        surfaceTree_.layout(configuration.width, configuration.height, Model::kPadding);
         if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, colors, scale_ / 120.0f)) {
           break;
         }
@@ -569,6 +569,13 @@ private:
 
     text_ = std::make_unique<drawing::Text>(*face_);
     scale_ = scale;
+
+    // Buttons are as wide as their labels, measured with the face both windows draw with.
+    auto measure = [this](std::string_view value) {
+      return text_ && scale_ ? static_cast<float>(text_->measure(value)) * 120.0f / scale_ : 0.0f;
+    };
+    tree_.measure(measure);
+    surfaceTree_.measure(measure);
     return true;
   }
 
@@ -609,14 +616,20 @@ private:
         };
         // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
         // clock and icons at the right edge. Nothing is positioned manually, which gives the icons
-        // hit testing.
-        tree_.layout(configuration.width, configuration.height, 4);
+        // hit testing. The row is the panel less its rule, so its 22-unit controls have 3 above
+        // and below.
+        auto rule = static_cast<float>(configuration.height) - kRule;
+        tree_.layout(configuration.width, rule, kBarPadding);
         if (!ui::paint(canvas, tree_, *text_, pictures_, colors, scale)) {
           fail("Could not paint the bar");
           break;
         }
+        SkPaint edge;
+        edge.setColor(drawing::opaque(colors.shadow));
+        canvas.drawRect(
+            SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale), edge);
         if (!status_.empty() && configuration.width > 500) {
-          label(status_, 410, 24);
+          label(status_, 320, 19);
         }
       }
       window::Rectangle damage{0, 0, surface.width, surface.height};
@@ -648,8 +661,11 @@ private:
     }
   }
   // The panel height, and how far below it the power-button dialog sits. The first is the
-  // compositor's reservation; see apps/shell/README.md.
-  static constexpr float kBarHeight = 36;
+  // compositor's reservation; see apps/shell/README.md. The panel is 22-unit controls with 3 above
+  // and below, then a one-unit rule along its bottom edge.
+  static constexpr float kBarHeight = 29;
+  static constexpr float kRule = 1;
+  static constexpr float kBarPadding = 3;
   static constexpr float kDialogDrop = 48;
 
   base::Executor &executor_;

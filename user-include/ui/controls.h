@@ -134,6 +134,24 @@ struct Node {
   float offset = 0, contentHeight = 0;
   std::vector<Node> children;
 };
+
+// A scroll region's bar, in the same coordinates as its bounds: 15 units wide at its right edge,
+// with 15 x 16 arrow buttons at each end and between them the channel the thumb moves in. The
+// thumb is inset one unit from each side of the channel, and its length is the visible fraction of
+// the content, at least 8. `shown` is false when everything fits and there is no bar.
+struct Export ScrollBar {
+  static constexpr float kWidth = 15;
+  static constexpr float kArrow = 16;
+  static constexpr float kMinimumThumb = 8;
+
+  bool shown = false;
+  Rect bar, up, down, channel, thumb;
+
+  static ScrollBar of(const Node &region);
+};
+
+// What a press on a scroll bar is holding.
+enum class ScrollPart : uint8_t { None, Up, Down, Thumb };
 enum class Key {
   Tab,
   Enter,
@@ -155,7 +173,12 @@ enum class Key {
 class Export Tree {
 public:
   bool update(Element root);
-  void layout(float width, float height, float padding = 16);
+  void layout(float width, float height, float padding = 8);
+
+  // How wide a string is in logical units, from the face the tree is drawn with. With it, a button
+  // whose declared width is zero is as wide as its label plus 8 either side, and at least 72,
+  // instead of taking the remaining width. Laid out again on the next layout().
+  void measure(std::function<float(std::string_view)> width) { measure_ = std::move(width); }
   // A key press on the focused control. Space holds a button, checkbox or icon, which the matching
   // keyUp activates, as Windows does; Enter activates at once. Any other key drops a Space hold.
   bool key(Key key, bool reverse = false, bool repeat = false);
@@ -195,6 +218,15 @@ public:
   bool unhover();
   const Id &hovered() const { return hovered_; }
 
+  // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
+  // and its thumb darkens, wherever on the bar the pointer is.
+  const Id &scrollPointed() const { return scrollPointed_; }
+
+  // The scroll region a press on its bar is holding, and which part: an arrow drawn sunken, or the
+  // thumb being dragged.
+  const Id &scrollHeld() const { return scrollHeld_; }
+  ScrollPart scrollPart() const { return scrollPart_; }
+
   // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
   // over a text field, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
   std::string_view cursor() const;
@@ -208,13 +240,20 @@ public:
 private:
   Node *findMutable(const Id &id);
   void revealFocus();
+  bool pressBar(float x, float y);
+  bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
   Id focus_;
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;
-  float width_ = 0, height_ = 0, padding_ = 16;
+  Id scrollPointed_;
+  Id scrollHeld_;
+  ScrollPart scrollPart_ = ScrollPart::None;
+  float grab_ = 0; // how far down the thumb the drag took hold
+  std::function<float(std::string_view)> measure_;
+  float width_ = 0, height_ = 0, padding_ = 8;
   bool active_ = true;
 };
 Export bool enabled(const Element &element);

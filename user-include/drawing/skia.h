@@ -23,6 +23,9 @@ public:
   int32_t draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
                SkColor color);
   int32_t measure(std::string_view text) const;
+
+  // The face's ascent and descent in pixels, for placing a line of text in a box.
+  const font::Metrics &metrics() const;
   bool valid() const;
 
 private:

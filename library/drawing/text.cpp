@@ -27,6 +27,7 @@ int32_t Text::measure(std::string_view text) const {
   }
   return width;
 }
+const font::Metrics &Text::metrics() const { return state_->face.metrics(); }
 bool Text::valid() const { return !state_->failed; }
 
 int32_t Text::draw(SkCanvas &canvas, char32_t codepoint, int32_t pen, int32_t baseline,

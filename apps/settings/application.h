@@ -222,6 +222,11 @@ private:
         }
         text_ = std::make_unique<drawing::Text>(*face_);
         scale_ = configuration.scale;
+        // Buttons are as wide as their labels, measured with the face the window draws with.
+        tree.measure([this](std::string_view value) {
+          return text_ && scale_ ? static_cast<float>(text_->measure(value)) * 120.0f / scale_
+                                 : 0.0f;
+        });
       }
       tree.layout(configuration.width, configuration.height);
       dirty_ = false;

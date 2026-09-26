@@ -65,12 +65,12 @@ public:
   }
 
   ui::Element view() {
+    // The button is as wide as its label; see ui::Tree::measure.
     auto launcher = ui::button("launch", "Launch", {lifetime.token(), [this] { submit(); }},
                                !name.get().empty());
-    launcher.width = 80;
 
     auto field = ui::field("app", "App name", name.bind(), true);
-    field.width = 260;
+    field.width = 184;
 
     auto time = ui::label("clock", clockNow());
     time.width = 48;
@@ -101,14 +101,14 @@ public:
   }
 
   // The menu the power icon opens: the two actions, stacked.
-  ui::Element menuView() { return ui::column("menu", actions(false)); }
+  ui::Element menuView() { return ui::column("menu", actions(false, kMenuWidth)); }
 
   // The dialog the power button raises: the same two actions plus Cancel. The button prompts rather
   // than acting, since it may have been pressed accidentally.
   ui::Element dialogView() {
     std::vector<ui::Element> children;
     children.push_back(ui::label("asked", "The power button was pressed."));
-    for (auto &action : actions(true)) {
+    for (auto &action : actions(true, kDialogWidth)) {
       children.push_back(std::move(action));
     }
 
@@ -116,14 +116,17 @@ public:
   }
 
   // Each surface's preferred size in logical units. The framework measures heights and divides
-  // widths, but does not decide how large a window holding a column should be.
+  // widths, but does not decide how large a window holding a column should be. Both are laid out
+  // with kPadding on every side: 22-unit buttons and an 18-unit label, 4 apart.
+  static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
-  static constexpr float kMenuHeight = 88;
+  static constexpr float kMenuHeight = 2 * kPadding + 2 * 22 + 4;
   static constexpr float kDialogWidth = 260;
-  static constexpr float kDialogHeight = 160;
+  static constexpr float kDialogHeight = 2 * kPadding + 18 + 3 * 22 + 3 * 4;
 
 private:
-  std::vector<ui::Element> actions(bool cancellable) {
+  // Each action spans the surface, as a menu's items do, rather than being as wide as its label.
+  std::vector<ui::Element> actions(bool cancellable, float surface) {
     std::vector<ui::Element> children;
     children.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {
                                                               if (shutdown) {
@@ -143,6 +146,9 @@ private:
                                                          }}));
     }
 
+    for (auto &child : children) {
+      child.width = surface - 2 * kPadding;
+    }
     return children;
   }
 };

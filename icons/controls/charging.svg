@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 12">
   <!-- The bolt drawn over a battery that is charging, in the same cell as battery.svg. -->
-  <polyline points="16,11 12,16 16,16 12,21" fill="none" stroke="#0a246a" stroke-width="2"
+  <polyline points="11.5,1.5 8,6.5 11,6.5 8.5,10.5" fill="none" stroke="#0a246a" stroke-width="1.5"
             stroke-linejoin="round"/>
 </svg>

@@ -129,6 +129,10 @@ private:
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
 
+// The height the panel's surface is given, in logical units, and taken from the tiled area: the
+// shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
+constexpr uint32_t kPanelHeight = 29;
+
 // The caption face for a logical size and a scale, or null if the font is unavailable, which
 // callers must handle. Without a font the compositor still draws windows, borders and buttons, but
 // not caption text.
@@ -578,7 +582,8 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // whether the edge is a movable divider.
   if (gesture.dragged) {
     layout_.divide(gesture.window, gesture.grip, logicalPoint(gesture.x, scale_),
-                   logicalPoint(gesture.y, scale_) - (panel_ ? 36 : 0));
+                   logicalPoint(gesture.y, scale_) -
+                       (panel_ ? static_cast<int32_t>(kPanelHeight) : 0));
     arrange();
   }
 
@@ -603,7 +608,7 @@ void Screen::arrange() {
   std::vector<Placement> placements;
   auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
-  auto reserved = panel_ ? std::min(36u, height) : 0u;
+  auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
   layout_.resize(width, height - reserved);
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized

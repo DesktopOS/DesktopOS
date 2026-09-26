@@ -30,16 +30,24 @@ completion callbacks; it does not cancel I/O or make captured pointers thread sa
 
 ## Layout and interaction
 
-Coordinates are logical units. Columns stack children with an eight-unit gap.
-Rows use the same gap horizontally: positive element widths reserve that space,
-and zero-width children share the remainder. Fixed widths shrink proportionally
-when space is insufficient. Row children use the row height. Other controls use
-fixed single-line heights and take the available width; labels clip rather than wrap.
-`Tree::layout` accepts outer padding, defaulting to 16 logical units. Declaration
-updates preserve it. The desktop bar uses 4.
-A nested scroll region takes its declared height (240 units by default), clamps its
-offset after changes, clips drawing and hit testing, and shows a position indicator.
-Width-dependent intrinsic measurement and virtualization remain future work.
+Coordinates are logical units, and the sizes are [the visual style's](style.md): buttons,
+fields and icons are 22 tall, labels and check boxes 18, and a captioned field is its caption,
+a gap and the field. Columns stack children with a four-unit gap. Rows use the same gap
+horizontally: positive element widths reserve that space, and zero-width children share the
+remainder. Fixed widths shrink proportionally when space is insufficient. Row children use the
+row height. Labels clip rather than wrap.
+
+A button whose width is zero is as wide as its label plus 8 either side, and at least 72, in a
+row or a column alike, once the application gives the tree a text measure with `Tree::measure`;
+without one it takes the width it is given. Other controls in a column take the column's width.
+`Tree::layout` accepts outer padding, defaulting to 8. Declaration updates preserve it.
+
+A nested scroll region takes its declared height (240 units by default), clamps its offset after
+changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
+scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
+pressing the channel either side of the thumb moves a page, and the thumb drags. The content
+always leaves room for the bar, so it does not reflow when the bar appears. Virtualization
+remains future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Enter activates the focused button or
@@ -75,16 +83,16 @@ describes the look these controls are moving to.
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
-fixed 32-unit square that is hit-tested, raises under the pointer and activates on
-a press. Two glyphs exist: a battery, filled in proportion to `Element::value` with
+fixed 22-unit square that is hit-tested and behaves as a toolbar button. Two glyphs exist: a battery, filled in proportion to `Element::value` with
 a bolt when `checked` is set, and a power symbol. They and the checkbox's tick come
 from the Controls [icon set](../../icons/README.md), which callers load once with
 `ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled
 by code across the `level` anchor its picture declares. A picture missing from the
 set is not drawn.
 
-An icon with an action is a control and draws a button's raised ring. One without
-is a status display: no ring, and the normal color rather than the greyed one. A
+An icon with an action is a control: nothing at rest, a raise under the pointer and a sink
+while held. One without is a status display: no edge, and the normal color rather than the
+greyed one. A
 negative `value` draws an empty battery body, meaning the firmware did not report a
 level, which is distinct from a flat battery.
 

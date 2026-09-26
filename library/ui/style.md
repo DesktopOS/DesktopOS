@@ -132,19 +132,19 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **Colours are applied to the current drawing.** The toolkit and the compositor draw their
-  existing controls and frames in the saved colours, including `raiseShadow` for a raise and
-  `pointedRule` for a pointed check box, but the controls and frames themselves are not yet the
-  ones described above. Frames still have Windows 2000's two-unit bevelled border.
+- **Frames.** Frames still have Windows 2000's two-unit bevelled border rather than a one-unit
+  rule, and tiles each draw a full border rather than sharing a splitter. The close glyph
+  ([close.svg](../../icons/window/close.svg)) is 8 × 7, so it sits half a unit off centre in its
+  14-unit button.
+- **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
+- **Default button.** The toolkit has no default-button declaration, so none is drawn with the
+  `darkShadow` rule.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes and scroll regions.
   Radio buttons, combo boxes, spin boxes, trackbars, group boxes, menus, toolbars, list views and
   status bars are still to come; a menu is currently a column of buttons in an overlay window.
-- **Scroll bar.** Scroll regions show a position indicator with no arrows and no dragging.
-- **Frames.** The title is Noto Sans Bold at 11, not 12. The close glyph
-  ([close.svg](../../icons/window/close.svg)) is 8 × 7, so it sits half a unit off centre in its
-  14-unit button. Tiles each draw a full border rather than sharing a splitter.
+- **Scroll bar.** A held arrow moves once rather than repeating.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** The font library has no family lookup, so `fonts.*.family` accepts only
   families the system installs.
-- **Icons.** The installed sets are drawn in an earlier style, and there is no 32-unit set.
+- **Icons.** The Window set is drawn in an earlier style, and there is no 32-unit set.

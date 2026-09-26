@@ -64,7 +64,8 @@ Explicit Console launches do not use that shared terminal. See
 ## Compositor integration
 
 `createWindow(role=panel)` claims one undecorated desktop panel. The compositor
-reserves 36 logical units above tiled applications. Closing the panel releases the
+reserves 29 logical units above tiled applications: the bar's 22-unit controls with 3 above
+and below, and the one-unit rule the shell draws along its bottom edge. Closing the panel releases the
 reservation. The first client may claim the role; restricting it to a desktop
 capability is future access-control work.
 

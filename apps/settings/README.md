@@ -48,7 +48,7 @@ Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space 
 activate a button. Text fields accept printable ASCII and support arrow keys,
 Home/End, Backspace and Delete. Wheel or Up/Down/Page Up/Page Down scroll the list;
 Tab also brings focused controls into view. The whole form scrolls in a short
-window. The scroll indicator does not support dragging yet.
+window. The scroll bar's arrows, channel and thumb work with the pointer.
 
 `Settings --smoke` presents one frame and closes with a preview update queued. The
 target integration suite separately checks shutdown while an update is awaiting

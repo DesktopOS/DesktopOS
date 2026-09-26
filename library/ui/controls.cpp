@@ -56,7 +56,7 @@ Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   result.icon = glyph;
   result.action = std::move(action);
   result.value = value;
-  result.width = 32;
+  result.width = 22;
   return result;
 }
 Element spacer(Id id) { return label(std::move(id), {}); }
@@ -80,7 +80,13 @@ bool enabled(const Element &e) {
   }
 }
 namespace {
-constexpr float kGap = 8;
+// Between neighbouring controls, in rows and columns alike. See library/ui/style.md.
+constexpr float kGap = 4;
+
+// How far an arrow, a key or a line of text scrolls: one 18-unit row.
+constexpr float kLine = 18;
+
+using Measure = std::function<float(std::string_view)>;
 Rect intersect(Rect a, Rect b) {
   float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
   return {x, y, std::max(0.0f, std::min(a.x + a.width, b.x + b.width) - x),
@@ -92,36 +98,46 @@ template <typename F> void visit(Node &node, F &&fn) {
     visit(child, fn);
   }
 }
-float measure(const Node &node) {
+// Heights from the style: every control 22, a text or check row 18, a captioned field its caption's
+// row, a gap and the field.
+float heightOf(const Node &node) {
   switch (node.element.role) {
   case Role::Label:
-    return 24;
-  case Role::TextField:
-    return node.element.compact ? 32 : 60;
-  case Role::Button:
   case Role::Checkbox:
+    return 18;
+  case Role::TextField:
+    return node.element.compact ? 22 : 18 + kGap + 22;
+  case Role::Button:
   case Role::Icon:
-    return 32;
+    return 22;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
   case Role::Row: {
     float height = 0;
     for (const auto &child : node.children) {
-      height = std::max(height, measure(child));
+      height = std::max(height, heightOf(child));
     }
     return height;
   }
   case Role::Column: {
     float height = 0;
     for (const auto &child : node.children) {
-      height += measure(child) + kGap;
+      height += heightOf(child) + kGap;
     }
     return std::max(0.0f, height - kGap);
   }
   }
   return 0;
 }
-void arrange(Node &node, Rect bounds, Rect clip) {
+// A button's own width when it declares none: its label with 8 either side, and at least 72. Zero
+// when there is nothing to measure with, which leaves it taking the width it is given.
+float natural(const Element &element, const Measure &measure) {
+  if (element.role != Role::Button || element.width != 0 || !measure) {
+    return 0;
+  }
+  return std::max(72.0f, std::ceil(measure(element.label)) + 16);
+}
+void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
   node.bounds = bounds;
   node.clip = intersect(bounds, clip);
   if (node.children.empty()) {
@@ -132,26 +148,28 @@ void arrange(Node &node, Rect bounds, Rect clip) {
   node.contentHeight = 0;
   if (node.element.role == Role::Row) {
     float available = std::max(0.0f, bounds.width - kGap * (node.children.size() - 1));
+    auto declared = [&](const Node &child) {
+      return child.element.width ? child.element.width : natural(child.element, measure);
+    };
     float fixed = 0;
     size_t flexible = 0;
     for (const auto &child : node.children) {
-      fixed += child.element.width;
-      flexible += child.element.width == 0;
+      fixed += declared(child);
+      flexible += declared(child) == 0;
     }
     float share = flexible ? std::max(0.0f, available - fixed) / flexible : 0;
     float x = bounds.x;
     for (auto &child : node.children) {
-      float width = child.element.width
-                        ? child.element.width * (fixed > available ? available / fixed : 1)
-                        : share;
-      arrange(child, {x, bounds.y, width, bounds.height}, node.clip);
+      float own = declared(child);
+      float width = own ? own * (fixed > available ? available / fixed : 1) : share;
+      arrange(child, {x, bounds.y, width, bounds.height}, node.clip, measure);
       x += width + kGap;
     }
     node.offset = 0;
     return;
   }
   for (const auto &child : node.children) {
-    node.contentHeight += measure(child) + kGap;
+    node.contentHeight += heightOf(child) + kGap;
   }
   node.contentHeight -= kGap;
   bool scrollable = node.element.role == Role::Scroll;
@@ -159,10 +177,12 @@ void arrange(Node &node, Rect bounds, Rect clip) {
       scrollable ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
                  : 0;
   float y = bounds.y - node.offset;
-  float width = std::max(0.0f, bounds.width - (scrollable ? 12 : 0));
+  float width = std::max(0.0f, bounds.width - (scrollable ? ScrollBar::kWidth + kGap : 0));
   for (auto &child : node.children) {
-    float height = measure(child);
-    arrange(child, {bounds.x, y, width, height}, node.clip);
+    float height = heightOf(child);
+    float own = child.element.width ? std::min(child.element.width, width)
+                                    : std::min(natural(child.element, measure), width);
+    arrange(child, {bounds.x, y, own ? own : width, height}, node.clip, measure);
     y += height + kGap;
   }
 }
@@ -196,6 +216,22 @@ void activate(Node &node) {
     node.element.checked.set(!node.element.checked.get());
   }
   action.invoke();
+}
+// The innermost scroll region whose bar holds a point.
+Node *barAt(Node &node, float x, float y) {
+  if (!node.clip.contains(x, y)) {
+    return nullptr;
+  }
+  for (auto &child : node.children) {
+    if (auto found = barAt(child, x, y)) {
+      return found;
+    }
+  }
+  if (node.element.role != Role::Scroll) {
+    return nullptr;
+  }
+  auto bar = ScrollBar::of(node);
+  return bar.shown && bar.bar.contains(x, y) ? &node : nullptr;
 }
 bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
   parents.push_back(&node);
@@ -274,6 +310,12 @@ bool Tree::update(Element root) {
   if (!held || !enabled(held->element)) {
     cancel();
   }
+  if (!findMutable(scrollHeld_)) {
+    dropScroll();
+  }
+  if (!findMutable(scrollPointed_)) {
+    scrollPointed_.clear();
+  }
   layout(width_, height_, padding_);
   return true;
 }
@@ -283,7 +325,7 @@ void Tree::layout(float width, float height, float padding) {
   height_ = std::max(0.0f, height);
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
               std::max(0.0f, height_ - 2 * padding_)};
-  arrange(root_, bounds, bounds);
+  arrange(root_, bounds, bounds, measure_);
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
 const Node *Tree::find(const Id &id) const { return lookup(root_, id); }
@@ -360,7 +402,7 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
       if ((*it)->element.role != Role::Scroll) {
         continue;
       }
-      float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : 40;
+      float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : kLine;
       (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
       layout(width_, height_, padding_);
       return true;
@@ -434,7 +476,67 @@ bool Tree::text(std::string value) {
   node->element.text.set(std::move(current));
   return true;
 }
+ScrollBar ScrollBar::of(const Node &region) {
+  ScrollBar result;
+  const auto &b = region.bounds;
+  if (region.element.role != Role::Scroll || region.contentHeight <= b.height || b.height <= 0 ||
+      b.width < kWidth) {
+    return result;
+  }
+  result.shown = true;
+  result.bar = {b.x + b.width - kWidth, b.y, kWidth, b.height};
+  result.up = {result.bar.x, b.y, kWidth, std::min(kArrow, b.height / 2)};
+  result.down = {result.bar.x, b.y + b.height - result.up.height, kWidth, result.up.height};
+  result.channel = {result.bar.x, result.up.y + result.up.height, kWidth,
+                    std::max(0.0f, b.height - 2 * result.up.height)};
+  float length = std::min(
+      result.channel.height,
+      std::max(kMinimumThumb, std::round(result.channel.height * b.height / region.contentHeight)));
+  float travel = result.channel.height - length;
+  float top =
+      result.channel.y + std::round(travel * region.offset / (region.contentHeight - b.height));
+  result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
+  return result;
+}
+// A press on a scroll bar: an arrow moves a row, the channel either side of the thumb a page, and
+// the thumb is held for dragging.
+bool Tree::pressBar(float x, float y) {
+  auto node = barAt(root_, x, y);
+  if (!node) {
+    return false;
+  }
+  auto bar = ScrollBar::of(*node);
+  scrollHeld_ = node->element.id;
+  if (bar.up.contains(x, y)) {
+    scrollPart_ = ScrollPart::Up;
+    node->offset -= kLine;
+  } else if (bar.down.contains(x, y)) {
+    scrollPart_ = ScrollPart::Down;
+    node->offset += kLine;
+  } else if (bar.thumb.contains(x, y)) {
+    scrollPart_ = ScrollPart::Thumb;
+    grab_ = y - bar.thumb.y;
+  } else {
+    scrollHeld_.clear();
+    float page = std::max(kLine, node->bounds.height - kLine);
+    node->offset += y < bar.thumb.y ? -page : page;
+  }
+  layout(width_, height_, padding_);
+  return true;
+}
+bool Tree::dropScroll() {
+  if (scrollHeld_.empty()) {
+    return false;
+  }
+  scrollHeld_.clear();
+  scrollPart_ = ScrollPart::None;
+  return true;
+}
 bool Tree::press(float x, float y) {
+  cancel();
+  if (pressBar(x, y)) {
+    return true;
+  }
   auto node = hit(root_, x, y, false);
   if (!node) {
     return cancel();
@@ -451,6 +553,9 @@ bool Tree::press(float x, float y) {
   return true;
 }
 bool Tree::release(float x, float y) {
+  if (dropScroll()) {
+    return true;
+  }
   if (pressed_.empty() || pressedByKey_) {
     return false;
   }
@@ -465,24 +570,48 @@ bool Tree::release(float x, float y) {
   return true;
 }
 bool Tree::cancel() {
+  bool dropped = dropScroll();
   if (pressed_.empty()) {
-    return false;
+    return dropped;
   }
   pressed_.clear();
   pressedByKey_ = false;
   return true;
 }
 bool Tree::hover(float x, float y) {
+  // A dragged thumb follows the pointer, keeping the point it was taken by under it.
+  if (scrollPart_ == ScrollPart::Thumb) {
+    if (auto node = findMutable(scrollHeld_)) {
+      auto bar = ScrollBar::of(*node);
+      float travel = bar.channel.height - bar.thumb.height;
+      if (travel > 0) {
+        float along = std::clamp(y - grab_ - bar.channel.y, 0.0f, travel);
+        node->offset = along / travel * (node->contentHeight - node->bounds.height);
+        layout(width_, height_, padding_);
+      }
+    }
+    return true;
+  }
+
+  auto region = barAt(root_, x, y);
+  bool barChanged = false;
+  if (auto pointed = region ? region->element.id : Id{}; pointed != scrollPointed_) {
+    scrollPointed_ = std::move(pointed);
+    barChanged = true;
+  }
+
   auto node = hit(root_, x, y, false);
   auto id = node ? node->element.id : Id{};
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  return exchangeHover(std::move(id));
+  return exchangeHover(std::move(id)) || barChanged;
 }
 bool Tree::unhover() {
   bool dropped = !pressedByKey_ && cancel();
-  return exchangeHover({}) || dropped;
+  bool barChanged = !scrollPointed_.empty();
+  scrollPointed_.clear();
+  return exchangeHover({}) || dropped || barChanged;
 }
 std::string_view Tree::cursor() const {
   const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);

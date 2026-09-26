@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- A battery lying on its side, terminal to the right. The level anchor is not drawn: it is
-       where code fills in proportion to the charge, and it is coloured here only to be seen. -->
-  <rect x="4" y="10" width="20" height="12" fill="#ffffff"/>
-  <rect x="4.5" y="10.5" width="19" height="11" fill="none" stroke="#000000" stroke-width="1"/>
-  <rect x="24" y="14" width="2" height="4" fill="#000000"/>
-  <rect id="level" x="6" y="12" width="16" height="8" fill="#808080"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 12">
+  <!-- A battery lying on its side, terminal to the right, filling the width of a 22-unit tray cell.
+       The level anchor is not drawn: it is where code fills in proportion to the charge, and it is
+       coloured here only to be seen. -->
+  <rect x="0" y="0" width="20" height="12" fill="#ffffff"/>
+  <rect x="0.5" y="0.5" width="19" height="11" fill="none" stroke="#000000" stroke-width="1"/>
+  <rect x="20" y="3" width="2" height="6" fill="#000000"/>
+  <rect id="level" x="2" y="2" width="16" height="8" fill="#808080"/>
 </svg>
