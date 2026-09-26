@@ -71,7 +71,8 @@ Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   result.icon = glyph;
   result.action = std::move(action);
   result.value = value;
-  result.width = 22;
+  // The battery lies on its side, so it is wider than the square the other pictures fit.
+  result.width = (glyph == Icon::Battery) ? 30 : 22;
   return result;
 }
 Element spacer(Id id) { return label(std::move(id), {}); }

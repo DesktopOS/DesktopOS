@@ -70,9 +70,7 @@ public:
     loadModel();
     follow();
     styleFrom(registry_.domain("system.appearance"));
-    fontFile_ = appearance_.ui.file();
-    font_ = font::Font::open(fontFile_);
-    if (!font_) {
+    if (!fonts_.open(appearance_)) {
       fail("Could not load the Settings font.");
       co_return;
     }
@@ -240,29 +238,24 @@ private:
         break;
       }
       auto configuration = frame.configuration();
-      if (scale_ != configuration.scale || !text_) {
-        text_.reset();
-        face_ = font_->at(window::pixelsFor(appearance_.ui.size, configuration.scale));
-        if (!face_) {
-          fail("Could not size the Settings font.");
-          break;
-        }
-        text_ = std::make_unique<drawing::Text>(*face_);
-        scale_ = configuration.scale;
-        // Buttons are as wide as their labels, measured with the face the window draws with.
-        tree.measure([this](std::string_view value) {
-          return text_ && scale_ ? static_cast<float>(text_->measure(value)) * 120.0f / scale_
-                                 : 0.0f;
-        });
+      auto *faces = fonts_.at(configuration.scale);
+      if (!faces) {
+        fail("Could not size the Settings font.");
+        break;
       }
+      // Buttons are as wide as their labels, measured with the faces the window draws with.
+      tree.measure([this](std::string_view value) {
+        auto *current = fonts_.current();
+        return current ? current->measure(value) : 0.0f;
+      });
       tree.layout(configuration.width, configuration.height);
       dirty_ = false;
       auto surface = frame.surface();
       {
         auto raster =
             drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-        if (!raster || !ui::paint(*raster->getCanvas(), tree, *text_, pictures_, appearance_.colors,
-                                  scale_ / 120.0f)) {
+        if (!raster ||
+            !ui::paint(*raster->getCanvas(), tree, *faces, pictures_, appearance_.colors)) {
           fail("Could not paint Settings.");
           break;
         }
@@ -329,16 +322,7 @@ private:
         return;
       }
       appearance_ = std::move(next);
-      text_.reset();
-      if (auto file = appearance_.ui.file(); file != fontFile_ && font_) {
-        if (auto reopened = font::Font::open(file)) {
-          face_.reset();
-          font_ = std::move(reopened);
-          fontFile_ = std::move(file);
-        } else {
-          base::logError("Could not open the font %s; keeping %s", file.c_str(), fontFile_.c_str());
-        }
-      }
+      fonts_.restyle(appearance_);
       invalidate();
     });
   }
@@ -355,12 +339,8 @@ private:
   ui::Input input_;
   std::string_view cursor_;
   ui::Appearance appearance_;
-  std::string fontFile_;
-  std::unique_ptr<font::Font> font_;
-  std::unique_ptr<font::Face> face_;
-  std::unique_ptr<drawing::Text> text_;
+  ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
-  uint32_t scale_ = 0;
   bool smoke_ = false, running_ = true, dirty_ = true;
 };
 } // namespace desktop::settings

@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <ui/paint.h>
+#include <window/geometry.h>
 
 // The controls as library/ui/style.md describes them. Sizes are logical units.
 namespace desktop::ui {
@@ -103,57 +104,45 @@ void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
 }
 
 // What a battery shows in its middle, centred on the rectangle its picture reserves for the level:
-// the percentage as digits one unit apart, or a bolt or a plug drawn in the battery's own cell.
-// Nothing for a percentage when there is no reading.
-void supply(SkCanvas &canvas, const Pictures &pictures, SkRect area, float level, Supply shown,
-            const drawing::Palette &colors) {
+// the percentage in the figures face, or a bolt or a plug drawn in the battery's own cell. Nothing
+// for a percentage when there is no reading or no figures face.
+void supply(SkCanvas &canvas, const Pictures &pictures, Faces &faces, SkRect area, float level,
+            Supply shown, uint32_t ink, const Colors &theme) {
   if (shown == Supply::Charging || shown == Supply::Mains) {
     const auto &glyph = (shown == Supply::Charging) ? pictures.charging : pictures.plug;
     if (glyph) {
-      glyph->draw(canvas, colors);
+      glyph->draw(canvas, palette(ink, theme));
     }
     return;
   }
-  if (level < 0) {
+  auto *figures = faces.figures();
+  if (level < 0 || !figures) {
     return;
   }
 
   auto percent = std::to_string(static_cast<int>(std::lround(std::min(level, 1.0f) * 100)));
-  float width = 0;
-  float height = 0;
-  for (auto digit : percent) {
-    const auto &glyph = pictures.digits[digit - '0'];
-    if (!glyph) {
-      return;
-    }
-    width += glyph->size().width() + (width > 0 ? 1 : 0);
-    height = std::max(height, glyph->size().height());
-  }
-
-  // Whole units, so the digits' edges fall on pixel edges at 1x.
+  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
   SkAutoCanvasRestore restore(&canvas, true);
-  canvas.translate(std::floor(area.x() + (area.width() - width) / 2),
-                   std::floor(area.y() + (area.height() - height) / 2));
-  for (auto digit : percent) {
-    const auto &glyph = *pictures.digits[digit - '0'];
-    glyph.draw(canvas, colors);
-    canvas.translate(glyph.size().width() + 1, 0);
-  }
+  canvas.scale(1 / scale, 1 / scale);
+  auto left =
+      std::lround(area.x() * scale + (area.width() * scale - figures->measure(percent)) / 2);
+  auto baseline = std::lround(area.y() * scale + (area.height() * scale + faces.figureTop()) / 2);
+  figures->draw(canvas, percent, static_cast<int32_t>(left), static_cast<int32_t>(baseline),
+                drawing::opaque(ink));
 }
 
 // A battery, filled in proportion to `level` across the rectangle its picture reserves, with
 // `shown` in its middle. A negative level leaves it empty: the firmware did not report a level,
 // which must not look like a flat battery. What is in the middle is drawn in the fill's colour
 // over the empty part and the background's over the filled part, so it reads across both.
-void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, Supply shown,
-             uint32_t color, const Colors &theme) {
+void battery(SkCanvas &canvas, const Pictures &pictures, Faces &faces, Rect r, float level,
+             Supply shown, uint32_t color, const Colors &theme) {
   if (!pictures.battery) {
     return;
   }
-  auto colors = palette(color, theme);
   SkAutoCanvasRestore restore(&canvas, true);
   centre(canvas, *pictures.battery, r);
-  pictures.battery->draw(canvas, colors);
+  pictures.battery->draw(canvas, palette(color, theme));
 
   auto area = pictures.battery->anchor(icons::controls::anchors::kLevel);
   if (!area) {
@@ -170,12 +159,12 @@ void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, Su
   {
     SkAutoCanvasRestore empty(&canvas, true);
     canvas.clipRect(filled, SkClipOp::kDifference);
-    supply(canvas, pictures, *area, level, shown, colors);
+    supply(canvas, pictures, faces, *area, level, shown, color, theme);
   }
   if (!filled.isEmpty()) {
     SkAutoCanvasRestore full(&canvas, true);
     canvas.clipRect(filled);
-    supply(canvas, pictures, *area, level, shown, palette(theme.window, theme));
+    supply(canvas, pictures, faces, *area, level, shown, theme.window, theme);
   }
 }
 
@@ -184,6 +173,7 @@ void battery(SkCanvas &canvas, const Pictures &pictures, Rect r, float level, Su
 struct Writer {
   SkCanvas &canvas;
   drawing::Text &text;
+  Faces &faces;
   const Colors &colors;
   float scale;
 
@@ -377,7 +367,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
       canvas.translate(shift, shift);
       auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
       if (e.icon == Icon::Battery) {
-        battery(canvas, pictures, b, e.value, e.supply, tint, colors);
+        battery(canvas, pictures, writer.faces, b, e.value, e.supply, tint, colors);
       } else if (e.icon == Icon::Power && pictures.power) {
         picture(canvas, *pictures.power, b, palette(tint, colors));
       }
@@ -404,22 +394,18 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
 Pictures::Pictures(const drawing::Icons &set)
     : battery(set.find(icons::controls::kBattery)), charging(set.find(icons::controls::kCharging)),
       check(set.find(icons::controls::kCheck)), plug(set.find(icons::controls::kPlug)),
-      power(set.find(icons::controls::kPower)),
-      digits{set.find(icons::controls::kDigit0), set.find(icons::controls::kDigit1),
-             set.find(icons::controls::kDigit2), set.find(icons::controls::kDigit3),
-             set.find(icons::controls::kDigit4), set.find(icons::controls::kDigit5),
-             set.find(icons::controls::kDigit6), set.find(icons::controls::kDigit7),
-             set.find(icons::controls::kDigit8), set.find(icons::controls::kDigit9)} {}
+      power(set.find(icons::controls::kPower)) {}
 
-bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictures &pictures,
-           const Colors &colors, float scale) {
+bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
+           const Colors &colors) {
+  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
   if (scale <= 0) {
     return false;
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
-  Writer writer{canvas, text, colors, scale};
+  Writer writer{canvas, faces.text(), faces, colors, scale};
   drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
 
   // An open combo box's list, over everything else: a one-unit rule in the text colour around
@@ -442,6 +428,6 @@ bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictur
     }
     drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
   }
-  return text.valid();
+  return faces.text().valid() && (!faces.figures() || faces.figures()->valid());
 }
 } // namespace desktop::ui

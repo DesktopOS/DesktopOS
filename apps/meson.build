@@ -665,6 +665,7 @@ ui_test = executable(
     'settings/controls_test.cpp',
     '../library/ui/appearance.cpp',
     '../library/ui/controls.cpp',
+    '../library/ui/faces.cpp',
     '../library/ui/paint.cpp',
     '../library/settings/value.cpp',
     '../library/settings/settings.cpp',

@@ -1,6 +1,14 @@
 ui_library = static_library(
   'ui',
-  files('appearance.cpp', 'appearance_settings.cpp', 'controls.cpp', 'paint.cpp', 'pictures.cpp'),
+  files(
+    'appearance.cpp',
+    'appearance_settings.cpp',
+    'controls.cpp',
+    'faces.cpp',
+    'fonts.cpp',
+    'paint.cpp',
+    'pictures.cpp',
+  ),
   sources: icon_headers,
   cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 12">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 16">
   <!-- The plug drawn in a battery that is full and on mains power, in the same cell as battery.svg:
        a cord from the left into the plug's body, prongs to the right. -->
-  <rect x="4" y="5" width="4" height="2" fill="#000000"/>
-  <rect x="8" y="3" width="5" height="6" fill="#000000"/>
-  <rect x="13" y="4" width="3" height="1" fill="#000000"/>
-  <rect x="13" y="7" width="3" height="1" fill="#000000"/>
+  <rect x="6" y="7" width="4" height="2" fill="#000000"/>
+  <rect x="10" y="4" width="6" height="8" fill="#000000"/>
+  <rect x="16" y="5" width="4" height="1" fill="#000000"/>
+  <rect x="16" y="10" width="4" height="1" fill="#000000"/>
 </svg>

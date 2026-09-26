@@ -1,10 +1,10 @@
 #pragma once
-#include <array>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <optional>
 #include <ui/appearance.h>
 #include <ui/controls.h>
+#include <ui/fonts.h>
 
 namespace desktop::ui {
 
@@ -24,14 +24,10 @@ struct Export Pictures {
   std::optional<drawing::Icon> check;
   std::optional<drawing::Icon> plug;
   std::optional<drawing::Icon> power;
-
-  // The battery's percentage, indexed by digit.
-  std::array<std::optional<drawing::Icon>, 10> digits;
 };
 
-// `text` is the face for Appearance::ui at `scale`: pixelsFor(size, scale) pixels, where scale is
-// in 120ths and `scale` here is that divided by 120. Canvas, text and picture resources remain
+// Draws at the scale `faces` were sized for. Canvas, faces and picture resources remain
 // caller-owned.
-Export bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictures &pictures,
-                  const Colors &colors, float scale = 1);
+Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
+                  const Colors &colors);
 } // namespace desktop::ui

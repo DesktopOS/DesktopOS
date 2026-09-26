@@ -8,16 +8,6 @@
     "battery": { "source": "controls/battery.svg", "anchors": ["level"] },
     "charging": { "source": "controls/charging.svg" },
     "check": { "source": "controls/check.svg" },
-    "digit-0": { "source": "controls/digit-0.svg" },
-    "digit-1": { "source": "controls/digit-1.svg" },
-    "digit-2": { "source": "controls/digit-2.svg" },
-    "digit-3": { "source": "controls/digit-3.svg" },
-    "digit-4": { "source": "controls/digit-4.svg" },
-    "digit-5": { "source": "controls/digit-5.svg" },
-    "digit-6": { "source": "controls/digit-6.svg" },
-    "digit-7": { "source": "controls/digit-7.svg" },
-    "digit-8": { "source": "controls/digit-8.svg" },
-    "digit-9": { "source": "controls/digit-9.svg" },
     "plug": { "source": "controls/plug.svg" },
     "power": { "source": "controls/power.svg" }
   }

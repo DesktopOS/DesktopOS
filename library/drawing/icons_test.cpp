@@ -230,9 +230,9 @@ void anchors() {
   auto level = battery.anchor(desktop::icons::controls::anchors::kLevel);
   check("the battery declares its level", level.has_value());
   if (level) {
-    check("the level is where battery.svg puts it", *level == SkRect::MakeXYWH(2, 2, 16, 8));
+    check("the level is where battery.svg puts it", *level == SkRect::MakeXYWH(1, 1, 24, 14));
     auto drawn = draw(battery, 1.0f);
-    auto middle = drawn.at(kMargin + 10, kMargin + 6);
+    auto middle = drawn.at(kMargin + 13, kMargin + 8);
     check("the level's shape is not drawn", middle == 0xffffffff);
   }
   check("an undeclared anchor is not found", !battery.anchor("nothing").has_value());

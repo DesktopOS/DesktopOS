@@ -361,20 +361,26 @@ void controls() {
 // rather than every pixel that is not the background is the whole trick: the battery's body is
 // opaque either way, so a count of marked pixels cannot tell a full battery from an empty one,
 // while a count of the fill's own colour can.
-void icons(const std::vector<unsigned char> &bytes) {
+void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
   constexpr uint32_t kExtent = 32;
 
-  auto face = font::Face::open({bytes.data(), bytes.size()}, window::pixelsFor(14, 120));
-  check(bool(face), "font loaded for the icons");
-  if (!face) {
+  auto faces =
+      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, 120);
+  check(faces && faces->figures(), "fonts loaded for the icons");
+  if (!faces || !faces->figures()) {
     return;
   }
 
-  drawing::Text text(*face);
+  // The body and its fill alone, without anything in the middle, to measure the fill by.
+  auto plain = ui::Faces::open({regular.data(), regular.size()}, {}, 14, 120);
+  auto bare = controlPictures();
+  bare.charging.reset();
+  bare.plug.reset();
+
   ui::Lifetime owner;
 
   auto painted = [&](ui::Element element, uint32_t colour,
-                     const ui::Pictures &pictures = controlPictures()) {
+                     const ui::Pictures &pictures = controlPictures(), ui::Faces *with = nullptr) {
     std::vector<uint32_t> pixels(size_t(kExtent) * kExtent, 0);
     auto target = drawing::wrapRaster({pixels.data(), kExtent, kExtent, kExtent * 4});
     if (!target) {
@@ -385,7 +391,7 @@ void icons(const std::vector<unsigned char> &bytes) {
     ui::Tree tree;
     tree.update(ui::row("bar", {std::move(element)}));
     tree.layout(kExtent, kExtent, 0);
-    check(ui::paint(*target->getCanvas(), tree, text, pictures, ui::Colors{}, 1.0f),
+    check(ui::paint(*target->getCanvas(), tree, with ? *with : *faces, pictures, ui::Colors{}),
           "icon painted");
 
     size_t drawn = 0;
@@ -396,17 +402,12 @@ void icons(const std::vector<unsigned char> &bytes) {
     return drawn;
   };
 
-  // The body and its fill alone, without anything in the middle, to measure the fill by.
-  auto bare = controlPictures();
-  bare.charging.reset();
-  bare.plug.reset();
-  bare.digits = {};
-
-  auto battery = [&](float level, ui::Supply supply, uint32_t colour,
-                     const ui::Pictures &pictures = controlPictures()) {
+  // With `alone`, the battery is drawn with nothing in its middle.
+  auto battery = [&](float level, ui::Supply supply, uint32_t colour, bool alone = false) {
     auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level);
     element.supply = supply;
-    return painted(std::move(element), colour, pictures);
+    return alone ? painted(std::move(element), colour, bare, plain.get())
+                 : painted(std::move(element), colour);
   };
 
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
@@ -415,9 +416,9 @@ void icons(const std::vector<unsigned char> &bytes) {
 
   auto ink = ui::Colors{}.text;
   auto paper = ui::Colors{}.window;
-  auto empty = battery(0.0f, ui::Supply::Battery, ink, bare);
-  auto half = battery(0.5f, ui::Supply::Battery, ink, bare);
-  auto full = battery(1.0f, ui::Supply::Battery, ink, bare);
+  auto empty = battery(0.0f, ui::Supply::Battery, ink, true);
+  auto half = battery(0.5f, ui::Supply::Battery, ink, true);
+  auto full = battery(1.0f, ui::Supply::Battery, ink, true);
   check(empty > 0, "an empty battery still has an outline");
   check(half > empty, "a half-full battery is more filled in than an empty one");
   check(full > half, "and a full one more than a half-full one");
@@ -425,7 +426,7 @@ void icons(const std::vector<unsigned char> &bytes) {
   // Negative is no reading, which draws the body and leaves it alone: the same as empty, and
   // deliberately not less, because an outline nobody can see is not a reading either. Nor is there
   // a percentage to draw in it.
-  check(battery(-1.0f, ui::Supply::Battery, ink, bare) == empty,
+  check(battery(-1.0f, ui::Supply::Battery, ink, true) == empty,
         "no reading draws the body and nothing in it");
   check(battery(-1.0f, ui::Supply::Battery, ink) == empty, "no reading draws no percentage");
 
@@ -433,7 +434,7 @@ void icons(const std::vector<unsigned char> &bytes) {
   // the fill over the filled part.
   auto percent = battery(0.0f, ui::Supply::Battery, ink);
   check(percent > empty, "the percentage is drawn in an empty battery");
-  check(battery(1.0f, ui::Supply::Battery, paper) > battery(1.0f, ui::Supply::Battery, paper, bare),
+  check(battery(1.0f, ui::Supply::Battery, paper) > battery(1.0f, ui::Supply::Battery, paper, true),
         "and shows through the fill of a full one");
 
   auto bolt = battery(0.0f, ui::Supply::Charging, ink);
@@ -471,7 +472,8 @@ void appearance() {
         "a family and weight name an installed font file");
 }
 
-void raster(const std::vector<unsigned char> &bytes, const char *output) {
+void raster(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold,
+            const char *output) {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
   for (uint32_t scale : {120u, 150u, 240u}) {
@@ -494,18 +496,17 @@ void raster(const std::vector<unsigned char> &bytes, const char *output) {
       tree.key(ui::Key::Tab);
       sk_sp<SkPicture> picture;
       {
-        auto face = font::Face::open({bytes.data(), bytes.size()}, window::pixelsFor(14, scale));
-        check(bool(face), "font loaded");
-        if (!face) {
+        auto faces = ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()},
+                                     14, scale);
+        check(bool(faces), "font loaded");
+        if (!faces) {
           return;
         }
-        drawing::Text text(*face);
-        check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), ui::Colors{},
-                        scale / 120.0f),
+        check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
               "Settings raster painted");
         SkPictureRecorder recorder;
-        check(ui::paint(*recorder.beginRecording(pw, ph), tree, text, controlPictures(),
-                        ui::Colors{}, scale / 120.0f),
+        check(ui::paint(*recorder.beginRecording(pw, ph), tree, *faces, controlPictures(),
+                        ui::Colors{}),
               "Settings recorded");
         picture = recorder.finishRecordingAsPicture();
       }
@@ -1088,12 +1089,16 @@ int tests(const char *output) {
   controls();
   cursors();
   appearance();
-  std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
-  std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(file), {}};
-  check(!bytes.empty(), "font fixture opened");
-  if (!bytes.empty()) {
-    icons(bytes);
-    raster(bytes, output);
+  auto read = [](const char *path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::vector<unsigned char>{std::istreambuf_iterator<char>(file), {}};
+  };
+  auto regular = read(FONT_DIRECTORY "NotoSans-Regular.ttf");
+  auto bold = read(FONT_DIRECTORY "NotoSans-Bold.ttf");
+  check(!regular.empty() && !bold.empty(), "font fixtures opened");
+  if (!regular.empty() && !bold.empty()) {
+    icons(regular, bold);
+    raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);
   return failures != 0;

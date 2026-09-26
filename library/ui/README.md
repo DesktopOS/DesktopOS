@@ -112,15 +112,18 @@ describes the look these controls are moving to.
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
-fixed 22-unit square that is hit-tested and behaves as a toolbar button. Two glyphs exist: a battery, filled in proportion to `Element::value`, and a
-power symbol. The battery's middle shows what `Element::supply` names: the percentage
-`value` stands for, a charging bolt, or a plug for a full battery on mains power. It is
-drawn in the fill's colour over the empty part and knocked out of the filled part, so it
-reads across both. The pictures, the percentage's digits and the checkbox's tick come
-from the Controls [icon set](../../icons/README.md), which callers load once with
-`ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled
-by code across the `level` anchor its picture declares, and the middle is centred on
-it. A picture missing from the set is not drawn.
+fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 units
+square, except the battery's, which is 30 wide because the battery lies on its side. Two
+glyphs exist: a battery, filled in proportion to `Element::value`, and a power symbol.
+The battery's middle shows what `Element::supply` names: the percentage `value` stands
+for, in the faces' bold figures, or a charging bolt, or a plug for a full battery on mains
+power. It is drawn in the fill's colour over the empty part and knocked out of the filled
+part, so it reads across both. The pictures and the checkbox's tick come from the Controls
+[icon set](../../icons/README.md), which callers load once with
+`ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled by
+code across the `level` anchor its picture declares, which reaches the outline, and the
+middle is centred on it. A picture missing from the set is not drawn, and without a
+figures face the battery shows no percentage.
 
 An icon with an action is a control: nothing at rest, a raise under the pointer and a sink
 while held. One without is a status display: no edge, and the normal color rather than the
@@ -157,8 +160,9 @@ accessibility provider and semantic change delivery remain future work.
 
 ## Drawing and shutdown
 
-`ui::paint` takes a caller-owned `SkCanvas`, a `drawing::Text` sized for the window
-scale, the `ui::Pictures` it draws icons with, and the colours to draw in. It requires no pixel mapping or
+`ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws text with, which
+also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colours
+to draw in. It requires no pixel mapping or
 presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
@@ -167,9 +171,12 @@ The colours and fonts come from the `system.appearance` settings; [the visual st
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the
 schema's defaults built in so a program that cannot read the settings draws the same. A program
 keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved
-changes; it then opens the font `Appearance::ui` names, sizes it for the window scale, and passes
-`colors` to `paint`. The Shell does this, and the compositor does the same for window frames,
-the desktop and the caption font.
+changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearance::ui` names and
+the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
+window scale with `at`: the UI font at its size for controls' text, and the bold at a fixed size
+for figures, the size the battery's picture is drawn to hold. The program passes those faces and
+`colors` to `paint`. The Shell and Settings do this. The compositor, which does not draw with
+`paint`, opens and sizes its fonts itself for window frames, the desktop and the caption font.
 
 Settings overlaps input, configuration, presentation and a timer-backed preview
 update on one executor. Closing first cancels the view token, stops the window,

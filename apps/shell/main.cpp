@@ -81,9 +81,7 @@ public:
       fail("Could not open desktop panel");
       co_return;
     }
-    fontFile_ = appearance_.current().ui.file();
-    font_ = font::Font::open(fontFile_);
-    if (!font_) {
+    if (!fonts_.open(appearance_.current())) {
       fail("Could not open desktop font");
       co_return;
     }
@@ -401,17 +399,7 @@ private:
   // the next frame, and both windows redraw in the new colours. A family that will not open keeps
   // the old one.
   void restyle() {
-    auto file = appearance_.current().ui.file();
-    text_.reset();
-    if (file != fontFile_) {
-      if (auto reopened = font::Font::open(file)) {
-        face_.reset();
-        font_ = std::move(reopened);
-        fontFile_ = std::move(file);
-      } else {
-        base::logError("Could not open the font %s; keeping %s", file.c_str(), fontFile_.c_str());
-      }
-    }
+    fonts_.restyle(appearance_.current());
     invalidate();
     if (surface_) {
       invalidateSurface();
@@ -487,7 +475,8 @@ private:
       }
 
       auto configuration = frame.configuration();
-      if (!sizeText(configuration.scale)) {
+      auto *faces = sizeText(configuration.scale);
+      if (!faces) {
         break;
       }
 
@@ -506,7 +495,7 @@ private:
         const auto &colors = appearance_.current().colors;
         canvas.clear(drawing::opaque(colors.face));
         surfaceTree_.layout(configuration.width, configuration.height, Model::kPadding);
-        if (!ui::paint(canvas, surfaceTree_, *text_, pictures_, colors, scale_ / 120.0f)) {
+        if (!ui::paint(canvas, surfaceTree_, *faces, pictures_, colors)) {
           break;
         }
 
@@ -548,32 +537,24 @@ private:
     }
   }
 
-  // The font face and glyph cache both windows draw with, at the compositor's scale and the
-  // appearance's size. restyle() drops them when the size or family changes.
-  bool sizeText(uint32_t scale) {
-    if (text_ && (scale_ == scale)) {
-      return true;
-    }
-
-    text_.reset();
-    face_ = font_->at(window::pixelsFor(appearance_.current().ui.size, scale));
-    if (!face_) {
+  // The faces both windows draw with, at the compositor's scale and the appearance's size. Owned by
+  // fonts_, which restyle() makes size them again; so a frame asks for them each time it draws.
+  ui::Faces *sizeText(uint32_t scale) {
+    auto *faces = fonts_.at(scale);
+    if (!faces) {
       fail("Could not size desktop font");
-      return false;
+      return nullptr;
     }
 
-    text_ = std::make_unique<drawing::Text>(*face_);
-    scale_ = scale;
-
-    // Buttons are as wide as their labels, measured with the face both windows draw with.
+    // Buttons are as wide as their labels, measured with the faces both windows draw with.
     auto measure = [this](std::string_view value) {
-      return text_ && scale_ ? static_cast<float>(text_->measure(value)) * 120.0f / scale_ : 0.0f;
+      auto *current = fonts_.current();
+      return current ? current->measure(value) : 0.0f;
     };
     tree_.measure(measure);
     surfaceTree_.measure(measure);
-    return true;
+    return faces;
   }
-
   base::Task render() {
     Work held(*this);
     while (running_) {
@@ -590,7 +571,8 @@ private:
         break;
       }
       auto configuration = frame.configuration();
-      if (!sizeText(configuration.scale)) {
+      auto *faces = sizeText(configuration.scale);
+      if (!faces) {
         break;
       }
       barWidth_ = configuration.width;
@@ -604,10 +586,10 @@ private:
           break;
         }
         auto &canvas = *raster->getCanvas();
-        float scale = scale_ / 120.0f;
+        float scale = faces->scale() / 120.0f;
         const auto &colors = appearance_.current().colors;
         auto label = [&](std::string_view value, int x, int y) {
-          text_->draw(canvas, value, x * scale, y * scale, drawing::opaque(colors.text));
+          faces->text().draw(canvas, value, x * scale, y * scale, drawing::opaque(colors.text));
         };
         // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
         // clock and icons at the right edge. Nothing is positioned manually, which gives the icons
@@ -615,7 +597,7 @@ private:
         // and below.
         auto rule = static_cast<float>(configuration.height) - kRule;
         tree_.layout(configuration.width, rule, kBarPadding);
-        if (!ui::paint(canvas, tree_, *text_, pictures_, colors, scale)) {
+        if (!ui::paint(canvas, tree_, *faces, pictures_, colors)) {
           fail("Could not paint the bar");
           break;
         }
@@ -686,12 +668,8 @@ private:
   std::unique_ptr<base::rpc::Client> powerTransport_;
   std::unique_ptr<rpc::Power::Client> powerClient_;
   ui::AppearanceSettings appearance_;
-  std::string fontFile_;
-  std::unique_ptr<font::Font> font_;
-  std::unique_ptr<font::Face> face_;
-  std::unique_ptr<drawing::Text> text_;
+  ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
-  uint32_t scale_ = 0;
   Model model_;
   ui::Tree tree_;
   ui::Input input_;
