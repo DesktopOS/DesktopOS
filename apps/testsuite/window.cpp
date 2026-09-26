@@ -461,7 +461,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   event.code = static_cast<uint16_t>(::Button::LEFT);
   event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
   event.x = field.x + 4;
-  event.y = field.y + 30;
+  event.y = field.y + field.height / 2;
   test.service.post(event);
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::A);

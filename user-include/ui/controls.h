@@ -94,6 +94,10 @@ struct Element {
 
   // A push button Enter activates when focus is not on another push button. See Tree::key.
   bool isDefault = false;
+
+  // A row whose first child is a label, aligned with the other such rows in its column: every
+  // aligned row's label takes the width of the widest of them. See labelled().
+  bool aligned = false;
   float height = 0;
   float width = 0; // Rows share remaining width among children whose width is zero.
 
@@ -134,6 +138,11 @@ Export Element comboBox(Id id, std::vector<std::string> choices, Binding<std::st
 // control.
 Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0);
 
+// A label and the controls it names, on one line: the label in a column shared by the aligned
+// rows around it, as wide as the widest of their labels plus 4, and the controls after it. With no
+// text measure the label column is two fifths of the row.
+Export Element labelled(Id id, Element caption, std::vector<Element> controls);
+
 // Empty space taking the remaining width.
 //
 // A row divides remaining width among zero-width children, so a spacer between two groups pushes
@@ -149,6 +158,7 @@ struct Node {
   Rect bounds, clip;
   size_t caret = 0;
   float offset = 0, contentHeight = 0;
+  float assigned = 0; // a width layout gave an aligned row's label; see Element::aligned
   std::vector<Node> children;
 };
 

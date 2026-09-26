@@ -75,6 +75,15 @@ Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   return result;
 }
 Element spacer(Id id) { return label(std::move(id), {}); }
+Element labelled(Id id, Element caption, std::vector<Element> controls) {
+  std::vector<Element> children{std::move(caption)};
+  for (auto &control : controls) {
+    children.push_back(std::move(control));
+  }
+  auto result = row(std::move(id), std::move(children));
+  result.aligned = true;
+  return result;
+}
 bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
@@ -180,6 +189,9 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
   if (node.element.role == Role::Row) {
     float available = std::max(0.0f, bounds.width - kGap * (node.children.size() - 1));
     auto declared = [&](const Node &child) {
+      if (child.assigned) {
+        return child.assigned;
+      }
       return child.element.width ? child.element.width : natural(child.element, measure);
     };
     float fixed = 0;
@@ -209,6 +221,24 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
                  : 0;
   float y = bounds.y - node.offset;
   float width = std::max(0.0f, bounds.width - (scrollable ? ScrollBar::kWidth + kGap : 0));
+
+  // The aligned rows share one label column: the widest of their labels, plus 4.
+  auto isAligned = [](const Node &child) {
+    return child.element.role == Role::Row && child.element.aligned && !child.children.empty() &&
+           child.children.front().element.role == Role::Label;
+  };
+  float column = 0;
+  for (const auto &child : node.children) {
+    if (isAligned(child)) {
+      const auto &caption = child.children.front().element.label;
+      column = std::max(column, measure ? std::ceil(measure(caption)) + 4 : width * 2 / 5);
+    }
+  }
+  for (auto &child : node.children) {
+    if (isAligned(child)) {
+      child.children.front().assigned = column;
+    }
+  }
   for (auto &child : node.children) {
     float height = heightOf(child);
     float own = child.element.width ? std::min(child.element.width, width)

@@ -17,8 +17,11 @@ another shows its settings instead. The schema chooses each control:
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 
-A field's caption is the schema's `title` followed by any `minimum`, `maximum`
-and `x-ui-unit` it declares, so the range is visible before it is enforced. Adding
+Each setting is one line: its label, then its control. The labels share a column as
+wide as the domain's widest, so the controls line up, and a check box sits in the
+control column with its title after it. A label is the schema's `title` followed by
+any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible before
+it is enforced. Adding
 a property to a schema adds a setting to this window; `form.h` names none.
 
 The window can change `system.display.scale` and the `system.appearance` colours

@@ -15,14 +15,14 @@ namespace desktop::settings {
 // a domain are kept while another is shown, and Apply writes every domain's edits.
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
-// `enum` is a row of buttons, and anything else is a text field whose caption gives the title,
-// range and unit the schema declares. Objects become headed groups, and arrays of booleans become
-// groups of checkboxes. Adding a schema property is enough to add a setting here; this file names
-// none.
+// `enum` is a row of buttons, and anything else is a text field. Each is one line, its label --
+// the title, range and unit the schema declares -- in a column the form's labels share, and its
+// control beside it. Objects become headed groups, and arrays of booleans become groups of
+// checkboxes. Adding a schema property is enough to add a setting here; this file names none.
 //
-// The only presentation annotation read is `x-ui-unit`, shown in the caption. Everything else the
-// control choice needs is standard JSON Schema; a key under `"readOnly": true` is shown as a label
-// with its value rather than a control.
+// The only presentation annotation read is `x-ui-unit`, shown in the label. Everything else the
+// control choice needs is standard JSON Schema; a key under `"readOnly": true` is shown as its
+// label and its value rather than a control.
 class Form {
 public:
   // What one control edits. The value is held as text or a flag, since that is what controls bind
@@ -226,8 +226,8 @@ public:
       for (const auto &group : groups_) {
         headings.push_back(group.heading);
       }
-      body.push_back(label("domain-label", "Settings for"));
-      body.push_back(comboBox("domain", std::move(headings), shown_.bind()));
+      body.push_back(labelled("domain-row", label("domain-label", "Settings for"),
+                              {comboBox("domain", std::move(headings), shown_.bind())}));
     }
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
@@ -509,18 +509,23 @@ private:
       into.push_back(label(field.key, field.title));
       return;
     }
+    // Each setting is one line: its label in the column the form's labels share, then its control.
+    const auto id = field.key + suffix(field);
     if (field.readOnly) {
       const auto shown = field.type == "boolean" ? std::string(field.flag.get() ? "true" : "false")
                                                  : field.content.get();
-      into.push_back(label(field.key + suffix(field), field.title + ": " + shown));
+      into.push_back(
+          labelled(id, label(id + "-label", field.title), {label(id + "-value", shown)}));
       return;
     }
+    // A check box carries its own title after the box, as in Windows, so its label column is empty
+    // and the box lines up with the other controls.
     if (field.type == "boolean") {
-      into.push_back(checkbox(field.key + suffix(field), title(field), field.flag.bind()));
+      into.push_back(labelled(id + "-row", label(id + "-label", ""),
+                              {checkbox(id, title(field), field.flag.bind())}));
       return;
     }
     if (!field.choices.empty()) {
-      into.push_back(label(field.key + "-name", title(field) + ": " + field.content.get()));
       std::vector<Element> buttons;
       for (const auto &choice : field.choices) {
         auto spelling = text::format(choice);
@@ -534,18 +539,21 @@ private:
                                   }},
                                  field.content.get() != spelling));
       }
-      into.push_back(row(field.key + "-choices", std::move(buttons)));
+      into.push_back(labelled(field.key + "-choices",
+                              label(field.key + "-name", title(field) + ": " + field.content.get()),
+                              std::move(buttons)));
       return;
     }
-    into.push_back(field_(field));
+    into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
   }
 
   static std::string suffix(const Field &field) {
     return field.array ? "-" + std::to_string(field.element) : std::string();
   }
 
+  // A field without its own caption, since its label is beside it: compact, with no hint.
   static ui::Element field_(Field &item) {
-    return ui::field(item.key + suffix(item), title(item), item.content.bind());
+    return ui::field(item.key + suffix(item), "", item.content.bind(), true);
   }
 
   // Held by pointer since ui::State can be neither copied nor moved, and a field's address must

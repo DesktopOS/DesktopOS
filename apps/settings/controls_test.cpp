@@ -955,6 +955,34 @@ int tests(const char *output) {
     check(!empty.key(ui::Key::Tab), "a combo box with no choices cannot be focused");
   }
   {
+    // Labelled rows put a label and its control on one line, and the labels of the aligned rows in
+    // a column share one width, so their controls line up.
+    ui::State<std::string> a(""), b("");
+    ui::State<bool> c(false);
+    ui::Tree tree;
+    tree.update(
+        ui::column("form", {ui::labelled("short", ui::label("short-label", "Name"),
+                                         {ui::field("a", "", a.bind(), true)}),
+                            ui::labelled("long", ui::label("long-label", "A much longer label"),
+                                         {ui::field("b", "", b.bind(), true)}),
+                            ui::labelled("tick-row", ui::label("tick-label", ""),
+                                         {ui::checkbox("tick", "Tick", c.bind())}),
+                            ui::label("heading", "A heading is not aligned")}));
+    tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
+    tree.layout(400, 300);
+    auto first = tree.find("a")->bounds, second = tree.find("b")->bounds;
+    check(first.y == tree.find("short-label")->bounds.y, "a label and its control share a line");
+    check(tree.find("short-label")->bounds.width == 19 * 8 + 4 && first.x == second.x &&
+              tree.find("tick")->bounds.x == first.x,
+          "every aligned label is as wide as the widest, so the controls line up");
+    check(first.x + first.width == 400 - 8, "a field takes the rest of its line");
+    check(tree.find("heading")->bounds.width == 400 - 16, "a plain label keeps the full width");
+    tree.measure({});
+    tree.layout(400, 300);
+    check(tree.find("short-label")->bounds.width == (400.0f - 16) * 2 / 5,
+          "with no text measure the label column is two fifths of the row");
+  }
+  {
     // A scroll bar: its arrows move a row, the channel a page, and the thumb drags, including
     // across the view rebuilds an application makes after each input.
     std::vector<ui::Element> rows;

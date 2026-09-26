@@ -42,6 +42,11 @@ row or a column alike, once the application gives the tree a text measure with `
 without one it takes the width it is given. Other controls in a column take the column's width.
 `Tree::layout` accepts outer padding, defaulting to 8. Declaration updates preserve it.
 
+`ui::labelled` makes a row of a label and the controls it names. The labelled rows in one
+column or scroll region share a label column, as wide as the widest of their labels plus 4
+(two fifths of the row with no text measure), so their controls line up; the controls then
+lay out as any row's children do.
+
 A nested scroll region takes its declared height (240 units by default), clamps its offset after
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
 scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
