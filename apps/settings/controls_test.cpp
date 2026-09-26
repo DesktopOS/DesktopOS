@@ -1035,6 +1035,26 @@ int tests(const char *output) {
     tree.hover(bar.bar.x + 2, bar.channel.y + bar.channel.height / 2);
     check(tree.scrollPointed() == "list", "the pointer anywhere on the bar marks it pointed at");
     check(tree.unhover() && tree.scrollPointed().empty(), "and leaving the window clears it");
+
+    bar = ui::ScrollBar::of(*tree.find("list"));
+    float bottom = bar.channel.y + bar.channel.height - 2;
+    float before = tree.find("list")->offset;
+    check(tree.press(bar.channel.x + 2, bottom) && tree.find("list")->offset > before &&
+              tree.scrollPart() == ui::ScrollPart::PageDown && tree.repeating(),
+          "a press in the channel moves a page and is held");
+    tree.hover(bar.channel.x + 2, bar.channel.y + 1);
+    before = tree.find("list")->offset;
+    check(!tree.repeat() && tree.find("list")->offset == before,
+          "with the pointer above the thumb, a channel press held below it pauses");
+    tree.hover(bar.channel.x + 2, bottom);
+    int pages = 0;
+    while (tree.repeat() && pages < 100) {
+      ++pages;
+    }
+    auto moved = ui::ScrollBar::of(*tree.find("list"));
+    check(pages > 0 && pages < 100 && moved.thumb.y + moved.thumb.height > bottom,
+          "and back below it, pages until the thumb reaches the pointer");
+    check(tree.release(bar.channel.x + 2, bottom) && !tree.repeating(), "releasing lets go");
   }
   controls();
   cursors();

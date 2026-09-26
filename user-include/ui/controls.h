@@ -173,7 +173,7 @@ struct Export ScrollBar {
   static constexpr float kArrow = 16;
   static constexpr float kMinimumThumb = 8;
 
-  // A held arrow moves once when pressed, again after kRepeatDelay and then every
+  // A held arrow or channel moves once when pressed, again after kRepeatDelay and then every
   // kRepeatInterval, in microseconds: Windows' scroll bar timings.
   static constexpr uint64_t kRepeatDelay = 400000;
   static constexpr uint64_t kRepeatInterval = 50000;
@@ -188,8 +188,8 @@ struct Export ScrollBar {
   static ScrollBar in(Rect area, float content, float offset);
 };
 
-// What a press on a scroll bar is holding.
-enum class ScrollPart : uint8_t { None, Up, Down, Thumb };
+// What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
+enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
 // An open combo box's list, below its field and as wide: a one-unit rule around 18-unit rows,
 // `count` of them from choice `first`, as many as fit in the tree below the field. When that is
@@ -293,17 +293,19 @@ public:
   // and its thumb darkens, wherever on the bar the pointer is.
   const Id &scrollPointed() const { return scrollPointed_; }
 
-  // The scroll region a press on its bar is holding, and which part: an arrow drawn sunken, or the
-  // thumb being dragged.
+  // The scroll region a press on its bar is holding, and which part: an arrow drawn sunken, the
+  // channel either side of the thumb, or the thumb being dragged.
   const Id &scrollHeld() const { return scrollHeld_; }
   ScrollPart scrollPart() const { return scrollPart_; }
 
-  // A held arrow keeps scrolling until it is released. The tree has no clock, so its owner calls
-  // repeat() on ScrollBar's schedule for as long as repeating() says an arrow is held. Each call
-  // moves one more step if the pointer is still over the arrow, and returns whether anything
-  // moved; off the arrow, the arrow is drawn raised and repeating pauses until the pointer returns.
+  // A held arrow or channel keeps scrolling until it is released. The tree has no clock, so its
+  // owner calls repeat() on ScrollBar's schedule for as long as repeating() says one is held. Each
+  // call moves one more row or page if the pointer is still over the arrow, or still in the
+  // channel on the side of the thumb the press was, and returns whether anything moved. Off the
+  // arrow, the arrow is drawn raised; either way repeating pauses until the pointer returns, and a
+  // channel press stops once the thumb reaches the pointer.
   bool repeating() const {
-    return scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::Down;
+    return scrollPart_ != ScrollPart::None && scrollPart_ != ScrollPart::Thumb;
   }
   bool repeat();
   // Whether the held arrow is drawn sunken: the pointer is still over it.
@@ -328,7 +330,7 @@ private:
   void revealFocus();
   bool pressBar(float x, float y);
   bool pressListBar(float x, float y);
-  Rect heldArrow() const;
+  ScrollBar heldBar() const;
   bool step();
   bool open(Node &combo);
   bool close();

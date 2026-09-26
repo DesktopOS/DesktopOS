@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <icons/controls.h>
+#include <span>
 #include <ui/paint.h>
 
 // The controls as library/ui/style.md describes them. Sizes are logical units.
@@ -69,24 +70,14 @@ void picture(SkCanvas &canvas, const drawing::Icon &icon, Rect r, const drawing:
   icon.draw(canvas, colors);
 }
 
-// A pixel triangle, 7 wide and 4 tall in rows of 7, 5, 3 and 1, pointing up or down, with its
-// top-left corner at `x`, `y`.
-void arrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
-  for (int row = 0; row < 4; ++row) {
-    float top = up ? y + 3 - row : y + row;
-    box(canvas, {x + row, top, static_cast<float>(7 - 2 * row), 1}, color);
-  }
-}
-
-// A scroll bar's block arrow, 7 wide and 7 tall: a 7 x 4 head over a 3 x 3 stem, pointing up or
-// down, with its top-left corner at `x`, `y`. A path rather than pixels, so the head's slopes are
-// smooth at every scale.
-void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
-  // Rows from the tip: the head widens to 7 over 4, then the stem runs 3 more.
-  const SkPoint outline[] = {{3.5f, 0}, {7, 4}, {5, 4}, {5, 7}, {2, 7}, {2, 4}, {0, 4}};
+// Fills a polygon given in units from `x`, `y`, anti-aliased so its slopes are smooth at every
+// scale. With `flip`, it is mirrored top to bottom within `height`, so one outline serves for an
+// arrow pointing either way.
+void polygon(SkCanvas &canvas, float x, float y, std::span<const SkPoint> outline, bool flip,
+             float height, uint32_t color) {
   SkPathBuilder path;
-  for (size_t i = 0; i < std::size(outline); ++i) {
-    SkPoint point = {x + outline[i].fX, up ? y + outline[i].fY : y + 7 - outline[i].fY};
+  for (size_t i = 0; i < outline.size(); ++i) {
+    SkPoint point = {x + outline[i].fX, flip ? y + height - outline[i].fY : y + outline[i].fY};
     i == 0 ? path.moveTo(point) : path.lineTo(point);
   }
   path.close();
@@ -94,6 +85,20 @@ void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
   p.setColor(drawing::opaque(color));
   p.setAntiAlias(true);
   canvas.drawPath(path.detach(), p);
+}
+
+// A triangle 7 wide and 4 tall pointing down, with its top-left corner at `x`, `y`.
+void dropArrow(SkCanvas &canvas, float x, float y, uint32_t color) {
+  const SkPoint outline[] = {{0, 0}, {7, 0}, {3.5f, 4}};
+  polygon(canvas, x, y, outline, false, 4, color);
+}
+
+// A scroll bar's block arrow, 7 wide and 7 tall: a 7 x 4 head over a 3 x 3 stem, pointing up or
+// down, with its top-left corner at `x`, `y`.
+void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
+  // From the tip: the head widens to 7 over 4, then the stem runs 3 more.
+  const SkPoint outline[] = {{3.5f, 0}, {7, 4}, {5, 4}, {5, 7}, {2, 7}, {2, 4}, {0, 4}};
+  polygon(canvas, x, y, outline, !up, 7, color);
 }
 
 // A battery, filled in proportion to `level` across the rectangle its picture reserves. A negative
@@ -289,8 +294,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
       ring(canvas, drop, colors.window, colors.window);
     }
     float press = open ? 1 : 0;
-    arrow(canvas, drop.x + 2 + press, drop.y + std::floor((drop.height - 4) / 2) + press, false,
-          available ? colors.text : colors.grayText);
+    dropArrow(canvas, drop.x + 2 + press, drop.y + std::floor((drop.height - 4) / 2) + press,
+              available ? colors.text : colors.grayText);
 
     // The value starts 4 in. With focus and the list closed it is highlighted, as a Windows
     // drop-down list's is, so the box reads as focused without a dotted rectangle.

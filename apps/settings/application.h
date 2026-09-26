@@ -177,7 +177,7 @@ private:
           invalidate();
         }
       }
-      // A newly held scroll arrow starts the repeat's first, longer delay.
+      // A newly held scroll arrow or channel starts the repeat's first, longer delay.
       if (running_ && tree.repeating() && !repeatHeld_) {
         repeatTimer_.set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatDelay);
         if (!repeatWaiting_) {
@@ -188,8 +188,8 @@ private:
       co_await followCursor();
     }
   }
-  // Scrolls again on ScrollBar's schedule while an arrow is held. Only one runs at a time; a new
-  // hold rearms its timer rather than starting another.
+  // Scrolls again on ScrollBar's schedule while an arrow or channel is held. Only one runs at a
+  // time; a new hold rearms its timer rather than starting another.
   base::Task repeat() {
     Work held(*this);
     repeatWaiting_ = true;

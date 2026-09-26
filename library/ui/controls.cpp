@@ -628,8 +628,23 @@ ScrollBar ScrollBar::in(Rect b, float content, float offset) {
   result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
   return result;
 }
-// A press on a scroll bar: an arrow moves a row and is held so repeat() can move more, the channel
-// either side of the thumb a page, and the thumb is held for dragging.
+namespace {
+// Which part of `bar` a point on it is: an arrow, the thumb, or the channel on one side of it.
+ScrollPart partAt(const ScrollBar &bar, float x, float y) {
+  if (bar.up.contains(x, y)) {
+    return ScrollPart::Up;
+  }
+  if (bar.down.contains(x, y)) {
+    return ScrollPart::Down;
+  }
+  if (bar.thumb.contains(x, y)) {
+    return ScrollPart::Thumb;
+  }
+  return y < bar.thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
+}
+} // namespace
+// A press on a scroll bar: an arrow moves a row and the channel either side of the thumb a page,
+// each held so repeat() can move more, and the thumb is held for dragging.
 bool Tree::pressBar(float x, float y) {
   auto node = barAt(root_, x, y);
   if (!node) {
@@ -637,56 +652,64 @@ bool Tree::pressBar(float x, float y) {
   }
   auto bar = ScrollBar::of(*node);
   scrollHeld_ = node->element.id;
-  if (bar.up.contains(x, y) || bar.down.contains(x, y)) {
-    scrollPart_ = bar.up.contains(x, y) ? ScrollPart::Up : ScrollPart::Down;
-    step();
-    return true;
-  }
-  if (bar.thumb.contains(x, y)) {
-    scrollPart_ = ScrollPart::Thumb;
+  scrollPart_ = partAt(bar, x, y);
+  if (scrollPart_ == ScrollPart::Thumb) {
     grab_ = y - bar.thumb.y;
   } else {
-    scrollHeld_.clear();
-    float page = std::max(kLine, node->bounds.height - kLine);
-    node->offset += y < bar.thumb.y ? -page : page;
+    step();
   }
-  layout(width_, height_, padding_);
   return true;
 }
-// The held arrow of the bar a press is holding, or nothing when the press is not on an arrow.
-Rect Tree::heldArrow() const {
-  if (scrollPart_ != ScrollPart::Up && scrollPart_ != ScrollPart::Down) {
-    return {};
-  }
-  ScrollBar bar;
+// The bar a press is holding: an open list's, or a scroll region's.
+ScrollBar Tree::heldBar() const {
   if (!opened_.empty() && scrollHeld_ == opened_) {
-    bar = dropDown().bar;
-  } else if (const auto *node = find(scrollHeld_)) {
-    bar = ScrollBar::of(*node);
+    return dropDown().bar;
   }
-  return scrollPart_ == ScrollPart::Up ? bar.up : bar.down;
+  const auto *node = find(scrollHeld_);
+  return node ? ScrollBar::of(*node) : ScrollBar{};
 }
-// Moves what the held arrow scrolls by one step: a row of an open list, or kLine units of a
-// region. Returns whether it moved, which it does not at either end.
+// Moves what the held arrow or channel scrolls by one step: a row or a page of an open list, or
+// kLine units or a page of a region. Returns whether it moved, which it does not at either end.
 bool Tree::step() {
-  bool up = scrollPart_ == ScrollPart::Up;
+  bool up = scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::PageUp;
+  bool page = scrollPart_ == ScrollPart::PageUp || scrollPart_ == ScrollPart::PageDown;
   if (!opened_.empty() && scrollHeld_ == opened_) {
     auto shown = dropDown();
     const size_t limit = find(opened_)->element.choices.size() - shown.count;
-    first_ = up ? (shown.first > 0 ? shown.first - 1 : 0) : std::min(limit, shown.first + 1);
+    const size_t by = !page ? 1 : shown.count > 1 ? shown.count - 1 : 1;
+    first_ = up ? shown.first - std::min(shown.first, by) : std::min(limit, shown.first + by);
     return first_ != shown.first;
   }
   auto node = findMutable(scrollHeld_);
   if (!node) {
     return false;
   }
+  float by = page ? std::max(kLine, node->bounds.height - kLine) : kLine;
   float before = node->offset;
-  node->offset += up ? -kLine : kLine;
+  node->offset += up ? -by : by;
   layout(width_, height_, padding_);
   return node->offset != before;
 }
-bool Tree::arrowSunk() const { return heldArrow().contains(pointerX_, pointerY_); }
-bool Tree::repeat() { return arrowSunk() && step(); }
+bool Tree::arrowSunk() const {
+  if (scrollPart_ != ScrollPart::Up && scrollPart_ != ScrollPart::Down) {
+    return false;
+  }
+  auto bar = heldBar();
+  return (scrollPart_ == ScrollPart::Up ? bar.up : bar.down).contains(pointerX_, pointerY_);
+}
+// A held arrow repeats while the pointer is on it; a held channel while the pointer is in the
+// channel on the same side of the thumb, so the thumb stops when it reaches the pointer.
+bool Tree::repeat() {
+  if (scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::Down) {
+    return arrowSunk() && step();
+  }
+  if (!repeating()) {
+    return false;
+  }
+  auto bar = heldBar();
+  return bar.channel.contains(pointerX_, pointerY_) &&
+         partAt(bar, pointerX_, pointerY_) == scrollPart_ && step();
+}
 bool Tree::dropScroll() {
   if (scrollHeld_.empty()) {
     return false;
@@ -743,28 +766,21 @@ bool Tree::close() {
   return true;
 }
 // A press on an open list's scroll bar, which scrolls the rows as a region's bar scrolls content:
-// an arrow moves a row and is held, the channel a page, and the thumb is held for dragging. The
-// highlight stays.
+// an arrow moves a row and the channel a page, each held to repeat, and the thumb is held for
+// dragging. The highlight stays.
 bool Tree::pressListBar(float x, float y) {
   auto shown = dropDown();
   const auto &bar = shown.bar;
   if (!bar.shown || !bar.bar.contains(x, y)) {
     return false;
   }
-  const size_t limit = find(opened_)->element.choices.size() - shown.count;
   scrollHeld_ = opened_;
-  if (bar.up.contains(x, y) || bar.down.contains(x, y)) {
-    scrollPart_ = bar.up.contains(x, y) ? ScrollPart::Up : ScrollPart::Down;
-    step();
-  } else if (bar.thumb.contains(x, y)) {
-    scrollPart_ = ScrollPart::Thumb;
+  scrollPart_ = partAt(bar, x, y);
+  if (scrollPart_ == ScrollPart::Thumb) {
     grab_ = y - bar.thumb.y;
     first_ = shown.first;
   } else {
-    scrollHeld_.clear();
-    const size_t page = shown.count > 1 ? shown.count - 1 : 1;
-    first_ = y < bar.thumb.y ? shown.first - std::min(shown.first, page)
-                             : std::min(limit, shown.first + page);
+    step();
   }
   return true;
 }

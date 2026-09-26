@@ -51,11 +51,11 @@ A nested scroll region takes its declared height (240 units by default), clamps 
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
 scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
 pressing the channel either side of the thumb moves a page, and the thumb drags. A held arrow
-keeps moving while the pointer stays on it; the tree has no clock, so its owner calls
-`Tree::repeat` on `ScrollBar::kRepeatDelay` and `kRepeatInterval` while `Tree::repeating` is
-true, as [Settings](../../apps/settings/application.h) does. The content
-always leaves room for the bar, so it does not reflow when the bar appears. Virtualization
-remains future work.
+keeps moving while the pointer stays on it, and a held channel until the thumb reaches the
+pointer. The tree has no clock, so its owner calls `Tree::repeat` on `ScrollBar::kRepeatDelay`
+and `kRepeatInterval` while `Tree::repeating` is true, as
+[Settings](../../apps/settings/application.h) does. The content always leaves room for the bar,
+so it does not reflow when the bar appears. Virtualization remains future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Space holds the focused button, checkbox
