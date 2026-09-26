@@ -578,6 +578,15 @@ int tests(const char *output) {
     check(launched == std::vector<std::string>{"Console", "Settings"},
           "button and Enter share submission; empty submits do nothing");
 
+    // Enter in the field launches through the default button, and does nothing while it is empty.
+    tree.update(model.view());
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "app" && !tree.key(ui::Key::Enter), "an empty field launches nothing");
+    tree.text("Console");
+    tree.update(model.view());
+    check(tree.key(ui::Key::Enter) && launched.size() == 3 && launched.back() == "Console",
+          "Enter in the field launches what it holds");
+
     // The right-hand group is against the right edge, which is the spacer's doing and not an
     // alignment property: a row shares what is left among the children whose width is zero.
     auto power = tree.find("power");
@@ -764,6 +773,47 @@ int tests(const char *output) {
     tree.key(ui::Key::Space);
     check(tree.cancel() && !tree.keyUp(ui::Key::Space) && went == 3,
           "losing focus or input drops a Space hold");
+  }
+  {
+    // Enter presses the focused push button, or else the default one, as in Windows.
+    ui::Lifetime owner;
+    ui::State<std::string> text("");
+    ui::State<bool> ticked(false);
+    int cancelled = 0, accepted = 0;
+    ui::Tree tree;
+    auto view = [&](bool ready) {
+      return ui::column(
+          "dialog",
+          {ui::field("name", "Name", text.bind()), ui::checkbox("tick", "Tick", ticked.bind()),
+           ui::button("cancel", "Cancel", {owner.token(), [&] { ++cancelled; }}),
+           ui::defaultButton("ok", "OK", {owner.token(), [&] { ++accepted; }}, ready)});
+    };
+    tree.update(view(true));
+    tree.layout(300, 200);
+
+    check(tree.entered() == "ok", "with nothing focused, Enter would press the default");
+    check(tree.key(ui::Key::Enter) && accepted == 1, "and does");
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "name" && tree.entered() == "ok", "a text field leaves Enter to it");
+    check(tree.key(ui::Key::Enter) && accepted == 2, "so Enter in a field presses the default");
+    tree.key(ui::Key::Tab);
+    check(tree.key(ui::Key::Enter) && accepted == 3 && !ticked.get(),
+          "a check box does too, rather than toggling");
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "cancel" && tree.entered() == "cancel",
+          "a focused push button takes Enter, and the default rule with it");
+    check(tree.key(ui::Key::Enter) && cancelled == 1 && accepted == 3, "and Enter presses it");
+    check(!tree.key(ui::Key::Enter, false, true) && cancelled == 1, "a repeat presses nothing");
+
+    // Focus stays on Cancel, and Tab passes over the disabled default back to the field.
+    tree.update(view(false));
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "name" && tree.entered().empty(), "a disabled default takes nothing");
+    check(!tree.key(ui::Key::Enter), "so Enter is left to the caller");
+
+    tree.update(ui::row("two", {ui::defaultButton("first", "First", {owner.token(), [] {}}),
+                                ui::defaultButton("second", "Second", {owner.token(), [] {}})}));
+    check(tree.entered() == "first", "of two defaults, the first declared wins");
   }
   controls();
   cursors();

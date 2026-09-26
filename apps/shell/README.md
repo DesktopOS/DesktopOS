@@ -8,7 +8,9 @@ testing; a row divides leftover width among zero-width children, and the spacer 
 the only one.
 
 Type an installed name such as `Settings` or `Console`, then press Enter or click
-Launch. Submitting clears the field. Names are case-sensitive; bare names resolve
+Launch; Launch is the bar's default button, disabled while the field is empty. The
+power-button dialog's default is Cancel, so an Enter pressed without looking stops
+nothing. Submitting clears the field. Names are case-sensitive; bare names resolve
 under `/Desktop/Apps`, and absolute executable paths also work. The field contains
 one program name, not a command line with arguments or shell expansion. Empty
 input does nothing, and launch failures appear beside the field.

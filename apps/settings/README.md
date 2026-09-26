@@ -45,7 +45,8 @@ and likewise `Settings set`, `Settings reset`, `Settings describe` and
 `Settings list`.
 
 Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space to
-activate a button. Text fields accept printable ASCII and support arrow keys,
+activate a button. Apply is the default button, so Enter anywhere but on another
+button applies the form. Text fields accept printable ASCII and support arrow keys,
 Home/End, Backspace and Delete. Wheel or Up/Down/Page Up/Page Down scroll the list;
 Tab also brings focused controls into view. The whole form scrolls in a short
 window. The scroll bar's arrows, channel and thumb work with the pointer.

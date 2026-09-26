@@ -65,9 +65,11 @@ public:
   }
 
   ui::Element view() {
-    // The button is as wide as its label; see ui::Tree::measure.
-    auto launcher = ui::button("launch", "Launch", {lifetime.token(), [this] { submit(); }},
-                               !name.get().empty());
+    // The button is as wide as its label; see ui::Tree::measure. It is the default, so Enter in
+    // the field launches, and it is disabled while the field is empty, so an empty Enter does
+    // nothing.
+    auto launcher = ui::defaultButton("launch", "Launch", {lifetime.token(), [this] { submit(); }},
+                                      !name.get().empty());
 
     auto field = ui::field("app", "App name", name.bind(), true);
     field.width = 184;
@@ -138,12 +140,13 @@ private:
                                                              restart();
                                                            }
                                                          }}));
+    // Cancel is the power-button dialog's default, so Enter pressed without looking stops nothing.
     if (cancellable) {
-      children.push_back(ui::button("cancel", "Cancel", {lifetime.token(), [this] {
-                                                           if (dismiss) {
-                                                             dismiss();
-                                                           }
-                                                         }}));
+      children.push_back(ui::defaultButton("cancel", "Cancel", {lifetime.token(), [this] {
+                                                                  if (dismiss) {
+                                                                    dismiss();
+                                                                  }
+                                                                }}));
     }
 
     for (auto &child : children) {

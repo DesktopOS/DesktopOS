@@ -8,7 +8,6 @@
 #include <ctime>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
-#include <keyboard.capnp.h>
 #include <loader.rpc.h>
 #include <power.capnp.h>
 #include <power.rpc.h>
@@ -178,11 +177,7 @@ private:
         if (!running_) {
           co_return;
         }
-        if (event.kind == window::Input::kKey && event.keyAction == 1 &&
-            event.key == static_cast<uint16_t>(::Key::ENTER) && tree_.active() &&
-            tree_.focus() == "app" && !model_.name.get().empty()) {
-          model_.submit();
-        } else if (input_.accept(tree_, event)) {
+        if (input_.accept(tree_, event)) {
           status_.clear();
           invalidate();
         }

@@ -214,14 +214,15 @@ public:
         ++index;
       }
     }
-    body.push_back(button("apply", busy ? "Applying..." : "Apply",
-                          {lifetime.token(),
-                           [this] {
-                             if (save) {
-                               save();
-                             }
-                           }},
-                          !busy && complete()));
+    // Apply is the default, so Enter in a field applies the form.
+    body.push_back(defaultButton("apply", busy ? "Applying..." : "Apply",
+                                 {lifetime.token(),
+                                  [this] {
+                                    if (save) {
+                                      save();
+                                    }
+                                  }},
+                                 !busy && complete()));
     body.push_back(button("reset", "Restore defaults",
                           {lifetime.token(), [this] { restoreDefaults(); }}, !busy));
     body.push_back(label("status", status));

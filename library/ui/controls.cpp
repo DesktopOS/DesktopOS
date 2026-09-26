@@ -44,6 +44,11 @@ Element button(Id id, std::string name, Action action, bool available) {
   result.enabled = available;
   return result;
 }
+Element defaultButton(Id id, std::string name, Action action, bool available) {
+  auto result = button(std::move(id), std::move(name), std::move(action), available);
+  result.isDefault = true;
+  return result;
+}
 Element checkbox(Id id, std::string name, Binding<bool> value) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Checkbox;
@@ -378,21 +383,25 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     revealFocus();
     return true;
   }
+  if (key == Key::Enter) {
+    auto target = findMutable(entered());
+    if (!target || repeat) {
+      return false;
+    }
+    activate(*target);
+    return true;
+  }
   auto node = findMutable(focus_);
   if (!node || !enabled(node->element)) {
     return false;
   }
   auto role = node->element.role;
-  if ((key == Key::Space || key == Key::Enter) && role != Role::TextField) {
+  if (key == Key::Space && role != Role::TextField) {
     if (repeat) {
       return false;
     }
-    if (key == Key::Space) {
-      pressed_ = node->element.id;
-      pressedByKey_ = true;
-      return true;
-    }
-    activate(*node);
+    pressed_ = node->element.id;
+    pressedByKey_ = true;
     return true;
   }
   if (key == Key::Up || key == Key::Down || key == Key::PageUp || key == Key::PageDown) {
@@ -444,6 +453,29 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   }
   node->element.text.set(std::move(value));
   return true;
+}
+Id Tree::entered() const {
+  // A pressable icon is a toolbar button, so it takes Enter itself too.
+  if (const auto *focused = find(focus_);
+      focused && (focused->element.role == Role::Button || focused->element.role == Role::Icon) &&
+      enabled(focused->element)) {
+    return focus_;
+  }
+  const Node *found = nullptr;
+  auto search = [&](auto &&self, const Node &node) -> void {
+    if (found) {
+      return;
+    }
+    if (node.element.role == Role::Button && node.element.isDefault) {
+      found = &node;
+      return;
+    }
+    for (const auto &child : node.children) {
+      self(self, child);
+    }
+  };
+  search(search, root_);
+  return found && enabled(found->element) ? found->element.id : Id{};
 }
 bool Tree::keyUp(Key key) {
   if (key != Key::Space || !pressedByKey_) {

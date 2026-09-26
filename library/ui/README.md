@@ -50,10 +50,15 @@ always leaves room for the bar, so it does not reflow when the bar appears. Virt
 remains future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
-new focus through enclosing scroll regions. Enter activates the focused button or
-checkbox on the key press. Space holds it, drawn pressed, and activates it on the
-key's release, as Windows does; any other key, a pointer press, or the window losing
-focus drops the hold first. Repeats do neither. Up/Down and Page Up/Down scroll the
+new focus through enclosing scroll regions. Space holds the focused button, checkbox
+or icon, drawn pressed, and activates it on the key's release, as Windows does; any
+other key, a pointer press, or the window losing focus drops the hold first.
+
+Enter, on the key press, activates `Tree::entered`: the focused push button or icon,
+or otherwise the window's default button, declared with `ui::defaultButton`. So Enter
+in a text field or on a checkbox presses the default rather than editing or toggling,
+and focusing another push button moves Enter, and the default's darker rule, to it.
+With no enabled default, Enter in a field is left to the caller. Repeats do nothing. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
 pointer.
 

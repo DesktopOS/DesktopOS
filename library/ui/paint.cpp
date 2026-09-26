@@ -163,7 +163,7 @@ void drawScrollBar(SkCanvas &canvas, const Tree &tree, const Node &node, const C
 }
 
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writer,
-              const Pictures &pictures, const Colors &colors) {
+              const Pictures &pictures, const Colors &colors, const Id &entered) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   const auto &e = node.element;
@@ -179,13 +179,19 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     writer.write(e.label, b.x, b.y, b.height, true);
     break;
   case Role::Button: {
-    // A rule at rest, a raise under the pointer, a sink while held.
+    // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press
+    // has a darkShadow rule instead, with the raise or sink one unit inside it.
     box(canvas, b, colors.face);
+    auto edge = b;
+    if (entered == e.id) {
+      ring(canvas, b, colors.darkShadow, colors.darkShadow);
+      edge = inset(b, 1);
+    }
     if (held) {
-      sink(canvas, b, colors);
+      sink(canvas, edge, colors);
     } else if (pointed) {
-      raise(canvas, b, colors);
-    } else {
+      raise(canvas, edge, colors);
+    } else if (edge.width == b.width) {
       ring(canvas, b, colors.shadow, colors.shadow);
     }
     float x = b.x + std::round((b.width - writer.width(e.label)) / 2);
@@ -272,7 +278,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   case Role::Column:
   case Role::Scroll:
     for (const auto &child : node.children) {
-      drawNode(canvas, tree, child, writer, pictures, colors);
+      drawNode(canvas, tree, child, writer, pictures, colors, entered);
     }
     if (e.role == Role::Scroll) {
       drawScrollBar(canvas, tree, node, colors);
@@ -295,7 +301,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, drawing::Text &text, const Pictur
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
   Writer writer{canvas, text, colors, scale};
-  drawNode(canvas, tree, tree.root(), writer, pictures, colors);
+  drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
   return text.valid();
 }
 } // namespace desktop::ui

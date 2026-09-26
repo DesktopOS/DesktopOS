@@ -135,8 +135,6 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbours have 8 units of border between them
   rather than sharing one 4-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
-- **Default button.** The toolkit has no default-button declaration, so none is drawn with the
-  `darkShadow` rule.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes and scroll regions.
   Radio buttons, combo boxes, spin boxes, trackbars, group boxes, menus, toolbars, list views and
   status bars are still to come; a menu is currently a column of buttons in an overlay window.

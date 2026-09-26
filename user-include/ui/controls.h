@@ -91,6 +91,9 @@ struct Element {
   std::string label;
   bool enabled = true;
   bool compact = false; // Text fields use the label as a hint instead of a caption.
+
+  // A push button Enter activates when focus is not on another push button. See Tree::key.
+  bool isDefault = false;
   float height = 0;
   float width = 0; // Rows share remaining width among children whose width is zero.
 
@@ -110,6 +113,11 @@ Export Element scroll(Id id, std::vector<Element> children, float height = 0);
 Export Element label(Id id, std::string text);
 Export Element field(Id id, std::string name, Binding<std::string> value, bool compact = false);
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
+
+// The window's default push button: Enter activates it from a text field, a check box or anywhere
+// else that is not another push button, and it is drawn with the darker rule until focus moves to
+// another push button. If a tree declares several, the first in declaration order is the default.
+Export Element defaultButton(Id id, std::string name, Action action, bool enabled = true);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
 
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
@@ -180,7 +188,9 @@ public:
   // instead of taking the remaining width. Laid out again on the next layout().
   void measure(std::function<float(std::string_view)> width) { measure_ = std::move(width); }
   // A key press on the focused control. Space holds a button, checkbox or icon, which the matching
-  // keyUp activates, as Windows does; Enter activates at once. Any other key drops a Space hold.
+  // keyUp activates, as Windows does. Enter activates, at once, the push button entered() names;
+  // with none it is left to the caller, which is how a field without a default button can still
+  // submit. Any other key drops a Space hold.
   bool key(Key key, bool reverse = false, bool repeat = false);
   bool keyUp(Key key);
   bool text(std::string value);
@@ -233,6 +243,10 @@ public:
 
   void focusWindow(bool focused);
   const Id &focus() const { return focus_; }
+
+  // The push button Enter would activate: the focused push button or pressable icon, or else the
+  // enabled default button, or empty. A push button it names is drawn with the default rule.
+  Id entered() const;
   const Node &root() const { return root_; }
   const Node *find(const Id &id) const;
   bool active() const { return active_; }
