@@ -373,7 +373,8 @@ void icons(const std::vector<unsigned char> &bytes) {
   drawing::Text text(*face);
   ui::Lifetime owner;
 
-  auto painted = [&](ui::Element element, uint32_t colour) {
+  auto painted = [&](ui::Element element, uint32_t colour,
+                     const ui::Pictures &pictures = controlPictures()) {
     std::vector<uint32_t> pixels(size_t(kExtent) * kExtent, 0);
     auto target = drawing::wrapRaster({pixels.data(), kExtent, kExtent, kExtent * 4});
     if (!target) {
@@ -384,7 +385,7 @@ void icons(const std::vector<unsigned char> &bytes) {
     ui::Tree tree;
     tree.update(ui::row("bar", {std::move(element)}));
     tree.layout(kExtent, kExtent, 0);
-    check(ui::paint(*target->getCanvas(), tree, text, controlPictures(), ui::Colors{}, 1.0f),
+    check(ui::paint(*target->getCanvas(), tree, text, pictures, ui::Colors{}, 1.0f),
           "icon painted");
 
     size_t drawn = 0;
@@ -395,33 +396,52 @@ void icons(const std::vector<unsigned char> &bytes) {
     return drawn;
   };
 
-  auto battery = [&](float level, bool charging, uint32_t colour) {
+  // The body and its fill alone, without anything in the middle, to measure the fill by.
+  auto bare = controlPictures();
+  bare.charging.reset();
+  bare.plug.reset();
+  bare.digits = {};
+
+  auto battery = [&](float level, ui::Supply supply, uint32_t colour,
+                     const ui::Pictures &pictures = controlPictures()) {
     auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level);
-    ui::State<bool> state(charging);
-    element.checked = state.bind();
-    return painted(std::move(element), colour);
+    element.supply = supply;
+    return painted(std::move(element), colour, pictures);
   };
 
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "the power glyph marks the square it was given");
 
-  auto empty = battery(0.0f, false, ui::Colors{}.text);
-  auto half = battery(0.5f, false, ui::Colors{}.text);
-  auto full = battery(1.0f, false, ui::Colors{}.text);
+  auto ink = ui::Colors{}.text;
+  auto paper = ui::Colors{}.window;
+  auto empty = battery(0.0f, ui::Supply::Battery, ink, bare);
+  auto half = battery(0.5f, ui::Supply::Battery, ink, bare);
+  auto full = battery(1.0f, ui::Supply::Battery, ink, bare);
   check(empty > 0, "an empty battery still has an outline");
   check(half > empty, "a half-full battery is more filled in than an empty one");
   check(full > half, "and a full one more than a half-full one");
 
   // Negative is no reading, which draws the body and leaves it alone: the same as empty, and
-  // deliberately not less, because an outline nobody can see is not a reading either.
-  check(battery(-1.0f, false, ui::Colors{}.text) == empty,
+  // deliberately not less, because an outline nobody can see is not a reading either. Nor is there
+  // a percentage to draw in it.
+  check(battery(-1.0f, ui::Supply::Battery, ink, bare) == empty,
         "no reading draws the body and nothing in it");
+  check(battery(-1.0f, ui::Supply::Battery, ink) == empty, "no reading draws no percentage");
 
-  // The bolt is the accent colour, so that it reads over the filled part and the empty one alike.
-  check(battery(0.5f, false, ui::Colors{}.selection) == 0,
-        "a battery that is not charging has no bolt");
-  check(battery(0.5f, true, ui::Colors{}.selection) > 0, "charging adds the bolt");
+  // What is in the middle is drawn in the fill's colour over the empty part, and knocked out of
+  // the fill over the filled part.
+  auto percent = battery(0.0f, ui::Supply::Battery, ink);
+  check(percent > empty, "the percentage is drawn in an empty battery");
+  check(battery(1.0f, ui::Supply::Battery, paper) > battery(1.0f, ui::Supply::Battery, paper, bare),
+        "and shows through the fill of a full one");
+
+  auto bolt = battery(0.0f, ui::Supply::Charging, ink);
+  auto plug = battery(0.0f, ui::Supply::Mains, ink);
+  check(bolt > empty, "charging draws a bolt");
+  check(plug > empty, "mains power draws a plug");
+  check(bolt != percent && plug != percent && bolt != plug,
+        "the bolt and the plug take the percentage's place");
 }
 
 // The installed system.appearance schema and ui::Appearance's built-in defaults describe the same
@@ -654,6 +674,15 @@ int tests(const char *output) {
     model.reading.percent = 255;
     tree.update(model.view());
     check(model.charge() < 0, "255 percent is no reading, not an empty battery");
+
+    // The middle of the icon: the plug is for a full battery on mains power, and only a full one.
+    model.reading.percent = 90;
+    model.mains = true;
+    check(model.supply() == ui::Supply::Battery, "a battery short of full shows its percentage");
+    model.reading.percent = 100;
+    check(model.supply() == ui::Supply::Mains, "a full battery on mains power shows the plug");
+    model.reading.charging = true;
+    check(model.supply() == ui::Supply::Charging, "a charging battery shows the bolt");
   }
   {
     // The two power surfaces, which are the same two actions with and without a way out.

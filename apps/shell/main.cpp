@@ -262,6 +262,7 @@ private:
 
     auto listed = answered.results().getBatteries();
     model_.battery = false;
+    model_.mains = answered.results().getAcOnline();
 
     // The first installed battery. A machine with two would want a reading per battery, and a bar
     // with room for one icon is not the place to decide how.
@@ -274,7 +275,6 @@ private:
       model_.reading.percent = reading.getPercent();
       model_.reading.charging = reading.getCharging();
       model_.reading.discharging = reading.getDischarging();
-      model_.charging.set(reading.getCharging());
       break;
     }
 

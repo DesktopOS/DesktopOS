@@ -76,13 +76,18 @@ enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon,
 enum class Icon : uint8_t {
   None,
 
-  // A battery filled in proportion to `value`, with a bolt when `checked` is set. A negative
+  // A battery filled in proportion to `value`, with `Element::supply` in its middle. A negative
   // `value` draws an empty outline, meaning no reading rather than a flat battery.
   Battery,
 
   // A ring with a gap at the top and a stem through it.
   Power,
 };
+
+// What a battery icon shows in its middle: the percentage `value` stands for while the machine
+// runs from it, a bolt while it charges, and a plug when it is full and the machine runs from
+// mains power.
+enum class Supply : uint8_t { Battery, Charging, Mains };
 
 using Id = std::string;
 struct Element {
@@ -105,6 +110,7 @@ struct Element {
   // other roles.
   Icon icon = Icon::None;
   float value = 0;
+  Supply supply = Supply::Battery;
 
   Binding<std::string> text;
   Binding<bool> checked;

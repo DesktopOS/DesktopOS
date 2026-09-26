@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <optional>
@@ -21,7 +22,11 @@ struct Export Pictures {
   std::optional<drawing::Icon> battery;
   std::optional<drawing::Icon> charging;
   std::optional<drawing::Icon> check;
+  std::optional<drawing::Icon> plug;
   std::optional<drawing::Icon> power;
+
+  // The battery's percentage, indexed by digit.
+  std::array<std::optional<drawing::Icon>, 10> digits;
 };
 
 // `text` is the face for Appearance::ui at `scale`: pixelsFor(size, scale) pixels, where scale is

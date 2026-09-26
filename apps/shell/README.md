@@ -41,8 +41,11 @@ The machine's power button shows the same two choices in a centered overlay with
 Cancel button. The button prompts rather than acting immediately, since it may have
 been pressed accidentally and shutting down would lose whatever was open.
 
-The battery is shown only when present. A battery whose last full charge the
-firmware does not report is drawn as an empty outline, not as a flat battery.
+The battery is shown only when present, with its percentage in the middle. While
+it charges, a bolt takes the percentage's place, and once it is full on mains power, a
+plug does; a battery on mains power that has stopped charging short of full still shows
+its percentage. A battery whose last full charge the firmware does not report is drawn
+as an empty outline, not as a flat battery.
 
 `Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
 icon had been pressed, paints it, and exits. The test suite runs it: the bar's

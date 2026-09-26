@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 6">
+  <!-- A digit of the battery's percentage, on a grid of whole units so it is crisp at 1x. Code
+       lays the digits out one unit apart; see ui::paint. -->
+  <path d="M0 0h4v1h-4zM3 1h1v1h-1zM2 2h1v1h-1zM2 3h1v1h-1zM1 4h1v1h-1zM1 5h1v1h-1z" fill="#000000"/>
+</svg>

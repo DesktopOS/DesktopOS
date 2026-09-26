@@ -14,7 +14,6 @@ namespace desktop::shell {
 class Model {
 public:
   ui::State<std::string> name{""};
-  ui::State<bool> charging{false};
   ui::Lifetime lifetime;
 
   std::function<void(std::string)> launch;
@@ -27,6 +26,10 @@ public:
   // on a machine without one, and before the first reading.
   bool battery = false;
   power::Battery reading;
+
+  // Whether the machine is running from an AC adapter, which the service reports apart from any
+  // battery.
+  bool mains = false;
 
   void submit() {
     if (name.get().empty() || !launch) {
@@ -43,15 +46,33 @@ public:
     return (reading.percent > 100) ? -1.0f : (static_cast<float>(reading.percent) / 100.0f);
   }
 
-  // The battery icon's label. Not drawn (an icon is used because there is no room for text), but it
-  // names the element.
+  // What the battery icon shows in its middle. The plug is for a battery that is full, not merely
+  // one on mains power that has stopped charging short of full, which shows its percentage.
+  ui::Supply supply() const {
+    if (reading.charging) {
+      return ui::Supply::Charging;
+    }
+
+    return (mains && reading.percent == 100) ? ui::Supply::Mains : ui::Supply::Battery;
+  }
+
+  // The battery icon's label. Not drawn, but it names the element.
   std::string batteryName() const {
     if (reading.percent > 100) {
       return "Battery: no reading";
     }
 
-    return "Battery: " + std::to_string(reading.percent) + "%" +
-           (reading.charging ? ", charging" : "");
+    auto name = "Battery: " + std::to_string(reading.percent) + "%";
+    switch (supply()) {
+    case ui::Supply::Charging:
+      return name + ", charging";
+    case ui::Supply::Mains:
+      return name + ", plugged in";
+    case ui::Supply::Battery:
+      break;
+    }
+
+    return name;
   }
 
   static std::string clockNow() {
@@ -89,7 +110,7 @@ public:
     // Absent rather than empty on a machine with no battery.
     if (battery) {
       auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
-      level.checked = charging.bind();
+      level.supply = supply();
       children.push_back(std::move(level));
     }
 

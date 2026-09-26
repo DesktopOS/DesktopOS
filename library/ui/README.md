@@ -112,18 +112,21 @@ describes the look these controls are moving to.
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
-fixed 22-unit square that is hit-tested and behaves as a toolbar button. Two glyphs exist: a battery, filled in proportion to `Element::value` with
-a bolt when `checked` is set, and a power symbol. They and the checkbox's tick come
+fixed 22-unit square that is hit-tested and behaves as a toolbar button. Two glyphs exist: a battery, filled in proportion to `Element::value`, and a
+power symbol. The battery's middle shows what `Element::supply` names: the percentage
+`value` stands for, a charging bolt, or a plug for a full battery on mains power. It is
+drawn in the fill's colour over the empty part and knocked out of the filled part, so it
+reads across both. The pictures, the percentage's digits and the checkbox's tick come
 from the Controls [icon set](../../icons/README.md), which callers load once with
 `ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled
-by code across the `level` anchor its picture declares. A picture missing from the
-set is not drawn.
+by code across the `level` anchor its picture declares, and the middle is centred on
+it. A picture missing from the set is not drawn.
 
 An icon with an action is a control: nothing at rest, a raise under the pointer and a sink
 while held. One without is a status display: no edge, and the normal color rather than the
 greyed one. A
-negative `value` draws an empty battery body, meaning the firmware did not report a
-level, which is distinct from a flat battery.
+negative `value` draws an empty battery body with no percentage, meaning the firmware did
+not report a level, which is distinct from a flat battery.
 
 `Tree::cursor` names the cursor the control under the pointer wants: the I-beam over a text field
 and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
