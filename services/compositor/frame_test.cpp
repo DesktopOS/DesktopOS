@@ -53,9 +53,11 @@ void openTitleFace() {
   }
   fclose(file);
 
-  // The caption size on this test's screen: Frame::kTitleSize at the scale the Frames below use.
-  titleFace = desktop::font::Face::open({titleBytes.data(), titleBytes.size()},
-                                        desktop::window::pixelsFor(Frame::kTitleSize, 240));
+  // The caption size on this test's screen: the default caption font at the scale the Frames below
+  // use.
+  titleFace = desktop::font::Face::open(
+      {titleBytes.data(), titleBytes.size()},
+      desktop::window::pixelsFor(desktop::ui::Appearance{}.caption.size, 240));
 }
 
 void check(const char *what, bool held) {
@@ -131,14 +133,16 @@ struct Picture {
   }
 };
 
-constexpr uint32_t kFace = 0x00d4d0c8;
-constexpr uint32_t kHighlight = 0x00ffffff;
-constexpr uint32_t kDarkShadow = 0x00000000;
-constexpr uint32_t kActiveLeft = 0x000a246a;
-// A resting button's flat outline and the dark half of a bevel are the same grey, so frame buttons
-// and in-window controls look alike at rest. Named twice for clarity at each use.
-constexpr uint32_t kFlat = 0x00808080;
-constexpr uint32_t kShadow = 0x00808080;
+// The default appearance, which the Frames below draw with.
+constexpr desktop::ui::Colors kColors;
+constexpr uint32_t kFace = kColors.face;
+constexpr uint32_t kHighlight = kColors.highlight;
+constexpr uint32_t kDarkShadow = kColors.darkShadow;
+constexpr uint32_t kActiveLeft = kColors.caption.activeStart;
+// A resting button's flat outline is the toolkit's resting rule, and its raise the toolkit's raise,
+// so frame buttons and in-window controls look alike.
+constexpr uint32_t kFlat = kColors.shadow;
+constexpr uint32_t kRaiseShadow = kColors.raiseShadow;
 constexpr uint32_t kNothing = 0x00123456;
 
 // The client's area, which the frame must not touch.
@@ -316,7 +320,8 @@ void painting() {
   paint(frame, raised, whole, pointed, whole);
 
   check("a raised button is lit along its top", over.at(close.x, close.y) == kHighlight);
-  check("and shadowed along its bottom", over.at(close.right() - 1, close.bottom() - 1) == kShadow);
+  check("and shadowed along its bottom",
+        over.at(close.right() - 1, close.bottom() - 1) == kRaiseShadow);
   check("and still shows the caption through it",
         over.at(inside.x, inside.y) == picture.at(inside.x, inside.y));
 
@@ -525,8 +530,34 @@ void titles() {
 }
 } // namespace
 
+// Every caption size the appearance schema allows fits the caption, to within the one pixel the
+// frame clips, at every scale Settings accepts (0.5 to 4). Frame::kLargestTitle is the schema's
+// maximum for fonts.caption.size.
+void titleSizes() {
+  if (titleBytes.empty()) {
+    return;
+  }
+
+  bool fits = true;
+  for (uint32_t scale = 60; scale <= 480; ++scale) {
+    Frame frame(scale);
+    for (uint32_t size = 8; size <= Frame::kLargestTitle; ++size) {
+      auto face = desktop::font::Face::open({titleBytes.data(), titleBytes.size()},
+                                            desktop::window::pixelsFor(size, scale));
+      auto ink = face ? face->metrics().ascent + face->metrics().descent : 0;
+      if (!face || ink > frame.caption() + 1) {
+        printf("a %u-unit title is %u pixel(s) taller than the caption at %u/120\n", size,
+               ink - frame.caption(), scale);
+        fits = false;
+      }
+    }
+  }
+  check("every allowed caption size fits, to a pixel, at every scale", fits);
+}
+
 int main() {
   openTitleFace();
+  titleSizes();
 
   insets();
   hits();

@@ -41,8 +41,11 @@ public:
   //
   // `window` is the Window icon set, read here and not kept. If null, frames are drawn without
   // their pictures. See Frame.
+  //
+  // `colors` are the system.appearance colours for frames, the desktop and the fill behind an
+  // outdated buffer. Attaching again with new colours is how an appearance change is applied.
   void attach(const Output &output, desktop::font::Face *title = nullptr,
-              const drawing::Icons *window = nullptr);
+              const drawing::Icons *window = nullptr, const ui::Colors &colors = {});
   const Output &output() const { return output_; }
   const Frame &frame() const { return frame_; }
 
@@ -84,9 +87,6 @@ public:
   // Draws the damage and returns the changed rectangles to send to the display. Successful
   // composition consumes the damage; invalid output leaves it pending.
   std::vector<Rectangle> composite();
-
-  // The color shown where no window covers.
-  void setBackground(uint32_t color) { background_ = color; }
 
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
@@ -160,8 +160,11 @@ private:
   std::vector<Window> windows_;
   std::vector<Rectangle> damage_;
 
-  // The Windows 2000 desktop color, shown where no window covers.
-  uint32_t background_ = 0x003a6ea5;
+  // Shown where no window covers.
+  uint32_t background_ = ui::Colors{}.desktop;
+
+  // The window face, shown beside an outdated buffer. See show().
+  uint32_t face_ = ui::Colors{}.face;
 
   int32_t cursorX_ = 0;
   int32_t cursorY_ = 0;

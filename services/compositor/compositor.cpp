@@ -46,6 +46,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
+#include <ui/appearance.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -128,23 +129,17 @@ private:
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
 
-// The caption font. Bold, matching Windows 2000, against which the frame's other measurements were
-// taken.
-//
-// Hard-coded rather than configured, since nothing installs fonts yet.
-constexpr const char *kTitleFont = "NotoSans-Bold";
-
-// The caption face for a scale, or null if the font is unavailable, which callers must handle.
-// Without a font the compositor still draws windows, borders and buttons, but not caption text.
-std::unique_ptr<desktop::font::Face> openTitleFace(desktop::font::Font *font, uint32_t scale) {
+// The caption face for a logical size and a scale, or null if the font is unavailable, which
+// callers must handle. Without a font the compositor still draws windows, borders and buttons, but
+// not caption text.
+std::unique_ptr<desktop::font::Face> openTitleFace(desktop::font::Font *font, uint32_t size,
+                                                   uint32_t scale) {
   if (font == nullptr) {
     return nullptr;
   }
 
-  // The title's logical size scaled by screen density, like every other frame measurement. See
-  // Frame::kTitleSize.
-  auto pixels = desktop::window::pixelsFor(desktop::compositor::Frame::kTitleSize, scale);
-  return font->at(pixels);
+  // Scaled by screen density, like every other frame measurement.
+  return font->at(desktop::window::pixelsFor(size, scale));
 }
 
 using desktop::compositor::Chrome;
@@ -175,7 +170,7 @@ public:
   // Both defined out of line, since a vector of windows cannot be destroyed where WindowService is
   // incomplete. The two classes refer to each other: a window commits to the screen, and the screen
   // configures windows.
-  Screen(desktop::base::Executor &executor, uint32_t scale);
+  Screen(desktop::base::Executor &executor, uint32_t scale, desktop::ui::Appearance appearance);
   ~Screen();
 
   bool attach(desktop::ChannelHandle device);
@@ -228,6 +223,10 @@ public:
   // Handles a new screen density, which works like a new mode: the logical screen size changes, and
   // every window is laid out again and told its scale.
   bool rescale(uint32_t scale);
+
+  // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colours,
+  // with the caption font it names. A caption family that will not open keeps the current one.
+  bool restyle(const desktop::ui::Appearance &appearance);
 
   // Computes every window's position, notifies those that changed, and marks what moved.
   void arrange();
@@ -285,9 +284,11 @@ private:
   size_t extent_ = 0;
   uint32_t generation_ = 0;
   uint32_t scale_;
+  desktop::ui::Appearance appearance_;
 
-  // The caption font, opened once. The mapping must outlive every face made from it, since a Face
-  // reads the bytes without owning them, so the two are declared in this order.
+  // The caption font, opened again only when the appearance names another. The mapping must outlive
+  // every face made from it, since a Face reads the bytes without owning them, so the two are
+  // declared in this order.
   std::unique_ptr<desktop::font::Font> font_;
   std::unique_ptr<desktop::font::Face> title_;
 
@@ -326,8 +327,9 @@ private:
   desktop::compositor::Pointing drawn_;
 };
 
-Screen::Screen(desktop::base::Executor &executor, uint32_t scale)
-    : executor_(executor), scale_(scale) {}
+Screen::Screen(desktop::base::Executor &executor, uint32_t scale,
+               desktop::ui::Appearance appearance)
+    : executor_(executor), scale_(scale), appearance_(std::move(appearance)) {}
 
 // Clamps a client's logical rectangle to the screen: moved first, and shrunk only if it still does
 // not fit. Moving keeps a menu at the size its content was laid out for; shrinking is only for a
@@ -711,7 +713,7 @@ bool Screen::attach(desktop::ChannelHandle device) {
   // Before the display, since an unreadable font only means captions without text, not a failure;
   // Font::open has already logged which file failed. Opened once here rather than per mode, since a
   // resize only recreates the face.
-  font_ = desktop::font::Font::open(kTitleFont);
+  font_ = desktop::font::Font::open(appearance_.caption.file());
 
   // Likewise for the pictures: an unreadable set leaves frames without glyphs and no pointer, and
   // Icons::open has logged why.
@@ -771,9 +773,10 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
 
   // Recreated with each mode, since the scale belongs to the screen and caption size follows from
   // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
-  title_ = openTitleFace(font_.get(), scale_);
+  title_ = openTitleFace(font_.get(), appearance_.caption.size, scale_);
 
-  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get());
+  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get(),
+                appearance_.colors);
   seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));
@@ -788,6 +791,30 @@ bool Screen::rescale(uint32_t scale) {
   }
 
   scale_ = scale;
+  const auto &output = scene_.output();
+  return resize(output.width, output.height, output.stride);
+}
+
+bool Screen::restyle(const desktop::ui::Appearance &appearance) {
+  auto next = appearance;
+  if (auto file = next.caption.file(); file != appearance_.caption.file()) {
+    if (auto reopened = desktop::font::Font::open(file)) {
+      // The face reads the old font's bytes, so it goes first.
+      title_.reset();
+      font_ = std::move(reopened);
+    } else {
+      desktop::base::logError("Could not open the caption font %s; keeping %s.", file.c_str(),
+                              appearance_.caption.file().c_str());
+      next.caption.family = appearance_.caption.family;
+      next.caption.bold = appearance_.caption.bold;
+    }
+  }
+
+  appearance_ = std::move(next);
+  if (!valid()) {
+    return true;
+  }
+
   const auto &output = scene_.output();
   return resize(output.width, output.height, output.stride);
 }
@@ -1130,7 +1157,8 @@ int main(int, char *argv[], char *[]) {
   }
 
   DisplaySettings displaySettings;
-  Screen screen(executor, displaySettings.scale());
+  desktop::ui::AppearanceSettings appearanceSettings;
+  Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
   if (!screen.attach(device)) {
     return 1;
   }
@@ -1159,6 +1187,13 @@ int main(int, char *argv[], char *[]) {
   displaySettings.follow(executor, [&screen](uint32_t scale) {
     if (screen.rescale(scale)) {
       desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
+      screen.wake();
+    }
+  });
+
+  // Likewise an appearance saved while this runs.
+  appearanceSettings.follow(executor, [&screen, &appearanceSettings] {
+    if (screen.restyle(appearanceSettings.current())) {
       screen.wake();
     }
   });

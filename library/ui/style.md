@@ -132,12 +132,10 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **The compositor compiles in its colours.** The toolkit reads `system.appearance`, but the
-  compositor's frames and background still use [theme.h](../../user-include/ui/theme.h), so
-  `colors.caption.*`, `colors.desktop` and `fonts.caption` change nothing yet.
-- **Colours are applied to the current drawing.** The toolkit draws its existing controls in the
-  saved colours, including `raiseShadow` for its raise and `pointedRule` for a pointed check box,
-  but the controls themselves are not yet the ones described above.
+- **Colours are applied to the current drawing.** The toolkit and the compositor draw their
+  existing controls and frames in the saved colours, including `raiseShadow` for a raise and
+  `pointedRule` for a pointed check box, but the controls and frames themselves are not yet the
+  ones described above. Frames still have Windows 2000's two-unit bevelled border.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes and scroll regions.
   Radio buttons, combo boxes, spin boxes, trackbars, group boxes, menus, toolbars, list views and
   status bars are still to come; a menu is currently a column of buttons in an overlay window.

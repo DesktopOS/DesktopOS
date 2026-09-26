@@ -11,14 +11,16 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/raster.h>
-#include <ui/theme.h>
 
 namespace desktop::compositor {
 
-void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window) {
+void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window,
+                   const ui::Colors &colors) {
   output_ = output;
   title_ = title;
-  frame_ = Frame(output_.scale, title_, window);
+  frame_ = Frame(output_.scale, title_, window, colors);
+  background_ = colors.desktop;
+  face_ = colors.face;
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -224,7 +226,7 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
     target.width = buffer.width;
     target.height = buffer.height;
     if (!target.holds(part)) {
-      fill(canvas, part, ui::theme::face);
+      fill(canvas, part, face_);
     }
     part = part.meet(target);
     if (part.empty()) {

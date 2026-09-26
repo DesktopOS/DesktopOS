@@ -11,6 +11,7 @@
 #include <drawing/skia.h>
 #include <optional>
 #include <string>
+#include <ui/appearance.h>
 #include <window/geometry.h>
 
 namespace desktop::font {
@@ -98,10 +99,11 @@ public:
   static constexpr uint32_t kIconSize = 16;
   static constexpr uint32_t kCaptionPadding = 2;
 
-  // The title size, also from Windows 2000: Tahoma Bold at 11 pixels in an 18-unit caption. An
-  // outline font's size is an em with ascent above it, and 11 fits with one unit of space above and
-  // below the ink.
-  static constexpr uint32_t kTitleSize = 11;
+  // The largest caption font size, in logical units: its ink is at most one pixel taller than the
+  // 18-unit caption at any scale from 0.5 to 4, and clipping that pixel takes at most the bottom of
+  // a descender. appearance.json's maximum for fonts.caption.size; the window frames host test
+  // checks it.
+  static constexpr uint32_t kLargestTitle = 12;
 
   // Suffix for a truncated title. Three periods rather than U+2026, since a single ellipsis glyph
   // is narrower than the three dots a reader expects at this size.
@@ -124,11 +126,16 @@ public:
   // so requiring one would prevent either from constructing a Frame until it had a font. Borrowed;
   // must outlive the frame.
   //
+  // The face is sized by the caller, from the system.appearance caption font; the caption is 18
+  // units whatever the size, and a title taller than that is centred and clipped.
+  //
   // `pictures` is the Window icon set (icons/window.json), for button glyphs and the caption icon.
   // If null, or missing an icon, that picture is omitted. Only read here; the frame keeps the icons
   // it found, not the set.
+  //
+  // `colors` are the system.appearance colours, copied.
   explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr,
-                 const drawing::Icons *pictures = nullptr);
+                 const drawing::Icons *pictures = nullptr, const ui::Colors &colors = {});
 
   uint32_t border() const { return border_; }
   uint32_t caption() const { return caption_; }
@@ -165,7 +172,11 @@ private:
   void paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
                   const Rectangle &clip) const;
 
+  // Colours for the Window set's roles, so the pictures follow the appearance.
+  drawing::Palette palette() const;
+
   desktop::font::Face *title_;
+  ui::Colors colors_;
   std::unique_ptr<drawing::Text> text_;
   std::optional<drawing::Icon> close_;
   std::optional<drawing::Icon> minimize_;

@@ -12,42 +12,9 @@
 #include <font/utf8.h>
 #include <icons/window.h>
 #include <string_view>
-#include <ui/theme.h>
 
 namespace desktop::compositor {
 namespace {
-
-// The Windows 2000 "Windows Standard" scheme. Named constants, since a bevel only reads as a bevel
-// when the same four greys appear in the same order every time.
-constexpr uint32_t kFace = ui::theme::face;
-constexpr uint32_t kHighlight = ui::theme::background;
-constexpr uint32_t kShadow = ui::theme::shadow;
-constexpr uint32_t kDarkShadow = ui::theme::text;
-
-// Captions are horizontal gradients, showing at a glance which window is focused. The inactive pair
-// uses the same gradient in grey rather than a flat fill, so the two read as one object in two
-// states.
-constexpr uint32_t kActiveLeft = ui::theme::accent;
-constexpr uint32_t kActiveRight = ui::theme::accentEnd;
-constexpr uint32_t kActiveText = 0x00ffffff;
-constexpr uint32_t kInactiveLeft = 0x00808080;
-constexpr uint32_t kInactiveRight = 0x00c0c0c0;
-constexpr uint32_t kInactiveText = 0x00d4d0c8;
-
-// A caption button's outline while the pointer is elsewhere: the same grey as the UI framework's
-// controls at rest, so frame buttons and in-window buttons look alike.
-constexpr uint32_t kFlat = ui::theme::outline;
-
-// Colors for the Window set's roles, from the theme the SVGs were authored in, so the pictures
-// follow the theme. The small window caption in the program icon is not a role: it is light because
-// the icon sits at the dark end of a caption of the same color, where a caption-colored title bar
-// would be invisible.
-const drawing::Palette &palette() {
-  static const auto chosen = drawing::Palette()
-                                 .set("text", drawing::opaque(kDarkShadow))
-                                 .set("background", drawing::opaque(kHighlight));
-  return chosen;
-}
 
 std::optional<drawing::Icon> find(const drawing::Icons *set, std::string_view name) {
   return set ? set->find(name) : std::nullopt;
@@ -77,8 +44,19 @@ bool movesBottomEdge(Part part) {
   return part == Part::kBottom || part == Part::kBottomLeft || part == Part::kBottomRight;
 }
 
-Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *pictures)
-    : title_(title), text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
+// The small window caption in the program icon is not a role: it is light because the icon sits at
+// the dark end of a caption of the same color, where a caption-colored title bar would be
+// invisible.
+drawing::Palette Frame::palette() const {
+  return drawing::Palette()
+      .set("text", drawing::opaque(colors_.text))
+      .set("background", drawing::opaque(colors_.highlight));
+}
+
+Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *pictures,
+             const ui::Colors &colors)
+    : title_(title), colors_(colors),
+      text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
       close_(find(pictures, icons::window::kClose)),
       minimize_(find(pictures, icons::window::kMinimize)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
@@ -294,15 +272,15 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
   }
 
   const auto &metrics = title_->metrics();
-  auto ink = metrics.ascent + metrics.descent;
-  if (where.height < ink) {
-    return;
-  }
+  auto ink = static_cast<int32_t>(metrics.ascent + metrics.descent);
 
   // Centered on the ink rather than the line height, since interline spacing is irrelevant to a
-  // single line in a caption bar.
-  auto baseline = where.y + (where.height - ink) / 2 + metrics.ascent;
-  auto colour = chrome.active ? kActiveText : kInactiveText;
+  // single line in a caption bar. The ink is the font's full extent, accents and descenders
+  // included, so one that is a pixel taller than the caption, as a 12-unit title is at a few
+  // fractional scales, is clipped by the caption rather than not drawn.
+  auto baseline = static_cast<int32_t>(where.y) + (static_cast<int32_t>(where.height) - ink) / 2 +
+                  static_cast<int32_t>(metrics.ascent);
+  auto colour = chrome.active ? colors_.caption.activeText : colors_.caption.inactiveText;
 
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
@@ -331,13 +309,14 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   // Buttons have no fill: the caption gradient shows behind them, as behind the title, so a button
   // is only its edge and glyph: a flat outline when the pointer is elsewhere, and a bevel in the
   // same ring when it arrives. Both occupy one ring, so the button does not move or resize between
-  // states.
+  // states. The raise and sink use the toolkit's colours, so frame buttons and in-window buttons
+  // look alike.
   if (pressed) {
-    bevel(canvas, where, clip, kShadow, kHighlight);
+    bevel(canvas, where, clip, colors_.raiseShadow, colors_.highlight);
   } else if (chrome.hovered == part) {
-    bevel(canvas, where, clip, kHighlight, kShadow);
+    bevel(canvas, where, clip, colors_.highlight, colors_.raiseShadow);
   } else {
-    bevel(canvas, where, clip, kFlat, kFlat);
+    bevel(canvas, where, clip, colors_.shadow, colors_.shadow);
   }
 
   const auto &glyph = part == Part::kMinimize ? minimize_ : close_;
@@ -388,8 +367,11 @@ void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome 
     return;
   }
 
-  auto from = chrome.active ? kActiveLeft : kInactiveLeft;
-  auto to = chrome.active ? kActiveRight : kInactiveRight;
+  // A horizontal gradient, showing at a glance which window is focused. The unfocused pair is the
+  // same gradient in grey rather than a flat fill, so the two read as one object in two states.
+  const auto &caption = colors_.caption;
+  auto from = chrome.active ? caption.activeStart : caption.inactiveStart;
+  auto to = chrome.active ? caption.activeEnd : caption.inactiveEnd;
   auto within = strip.meet(clip);
 
   SkPaint paint;
@@ -428,19 +410,19 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   // Outside in: a raised outer edge, a raised inner edge, and two rings of face color as the grab
   // margin. No rule separates frame and caption, since it would box in the caption; the area around
   // the client is the client's to draw.
-  bevel(canvas, frame, clip, kHighlight, kDarkShadow);
+  bevel(canvas, frame, clip, colors_.highlight, colors_.darkShadow);
 
   Rectangle inner{frame.x + ring_, frame.y + ring_, frame.width - 2 * ring_,
                   frame.height - 2 * ring_};
-  bevel(canvas, inner, clip, kFace, kShadow);
+  bevel(canvas, inner, clip, colors_.face, colors_.shadow);
 
   Rectangle margin{inner.x + ring_, inner.y + ring_, inner.width - 2 * ring_,
                    inner.height - 2 * ring_};
-  bevel(canvas, margin, clip, kFace, kFace);
+  bevel(canvas, margin, clip, colors_.face, colors_.face);
 
   Rectangle rule{margin.x + ring_, margin.y + ring_, margin.width - 2 * ring_,
                  margin.height - 2 * ring_};
-  bevel(canvas, rule, clip, kFace, kFace);
+  bevel(canvas, rule, clip, colors_.face, colors_.face);
 
   paintCaption(canvas, frame, chrome, clip);
 

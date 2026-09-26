@@ -77,7 +77,7 @@ program_sources += {
 # of that interface and does not.
 program_libraries += {
   'Console': ['window', 'font', 'skia', 'drawing'],
-  'Compositor': ['font', 'skia', 'drawing', 'settings', 'gpu'],
+  'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],
@@ -123,8 +123,8 @@ program_schemas += {
     'vfs',
     'filesystem',
   ],
-  # vfs and filesystem are needed to open a file, which the Compositor does once at startup for its
-  # caption font.
+  # vfs and filesystem are needed to open a file, which the Compositor does at startup for its caption
+  # font and its settings, and again when system.appearance names another caption font.
   'Compositor': [
     'window',
     'display',

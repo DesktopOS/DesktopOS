@@ -3,7 +3,7 @@
 | File | Use |
 |---|---|
 | `NotoSans-Regular.ttf` | Window text |
-| `NotoSans-Bold.ttf` | Window captions |
+| `NotoSans-Bold.ttf` | Window captions (the default `system.appearance` caption font) |
 | `CascadiaCode-Regular.ttf` | Console cells |
 | `CascadiaCode-Bold.ttf` | Bold console text |
 
