@@ -24,6 +24,8 @@
 - `--hardware` boots the same build with emulated real devices in place of the virtio ones: SATA disks behind AHCI, PS/2 input on x86_64 or USB input on aarch64, and a UEFI framebuffer on x86_64. Both device sets have to pass.
 - Test builds live in `build-<arch>`, production builds in `build-<arch>-production`. Inside either, a plain `ninja` rebuilds the boot disk and volume images, and `ninja run` boots them.
 - The logger boots at `info`, so `logDebug` output is dropped unless the run passes `--command-line log=debug` (or a per-tag override; see `library/commandline.md`). The kernel's own output always reaches the captured console.
+- Don't test things that are likely to change frequently and be quite dynamic, such as an exact list of settings or files on the system.
+- Test UI sparingly. Make sure the fundamentals work but I will report look and feel problems to you as I use the system.
 
 ## Measuring
 - `tools/run.py test aarch64 --headless --trace=<categories>` builds with tracing on, boots, and prints where the time went; `--trace` on its own means every category. It writes `trace.json` beside `run.log`.
