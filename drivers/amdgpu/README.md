@@ -7,8 +7,8 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 ## Current behavior
 
-The driver identifies the chip and reports the state firmware left it in. It reads
-registers and writes none. On binding it:
+The driver identifies the chip, reports the state firmware left it in, and asks the
+SMU what it is running. Its only register writes are the SMU's mailbox. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -18,6 +18,12 @@ registers and writes none. On binding it:
    physical memory, and a fixed set of registers: memory size, straps, frame buffer
    location, the graphics block's status and engine control registers, and the PSP
    and SMU message registers.
+4. Calls `logSync`, then sends the SMU the four queries amdgpu starts with,
+   `GetSmuVersion`, `GetDriverIfVersion`, `GetMinGfxclkFrequency` and
+   `GetMaxGfxclkFrequency`, and logs the answers. None changes the SMU's state. The
+   mailbox handshake, in [smu.cpp](smu.cpp), is amdgpu's `smu10_smumgr.c`: wait for
+   the previous response, clear it, write any argument, write the message, and wait
+   for the new response, each wait bounded at 100 ms.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -66,6 +72,11 @@ APU needs neither BAR 0 nor a contiguous DMA pool to reach its frame buffer. BAR
 a 256 MiB window, BAR 2 holds the doorbells (2 MiB), and BAR 5 the registers
 (512 KiB). The function has three MSI-X vectors.
 
+In the trace amdgpu sent the SMU 34 messages, every one answered OK. Its first
+queries returned firmware `041e5d00` (4.30.93), driver interface 6, and a graphics
+clock range of 200 to 1200 MHz; each answer came within about 150 polls of the
+response register.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -79,8 +90,12 @@ sends it messages.
 This section is a proposal. Each step is meant to be one hardware boot, compared
 against the trace:
 
-1. **SMU.** Message the SMU over the MP1 mailbox to power the graphics block and
-   disable GFXOFF, so graphics registers respond.
+1. **SMU.** Done as far as it is needed now; see [Current behavior](#current-behavior).
+   The trace shows that firmware leaves the graphics block powered and that Linux
+   never sends `PowerUpGfx`. GFXOFF, which powers the block down while idle, stays
+   off until the driver sends `EnableGfxOff`, which amdgpu does only after its init.
+   The one power message the next step needs is `PowerUpSdma`, which amdgpu sends
+   just before starting SDMA.
 2. **Memory, interrupts and SDMA.** GMC 9's system aperture and a VMID 0 GART,
    the IH ring on an MSI-X vector, and one SDMA ring. The first milestone is an SDMA
    fill of a carve-out buffer that signals a fence.

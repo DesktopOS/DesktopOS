@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "registers.h"
+#include "smu.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -25,8 +26,8 @@
 #include <string>
 #include <vector>
 
-// The integrated GPU of Raven-family APUs. So far this identifies the chip and reports the state
-// firmware left it in, reading registers only; see README.md for the bring-up plan.
+// The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
+// firmware left it in, and asks the SMU what it is running; see README.md for the bring-up plan.
 namespace desktop::amdgpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -110,6 +111,7 @@ public:
     }
 
     report();
+    querySmu();
 
     auto pair = base::Channel::create();
     provider_ = std::move(pair.first);
@@ -176,18 +178,44 @@ private:
         registerMapping_.map(registerPages_, rounded, MemoryPermissions::kReadWrite,
                              MemoryCache::kStrongUncacheable, 0, registerMapping_.start());
     registers_ = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+    mmio_ = Mmio(registers_, registerSize_, *chip_->bases);
     co_return true;
   }
 
-  uint32_t read(const Register &reg) const {
-    auto at = byteOffset(*chip_->bases, reg);
-    if (at + 4 > registerSize_) {
-      return 0;
-    }
-    return *reinterpret_cast<const volatile uint32_t *>(registers_ + at);
-  }
+  uint32_t read(const Register &reg) const { return mmio_.read(reg); }
 
   void dump(const Register &reg) const { base::logInfo("  %-24s %08x", reg.name, read(reg)); }
+
+  // The first messages to the hardware: the SMU's firmware version, the interface it offers the
+  // driver, and the graphics clock range, the queries amdgpu starts with. None changes the SMU's
+  // state. Synced first, so a hang leaves the lines before it.
+  void querySmu() const {
+    base::logInfo("Querying the SMU.");
+    base::logSync();
+
+    Smu smu(mmio_);
+    auto version = smu.send(smu10::kGetSmuVersion);
+    if (!version.ok()) {
+      base::logError("The SMU did not answer GetSmuVersion: %s (%x).",
+                     Smu::describe(version.response), version.response);
+      return;
+    }
+
+    auto interface = smu.send(smu10::kGetDriverIfVersion);
+    auto minimum = smu.send(smu10::kGetMinGfxclkFrequency);
+    auto maximum = smu.send(smu10::kGetMaxGfxclkFrequency);
+    for (const auto *answer : {&interface, &minimum, &maximum}) {
+      if (!answer->ok()) {
+        base::logError("The SMU answered a query with %s (%x).", Smu::describe(answer->response),
+                       answer->response);
+        return;
+      }
+    }
+
+    base::logInfo("SMU firmware %u.%u.%u, driver interface %u; graphics clock %u-%u MHz.",
+                  (version.value >> 24) & 0xff, (version.value >> 16) & 0xff,
+                  (version.value >> 8) & 0xff, interface.value, minimum.value, maximum.value);
+  }
 
   // What firmware left: the chip, where its memory is, and whether its engines and the processors
   // it needs for power-up are running.
@@ -229,6 +257,7 @@ private:
   base::Vmar registerMapping_;
   volatile uint8_t *registers_ = nullptr;
   size_t registerSize_ = 0;
+  Mmio mmio_;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;

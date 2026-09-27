@@ -63,6 +63,35 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
   return (size_t{base} + reg.offset) * 4;
 }
 
+// The register BAR, mapped, with the chip's base table to place registers in it. Accesses outside
+// the BAR read zero and write nothing, since the table and the BAR's size come from different
+// places.
+class Mmio {
+public:
+  Mmio() = default;
+  Mmio(volatile uint8_t *base, size_t size, const IpBases &bases)
+      : base_(base), size_(size), bases_(&bases) {}
+
+  uint32_t read(const Register &reg) const {
+    auto at = byteOffset(*bases_, reg);
+    return (at + 4 <= size_) ? *reinterpret_cast<const volatile uint32_t *>(base_ + at) : 0;
+  }
+
+  void write(const Register &reg, uint32_t value) const {
+    auto at = byteOffset(*bases_, reg);
+    if (at + 4 <= size_) {
+      *reinterpret_cast<volatile uint32_t *>(base_ + at) = value;
+    }
+  }
+
+  size_t size() const { return size_; }
+
+private:
+  volatile uint8_t *base_ = nullptr;
+  size_t size_ = 0;
+  const IpBases *bases_ = nullptr;
+};
+
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
 inline constexpr Register kRccDev0Epf0Strap0{Block::kNbio, 2, 0x000f, "RCC_DEV0_EPF0_STRAP0"};
@@ -84,9 +113,26 @@ inline constexpr Register kMcVmFbLocationTop{Block::kMmhub, 0, 0x082d, "MC_VM_FB
 inline constexpr uint32_t kFbLocationMask = 0x00ffffff;
 inline constexpr unsigned kFbLocationShift = 24;
 
-// MP 10.0 (mp_10_0_offset.h): the PSP's (MP0) and SMU's (MP1) message registers. C2PMSG_90 is the
-// SMU's response to the last message, which smu10_smumgr.c waits on before sending another.
+// MP 10.0 (mp_10_0_offset.h): the PSP's (MP0) and SMU's (MP1) message registers. The SMU's mailbox
+// is three of them, as smu10_smumgr.c uses them: the message, its argument (and afterwards its
+// result), and the response to the last message.
 inline constexpr Register kMp0C2pMsg33{Block::kMp0, 0, 0x0061, "MP0_SMN_C2PMSG_33"};
 inline constexpr Register kMp0C2pMsg81{Block::kMp0, 0, 0x0091, "MP0_SMN_C2PMSG_81"};
+inline constexpr Register kMp1C2pMsg66{Block::kMp1, 0, 0x0282, "MP1_SMN_C2PMSG_66"};
+inline constexpr Register kMp1C2pMsg82{Block::kMp1, 0, 0x0292, "MP1_SMN_C2PMSG_82"};
 inline constexpr Register kMp1C2pMsg90{Block::kMp1, 0, 0x029a, "MP1_SMN_C2PMSG_90"};
+
+// SMU 10 messages and responses (pm/powerplay/inc/rv_ppsmc.h). Only those this driver sends.
+namespace smu10 {
+inline constexpr uint16_t kGetSmuVersion = 0x02;
+inline constexpr uint16_t kGetDriverIfVersion = 0x03;
+inline constexpr uint16_t kGetMinGfxclkFrequency = 0x2c;
+inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
+
+inline constexpr uint32_t kResultOk = 0x01;
+inline constexpr uint32_t kResultFailed = 0xff;
+inline constexpr uint32_t kResultUnknownCommand = 0xfe;
+inline constexpr uint32_t kResultRejectedPrerequisite = 0xfd;
+inline constexpr uint32_t kResultRejectedBusy = 0xfc;
+} // namespace smu10
 } // namespace desktop::amdgpu
