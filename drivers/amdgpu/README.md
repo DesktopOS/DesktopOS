@@ -75,7 +75,8 @@ a 256 MiB window, BAR 2 holds the doorbells (2 MiB), and BAR 5 the registers
 In the trace amdgpu sent the SMU 34 messages, every one answered OK. Its first
 queries returned firmware `041e5d00` (4.30.93), driver interface 6, and a graphics
 clock range of 200 to 1200 MHz; each answer came within about 150 polls of the
-response register.
+response register. This driver's queries (commit `2ea2f90f`) returned the same four
+values on the same machine.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -94,21 +95,26 @@ against the trace:
    The trace shows that firmware leaves the graphics block powered and that Linux
    never sends `PowerUpGfx`. GFXOFF, which powers the block down while idle, stays
    off until the driver sends `EnableGfxOff`, which amdgpu does only after its init.
-   The one power message the next step needs is `PowerUpSdma`, which amdgpu sends
-   just before starting SDMA.
-2. **Memory, interrupts and SDMA.** GMC 9's system aperture and a VMID 0 GART,
-   the IH ring on an MSI-X vector, and one SDMA ring. The first milestone is an SDMA
-   fill of a carve-out buffer that signals a fence.
-3. **PSP and the graphics engines.** Load the CP, RLC and SDMA firmware through the
-   PSP into its trusted memory region, then start the graphics ring and one compute
-   queue and complete an end-of-pipe fence.
-4. **Per-process address spaces.** A VMID per context with four-level GPUVM page
+   The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before
+   starting it.
+2. **Memory and the PSP.** GMC 9's system aperture and a VMID 0 GART, then the PSP's
+   ring, and through it the SDMA, CP and RLC firmware into the PSP's trusted memory
+   region. This comes first because firmware leaves every engine halted with no
+   firmware loaded: in the trace amdgpu's PSP ring traffic starts before its first
+   SMU message, and it touches no SDMA register until the PSP has loaded firmware.
+3. **SDMA.** One SDMA ring. The first milestone is an SDMA fill of a carve-out buffer
+   followed by a fence written to memory, which the driver polls, so interrupts are
+   not yet needed.
+4. **Interrupts and the graphics engines.** The IH ring on an MSI-X vector, so
+   fences can wake waiters, then the graphics ring and one compute queue completing an
+   end-of-pipe fence.
+5. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
-5. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
+6. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
    vkinfo and the Graphite test then run unchanged.
-6. **Presentation.** Render into the firmware framebuffer, which is in the
+7. **Presentation.** Render into the firmware framebuffer, which is in the
    carve-out, then flip by rewriting the display engine's surface address, without
    porting amdgpu's display core. Mode changes wait for a display driver.
 
