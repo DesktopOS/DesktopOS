@@ -352,27 +352,29 @@ private:
   }
 
   // Functions decoding a range the device table assigns to another device, such as the firmware
-  // framebuffer the kernel console and FirmwareFb draw into. These are published without BAR
-  // sizing, since sizing stops the function decoding for the duration. On a Ryzen 5 Pro 3500U, a
-  // kernel console write during sizing hung the writing processor, and the next TLB shootdown timed
-  // out.
+  // framebuffer the kernel console and FirmwareFb draw into, and for each the bus address of the
+  // base address register holding it; zero for a function nothing claims. Such a function must keep
+  // decoding: sizing ordinarily stops it for the duration, and on a Ryzen 5 Pro 3500U a kernel
+  // console write meanwhile hung the writing processor, and the next TLB shootdown timed out.
   //
   // Registers are only read here. Base address ranges do not overlap, so a range inside any of them
   // is inside the one with the highest base at or below its start. That register's size is unknown
   // without sizing, but is at most its base's alignment, which bounds the answer when the range is
   // in no register.
-  std::vector<bool> claimedFunctions(const std::vector<Located> &located) {
-    std::vector<bool> claimed(located.size(), false);
+  std::vector<uint64_t> claimedFunctions(const std::vector<Located> &located) {
+    std::vector<uint64_t> claimed(located.size(), 0);
 
     for (auto start : claimedRanges()) {
       size_t owner = located.size();
       uint64_t ownerBase = 0;
+      uint64_t ownerBusBase = 0;
       for (size_t i = 0; i < located.size(); ++i) {
         for (auto busAddress : memoryBases(located[i].space)) {
           auto base = cpuAddress(busAddress);
           if ((base <= start) && ((owner == located.size()) || (base > ownerBase))) {
             owner = i;
             ownerBase = base;
+            ownerBusBase = busAddress;
           }
         }
       }
@@ -381,7 +383,7 @@ private:
         continue;
       }
 
-      claimed[owner] = true;
+      claimed[owner] = ownerBusBase;
     }
 
     return claimed;
@@ -525,18 +527,7 @@ private:
       }
 
       if (busAddress && size) {
-        auto address = busAddress;
-        for (const auto &window : windows_) {
-          if ((busAddress >= window.busAddress) &&
-              (busAddress - window.busAddress <= window.size) &&
-              (size <= window.size - (busAddress - window.busAddress))) {
-            address = window.address + (busAddress - window.busAddress);
-            break;
-          }
-        }
-        addresses[1 + index] = address;
-        busAddresses[1 + index] = busAddress;
-        sizes[1 + index] = size;
+        record(index, busAddress, size, addresses, busAddresses, sizes);
       }
       if (wide) {
         ++index;
@@ -545,10 +536,78 @@ private:
     Configuration::write16(space, kCommand, command);
   }
 
+  // Sizes the memory base address registers of a function that must keep decoding, except the one
+  // at `claimed`, which is left alone and published empty. Registers firmware left unassigned stay
+  // unassigned. Indexes match describe's vectors.
+  //
+  // Memory decoding stays enabled, so each register decodes its probe value until restored. A
+  // 64-bit register has its high half written first, which keeps every intermediate address at or
+  // above 0xffffffff00000000. A 32-bit register briefly decodes the top of the 32-bit space. Either
+  // way the claimed range keeps decoding throughout. Behind a bridge, requests reach a function
+  // only within the bridge's forwarding windows, which sizing leaves unchanged, so nothing is
+  // routed to an intermediate address outside them.
+  void sizeClaimedBaseAddresses(volatile uint8_t *space, uint64_t claimed,
+                                std::vector<uint64_t> &addresses,
+                                std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) {
+    for (unsigned index = 0; index < kBaseAddressCount; ++index) {
+      auto offset = kBaseAddress + size_t{index} * 4;
+      auto low = Configuration::read32(space, offset);
+      if (low & kBaseAddressIo) {
+        continue;
+      }
+
+      auto wide =
+          ((low & kBaseAddressTypeMask) == kBaseAddressType64) && (index + 1 < kBaseAddressCount);
+      auto high = wide ? Configuration::read32(space, offset + 4) : 0;
+      uint64_t busAddress = (uint64_t{high} << 32) | (low & kBaseAddressMemoryMask);
+
+      if (busAddress && (busAddress != claimed)) {
+        if (wide) {
+          Configuration::write32(space, offset + 4, ~uint32_t{0});
+        }
+        Configuration::write32(space, offset, ~uint32_t{0});
+        auto probed = Configuration::read32(space, offset);
+        auto probedHigh = wide ? Configuration::read32(space, offset + 4) : ~uint32_t{0};
+        Configuration::write32(space, offset, low);
+        if (wide) {
+          Configuration::write32(space, offset + 4, high);
+        }
+
+        uint64_t mask = (uint64_t{probedHigh} << 32) | (probed & kBaseAddressMemoryMask);
+        auto size = ~mask + 1;
+        if (size) {
+          record(index, busAddress, size, addresses, busAddresses, sizes);
+        }
+      }
+
+      if (wide) {
+        ++index;
+      }
+    }
+  }
+
+  // Fills base address register `index`'s slot, translating its bus address through whichever
+  // window contains the whole range.
+  void record(unsigned index, uint64_t busAddress, uint64_t size, std::vector<uint64_t> &addresses,
+              std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) const {
+    auto address = busAddress;
+    for (const auto &window : windows_) {
+      if ((busAddress >= window.busAddress) && (busAddress - window.busAddress <= window.size) &&
+          (size <= window.size - (busAddress - window.busAddress))) {
+        address = window.address + (busAddress - window.busAddress);
+        break;
+      }
+    }
+    addresses[1 + index] = address;
+    busAddresses[1 + index] = busAddress;
+    sizes[1 + index] = size;
+  }
+
   // Publishes one function to the manager. Returns the name it used, for the diagnostic if the call
   // fails.
+  // `claimed` is the bus address of a base address register another device is using, or zero.
   std::string describe(desktop::rpc::DeviceManager::PublishRequest &request, const Function &found,
-                       volatile uint8_t *space, bool claimed) {
+                       volatile uint8_t *space, uint64_t claimed) {
     request.setParent(node_);
 
     auto name = "pci" + hex(found.bus, 2) + ":" + hex(found.device, 2) + "." +
@@ -594,12 +653,15 @@ private:
     busAddresses.resize(1 + kBaseAddressCount, 0);
     sizes.resize(1 + kBaseAddressCount, 0);
 
-    // A claimed function keeps decoding and is published with configuration space only, since its
-    // register sizes cannot be learned without moving them. See claimedFunctions.
+    // A claimed function keeps decoding, and the register another device is using is published
+    // empty, since its size cannot be learned without moving it. See claimedFunctions.
     if (claimed) {
-      desktop::base::logInfo("Not sizing %s's base address registers: another device is using "
-                             "a range it decodes.",
-                             name.c_str());
+      sizeClaimedBaseAddresses(space, claimed, addresses, busAddresses, sizes);
+      desktop::base::logInfo("Not sizing %s's base address register at %llx: another device is "
+                             "using a range it decodes. Sized %zu other(s) while decoding.",
+                             name.c_str(), static_cast<unsigned long long>(claimed),
+                             static_cast<size_t>(std::count_if(sizes.begin() + 1, sizes.end(),
+                                                               [](auto size) { return size; })));
     } else {
       sizeBaseAddresses(space, addresses, busAddresses, sizes);
     }

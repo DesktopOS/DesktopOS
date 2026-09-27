@@ -56,15 +56,18 @@ The first register window of a PCI host bridge is ECAM configuration space on bo
 supported QEMU machines. The PC target uses q35.
 
 PciBus sizes each function's memory BARs with memory decoding disabled, which leaves
-the function's ranges unreachable while it runs. It does not size a function whose
-BARs contain the start of a register range the device table gives another device,
-such as `firmware:framebuffer`, which the kernel console and FirmwareFb write to
-without coordinating with PciBus. That function is published with configuration
-space and no BARs, since a BAR's size cannot be read without moving it. On a Ryzen 5
-Pro 3500U, a kernel console write during sizing of the integrated GPU left the
-writing processor unresponsive, and the next TLB shootdown timed out waiting for
-it; QEMU does not reproduce this. `claimedFunctions` in [pcibus.cpp](pcibus/pcibus.cpp) finds
-the owning function by reading BARs only.
+the function's ranges unreachable while it runs. A function with a BAR containing the
+start of a register range the device table gives another device, such as
+`firmware:framebuffer`, which the kernel console and FirmwareFb write to without
+coordinating with PciBus, must keep decoding instead. On a Ryzen 5 Pro 3500U, a
+kernel console write during sizing of the integrated GPU left the writing processor
+unresponsive, and the next TLB shootdown timed out waiting for it; QEMU does not
+reproduce this. PciBus publishes that BAR empty, since its size cannot be read
+without moving it, and sizes the function's other memory BARs one at a time with
+decoding left on, the high half of a 64-bit BAR first. A 32-bit BAR briefly decodes
+the top of the 32-bit space while it is probed. `claimedFunctions` and
+`sizeClaimedBaseAddresses` in [pcibus.cpp](pcibus/pcibus.cpp) find the owning BAR by
+reading BARs only and size the rest.
 
 ## Authority and binding
 
