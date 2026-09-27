@@ -3,6 +3,7 @@
 
     tools/deploy.py list                                       what could be written to
     tools/deploy.py write     test --disk /dev/disk4           the whole image, once
+    tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=1"
     tools/deploy.py write     test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
     tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
@@ -20,7 +21,10 @@ one.
 180 MB to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
 system partition, and with `--image` also that image's kernel command line.
 
-Only `write` writes the data volume, so /Home survives a refresh."""
+`write`, `update`, and `system` also accept `--command-line` to set boot arguments before
+ejecting. See library/commandline.md for command-line defaults and overrides.
+
+Only `write` writes the home volume, so /Home survives a refresh."""
 
 from __future__ import annotations
 
@@ -313,6 +317,11 @@ def put(point: str, path: str, content: bytes) -> None:
         os.remove(sidecar)
 
 
+def put_command_line(point: str, line: str) -> None:
+    put(point, COMMAND_LINE_PATH, (line + "\n").encode())
+    print(f"deploy: the kernel command line is now {line!r}. See library/commandline.md.")
+
+
 def image_esp_file(image: str, path: str) -> bytes:
     environment = dict(os.environ)
     environment["MTOOLS_SKIP_CHECK"] = "1"
@@ -389,7 +398,7 @@ def main() -> int:
     parser.add_argument("architecture", nargs="?", default="x86_64", choices=ARCHITECTURES)
     parser.add_argument("--disk", help="the whole disk to write, as /dev/diskN")
     parser.add_argument("--image", help="a prebuilt USB image for write or update, in place of the current build")
-    parser.add_argument("--command-line", default="", help="the kernel command line, for boot-args")
+    parser.add_argument("--command-line", help="the kernel command line, for write, update, system or boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
     parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
     parser.add_argument("--previous", action="store_true", help="for log, the system's log from the boot before")
@@ -398,8 +407,10 @@ def main() -> int:
     if options.image and options.action not in ("write", "update"):
         parser.error("--image is only supported with write or update")
 
-    # A build must be named rather than assumed. Every action except listing writes to a disk, and writing the wrong
-    # build wastes a boot discovering it.
+    if options.command_line is not None and options.action not in ("write", "update", "system", "boot-args"):
+        parser.error("--command-line is only supported with write, update, system or boot-args")
+
+    # A build must be named rather than assumed: it selects the files to deploy and the layout used to read logs.
     if options.action != "list" and not options.mode:
         raise SystemExit("deploy: say which build to write: " + " or ".join(MODES) + ".")
 
@@ -433,18 +444,22 @@ def main() -> int:
         quiesce(identifier)
         copy_region(image, 0, raw(identifier), 0, size)
         subprocess.run(["sync"], check=False)
+        if options.command_line is not None:
+            with esp(identifier) as point:
+                put_command_line(point, options.command_line)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print("deploy: written and ejected.")
         return 0
 
     if options.action == "update":
-        # No confirmation: this replaces boot files on the existing EFI partition. A saved image also supplies its own
-        # command line. Everything is read before mounting the stick, so a missing source leaves it untouched.
+        # No confirmation: this replaces boot files on the existing EFI partition. Read sources before mounting the
+        # stick, so a missing source leaves it untouched. Explicit boot arguments take precedence over a saved image.
         sources = []
         if options.image:
             for esp_path, _source in ESP_FILES:
                 sources.append((esp_path, image_esp_file(image, esp_path)))
-            sources.append((COMMAND_LINE_PATH, image_esp_file(image, COMMAND_LINE_PATH)))
+            if options.command_line is None:
+                sources.append((COMMAND_LINE_PATH, image_esp_file(image, COMMAND_LINE_PATH)))
         else:
             for esp_path, source in ESP_FILES:
                 local = os.path.join(directory, source)
@@ -458,10 +473,13 @@ def main() -> int:
             for esp_path, content in sources:
                 put(point, esp_path, content)
                 print(f"deploy: {esp_path}")
+            if options.command_line is not None:
+                put_command_line(point, options.command_line)
 
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if options.image:
-            print(f"deploy: boot files and boot arguments are from {image}.")
+            what = "boot files and boot arguments" if options.command_line is None else "boot files"
+            print(f"deploy: {what} are from {image}.")
         else:
             print("deploy: the loader, kernel and boot archive are from the selected build.")
         return 0
@@ -472,6 +490,9 @@ def main() -> int:
         quiesce(identifier)
         copy_region(image, entry["offset"], raw(identifier), entry["offset"], entry["size"])
         subprocess.run(["sync"], check=False)
+        if options.command_line is not None:
+            with esp(identifier) as point:
+                put_command_line(point, options.command_line)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print(f"deploy: {entry['label']} is this build's; /Home is untouched.")
         return 0
@@ -501,12 +522,10 @@ def main() -> int:
             sys.stdout.write(f"== The {which} log ==\n" + kept.decode("utf-8", "replace"))
         return 0
 
-    line = options.command_line
     with esp(identifier) as point:
-        put(point, COMMAND_LINE_PATH, (line + "\n").encode())
+        put_command_line(point, options.command_line or "")
 
     subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
-    print(f"deploy: the kernel command line is now {line!r}. See library/commandline.md.")
     return 0
 
 

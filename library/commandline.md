@@ -37,6 +37,22 @@ building it, which is where the EFI loader reads it. It writes the file on every
 run, including an empty command line, so options from a previous run do not
 persist. Changing these options requires no recompilation.
 
+For a USB stick, [tools/deploy.py](../tools/deploy.py) accepts `--command-line`
+with `write`, `update`, `system`, and `boot-args`:
+
+```sh
+tools/deploy.py write test --disk /dev/disk4 --command-line "log=debug keeplog=1"
+tools/deploy.py update test --disk /dev/disk4 --command-line "log=info"
+tools/deploy.py boot-args test --disk /dev/disk4 --command-line ""
+```
+
+The command line is written to the stick's EFI partition before ejecting, without
+changing the source image. An explicit value overrides arguments supplied by
+`--image`; an empty value clears them. When `--command-line` is omitted, `write`
+uses the image's arguments, `update --image` copies the image's arguments, and
+`update` without `--image` and `system` leave the stick's arguments unchanged.
+`boot-args` without `--command-line` clears the arguments.
+
 ## Kernel interface
 
 [commandline.cpp](../kernel/kernel/commandline.cpp) copies the firmware string into

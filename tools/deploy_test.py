@@ -156,6 +156,13 @@ class ArgumentTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("--image is only supported with write or update", output)
 
+    def test_read_only_actions_reject_command_line_before_accessing_a_disk(self) -> None:
+        for action in ("list", "log"):
+            with self.subTest(action=action):
+                code, output = self.run_deploy(action, "test", "--command-line", "")
+                self.assertEqual(code, 2)
+                self.assertIn("--command-line is only supported with write, update, system or boot-args", output)
+
     def test_a_saved_image_is_written_without_rebuilding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "Desktop.usb"
@@ -202,6 +209,107 @@ class ArgumentTest(unittest.TestCase):
             prepare.assert_not_called()
             self.assertEqual(read_file.call_args_list, [mock.call(str(image), path) for path in source_paths])
             self.assertEqual(put.call_args_list, [mock.call(directory, path, contents[path]) for path in source_paths])
+
+
+class CommandLineTest(unittest.TestCase):
+    """Deployment defaults, overrides, and ordering without touching a real disk."""
+
+    def deploy_action(self, action: str, line: str | None, saved_image: bool = False):
+        events = []
+        reads = []
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / deploy.IMAGE
+            with image.open("wb") as into:
+                into.truncate(1024 * 1024)
+            (root / deploy.LAYOUT).write_text(json.dumps({"partitions": PARTITIONS}))
+            for _esp_path, source in deploy.ESP_FILES:
+                target = root / source
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"build file")
+
+            point = root / "mounted"
+            deploy.put(str(point), deploy.COMMAND_LINE_PATH, b"existing arguments\n")
+
+            @contextlib.contextmanager
+            def esp(_identifier):
+                events.append("mount")
+                yield str(point)
+                events.append("unmount")
+
+            def copy_region(*_args):
+                events.append("copy")
+                if action == "write":
+                    deploy.put(str(point), deploy.COMMAND_LINE_PATH, b"image arguments\n")
+
+            def image_file(_image, path):
+                reads.append(path)
+                return b"image arguments\n" if path == deploy.COMMAND_LINE_PATH else b"image file"
+
+            def run(command, **_kwargs):
+                events.append(command[1] if command[0] == "diskutil" else command[0])
+
+            arguments = ["deploy.py", action, "test", "--disk", "/dev/disk4", "--no-build", "--yes"]
+            if line is not None:
+                arguments.extend(["--command-line", line])
+            if saved_image:
+                arguments.extend(["--image", str(image)])
+            output = io.StringIO()
+            with (
+                mock.patch.object(deploy.sys, "argv", arguments),
+                mock.patch.object(deploy.sys, "platform", "darwin"),
+                mock.patch.object(deploy, "build_directory", return_value=directory),
+                mock.patch.object(deploy, "chosen", return_value=stick()),
+                mock.patch.object(deploy, "quiesce"),
+                mock.patch.object(deploy, "copy_region", side_effect=copy_region),
+                mock.patch.object(deploy, "image_esp_file", side_effect=image_file),
+                mock.patch.object(deploy, "esp", side_effect=esp),
+                mock.patch.object(deploy.subprocess, "run", side_effect=run),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(deploy.main(), 0)
+
+            content = (point / deploy.COMMAND_LINE_PATH).read_bytes()
+            return content, events, reads, output.getvalue()
+
+    def test_explicit_arguments_are_written_before_ejecting(self) -> None:
+        for action in ("write", "update", "system", "boot-args"):
+            for line in ("log=debug keeplog=1", ""):
+                with self.subTest(action=action, line=line):
+                    content, events, _reads, _output = self.deploy_action(action, line)
+                    self.assertEqual(content, (line + "\n").encode())
+                    self.assertEqual(events.count("mount"), 1)
+                    self.assertEqual(events[-2:], ["unmount", "eject"])
+                    if action in ("write", "system"):
+                        self.assertEqual(events[:3], ["copy", "sync", "mount"])
+
+    def test_omitting_arguments_keeps_each_actions_default(self) -> None:
+        for action, expected in (
+            ("write", b"image arguments\n"),
+            ("update", b"existing arguments\n"),
+            ("system", b"existing arguments\n"),
+            ("boot-args", b"\n"),
+        ):
+            with self.subTest(action=action):
+                content, events, _reads, _output = self.deploy_action(action, None)
+                self.assertEqual(content, expected)
+                if action in ("write", "system"):
+                    self.assertNotIn("mount", events)
+
+    def test_explicit_arguments_override_saved_images(self) -> None:
+        for action in ("write", "update"):
+            for line in ("log=debug", ""):
+                with self.subTest(action=action, line=line):
+                    content, _events, reads, output = self.deploy_action(action, line, saved_image=True)
+                    self.assertEqual(content, (line + "\n").encode())
+                    self.assertNotIn(deploy.COMMAND_LINE_PATH, reads)
+                    self.assertNotIn("boot files and boot arguments are from", output)
+
+    def test_saved_image_update_supplies_arguments_when_omitted(self) -> None:
+        content, _events, reads, output = self.deploy_action("update", None, saved_image=True)
+        self.assertEqual(content, b"image arguments\n")
+        self.assertIn(deploy.COMMAND_LINE_PATH, reads)
+        self.assertIn("boot files and boot arguments are from", output)
 
 
 class EspFilesTest(unittest.TestCase):
