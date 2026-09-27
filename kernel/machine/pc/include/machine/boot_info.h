@@ -40,6 +40,20 @@ constexpr uint32_t kBootInfoMaxRanges = 192;
 // The command line, bounded by what kernel/kernel/commandline.cpp will store.
 constexpr uint32_t kBootInfoCommandLine = 512;
 
+// The most disk images the loader places in memory. Two are expected, the system and data volumes;
+// see kernel/boot.md.
+constexpr uint32_t kBootInfoMaxRamDisks = 4;
+
+// A RAM disk file may be an image with its trailing zeros removed, followed by this trailer naming
+// the image's full size. The loader restores the zeros, so a volume that is mostly empty space is
+// not carried across the network. Written by tools/mkramdisk.py.
+constexpr char kRamDiskTrailerMagic[8] = {'D', 'T', 'O', 'P', 'R', 'A', 'M', 'D'};
+
+struct RamDiskTrailer {
+  char magic[8];
+  uint64_t diskSize;
+};
+
 // Where application processors start. INIT-SIPI starts them in real mode, which can only address
 // the first megabyte, so the trampoline is below 1 MiB at the address kernel/arch/x86_64/startup.S
 // is assembled for and kernel/arch/x86_64/boot_tables.cpp reserves.
@@ -87,8 +101,9 @@ struct BootInfo {
   // lists; this matches the devicetree split between /memory and the reservation block.
   BootRange ranges[kBootInfoMaxRanges];
 
-  // Loader allocations the kernel must not hand out. The kernel image and boot archive are not
-  // listed: the kernel reserves those from its program headers and `archiveBase`.
+  // Loader allocations the kernel must not hand out. The kernel image, boot archive and RAM disks
+  // are not listed: the kernel reserves those from its program headers, `archiveBase` and
+  // `ramDisks`.
   BootRange reserved[kBootInfoMaxRanges];
 
   // NUL-terminated; empty if the boot medium has no command line.
@@ -99,5 +114,12 @@ struct BootInfo {
   uint64_t randomSeedStatus;
   uint32_t randomSeedSize;
   uint8_t randomSeed[32];
+
+  // Optional tail. Disk images the loader placed in memory, each a whole disk of 512-byte blocks.
+  // The kernel reserves their pages and publishes each as a firmware:ramdisk device; see
+  // drivers/ramdisk.
+  uint32_t ramDiskCount;
+  uint32_t reserved1;
+  BootRange ramDisks[kBootInfoMaxRamDisks];
 };
 } // namespace desktop::kernel::boot

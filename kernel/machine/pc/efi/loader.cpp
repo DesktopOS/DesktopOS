@@ -39,6 +39,20 @@ constexpr const char16_t *kKernelPath = u"\\Desktop\\System\\Kernel";
 constexpr const char16_t *kArchivePath = u"\\Desktop\\System\\Boot.img";
 constexpr const char16_t *kCommandLinePath = u"\\Desktop\\System\\CommandLine.txt";
 
+// Disk images to place in memory, loaded in order until one is absent. Neither boot disk the build
+// makes for QEMU carries them; the RAM disk and network media do. See kernel/boot.md.
+constexpr const char16_t *kRamDiskPaths[] = {
+    u"\\Desktop\\System\\RamDisk0.img",
+    u"\\Desktop\\System\\RamDisk1.img",
+    u"\\Desktop\\System\\RamDisk2.img",
+    u"\\Desktop\\System\\RamDisk3.img",
+};
+static_assert(sizeof(kRamDiskPaths) / sizeof(kRamDiskPaths[0]) ==
+              kernel::boot::kBootInfoMaxRamDisks);
+
+// The block size drivers/ramdisk serves, which every image the build makes is a multiple of.
+constexpr uint64_t kRamDiskBlockSize = 512;
+
 // The loader's own log, for machines with no other way to see it. Written before exiting boot
 // services; read by removing the drive and mounting it (the EFI system partition is FAT).
 // tools/deploy.py reads it back.
@@ -378,6 +392,72 @@ uint64_t loadKernel(const uint8_t *image) {
 
   fail(u"the kernel on the boot volume has an entry point outside it",
        "boot: e_entry is in no PT_LOAD");
+}
+
+// String instructions rather than the byte loops below efi_main, for the RAM disks, which are tens
+// of megabytes.
+void copyBytes(void *to, const void *from, uint64_t size) {
+  asm volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+}
+
+void fillZero(void *to, uint64_t size) {
+  asm volatile("rep stosb" : "+D"(to), "+c"(size) : "a"(0) : "memory");
+}
+
+// Places one disk image in memory and records it. The file is read whole first, since its trailer
+// says how large the disk is, and only then is the disk allocated: page aligned, because the kernel
+// hands the pages to drivers/ramdisk as they are.
+void loadRamDisk(FileProtocol *file, BootInfo *info) {
+  using kernel::boot::kRamDiskTrailerMagic;
+  using kernel::boot::RamDiskTrailer;
+
+  auto fileBytes = fileSize(file);
+  void *contents = nullptr;
+  if (Boot->allocatePool(MemoryType::kBootServicesData, fileBytes ? fileBytes : 1, &contents) !=
+      kSuccess) {
+    fail(u"cannot allocate room to read a RAM disk", "boot: AllocatePool failed for a RAM disk");
+  }
+
+  readFully(file, contents, fileBytes);
+
+  auto imageBytes = fileBytes;
+  auto diskBytes = fileBytes;
+  if (fileBytes >= sizeof(RamDiskTrailer)) {
+    const auto *trailer = reinterpret_cast<const RamDiskTrailer *>(
+        static_cast<uint8_t *>(contents) + fileBytes - sizeof(RamDiskTrailer));
+    bool matches = true;
+    for (unsigned at = 0; at < sizeof(kRamDiskTrailerMagic); ++at) {
+      matches = matches && (trailer->magic[at] == kRamDiskTrailerMagic[at]);
+    }
+
+    if (matches) {
+      imageBytes = fileBytes - sizeof(RamDiskTrailer);
+      diskBytes = trailer->diskSize;
+    }
+  }
+
+  if (!diskBytes || (diskBytes % kRamDiskBlockSize) || (imageBytes > diskBytes)) {
+    debugHex("boot: RAM disk image bytes", imageBytes);
+    debugHex("boot: RAM disk size", diskBytes);
+    fail(u"a RAM disk is not a whole number of blocks", "boot: malformed RAM disk");
+  }
+
+  PhysicalAddress disk = 0;
+  if (Boot->allocatePages(AllocateType::kAnyPages, MemoryType::kLoaderData, pagesFor(diskBytes),
+                          &disk) != kSuccess) {
+    debugHex("boot: RAM disk size", diskBytes);
+    fail(u"there is not enough memory for a RAM disk", "boot: AllocatePages failed for a RAM disk");
+  }
+
+  auto *at = reinterpret_cast<uint8_t *>(disk);
+  copyBytes(at, contents, imageBytes);
+  fillZero(at + imageBytes, diskBytes - imageBytes);
+  Boot->freePool(contents);
+
+  info->ramDisks[info->ramDiskCount++] = BootRange{disk, diskBytes};
+  recordHex("ramdisk.base", disk);
+  recordHex("ramdisk.size", diskBytes);
+  debugHex("boot: RAM disk", disk);
 }
 
 void readAcpiPointer(BootInfo *info) {
@@ -720,6 +800,16 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   readFully(archiveFile, reinterpret_cast<void *>(archive), info->archiveSize);
   archiveFile->close(archiveFile);
   debugHex("boot: boot archive", archive);
+
+  for (auto *path : kRamDiskPaths) {
+    auto *file = openFile(root, path);
+    if (!file) {
+      break;
+    }
+
+    loadRamDisk(file, info);
+    file->close(file);
+  }
 
   // Optional; absent or empty means the log level and trace mask the build was configured with.
   if (auto *commandLineFile = openFile(root, kCommandLinePath)) {

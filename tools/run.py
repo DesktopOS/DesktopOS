@@ -9,6 +9,7 @@ build boots at log=info so that the line saying it came up is kept.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
+--ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
 --graphics vulkan boots the UTM machine with a Venus GPU on macOS, for offscreen Vulkan."""
 
 from __future__ import annotations
@@ -403,8 +404,11 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
-def qemu_command(directory: str, hardware: bool, usb_image: bool = False) -> list[str]:
-    name = "qemu-command-usb.txt" if usb_image else "qemu-command-hardware.txt" if hardware else "qemu-command.txt"
+def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
+    name = {
+        "Desktop.usb": "qemu-command-usb.txt",
+        "RamDisk.disk": "qemu-command-ramdisk.txt",
+    }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
     path = os.path.join(directory, name)
     if not os.path.exists(path):
         raise SystemExit(
@@ -694,6 +698,14 @@ def main() -> int:
         " device for its volumes. Implies the emulated real devices, so --hardware adds nothing",
     )
     parser.add_argument(
+        "--ram-disk",
+        action="store_true",
+        help="boot RamDisk.disk, whose EFI system partition also carries the system and data volumes"
+        " as RAM disks, with no other drive attached: the volumes are reached through"
+        " drivers/ramdisk, as they are after a network boot. Writes to the data volume last only"
+        " until the machine stops",
+    )
+    parser.add_argument(
         "--screenshot",
         metavar="PATH",
         help="write what the guest is displaying when the run ends. The kernel console draws"
@@ -717,15 +729,21 @@ def main() -> int:
             " comes up. The headless test build plugs its own in, over QMP."
         )
 
-    if arguments.usb_image and arguments.architecture != "x86_64":
-        raise SystemExit("--usb-image is a PC boot medium; the virt board takes its kernel directly.")
+    if (arguments.usb_image or arguments.ram_disk) and arguments.architecture != "x86_64":
+        raise SystemExit("--usb-image and --ram-disk are PC boot media; the virt board takes its kernel directly.")
+    if arguments.usb_image and arguments.ram_disk:
+        raise SystemExit("--usb-image and --ram-disk are different boot media; choose one.")
+    if arguments.ram_disk and arguments.hardware:
+        raise SystemExit("--ram-disk attaches no drives, so there is no storage for --hardware to change.")
+
+    medium = "Desktop.usb" if arguments.usb_image else "RamDisk.disk" if arguments.ram_disk else "Boot.disk"
 
     directory = build_directory(arguments.mode, arguments.architecture)
-    prepare(directory, arguments.mode, arguments.architecture, "Desktop.usb" if arguments.usb_image else None)
+    prepare(directory, arguments.mode, arguments.architecture, None if medium == "Boot.disk" else medium)
     if arguments.build_only:
         return 0
 
-    command = qemu_command(directory, arguments.hardware, arguments.usb_image)
+    command = qemu_command(directory, arguments.hardware, medium)
 
     line = arguments.command_line
 
@@ -759,9 +777,7 @@ def main() -> int:
 
     lock = claim(directory)
     try:
-        set_command_line(
-            directory, arguments.architecture, command, line, "Desktop.usb" if arguments.usb_image else "Boot.disk"
-        )
+        set_command_line(directory, arguments.architecture, command, line, medium)
         runtime = select_runtime(directory, arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:

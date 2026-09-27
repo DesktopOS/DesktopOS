@@ -54,7 +54,8 @@ the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in
 address in `rdi`.
 
 `BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
-line, an optional firmware random seed, and where the boot archive was placed.
+line, an optional firmware random seed, where the boot archive was placed, and
+any [RAM disks](#ram-disks).
 Four things about it are easy to break:
 
 - **The block must be below one gigabyte physical.** The kernel reads it as
@@ -106,6 +107,27 @@ kernel's own stack is taken at its high alias.
 The kernel command line is a file, `\Desktop\System\CommandLine.txt`, because UEFI
 boots a file rather than a command. Its absence is an empty line. See
 [library/commandline.md](../library/commandline.md).
+
+### RAM disks
+
+The loader also reads `\Desktop\System\RamDisk0.img` through `RamDisk3.img`, in
+order, stopping at the first that is absent, and places each in memory as a whole
+disk. This is how the machine boots with no drive holding its volumes. Neither
+`Boot.disk` nor `Desktop.usb` carries one; `RamDisk.disk` carries the system and
+data volumes as `RamDisk0.img` and `RamDisk1.img`, and `tools/run.py --ram-disk`
+boots it with no other drive attached.
+
+A file is a disk image, optionally with its trailing zeros removed and a 16-byte
+trailer naming the full size, the `RamDiskTrailer` in
+[`machine/boot_info.h`](machine/pc/include/machine/boot_info.h), which
+[`tools/mkramdisk.py`](../tools/mkramdisk.py) writes. The loader restores the
+zeros. The system volume is about 40 MB of a 68 MB image and the data volume under
+6 MB, so this is most of what a network boot would otherwise transfer.
+
+Each disk is page aligned and a whole number of 512-byte blocks, and its pages are
+loader data, so they are in the page database; the kernel reserves them from
+`BootInfo::ramDisks` for the life of the system. Writes to one last until the
+machine stops.
 
 ## The ARM boards
 

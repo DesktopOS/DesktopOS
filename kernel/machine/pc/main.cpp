@@ -51,8 +51,9 @@ static_assert(kBootInfoMaxRanges == kMaxMemoryRanges,
 
 // Reserves the loader's own allocations. They are reported as usable because the kernel image and
 // boot archive are among them, and the page database must know about a page before it can be
-// reserved, so the ones that must not be handed out are listed here. The image and archive are not:
-// each is reserved from its exact extent (the program headers and BootInfo::archiveBase). Nor is
+// reserved, so the ones that must not be handed out are listed here. The image, archive and RAM
+// disks are not: each is reserved from its exact extent (the program headers, BootInfo::archiveBase
+// and BootInfo::ramDisks). Nor is
 // the AP trampoline, which archReserveBootPages reserves, although the loader must allocate it so
 // its pages reach the database.
 static void markLoaderPages() {
@@ -65,6 +66,17 @@ static void markLoaderPages() {
 }
 
 static void markBootArchivePages() { markPageRangeInUse(Boot.archiveBase, Boot.archiveSize); }
+
+// The disk images the loader placed in memory. Kept for the life of the system, since each is a
+// device: buildDeviceTable publishes them and drivers/ramdisk serves them.
+static void markRamDiskPages() {
+  for (uint32_t i = 0; i < Boot.ramDiskCount; ++i) {
+    DbgPrintf("RAM disk at %llx, size %llx",
+              static_cast<unsigned long long>(Boot.ramDisks[i].start),
+              static_cast<unsigned long long>(Boot.ramDisks[i].size));
+    markPageRangeInUse(Boot.ramDisks[i].start, Boot.ramDisks[i].size);
+  }
+}
 
 // The loader process's initial thread, suspended. The thread holds the process, which holds its
 // address space, so this is the only reference boot needs.
@@ -231,6 +243,9 @@ void startup(const BootInfo *bootInfo) {
   // Copied first, since everything below reserves memory or hands it to the allocator, and the
   // block itself lives in that memory.
   memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
+  if (Boot.ramDiskCount > kBootInfoMaxRamDisks) {
+    panic("The boot loader described more RAM disks than there is room for");
+  }
   if (Boot.size >= offsetof(BootInfo, randomSeed) + sizeof(Boot.randomSeed)) {
     clearRandomSeed(const_cast<uint8_t *>(bootInfo->randomSeed));
   }
@@ -249,6 +264,7 @@ void startup(const BootInfo *bootInfo) {
   describeMemory();
   markKernelPages();
   markBootArchivePages();
+  markRamDiskPages();
   markLoaderPages();
   initializeMemory();
 

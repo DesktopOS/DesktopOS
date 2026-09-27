@@ -1554,6 +1554,62 @@ if machine == 'pc'
   )
 
   alias_target('usb', usb_image)
+
+  # The system and data volumes as RAM disks: each image with its trailing zeros removed, which the
+  # EFI loader places in memory whole. See kernel/boot.md.
+  mkramdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkramdisk.py')
+  ram_disk_files = []
+  foreach name, image : {'Desktop': desktop_image, 'Data': data_image}
+    ram_disk_files += custom_target(
+      name + '.ramdisk',
+      output: name + '.ramdisk',
+      input: image,
+      command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
+      build_by_default: false,
+    )
+  endforeach
+
+  # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
+  # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
+  # Boot.disk holds. Not built by default; tools/run.py --ram-disk builds it.
+  ram_disk_boot_disk = custom_target(
+    'RamDisk.disk',
+    output: 'RamDisk.disk',
+    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
+    depend_files: mkdisk_source,
+    command: [
+      mkfatimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--size',
+      '134217728',
+      '--label',
+      'BOOT',
+      '--serial',
+      boot_volume_serial,
+      '--scheme',
+      'gpt',
+      '--esp',
+      '--entry',
+      '/EFI/BOOT/BOOTX64.EFI',
+      '@INPUT0@',
+      '--entry',
+      '/Desktop/System/Kernel',
+      '@INPUT1@',
+      '--entry',
+      '/Desktop/System/Boot.img',
+      '@INPUT2@',
+      '--entry',
+      '/Desktop/System/RamDisk0.img',
+      '@INPUT3@',
+      '--entry',
+      '/Desktop/System/RamDisk1.img',
+      '@INPUT4@',
+    ],
+    build_by_default: false,
+  )
+
+  alias_target('ramdisk', ram_disk_boot_disk)
 endif
 
 # The boot medium differs most between the two machines, by necessity. The PC requires UEFI, so QEMU
@@ -1696,6 +1752,14 @@ if machine == 'pc'
     'driver=raw,node-name=stick,file=stickfile',
     '-device',
     'usb-storage,id=stick,bus=xhci.0,port=5,drive=stick,bootindex=0',
+  ]
+
+  # The RAM disk boot disk alone: the volumes are in memory, so no other drive is attached.
+  qemu_ram_disk_storage_args = [
+    '-drive',
+    'if=none,format=raw,id=boot0,file=' + ram_disk_boot_disk.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=boot0,bootindex=0',
   ]
 
   # A tablet rather than a mouse, so the pointer reports position rather than movement. In a virtual
@@ -1928,6 +1992,17 @@ if qemu.found()
       output: 'qemu-command-usb.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
         qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+      ),
+      build_by_default: true,
+    )
+
+    # The virtio device set booting RAM disks instead of attaching the volumes. See tools/run.py's
+    # --ram-disk.
+    custom_target(
+      'qemu-command-ramdisk.txt',
+      output: 'qemu-command-ramdisk.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )
