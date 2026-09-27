@@ -23,6 +23,7 @@ constexpr uint32_t kResponseMask = 0x8000ffff;
 
 // psp_gfx_if.h's command IDs this driver sends.
 constexpr uint32_t kCommandSetupTmr = 0x5;
+constexpr uint32_t kCommandLoadIpFirmware = 0x6;
 
 // The layouts psp_gfx_if.h gives: a ring frame, and the command buffer's fixed offsets.
 struct RingFrame {
@@ -136,5 +137,16 @@ Psp::Result Psp::setupTmr(const CarveOutRange &region) {
   write32(body + 16, static_cast<uint32_t>(region.physical));
   write32(body + 20, static_cast<uint32_t>(region.physical >> 32));
   return submit(kCommandSetupTmr);
+}
+
+Psp::Result Psp::loadIpFirmware(uint32_t type, const CarveOutRange &staged) {
+  memset(const_cast<uint8_t *>(command_.cpu), 0, kCommandBufferSize);
+
+  auto *body = command_.cpu + kCommandBodyOffset;
+  write32(body + 0, static_cast<uint32_t>(staged.gpu));
+  write32(body + 4, static_cast<uint32_t>(staged.gpu >> 32));
+  write32(body + 8, static_cast<uint32_t>(staged.size));
+  write32(body + 12, type);
+  return submit(kCommandLoadIpFirmware);
 }
 } // namespace desktop::amdgpu

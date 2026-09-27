@@ -26,7 +26,9 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
@@ -88,6 +90,43 @@ constexpr uint64_t kRingOffset = 0;
 constexpr uint64_t kFenceOffset = 0x1000;
 constexpr uint64_t kCommandOffset = 0x2000;
 constexpr size_t kPspPage = 0x1000;
+
+// Where firmware is copied for the PSP to read, in the same 4 MiB, and how much room it has. The
+// images this driver loads take about 700 KiB.
+constexpr uint64_t kStagingOffset = 1ull << 20;
+constexpr uint64_t kStagingSize = 2ull << 20;
+
+// psp_gfx_if.h's psp_gfx_fw_type values for the images this driver loads.
+constexpr uint32_t kFwTypeCpMe = 1;
+constexpr uint32_t kFwTypeCpPfp = 2;
+constexpr uint32_t kFwTypeCpCe = 3;
+constexpr uint32_t kFwTypeCpMec = 4;
+constexpr uint32_t kFwTypeCpMecJumpTable1 = 5;
+constexpr uint32_t kFwTypeCpMecJumpTable2 = 6;
+constexpr uint32_t kFwTypeRlcG = 8;
+constexpr uint32_t kFwTypeSdma0 = 9;
+constexpr uint32_t kFwTypeRlcRestoreListGpm = 20;
+constexpr uint32_t kFwTypeRlcRestoreListSrm = 21;
+constexpr uint32_t kFwTypeRlcRestoreListCntl = 22;
+
+// Header offsets past amdgpu_ucode.h's common header: gfx_firmware_header_v1_0's jump table, in
+// dwords from the image, and rlc_firmware_header_v2_1's three save/restore lists, in bytes from the
+// file's start.
+constexpr size_t kCpJumpTableOffset = 36;
+constexpr size_t kCpJumpTableSize = 40;
+constexpr size_t kRlcListCntlSize = 116;
+constexpr size_t kRlcListCntlOffset = 120;
+constexpr size_t kRlcListGpmSize = 132;
+constexpr size_t kRlcListGpmOffset = 136;
+constexpr size_t kRlcListSrmSize = 148;
+constexpr size_t kRlcListSrmOffset = 152;
+
+// One image the PSP loads: a whole file's image or part of one.
+struct Image {
+  std::string name;
+  uint32_t type;
+  std::span<const uint8_t> bytes;
+};
 
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -240,7 +279,7 @@ private:
       snprintf(entry, sizeof(entry), "%s%s %x", versions.empty() ? "" : ", ", name.c_str(),
                firmware.version());
       versions += entry;
-      firmware_.push_back(std::move(firmware));
+      firmware_.emplace_back(name, std::move(firmware));
     }
 
     base::logInfo("Firmware from %s: %s.", kFirmwareDirectory, versions.c_str());
@@ -343,7 +382,120 @@ private:
       base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
     } else {
       base::logInfo("The PSP set up its trusted region.");
+      loadFirmware(psp, work);
     }
+  }
+
+  const Firmware *findFirmware(const char *name) const {
+    for (const auto &[named, firmware] : firmware_) {
+      if (named == name) {
+        return &firmware;
+      }
+    }
+    return nullptr;
+  }
+
+  // The images amdgpu has the PSP load on this chip, in its order (the AMDGPU_UCODE_ID order), less
+  // video and display firmware, which nothing here uses. Each compute file is two images, the
+  // engine's and its jump table's; the RLC file is four, its three save/restore lists before the
+  // RLC's own. Empty, with `error` set, if a file is missing or its header points outside it.
+  std::vector<Image> firmwareImages(std::string &error) const {
+    std::vector<Image> images;
+    auto add = [&](std::string name, uint32_t type, std::span<const uint8_t> bytes) {
+      if (bytes.empty()) {
+        error = name + "'s header places it outside its file";
+      }
+      images.push_back({std::move(name), type, bytes});
+    };
+
+    const auto *sdma = findFirmware("sdma");
+    const auto *ce = findFirmware("ce");
+    const auto *pfp = findFirmware("pfp");
+    const auto *me = findFirmware("me");
+    const auto *mec = findFirmware("mec");
+    const auto *mec2 = findFirmware("mec2");
+    const auto *rlc = findFirmware("rlc");
+    if (!rlc) {
+      rlc = findFirmware("rlc_am4");
+    }
+    if (!sdma || !ce || !pfp || !me || !mec || !mec2 || !rlc) {
+      error = "not every firmware file was read";
+      return {};
+    }
+
+    add("SDMA0", kFwTypeSdma0, sdma->ucode());
+    add("CE", kFwTypeCpCe, ce->ucode());
+    add("PFP", kFwTypeCpPfp, pfp->ucode());
+    add("ME", kFwTypeCpMe, me->ucode());
+
+    // amdgpu_ucode_init_single_fw: the engine's image is the file's less its jump table, which is
+    // loaded as an image of its own.
+    for (const auto &[file, label, jumpType] : {std::tuple{mec, "MEC1", kFwTypeCpMecJumpTable1},
+                                                std::tuple{mec2, "MEC2", kFwTypeCpMecJumpTable2}}) {
+      auto tableOffset = size_t{file->word(kCpJumpTableOffset)} * 4;
+      auto tableSize = size_t{file->word(kCpJumpTableSize)} * 4;
+      add(label, kFwTypeCpMec,
+          (tableSize <= file->ucodeSize())
+              ? file->slice(file->ucodeOffset(), file->ucodeSize() - tableSize)
+              : std::span<const uint8_t>());
+      add(std::string(label) + " jump table", jumpType,
+          file->slice(file->ucodeOffset() + tableOffset, tableSize));
+    }
+
+    // Header version 2.1 carries the save/restore lists; 2.0 has none to load.
+    if ((rlc->headerMajor() == 2) && (rlc->headerMinor() >= 1)) {
+      add("RLC restore list control", kFwTypeRlcRestoreListCntl,
+          rlc->slice(rlc->word(kRlcListCntlOffset), rlc->word(kRlcListCntlSize)));
+      add("RLC restore list GPM", kFwTypeRlcRestoreListGpm,
+          rlc->slice(rlc->word(kRlcListGpmOffset), rlc->word(kRlcListGpmSize)));
+      add("RLC restore list SRM", kFwTypeRlcRestoreListSrm,
+          rlc->slice(rlc->word(kRlcListSrmOffset), rlc->word(kRlcListSrmSize)));
+    }
+    add("RLC", kFwTypeRlcG, rlc->ucode());
+
+    return error.empty() ? images : std::vector<Image>{};
+  }
+
+  // Copies each image into the staging area, page-aligned as amdgpu lays them out, and has the PSP
+  // load it. Stops at the first the PSP does not accept. Loading starts nothing: every engine stays
+  // halted until the driver starts it.
+  void loadFirmware(Psp &psp, uint64_t work) {
+    std::string error;
+    auto images = firmwareImages(error);
+    if (images.empty()) {
+      base::logError("Not loading firmware: %s.", error.c_str());
+      return;
+    }
+
+    uint64_t used = 0;
+    for (const auto &image : images) {
+      auto size = alignUp(image.bytes.size(), kPspPage);
+      if (used + size > kStagingSize) {
+        base::logError("The firmware does not fit the %llu KiB staging area.",
+                       static_cast<unsigned long long>(kStagingSize >> 10));
+        return;
+      }
+
+      auto staged = carveOut(work + kStagingOffset + used, image.bytes.size());
+      memcpy(const_cast<uint8_t *>(staged.cpu), image.bytes.data(), image.bytes.size());
+      used += size;
+
+      base::logInfo("Loading %s (%zu bytes, type %u) through the PSP.", image.name.c_str(),
+                    image.bytes.size(), image.type);
+      base::logSync();
+      auto result = psp.loadIpFirmware(image.type, staged);
+      if (!result.completed) {
+        base::logError("The PSP did not complete loading %s; its status reads %x.",
+                       image.name.c_str(), result.status);
+        return;
+      }
+      if (result.status) {
+        base::logError("The PSP refused %s with status %x.", image.name.c_str(), result.status);
+        return;
+      }
+    }
+
+    base::logInfo("The PSP loaded all %zu images.", images.size());
   }
 
   // The first messages to the hardware: the SMU's firmware version, the interface it offers the
@@ -436,7 +588,8 @@ private:
   volatile uint8_t *registers_ = nullptr;
   size_t registerSize_ = 0;
   Mmio mmio_;
-  std::vector<Firmware> firmware_;
+  // By linux-firmware's name for each file, less the chip prefix: "sdma", "rlc" and so on.
+  std::vector<std::pair<std::string, Firmware>> firmware_;
   base::Pageset carveOutPages_;
   base::Vmar carveOutMapping_;
   volatile uint8_t *carveOut_ = nullptr;

@@ -33,6 +33,15 @@ public:
   uint32_t version() const { return version_; }
   std::span<const uint8_t> ucode() const;
   std::span<const uint8_t> bytes() const { return bytes_; }
+  uint32_t ucodeOffset() const { return ucodeOffset_; }
+  uint32_t ucodeSize() const { return ucodeSize_; }
+
+  // A header field past the common header, as the file's own header version lays it out, or zero
+  // beyond the file.
+  uint32_t word(size_t offset) const;
+
+  // Bytes of the file, or an empty span if any part is outside it.
+  std::span<const uint8_t> slice(size_t offset, size_t size) const;
 
 private:
   std::string path_;

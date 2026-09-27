@@ -44,6 +44,10 @@ public:
   // Reserves the trusted memory region the PSP loads firmware into (GFX_CMD_ID_SETUP_TMR).
   Result setupTmr(const CarveOutRange &region);
 
+  // Has the PSP load one engine's firmware, already copied to `staged`, into its trusted region
+  // (GFX_CMD_ID_LOAD_IP_FW). `type` is psp_gfx_if.h's psp_gfx_fw_type.
+  Result loadIpFirmware(uint32_t type, const CarveOutRange &staged);
+
 private:
   // Submits the command in the command buffer, whose id is `command`, and waits for its fence.
   Result submit(uint32_t command);

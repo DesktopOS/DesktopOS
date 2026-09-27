@@ -84,6 +84,21 @@ Firmware Firmware::read(const std::string &prefix, const std::string &name) {
   return firmware;
 }
 
+uint32_t Firmware::word(size_t offset) const {
+  uint32_t value = 0;
+  if ((offset <= bytes_.size()) && (bytes_.size() - offset >= sizeof(value))) {
+    memcpy(&value, bytes_.data() + offset, sizeof(value));
+  }
+  return value;
+}
+
+std::span<const uint8_t> Firmware::slice(size_t offset, size_t size) const {
+  if ((offset > bytes_.size()) || (size > bytes_.size() - offset)) {
+    return {};
+  }
+  return std::span<const uint8_t>(bytes_).subspan(offset, size);
+}
+
 std::span<const uint8_t> Firmware::ucode() const {
   return std::span<const uint8_t>(bytes_).subspan(ucodeOffset_, ucodeSize_);
 }

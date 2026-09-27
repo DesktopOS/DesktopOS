@@ -9,8 +9,8 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
 what it is running, reads the firmware the PSP will load, maps the carve-out, and
-starts the PSP. Its register writes are the SMU's mailbox and the PSP's ring. On
-binding it:
+starts the PSP and has it load the engines' firmware. Its register writes are the
+SMU's mailbox and the PSP's ring. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -47,6 +47,13 @@ binding it:
    fence. The ring, fence and 1 KiB command buffer are in the 4 MiB below. Unlike
    amdgpu, the driver programs neither hub first; every address it gives the PSP is in
    the frame buffer, which firmware placed. See [psp.cpp](psp.cpp).
+8. Has the PSP load the SDMA, graphics (CE, PFP, ME), compute (MEC1 and MEC2) and
+   RLC firmware, one `LOAD_IP_FW` command per image in amdgpu's order, each copied
+   page-aligned into a staging area in the same 4 MiB and preceded by `logSync`. As
+   amdgpu does, each compute file becomes two images, the engine's and its jump
+   table's, and the RLC file four, its three save/restore lists before the RLC's own.
+   Twelve images in all, about 700 KiB. Video and display firmware, ASD and the trusted
+   applications are not loaded. Loading starts nothing; every engine stays halted.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -115,6 +122,11 @@ Completion is a fence in memory, so no register polling appears. amdgpu placed t
 trusted region at `f47fc00000`, the top 4 MiB, and its allocator reported no part of
 the carve-out reserved by firmware.
 
+The trace records registers, not the commands in memory, but amdgpu's code accounts
+for its twenty: `SETUP_TMR`, fifteen `LOAD_IP_FW` (this driver's twelve, video, and
+the display microcontroller's two), ASD, and the trusted applications, one of which
+fails with status `0x7` on every boot.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -134,11 +146,13 @@ against the trace:
    off until the driver sends `EnableGfxOff`, which amdgpu does only after its init.
    The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before
    starting it.
-2. **Memory and the PSP.** GMC 9's system aperture and a VMID 0 GART, then the PSP's
-   ring, and through it the SDMA, CP and RLC firmware into the PSP's trusted memory
-   region. This comes first because firmware leaves every engine halted with no
-   firmware loaded: in the trace amdgpu's PSP ring traffic starts before its first
-   SMU message, and it touches no SDMA register until the PSP has loaded firmware.
+2. **The PSP.** Done; see [Current behavior](#current-behavior). The trusted region
+   and ring were confirmed on the laptop with commit `2a334d57`, before any memory
+   hub was programmed. This comes first because firmware leaves every engine halted
+   with no firmware loaded: in the trace amdgpu's PSP ring traffic starts before its
+   first SMU message, and it touches no SDMA register until the PSP has loaded
+   firmware. amdgpu also sets up GMC 9's system aperture and a VMID 0 GART before
+   this; neither is needed while everything the GPU reads is in the carve-out.
 3. **SDMA.** One SDMA ring. The first milestone is an SDMA fill of a carve-out buffer
    followed by a fence written to memory, which the driver polls, so interrupts are
    not yet needed.
