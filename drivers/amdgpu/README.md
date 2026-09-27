@@ -37,22 +37,28 @@ PCI revision `d2`, HP EliteBook 745 G6, BIOS R74 01.33.00). The captures stay ou
 the repository. Among them is a trace of every register access amdgpu made while
 binding: 34,455 reads and writes, with no events dropped. To make it, the machine was
 booted with `modprobe.blacklist=amdgpu`, and the driver was then bound with the
-`amdgpu` trace events enabled. The GPU was therefore in the state firmware left it,
-as it is when this driver starts.
+`amdgpu` trace events enabled, so it started from the state firmware left.
 
-The first value amdgpu read from each register this driver reports:
+The same day this driver ran on that machine (commit `1e9657ff`, test build,
+`keeplog=1`) and read the registers below. Each matches the first value amdgpu read in
+the trace, except `RLC_CNTL`, which amdgpu first read only after loading firmware
+through the PSP; a dash marks a register it did not read before writing.
 
-| Register | Value | Meaning |
-|---|---|---|
-| `RCC_CONFIG_MEMSIZE` | `00000800` | 2048 MiB carve-out |
-| `RCC_DEV0_EPF0_STRAP0` | `312d15d8` | strap revision 1, so not Raven2 |
-| `MC_VM_FB_LOCATION_BASE`/`TOP` | `f400`/`f47f` | GPU range `f400000000`-`f47fffffff` |
-| `MC_VM_FB_OFFSET` | `00000060` | physical `60000000`-`dfffffff` |
-| `GB_ADDR_CONFIG` | `24000011` | before amdgpu's golden value `24000042` |
-| `CP_ME_CNTL` | `15000000` | graphics front end halted |
-| `RLC_CNTL` | `00000001` | RLC running |
-| `MP0_SMN_C2PMSG_33` | `80000000` | read once, first, by amdgpu |
-| `MP1_SMN_C2PMSG_90` | `00000001` | SMU mailbox idle, last response OK |
+| Register | This driver | Linux trace | Meaning |
+|---|---|---|---|
+| `RCC_CONFIG_MEMSIZE` | `00000800` | same | 2048 MiB carve-out |
+| `RCC_DEV0_EPF0_STRAP0` | `312d15d8` | same | strap revision 1, so not Raven2 |
+| `MC_VM_FB_LOCATION_BASE`/`TOP` | `f400`/`f47f` | same | GPU range `f400000000`-`f47fffffff` |
+| `MC_VM_FB_OFFSET` | `00000060` | same | physical `60000000`-`dfffffff` |
+| `GB_ADDR_CONFIG` | `24000011` | same | before amdgpu's golden value `24000042` |
+| `GRBM_STATUS` | `00003028` | - | idle: command FIFO space, depth and color blocks clean |
+| `GRBM_STATUS2` | `00000008` | - | idle |
+| `CP_ME_CNTL` | `15000000` | same | graphics front end (ME, PFP, CE) halted |
+| `CP_MEC_CNTL` | `50000000` | - | both compute micro engines halted |
+| `RLC_CNTL` | `00000000` | `00000001` after PSP loading | RLC stopped |
+| `MP0_SMN_C2PMSG_33` | `80000000` | same | read once, first, by amdgpu |
+| `MP0_SMN_C2PMSG_81` | `0000007e` | - | nonzero; PSP 11 reads that as its secure OS running |
+| `MP1_SMN_C2PMSG_90` | `00000001` | same | SMU mailbox idle, last response OK |
 
 On that machine the carve-out is the gap in the firmware memory map between low RAM
 and the PCI window. The processor reaches all of it at its physical address, so an
