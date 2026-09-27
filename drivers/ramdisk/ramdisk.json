@@ -1,0 +1,7 @@
+{
+  "program": "RamDisk",
+  "services": ["driver.ramdisk"],
+  "devices": ["firmware:ramdisk"],
+  "class": "block",
+  "dma": 0
+}

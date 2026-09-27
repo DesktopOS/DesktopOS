@@ -1097,6 +1097,13 @@ if arch == 'x86_64'
   boot_service_manifests += files('services/acpi/acpi.json')
 endif
 
+# The RAM disk driver, on the one machine whose boot loader places disks in memory. When it has,
+# those disks hold the system volume, so its image is needed before mounting.
+if arch == 'x86_64'
+  boot_service_programs += ['RamDisk']
+  boot_service_manifests += files('drivers/ramdisk/ramdisk.json')
+endif
+
 # The PS/2 drivers, on the one architecture with an 8042. Their manifests are in the archive for the
 # reason every driver manifest is: the Device Manager matches against them, and only the images are
 # deferred.

@@ -76,6 +76,15 @@ if ps2_drivers
   )
 endif
 
+# The RAM disk driver, on the one machine whose boot loader places disks in memory. See
+# kernel/boot.md.
+if arch == 'x86_64'
+  program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp')}
+  program_schemas += {'RamDisk': ['device', 'block', 'service_registry', 'logger']}
+  service_programs += ['RamDisk']
+  service_manifests += files('ramdisk/ramdisk.json')
+endif
+
 capnp_schemas += {
   'ata': 'drivers/ata.capnp',
   'entropy': 'drivers/entropy.capnp',

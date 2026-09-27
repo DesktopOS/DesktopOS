@@ -2928,6 +2928,9 @@ static int readBootArchive() {
       // since every device the namespace describes depends on it, including the PCI host bridge the
       // system disk is behind.
       "/Desktop/Services/Acpi",
+      // The RAM disk driver, whose disks can hold the system volume. Only the PC's loader places
+      // disks in memory.
+      "/Desktop/Services/RamDisk",
 #endif
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
@@ -2947,6 +2950,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/i8042.json",
       "/Desktop/Manifests/Packages/ps2keyboard.json",
       "/Desktop/Manifests/Packages/ps2mouse.json",
+      "/Desktop/Manifests/Packages/ramdisk.json",
 #endif
       "/Desktop/Manifests/Packages/xhci.json",
       "/Desktop/Manifests/Packages/usbstorage.json",

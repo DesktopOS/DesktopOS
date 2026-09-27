@@ -126,8 +126,15 @@ zeros. The system volume is about 40 MB of a 68 MB image and the data volume und
 
 Each disk is page aligned and a whole number of 512-byte blocks, and its pages are
 loader data, so they are in the page database; the kernel reserves them from
-`BootInfo::ramDisks` for the life of the system. Writes to one last until the
-machine stops.
+`BootInfo::ramDisks` for the life of the system. It publishes each as a
+`firmware:ramdisk` device whose one register window is the disk, and
+[RamDisk](../drivers/ramdisk/ramdisk.cpp) serves it as a block device by copying
+between a write-back mapping of those pages and the caller's buffer. The driver is
+in the boot archive, since its disks can hold the system volume. From there the
+disks are volumes like any other: Volumes reads their partition tables and the
+namespace finds the system and data volumes by identity. Writes to one last until
+the machine stops, and its flush does nothing, since there is nowhere more durable
+to put them.
 
 ## The ARM boards
 

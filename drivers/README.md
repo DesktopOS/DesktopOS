@@ -12,9 +12,10 @@ devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider
 applications -> DeviceRegistry.open("block/0") -> DeviceProvider -> Block
 ```
 
-On the PC the kernel's table holds two entries, the firmware scanout and the ACPI
-service; everything with an `acpi:` identifier is published by that service, which
-owns the namespace and the interpreter in user space. See
+On the PC the kernel's table holds the firmware scanout, the ACPI service, and
+any disks the boot loader placed in memory; everything with an `acpi:` identifier
+is published by the ACPI service, which owns the namespace and the interpreter in
+user space. See
 [services/acpi/acpi.md](../services/acpi/acpi.md).
 
 ## Enumeration and matching
@@ -31,6 +32,8 @@ Identifier prefixes distinguish firmware and bus naming schemes:
 - `dt:virtio,mmio`: devicetree compatible string.
 - `acpi:PNP0501`: ACPI hardware or compatible ID.
 - `firmware:framebuffer`: the active UEFI scanout and its pixel layout.
+- `firmware:ramdisk`: a disk image the EFI loader placed in memory, served by
+  [RamDisk](ramdisk/ramdisk.cpp). See [RAM disks](../kernel/boot.md#ram-disks).
 - `pci:1af4:1001`: PCI vendor/device pair.
 - `pci-class:01:80:00`: PCI class, subclass and programming interface.
 
