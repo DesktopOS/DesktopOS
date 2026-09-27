@@ -132,7 +132,9 @@ files, chose `picasso_rlc.bin` for PCI revision `d2`, and mapped the carve-out, 
 probe write read back.
 
 On the same machine this driver (commit `08a55e00`) had the PSP load all twelve
-images, still without programming either memory hub.
+images, still without programming either memory hub. With commit `e79a0d47` it then
+set up the MMHUB, started SDMA, and had it write a value and fill 64 KiB of the
+carve-out, every dword correct and both guards intact.
 
 In the trace amdgpu programmed both memory hubs and the interrupt ring before its
 first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
@@ -182,10 +184,9 @@ against the trace:
    until the PSP has loaded firmware. amdgpu also sets up GMC 9's system aperture and a
    VMID 0 GART before this; the PSP needs neither, and the driver sets up the MMHUB's
    only for SDMA.
-3. **SDMA.** Written, not yet run on hardware; see
-   [Current behavior](#current-behavior). If the ring test times out, the MMHUB setup
-   is the first suspect, since amdgpu's ring lived in the GART and this driver's lives
-   in the system aperture.
+3. **SDMA.** Done; see [Current behavior](#current-behavior). The ring test and the
+   64 KiB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
+   the MMHUB's system aperture rather than the GART amdgpu used.
 4. **Interrupts and the graphics engines.** The IH ring on an MSI-X vector, so
    fences can wake waiters, then the graphics ring and one compute queue completing an
    end-of-pipe fence.
