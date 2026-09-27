@@ -1046,8 +1046,9 @@ endforeach
 
 # Boot archive: Loader, libraries and services needed to mount the system volume,
 # plus Logger for bootstrap diagnostics. Later programs load from the volume.
-# All driver manifests are included so Device Manager can defer non-bootstrap
-# images until the volume is mounted. ArchiveFs is excluded from this catalog.
+# Manifests are those of the archive's programs, plus the Console and Compositor;
+# the Device Manager reads other drivers' manifests off the volume at rescan.
+# ArchiveFs is excluded from this catalog.
 # Shared libraries are stored under their sonames in /Desktop/Libraries.
 
 boot_service_programs = [
@@ -1079,14 +1080,7 @@ boot_service_manifests = files(
   'drivers/ahci/atadisk.json',
   'drivers/xhci/xhci.json',
   'drivers/usbstorage/usbstorage.json',
-  'drivers/usbhid/usbkeyboard.json',
-  'drivers/usbhid/usbpointer.json',
-  'drivers/virtioentropy/virtioentropy.json',
   'drivers/virtioblock/virtioblock.json',
-  'drivers/firmwarefb/firmwarefb.json',
-  'drivers/virtiogpu/virtiogpu.json',
-  'drivers/virtiokeyboard/virtiokeyboard.json',
-  'drivers/virtiopointer/virtiopointer.json',
 )
 
 # The ACPI service, on the one architecture with an ACPI namespace. Its image is in the archive, not
@@ -1102,17 +1096,6 @@ endif
 if arch == 'x86_64'
   boot_service_programs += ['RamDisk']
   boot_service_manifests += files('drivers/ramdisk/ramdisk.json')
-endif
-
-# The PS/2 drivers, on the one architecture with an 8042. Their manifests are in the archive for the
-# reason every driver manifest is: the Device Manager matches against them, and only the images are
-# deferred.
-if ps2_drivers
-  boot_service_manifests += files(
-    'drivers/i8042/i8042.json',
-    'drivers/ps2/ps2keyboard.json',
-    'drivers/ps2/ps2mouse.json',
-  )
 endif
 
 boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']

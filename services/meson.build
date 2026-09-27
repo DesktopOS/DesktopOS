@@ -144,7 +144,7 @@ program_schemas += {
     'vfs',
     'filesystem',
   ],
-  'DeviceManager': ['device', 'service_registry', 'logger'],
+  'DeviceManager': ['device', 'filesystem', 'vfs', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],

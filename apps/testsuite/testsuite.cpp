@@ -2968,8 +2968,8 @@ static int readBootArchive() {
   //
   // The programs are those needed to mount the system volume, plus the Logger. There is no
   // /Desktop/Apps entry: this program runs from the volume, since the archive ends at a mounted
-  // volume and everything after is the install. Every driver manifest is included anyway, since the
-  // Device Manager matches against them and only the images are deferred.
+  // volume and everything after is the install. So are the manifests: a driver whose program is on
+  // the volume is declared there, and the Device Manager reads it at rescan.
   constexpr std::string_view kExpectedPaths[] = {
       "/Desktop/Libraries/libbase.so",
       "/Desktop/Libraries/libc++.so",
@@ -3012,23 +3012,11 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/atadisk.json",
 #ifdef __x86_64__
       "/Desktop/Manifests/Packages/acpi.json",
-      // The PS/2 drivers, on this architecture only: an 8042 is reached through I/O ports, which
-      // the virt board lacks.
-      "/Desktop/Manifests/Packages/i8042.json",
-      "/Desktop/Manifests/Packages/ps2keyboard.json",
-      "/Desktop/Manifests/Packages/ps2mouse.json",
       "/Desktop/Manifests/Packages/ramdisk.json",
 #endif
       "/Desktop/Manifests/Packages/xhci.json",
       "/Desktop/Manifests/Packages/usbstorage.json",
-      "/Desktop/Manifests/Packages/usbkeyboard.json",
-      "/Desktop/Manifests/Packages/usbpointer.json",
-      "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
-      "/Desktop/Manifests/Packages/firmwarefb.json",
-      "/Desktop/Manifests/Packages/virtiogpu.json",
-      "/Desktop/Manifests/Packages/virtiokeyboard.json",
-      "/Desktop/Manifests/Packages/virtiopointer.json",
       "/Desktop/Settings/System/Boot.json",
       "/Desktop/Settings/System/Log.json",
   };

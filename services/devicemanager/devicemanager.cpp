@@ -20,13 +20,17 @@
 #include <base/rpc/server.h>
 #include <base/system.h>
 #include <base/system/debug.h>
+#include <base/vfs.h>
 #include <base/vmar.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -41,8 +45,9 @@ constexpr size_t kPageSize = 0x1000;
 // region rather than requiring a search.
 constexpr uintptr_t kDmaAddressLimit = 0x100000000;
 
-// Where the Loader packs every service's manifest, which is also where drivers declare the devices
-// they drive. Read here for the keys the Loader ignores.
+// Where manifests are, in the archive and on the installed volume, which is also where drivers
+// declare the devices they drive. Read here for the keys the Loader ignores: the archive's at
+// startup, and the volume's at rescan for drivers the archive does not carry.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
 // Where the archive's programs are, which determines whether a driver can start before the system
@@ -224,50 +229,183 @@ public:
   // so one bad file costs only the devices it would have driven.
   void readManifests(const desktop::BootArchive &archive) {
     for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
-      if ((payload.name.size() <= 5) || (payload.name.substr(payload.name.size() - 5) != ".json")) {
+      if (!isManifest(payload.name)) {
         continue;
       }
 
-      loader::Declaration declaration;
-      std::string error;
-      if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
-                                 declaration, error)) {
-        desktop::base::logError("%.*s is not a manifest: %s.",
-                                static_cast<int>(payload.path.size()), payload.path.data(),
-                                error.c_str());
-        continue;
+      auto driver =
+          parseDriver({static_cast<const char *>(payload.data), payload.size}, payload.path);
+      if (driver) {
+        desktop::BootArchive::File image;
+        driver->inArchive = archive.findIn(kServicesDirectory, driver->program, image);
+        addDriver(std::move(*driver));
       }
-
-      // Every service has a manifest and most are not drivers. A driver is one that claims devices,
-      // the key the Loader ignores.
-      if (declaration.devices.empty()) {
-        continue;
-      }
-
-      Driver driver;
-      driver.service = declaration.services.front();
-      driver.program = declaration.program;
-      driver.deviceClass = declaration.deviceClass;
-      driver.bus = declaration.bus;
-      driver.dmaSize = declaration.dmaSize;
-      driver.identifiers = std::move(declaration.devices);
-
-      desktop::BootArchive::File image;
-      driver.inArchive = archive.findIn(kServicesDirectory, driver.program, image);
-
-      // Built as one string so the line reaches the Logger intact.
-      std::string drives;
-      for (const auto &identifier : driver.identifiers) {
-        drives += ' ';
-        drives += identifier;
-      }
-
-      desktop::base::logInfo("%s drives%s as %s%s, %s.", driver.service.c_str(), drives.c_str(),
-                             driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "",
-                             driver.inArchive ? "out of the boot archive"
-                                              : "off the system volume");
-      drivers_.push_back(std::move(driver));
     }
+  }
+
+  // The manifests of drivers the archive does not declare, read from the installed volume. As
+  // trustworthy as the archive's: /Desktop is sealed, and the Loader has already required every
+  // declaration the archive shares with it to match. Called by rescan, since the volume is mounted
+  // by then. Returns how many drivers were added.
+  //
+  // Read with this executor's own calls rather than the C library's blocking ones, so the manager
+  // keeps answering while the file system works.
+  desktop::base::Async<size_t> readInstalledManifests() {
+    desktop::ChannelHandle rootHandle;
+    uint64_t device = 0;
+    auto error = desktop::vfs::openRoot(rootHandle, device);
+    if (error != desktop::SystemCallError::kSuccess) {
+      desktop::base::logWarning("Could not reach the namespace to read installed drivers: %ld.",
+                                static_cast<long>(error));
+      co_return 0;
+    }
+
+    desktop::base::Channel root(rootHandle);
+    desktop::base::rpc::Client rootTransport(executor_, root.handle(),
+                                             desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client rootDirectory(rootTransport);
+    rootTransport.start();
+    auto opened = co_await desktop::vfs::openPath(executor_, rootDirectory,
+                                                  kPackageManifestDirectory, device);
+    rootTransport.stop();
+    if (!opened.ok() || !opened.directory.isValid()) {
+      desktop::base::logWarning("Could not open the installed %.*s: %ld.",
+                                static_cast<int>(kPackageManifestDirectory.size()),
+                                kPackageManifestDirectory.data(), static_cast<long>(opened.status));
+      co_return 0;
+    }
+
+    desktop::base::Channel directoryChannel(opened.directory);
+    desktop::base::rpc::Client transport(executor_, directoryChannel.handle(),
+                                         desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client directory(transport);
+    transport.start();
+
+    std::vector<std::string> names;
+    for (uint32_t cursor = 0;;) {
+      auto request = directory.listRequest();
+      request.setCursor(cursor);
+      auto listed = co_await request.send();
+      if (!listed.ok()) {
+        desktop::base::logWarning("Listing the installed manifests failed with %ld.",
+                                  static_cast<long>(listed.status()));
+        break;
+      }
+
+      for (auto entry : listed.results().getEntries()) {
+        std::string name = entry.getName().cStr();
+        if ((entry.getKind() != ::Kind::DIRECTORY) && isManifest(name)) {
+          names.push_back(std::move(name));
+        }
+      }
+
+      if (!listed.results().getMore()) {
+        break;
+      }
+      cursor = listed.results().getNext();
+    }
+
+    std::vector<Driver> found;
+    for (const auto &name : names) {
+      auto path = std::string(kPackageManifestDirectory) + "/" + name;
+      auto request = directory.openRequest();
+      request.setName(name);
+      auto file = co_await request.send();
+      if (!file.ok()) {
+        desktop::base::logWarning("Opening %s failed with %ld.", path.c_str(),
+                                  static_cast<long>(file.status()));
+        continue;
+      }
+
+      desktop::base::Channel fileChannel(file.handles.file);
+      desktop::base::rpc::Client fileTransport(executor_, fileChannel.handle(),
+                                               desktop::rpc::File::kInterfaceId);
+      desktop::rpc::File::Client reader(fileTransport);
+      fileTransport.start();
+      auto placed = co_await reader.mapRequest().send();
+      fileTransport.stop();
+      if (!placed.ok()) {
+        desktop::base::logWarning("Mapping %s failed with %ld.", path.c_str(),
+                                  static_cast<long>(placed.status()));
+        continue;
+      }
+
+      auto offset = static_cast<size_t>(placed.results().getOffset());
+      auto size = static_cast<size_t>(placed.results().getSize());
+      auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
+      auto mapping =
+          mapRead(desktop::base::Pageset(desktop::base::PagesetRef(placed.handles.pages, extent)));
+      auto driver = parseDriver({static_cast<const char *>(mapping.base) + offset, size}, path);
+      if (driver) {
+        found.push_back(std::move(*driver));
+      }
+    }
+
+    transport.stop();
+
+    // Under the binding lock, since a binding pass holds a driver across its awaits and appending
+    // can move the list.
+    auto held = co_await bindingLock_.lock();
+    size_t added = 0;
+    for (auto &driver : found) {
+      added += addDriver(std::move(driver));
+    }
+
+    co_return added;
+  }
+
+  static bool isManifest(std::string_view name) {
+    return (name.size() > 5) && (name.substr(name.size() - 5) == ".json");
+  }
+
+  // The driver a manifest declares, or nothing for a service that is not a driver or a manifest
+  // that fails to parse, which is reported and skipped so one bad file costs only the devices it
+  // would have driven.
+  static std::optional<Driver> parseDriver(std::string_view text, std::string_view path) {
+    loader::Declaration declaration;
+    std::string error;
+    if (!loader::parseManifest(text, declaration, error)) {
+      desktop::base::logError("%.*s is not a manifest: %s.", static_cast<int>(path.size()),
+                              path.data(), error.c_str());
+      return std::nullopt;
+    }
+
+    // Every service has a manifest and most are not drivers. A driver is one that claims devices,
+    // the key the Loader ignores.
+    if (declaration.devices.empty()) {
+      return std::nullopt;
+    }
+
+    Driver driver;
+    driver.service = declaration.services.front();
+    driver.program = declaration.program;
+    driver.deviceClass = declaration.deviceClass;
+    driver.bus = declaration.bus;
+    driver.dmaSize = declaration.dmaSize;
+    driver.identifiers = std::move(declaration.devices);
+    return driver;
+  }
+
+  // Adds a driver unless one with the same program is known, which is the case for every archive
+  // driver when the installed manifests are read. Returns whether it was added.
+  bool addDriver(Driver driver) {
+    if (std::any_of(drivers_.begin(), drivers_.end(),
+                    [&](const auto &known) { return known.program == driver.program; })) {
+      return false;
+    }
+
+    // Built as one string so the line reaches the Logger intact.
+    std::string drives;
+    for (const auto &identifier : driver.identifiers) {
+      drives += ' ';
+      drives += identifier;
+    }
+
+    desktop::base::logInfo("%s drives%s as %s%s, %s.", driver.service.c_str(), drives.c_str(),
+                           driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "",
+                           driver.inArchive ? "out of the boot archive" : "off the system volume");
+    drivers_.push_back(std::move(driver));
+    return true;
   }
 
   // Everything the kernel found, as the work list matching walks.
@@ -884,6 +1022,12 @@ public:
   // The same pass as at boot, without the archive filter. The Loader decides when to call it, since
   // the Loader mounted the volume and adopted the catalog.
   desktop::base::rpc::Handled rescan(RescanContext context) override {
+    auto drivers = co_await readInstalledManifests();
+    if (drivers) {
+      desktop::base::logInfo("The installed volume declares %llu more driver(s).",
+                             static_cast<unsigned long long>(drivers));
+    }
+
     auto added = co_await bindPass(false);
 
     desktop::base::logInfo("The rescan bound %llu more; %llu of %llu device(s) are bound.",

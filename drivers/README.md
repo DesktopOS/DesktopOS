@@ -43,6 +43,13 @@ to be tried. This is required for virtio-MMIO slots: the compatible string descr
 the transport, while its DeviceID register identifies the attached device or an
 empty slot.
 
+Drivers are declared by their manifests' `devices` keys. At startup the Device
+Manager reads the boot archive's manifests, which cover the drivers needed to mount
+the system volume, and binds only drivers whose programs are in the archive. Once
+the Loader has mounted the volume it calls `rescan`, and the manager first reads
+`/Desktop/Manifests/Packages` there, so a driver whose program is only on the volume
+has its manifest only on the volume.
+
 Binding passes are serialized across boot discovery, explicit rescans, and bus
 publication. A device is offered to the next matching driver only after the
 previous driver declines. This also keeps two clients from consuming replies on

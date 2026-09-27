@@ -219,7 +219,9 @@ interface DeviceRegistry {
   # total number of bound devices.
   #
   # The startup pass covers only the archive's drivers, since others cannot start until the system
-  # volume is mounted. The Loader calls this once it is. It is idempotent: a device already offered
+  # volume is mounted. The Loader calls this once it is, and it first reads the installed volume's
+  # driver manifests, so a driver whose program is only on the volume needs no manifest in the
+  # archive. It is idempotent: a device already offered
   # to a driver is not offered to it again, so a second call costs only a walk of the list.
   rescan @2 () -> (bound :UInt32);
 
