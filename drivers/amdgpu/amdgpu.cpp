@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "firmware.h"
+#include "psp.h"
 #include "registers.h"
 #include "smu.h"
 
@@ -77,6 +78,17 @@ bool isAm4Picasso(uint8_t revision) {
 constexpr uint64_t kCarveOutProbe = 1ull << 30;
 constexpr size_t kProbeBytes = 64;
 
+// Where the driver's own structures go in the carve-out. The firmware framebuffer is at its start,
+// sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MiB, where
+// amdgpu places it and aligned to its size as the PSP prefers, and the PSP's ring, fence, command
+// buffer and firmware staging buffer in the 4 MiB below.
+constexpr uint64_t kTmrSize = 4ull << 20;
+constexpr uint64_t kWorkSize = 4ull << 20;
+constexpr uint64_t kRingOffset = 0;
+constexpr uint64_t kFenceOffset = 0x1000;
+constexpr uint64_t kCommandOffset = 0x2000;
+constexpr size_t kPspPage = 0x1000;
+
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
@@ -134,6 +146,7 @@ public:
     querySmu();
     readFirmware();
     mapCarveOut();
+    startPsp();
 
     auto pair = base::Channel::create();
     provider_ = std::move(pair.first);
@@ -276,6 +289,61 @@ private:
                   static_cast<unsigned long long>(memory.size >> 20),
                   static_cast<unsigned long long>(kCarveOutProbe >> 20),
                   memcmp(back, pattern, kProbeBytes) ? "did not read back" : "read back");
+  }
+
+  // Part of the carve-out, as the CPU, the GPU and physical memory address it.
+  CarveOutRange carveOut(uint64_t offset, size_t size) const {
+    auto memory = frameBuffer();
+    return {carveOut_ + offset, memory.gpu + offset, memory.physical + offset, size};
+  }
+
+  // Gives the PSP its ring and reserves its trusted region, the first two things amdgpu asks of it.
+  // No firmware is loaded yet. The memory hubs are reported first, since amdgpu programs them
+  // before this and this driver does not: every address here is in the frame buffer, which firmware
+  // already placed.
+  void startPsp() {
+    if (!carveOut_) {
+      return;
+    }
+
+    base::logInfo("Memory hubs as firmware left them:");
+    for (const auto *reg :
+         {&kGcSystemApertureLow, &kGcSystemApertureHigh, &kGcMxL1TlbCntl, &kGcVmL2Cntl,
+          &kGcVmContext0Cntl, &kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
+          &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
+      dump(*reg);
+    }
+
+    auto memory = frameBuffer();
+    auto work = memory.size - kTmrSize - kWorkSize;
+    Psp psp(mmio_, carveOut(work + kRingOffset, kPspPage), carveOut(work + kFenceOffset, kPspPage),
+            carveOut(work + kCommandOffset, kPspPage));
+
+    auto ring = carveOut(work + kRingOffset, kPspPage);
+    base::logInfo("Creating the PSP's ring at GPU %llx.",
+                  static_cast<unsigned long long>(ring.gpu));
+    base::logSync();
+    std::string error;
+    if (!psp.createRing(error)) {
+      base::logError("The PSP did not accept its ring: %s.", error.c_str());
+      return;
+    }
+
+    auto tmr = carveOut(memory.size - kTmrSize, kTmrSize);
+    base::logInfo(
+        "The PSP accepted its ring. Reserving %llu MiB at GPU %llx (physical %llx) as its "
+        "trusted region.",
+        static_cast<unsigned long long>(kTmrSize >> 20), static_cast<unsigned long long>(tmr.gpu),
+        static_cast<unsigned long long>(tmr.physical));
+    base::logSync();
+    auto result = psp.setupTmr(tmr);
+    if (!result.completed) {
+      base::logError("The PSP did not complete SETUP_TMR; its status reads %x.", result.status);
+    } else if (result.status) {
+      base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
+    } else {
+      base::logInfo("The PSP set up its trusted region.");
+    }
   }
 
   // The first messages to the hardware: the SMU's firmware version, the interface it offers the

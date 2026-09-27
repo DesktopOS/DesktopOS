@@ -79,7 +79,14 @@ endif
 # The AMD GPU driver, x86-64 only: the only chips it knows are integrated in x86 processors. See
 # drivers/amdgpu/README.md.
 if arch == 'x86_64'
-  program_sources += {'AmdGpu': files('amdgpu/amdgpu.cpp', 'amdgpu/firmware.cpp', 'amdgpu/smu.cpp')}
+  program_sources += {
+    'AmdGpu': files(
+      'amdgpu/amdgpu.cpp',
+      'amdgpu/firmware.cpp',
+      'amdgpu/psp.cpp',
+      'amdgpu/smu.cpp',
+    ),
+  }
   program_schemas += {'AmdGpu': ['device', 'service_registry', 'logger']}
   service_programs += ['AmdGpu']
   service_manifests += files('amdgpu/amdgpu.json')

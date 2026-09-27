@@ -8,8 +8,9 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 ## Current behavior
 
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
-what it is running, reads the firmware the PSP will load, and maps the carve-out. Its
-only register writes are the SMU's mailbox. On binding it:
+what it is running, reads the firmware the PSP will load, maps the carve-out, and
+starts the PSP. Its register writes are the SMU's mailbox and the PSP's ring. On
+binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -39,6 +40,13 @@ only register writes are the SMU's mailbox. On binding it:
    checks CPU access by writing 64 bytes 1 GiB in, reading them back, and restoring
    what was there, far from the firmware framebuffer at the start and the PSP's
    region at the end.
+7. Logs both memory hubs' apertures and translation controls as firmware left them,
+   then starts the PSP as amdgpu does, calling `logSync` before each step: gives it a
+   4 KiB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
+   the top 4 MiB of the carve-out as its trusted region and waits up to 2 s for the
+   fence. The ring, fence and 1 KiB command buffer are in the 4 MiB below. Unlike
+   amdgpu, the driver programs neither hub first; every address it gives the PSP is in
+   the frame buffer, which firmware placed. See [psp.cpp](psp.cpp).
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -98,6 +106,14 @@ SDMA `a9`, CE `50`, PFP `c3`, ME `a7`, MEC and MEC2 `1d8`, and RLC `6f`. On the 
 machine this driver (commit `56c6bdd7`) read the same versions from the installed
 files, chose `picasso_rlc.bin` for PCI revision `d2`, and mapped the carve-out, whose
 probe write read back.
+
+In the trace amdgpu programmed both memory hubs and the interrupt ring before its
+first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
+the PSP answered with `80020000`, and submitted twenty commands back to back, each a
+64-byte frame advancing the write pointer by 16 dwords; one more followed much later.
+Completion is a fence in memory, so no register polling appears. amdgpu placed the
+trusted region at `f47fc00000`, the top 4 MiB, and its allocator reported no part of
+the carve-out reserved by firmware.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
