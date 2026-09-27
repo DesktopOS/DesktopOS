@@ -51,14 +51,20 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
     return SystemCallError::kBadFile;
   }
 
-  // This right is all that stands between a program and all of physical memory, so it is checked
-  // before any parameter is used: naming an address the kernel uses would expose the kernel.
+  // This right is what stands between a program and physical memory outside the allocator, so it is
+  // checked before any parameter is used: naming an address would otherwise reveal what is there.
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
     return SystemCallError::kAccess;
   }
 
   if (!size) {
     return SystemCallError::kInvalid;
+  }
+
+  // Nor does the right reach memory the allocator hands out, which would let a program read or
+  // write whatever the kernel or another process later receives there.
+  if (containsAllocatableMemory(address, size)) {
+    return SystemCallError::kAccess;
   }
 
   auto &space = caller.addressSpace();
@@ -88,6 +94,9 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
   if (!size || (cacheAttributes < static_cast<long>(MemoryCache::kStrongUncacheable)) ||
       (cacheAttributes > static_cast<long>(MemoryCache::kWriteBack))) {
     return SystemCallError::kInvalid;
+  }
+  if (containsAllocatableMemory(address, size)) {
+    return SystemCallError::kAccess;
   }
 
   auto &space = caller.addressSpace();

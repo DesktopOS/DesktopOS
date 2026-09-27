@@ -320,6 +320,14 @@ uint64_t kernelPageCount();
 // physical address that did not come from the allocator into a pointer.
 bool isPhysicalMemory(physaddr_t address);
 
+// Whether any page of [address, address + size) is memory the allocator manages: free, allocated,
+// or not yet published. False for a range made only of holes in the memory map (device memory, or
+// memory firmware keeps, such as an integrated GPU's carve-out) and of pages reserved at boot (the
+// kernel image, the boot archive, RAM disks). Those states never change after boot, so the answer
+// needs no lock and cannot go stale. A range that wraps past the top of the address space counts
+// as allocatable.
+bool containsAllocatableMemory(physaddr_t address, size_t size);
+
 // Frees the block starting at `address`, whatever its order; the size was recorded at that address
 // when the block was allocated.
 //

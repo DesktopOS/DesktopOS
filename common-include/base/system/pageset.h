@@ -47,13 +47,16 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVola
                                               long *retained);
 
 // Wraps a page-aligned physical range without owning its backing memory. Size rounds up.
-// Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess.
+// Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess. A range
+// containing memory the kernel's allocator manages also returns kAccess: the right covers device
+// memory, memory firmware keeps, and pages reserved at boot, not RAM the kernel hands out.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, PagesetHandle *pageset);
 
 // Wraps a physical range whose mappings must use exactly `cacheAttributes`. This is the bounded
 // view a driver lends for a device aperture: callers cannot create an alias with another cache
-// mode. Requires kCreatePhysicalPageset.
+// mode. Requires kCreatePhysicalPageset, and refuses allocatable memory as pagesetCreatePhysical
+// does.
 SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address,
                                                      size_t size, long cacheAttributes,
                                                      PagesetHandle *pageset);

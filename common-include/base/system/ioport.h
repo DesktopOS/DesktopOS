@@ -17,8 +17,9 @@ namespace desktop::base {
 //
 // The port counterpart of pagesetCreatePhysical, with the same weakness: the right covers the whole
 // space rather than one device's share, so the kernel does not check that the range belongs to the
-// driver's device. Drivers declare the right in their manifest, and the Device Manager tells each
-// which ports its device decodes; see drivers/README.md.
+// driver's device. Unlike a physical pageset, it refuses no range, including ports the kernel uses.
+// Drivers declare the right in their manifest, and the Device Manager tells each which ports its
+// device decodes; see drivers/README.md.
 //
 // Ports are not exclusive: two processes granted the same range can both use it, just as two
 // pagesets over one physical page both reach it.

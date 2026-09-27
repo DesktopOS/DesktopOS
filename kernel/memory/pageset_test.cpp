@@ -166,6 +166,39 @@ void pagesetSelfTest() {
     panic("A physical pageset over a hole says the direct map reaches it");
   }
 
+  // What pagesetCreatePhysical refuses: memory the allocator hands out, freed or not, but neither a
+  // hole nor a page reserved at boot. The first reserved page in the map stands for the second;
+  // there is always one, since the page database is reserved from the memory it describes.
+  auto allocated = allocatePage(false);
+  auto allocatable = containsAllocatableMemory(allocated, kPageSize);
+  freePage(allocated);
+  if (!allocatable || !containsAllocatableMemory(allocated, kPageSize)) {
+    panic("An allocator page was not counted as allocatable memory");
+  }
+
+  // A range reaching from a hole into the allocator page counts, as does one that wraps.
+  if (containsAllocatableMemory(kNotMemory, kPageSize) ||
+      (!isPhysicalMemory(allocated - kPageSize) &&
+       !containsAllocatableMemory(allocated - kPageSize, 2 * kPageSize)) ||
+      !containsAllocatableMemory(~physaddr_t{0} - kPageSize, 2 * kPageSize)) {
+    panic("A range's allocatable memory was misjudged");
+  }
+
+  // Found by a flag rather than a nonzero address, since page zero may be the first reserved page.
+  physaddr_t reserved = 0;
+  bool found = false;
+  for (physaddr_t address = 0; !found && (address < kNotMemory); address += kPageSize) {
+    auto info = getPageInfo(address);
+    if (info && (info->state == PageState::kReserved)) {
+      reserved = address;
+      found = true;
+    }
+  }
+
+  if (!found || containsAllocatableMemory(reserved, kPageSize)) {
+    panic("A page reserved at boot was counted as allocatable memory");
+  }
+
   auto view = Pageset::createPhysicalView(kNotMemory, kPageSize, MemoryCache::kWriteCombining);
   if (!view->allowsCache(MemoryCache::kWriteCombining) ||
       view->allowsCache(MemoryCache::kWriteBack)) {

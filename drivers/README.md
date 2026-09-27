@@ -83,6 +83,11 @@ The kernel gives the Loader a System handle with all rights. The Loader grants
 manifest-selected subsets to services through `kAuxSystem`, including transfer
 but excluding duplication. Physical, contiguous and scattered pageset creation,
 interrupt allocation and I/O port grants each require their corresponding System right.
+Even with its right, a physical pageset may not cover memory the kernel's allocator
+manages: `pagesetCreatePhysical` and `pagesetCreatePhysicalView` refuse such a range
+with `kAccess`. They accept holes in the memory map, such as device registers and
+memory firmware keeps for itself, and pages the kernel reserved at boot, such as RAM
+disks.
 
 A driver normally uses handles prepared by the Device Manager. Some drivers receive
 additional rights explicitly, such as VirtioGpu's scattered-memory allocation.

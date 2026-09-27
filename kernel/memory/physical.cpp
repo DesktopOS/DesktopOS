@@ -51,6 +51,27 @@ MemoryRegion *findRegion(physaddr_t address) {
 
 bool isPhysicalMemory(physaddr_t address) { return findRegion(address) != nullptr; }
 
+bool containsAllocatableMemory(physaddr_t address, size_t size) {
+  auto first = address / kPageSize;
+  if (size > UINT64_MAX - address) {
+    return true;
+  }
+
+  auto end = (address + size + kPageSize - 1) / kPageSize;
+  for (size_t i = 0; i < RegionCount; ++i) {
+    const auto &region = Regions[i];
+    auto from = (first > region.basePfn) ? first : region.basePfn;
+    auto to = ((end < region.basePfn + region.pages) ? end : (region.basePfn + region.pages));
+    for (auto pfn = from; pfn < to; ++pfn) {
+      if (region.info[pfn - region.basePfn].state != PageState::kReserved) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 PageInfo *getPageInfo(physaddr_t address) {
   auto region = findRegion(address);
   return region ? &region->info[address / kPageSize - region->basePfn] : nullptr;

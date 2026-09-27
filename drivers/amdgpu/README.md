@@ -33,11 +33,9 @@ only register writes are the SMU's mailbox. On binding it:
    that its files are missing.
 6. Maps the whole carve-out write-combining, as amdgpu maps the GPU's memory for the
    CPU, through a physical pageset at the location the memory controller reports; the
-   manifest grants `physical-memory` for it. The kernel must not also allocate the
-   carve-out. It does not on the Ryzen 5 PRO 3500U: the EFI loader passes the kernel
-   only conventional, boot-services and loader memory, the types Linux counts as RAM,
-   and Linux's memory map there shows no RAM in the carve-out. Nothing checks this at
-   run time; the kernel has no call that reports whether a range is RAM. The driver
+   manifest grants `physical-memory` for it. The kernel refuses a physical pageset
+   over memory its allocator manages, so a machine whose firmware reported the
+   carve-out as RAM would fail here rather than share it. The driver
    checks CPU access by writing 64 bytes 1 GiB in, reading them back, and restoring
    what was there, far from the firmware framebuffer at the start and the PSP's
    region at the end.
@@ -96,7 +94,10 @@ response register. This driver's queries (commit `2ea2f90f`) returned the same f
 values on the same machine.
 
 The firmware files' versions match those amdgpu reported in debugfs: ASD `210000ed`,
-SDMA `a9`, CE `50`, PFP `c3`, ME `a7`, MEC and MEC2 `1d8`, and RLC `6f`.
+SDMA `a9`, CE `50`, PFP `c3`, ME `a7`, MEC and MEC2 `1d8`, and RLC `6f`. On the same
+machine this driver (commit `56c6bdd7`) read the same versions from the installed
+files, chose `picasso_rlc.bin` for PCI revision `d2`, and mapped the carve-out, whose
+probe write read back.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
