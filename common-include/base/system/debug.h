@@ -6,8 +6,10 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <stddef.h>
+#include <stdint.h>
 
 namespace desktop::base {
 
@@ -24,6 +26,18 @@ SystemCall SystemCallError debugWrite(const void *buffer, size_t length, size_t 
 //
 // Does nothing where diagnostics do not go to a framebuffer.
 SystemCall SystemCallError debugConsoleRelease();
+
+// Copies text the kernel kept of what was written to the debug port, starting at byte `position`
+// of everything written since boot. The kernel keeps the most recent 1 MiB.
+//
+// `start` receives the position of the first byte copied, which is later than `position` when the
+// bytes between were overwritten, and `copied` how many were copied: fewer than `capacity` only
+// when the copy reached the newest byte. A caller continues from `start + copied`. Carriage returns
+// the port adds before newlines are not kept.
+//
+// Requires kReadLog on system, since the text holds every program's log lines.
+SystemCall SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer,
+                                        size_t capacity, uint64_t *start, size_t *copied);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

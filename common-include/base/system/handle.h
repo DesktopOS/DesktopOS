@@ -393,8 +393,12 @@ enum class SystemRights : uint64_t {
   // and nothing that only drives hardware needs it. See systemPower.
   kPowerOff = 1ull << 9,
 
+  // Reading the kernel's copy of everything written to the debug port, which holds every program's
+  // log lines. See debugLogRead.
+  kReadLog = 1ull << 10,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff
+      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

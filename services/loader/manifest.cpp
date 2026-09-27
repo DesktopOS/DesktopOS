@@ -63,6 +63,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "read-log") {
+    right = desktop::SystemRights::kReadLog;
+    return true;
+  }
+
   return false;
 }
 } // namespace

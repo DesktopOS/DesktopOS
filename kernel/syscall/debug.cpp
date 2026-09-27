@@ -8,6 +8,7 @@
 #include "syscall_int.h"
 #include <kernel/console.h>
 #include <kernel/debug.h>
+#include <kernel/system.h>
 
 // The kernel side of common-include/base/system/debug.h.
 namespace desktop::kernel::syscall {
@@ -57,6 +58,62 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
 
 SystemCallError debugConsoleRelease() {
   consoleRelease();
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer, size_t capacity,
+                             uint64_t *start, size_t *copied) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kReadLog)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, start) || !isWritable(space, copied) || !isUserRange(buffer, capacity)) {
+    return SystemCallError::kAccess;
+  }
+
+  // In chunks through the kernel stack, as debugWrite does. Each chunk is copied under the port's
+  // lock, but the ring can move between chunks, so copying stops at the first chunk that did not
+  // continue where the previous one ended.
+  uint64_t first = 0;
+  size_t count = 0;
+  while (count < capacity) {
+    char local[kMaxWriteLength];
+    uint64_t from = 0;
+    auto chunk = debugLogCopy(count ? first + count : position, local,
+                              std::min(capacity - count, sizeof(local)), from);
+    if (!count) {
+      first = from;
+    } else if (from != first + count) {
+      break;
+    }
+
+    if (!chunk) {
+      break;
+    }
+
+    if (!isWritable(space, addPtr(buffer, count), chunk)) {
+      return SystemCallError::kAccess;
+    }
+
+    space.copyIn(addPtr(buffer, count), local, chunk);
+    count += chunk;
+  }
+
+  // A zero capacity still reports where the next read would start.
+  if (!capacity) {
+    debugLogCopy(position, nullptr, 0, first);
+  }
+
+  space.copyIn(start, &first, sizeof(first));
+  space.copyIn(copied, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

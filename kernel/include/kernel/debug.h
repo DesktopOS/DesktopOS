@@ -43,6 +43,12 @@ void debugPrintf(const char *filename, int line, const char *message, ...)
 // Present without DBG, unlike DbgPrintf: panics and logs both need it.
 void debugWrite(const char *buffer, size_t length);
 
+// Copies up to `capacity` of the most recent bytes debugWrite kept, from `position` of everything
+// written since boot. `start` receives the position of the first byte copied, later than `position`
+// if those bytes were overwritten. Returns how many were copied. Takes debugWrite's lock, so the
+// copy is consistent; see debugLogRead in common-include/base/system/debug.h.
+size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &start);
+
 // Output for panics. Takes no locks, allocates nothing, and reads no state the fault might have
 // been modifying, since the machine may be in any condition.
 //

@@ -59,6 +59,13 @@ private:
   kernel::Irql previousIrql_;
   bool held_ = false;
 };
+
+// The most recent text written, for debugLogRead. Written under PortLock; zero-initialized by the
+// loader, like PortBusy, so the first write needs no constructor. Written counts every byte kept
+// since boot, so a byte's position is its index modulo the ring's size.
+constexpr size_t kLogRingSize = 1u << 20;
+char LogRing[kLogRingSize];
+uint64_t LogWritten;
 } // namespace
 
 // A bare newline is sent as carriage return plus newline, so a terminal on the other end of the
@@ -74,6 +81,9 @@ void debugWrite(const char *buffer, size_t length) {
     if (kernel::PanicInProgress.load(std::memory_order_relaxed)) {
       break;
     }
+
+    LogRing[LogWritten++ % kLogRingSize] = buffer[i];
+
     if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
       kernel::machineDebugPut('\r');
     }
@@ -84,6 +94,24 @@ void debugWrite(const char *buffer, size_t length) {
     // Does nothing on a machine without a console.
     kernel::consolePut(buffer[i]);
   }
+}
+
+size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &start) {
+  PortLock lock;
+
+  auto oldest = (LogWritten > kLogRingSize) ? (LogWritten - kLogRingSize) : 0;
+  start = std::max(position, oldest);
+  if (start >= LogWritten) {
+    start = LogWritten;
+    return 0;
+  }
+
+  auto count = static_cast<size_t>(std::min<uint64_t>(capacity, LogWritten - start));
+  for (size_t i = 0; i < count; ++i) {
+    buffer[i] = LogRing[(start + i) % kLogRingSize];
+  }
+
+  return count;
 }
 
 // Takes no lock and reads no state, since the machine may be in any condition by now. Writes to the
