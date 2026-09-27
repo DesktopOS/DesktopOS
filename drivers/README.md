@@ -67,7 +67,8 @@ without moving it, and sizes the function's other memory BARs one at a time with
 decoding left on, the high half of a 64-bit BAR first. A 32-bit BAR briefly decodes
 the top of the 32-bit space while it is probed. `claimedFunctions` and
 `sizeClaimedBaseAddresses` in [pcibus.cpp](pcibus/pcibus.cpp) find the owning BAR by
-reading BARs only and size the rest.
+reading BARs only and size the rest; this is how the [AMD GPU driver](amdgpu/README.md)
+reaches its register BAR.
 
 ## Authority and binding
 

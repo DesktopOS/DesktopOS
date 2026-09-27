@@ -4,7 +4,9 @@
 only when virtio-gpu negotiated VIRGL, blob resources and context initialization,
 published a valid host-visible shared-memory aperture, and supplied a Venus capset.
 Firmware displays and incomplete virtio devices answer `kNoCall`. `Display.frame` and
-`Display.flush` remain available independently.
+`Display.flush` remain available independently. No other driver serves `Gpu`; the
+[AMD GPU driver](amdgpu/README.md) identifies its chip, and its README proposes
+how that hardware would reach Vulkan.
 
 The service exposes context and resource capabilities. Virtio context and resource
 identifiers stay inside `VirtioGpu`; clients transfer channels, metadata and completion

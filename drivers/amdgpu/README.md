@@ -1,0 +1,113 @@
+# AMD GPU driver
+
+AmdGpu drives the integrated GPU of Raven-family APUs: Raven (`pci:1002:15dd`),
+Picasso (`pci:1002:15d8`) and Raven2, which shares Raven's device ID and is told apart
+by its strap revision. These are GFX9 (Vega) parts with a DCN 1.0 display engine, a
+PSP 10 security processor and an SMU 10 power controller. It is built for x86-64 only.
+
+## Current behavior
+
+The driver identifies the chip and reports the state firmware left it in. It reads
+registers and writes none. On binding it:
+
+1. Checks the vendor and device ID in configuration space against its chip table.
+2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
+   function, so PciBus sizes BAR 5 with decoding left on; see
+   [BAR sizing](../README.md#enumeration-and-matching).
+3. Logs the variant, the frame buffer's range in the GPU's address space and in
+   physical memory, and a fixed set of registers: memory size, straps, frame buffer
+   location, the graphics block's status and engine control registers, and the PSP
+   and SMU message registers.
+
+It presents the device class `gpu` and serves no interface yet. It is not a `display`
+driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
+
+Every address comes from the hardware at run time: BARs from PCI enumeration, and the
+frame buffer from the memory controller's own registers. The chip table in
+[registers.h](registers.h) holds only per-chip facts: register offsets and the IP
+base table, taken from Linux's amdgpu, which is MIT licensed. The Raven family uses
+the Vega 10 base table, as amdgpu's `soc15_reg_base_init` does.
+
+QEMU emulates no AMD GPU, so this driver runs only on hardware.
+
+## Reference data
+
+On 2026-09-27 Linux 7.2.5 was booted on a Ryzen 5 PRO 3500U (Picasso, device `15d8`,
+PCI revision `d2`, HP EliteBook 745 G6, BIOS R74 01.33.00). The captures stay outside
+the repository. Among them is a trace of every register access amdgpu made while
+binding: 34,455 reads and writes, with no events dropped. To make it, the machine was
+booted with `modprobe.blacklist=amdgpu`, and the driver was then bound with the
+`amdgpu` trace events enabled. The GPU was therefore in the state firmware left it,
+as it is when this driver starts.
+
+The first value amdgpu read from each register this driver reports:
+
+| Register | Value | Meaning |
+|---|---|---|
+| `RCC_CONFIG_MEMSIZE` | `00000800` | 2048 MiB carve-out |
+| `RCC_DEV0_EPF0_STRAP0` | `312d15d8` | strap revision 1, so not Raven2 |
+| `MC_VM_FB_LOCATION_BASE`/`TOP` | `f400`/`f47f` | GPU range `f400000000`-`f47fffffff` |
+| `MC_VM_FB_OFFSET` | `00000060` | physical `60000000`-`dfffffff` |
+| `GB_ADDR_CONFIG` | `24000011` | before amdgpu's golden value `24000042` |
+| `CP_ME_CNTL` | `15000000` | graphics front end halted |
+| `RLC_CNTL` | `00000001` | RLC running |
+| `MP0_SMN_C2PMSG_33` | `80000000` | read once, first, by amdgpu |
+| `MP1_SMN_C2PMSG_90` | `00000001` | SMU mailbox idle, last response OK |
+
+On that machine the carve-out is the gap in the firmware memory map between low RAM
+and the PCI window. The processor reaches all of it at its physical address, so an
+APU needs neither BAR 0 nor a contiguous DMA pool to reach its frame buffer. BAR 0 is
+a 256 MiB window, BAR 2 holds the doorbells (2 MiB), and BAR 5 the registers
+(512 KiB). The function has three MSI-X vectors.
+
+Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
+PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
+`amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
+that path omits the PSP and powerplay blocks, and the display code dereferenced the
+missing powerplay object. So it is unknown whether the hardware accepts direct
+loading. The SMU's firmware (4.30.93) is part of the system firmware; the driver only
+sends it messages.
+
+## Proposed bring-up
+
+This section is a proposal. Each step is meant to be one hardware boot, compared
+against the trace:
+
+1. **SMU.** Message the SMU over the MP1 mailbox to power the graphics block and
+   disable GFXOFF, so graphics registers respond.
+2. **Memory, interrupts and SDMA.** GMC 9's system aperture and a VMID 0 GART,
+   the IH ring on an MSI-X vector, and one SDMA ring. The first milestone is an SDMA
+   fill of a carve-out buffer that signals a fence.
+3. **PSP and the graphics engines.** Load the CP, RLC and SDMA firmware through the
+   PSP into its trusted memory region, then start the graphics ring and one compute
+   queue and complete an end-of-pipe fence.
+4. **Per-process address spaces.** A VMID per context with four-level GPUVM page
+   tables.
+5. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
+   winsys replacing its libdrm_amdgpu calls, as
+   [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
+   vkinfo and the Graphite test then run unchanged.
+6. **Presentation.** Render into the firmware framebuffer, which is in the
+   carve-out, then flip by rewriting the display engine's surface address, without
+   porting amdgpu's display core. Mode changes wait for a display driver.
+
+Clock and power gating, video decode, RAS and GPU reset are left out; until reset
+exists, a hang needs a reboot.
+
+Architectural work this needs:
+
+- **A device-neutral GPU interface.** [gpu.capnp](../gpu.capnp) carries Venus
+  capsets, blob IDs and virtio flags. Contexts, memory objects, mappings, submission
+  and the [progress page](../../user-include/gpu/progress.h) should become a common
+  core, with device-specific parts beside it.
+- **Carve-out ownership.** The driver needs a physical pageset over the carve-out,
+  whose extent it learns from the GPU, and write-combined CPU mappings of it.
+- **Pinned system memory.** Buffers outside the carve-out need pages that stay
+  resident with known physical addresses for as long as the GPU can reach them.
+  Scattered pagesets are not pinned today.
+- **Firmware files.** linux-firmware ships them zstd-compressed, as `picasso_*.bin`,
+  `raven_*.bin` and `raven2_*.bin`; they need to be on the system volume in a form
+  the driver can read.
+- **Logs from hardware.** The laptop has no serial port or network driver, and a hung
+  GPU can take the screen with it. A log that survives a reboot is needed before the
+  steps that can hang.
