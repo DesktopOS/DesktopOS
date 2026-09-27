@@ -21,7 +21,12 @@ program_sources += {
   # The filter is a separate file so what is kept and dropped can be tested on the build machine,
   # like manifest policy and mount point naming. Boost.JSON's implementation unit is included for
   # the configuration file.
-  'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
+  'Logger': files(
+    'logger/logger.cpp',
+    'logger/filter.cpp',
+    'logger/keeper.cpp',
+    'loader/json.cpp',
+  ) + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
   'Console': files('console/console.cpp', 'console/screen.cpp') + console_input_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
@@ -72,8 +77,6 @@ program_sources += {
   # Machine statistics: one place that knows where each answer lives, so a program printing one
   # screen uses one schema rather than four. See services/stats.md.
   'Stats': files('stats/stats.cpp'),
-  # Copies the kernel's log to the home volume. See services/output.md.
-  'Journal': files('journal/journal.cpp'),
 }
 
 # The Console draws, so it links the window client library, and takes its font from the appearance
@@ -106,13 +109,12 @@ capnp_schemas += {
   'filesystem': 'services/filesystem.capnp',
   'vfs': 'services/vfs/vfs.capnp',
   'stats': 'services/stats/stats.capnp',
-  'journal': 'services/journal/journal.capnp',
 }
 
 # Channel logging uses the logger schema. Loader and Logger send their own
 # diagnostics directly to the debug port to avoid a service dependency cycle.
 program_schemas += {
-  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
+  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device', 'logger'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   # vfs and filesystem are needed to open a file, which the Console does for its cell font, at startup
@@ -149,7 +151,6 @@ program_schemas += {
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'service_registry', 'logger'],
-  'Journal': ['journal', 'service_registry', 'logger'],
 }
 
 # The icon names for the frame pictures and the pointer; see icons/meson.build.
@@ -193,7 +194,6 @@ service_programs += [
   'ArchiveFs',
   'Vfs',
   'Stats',
-  'Journal',
 ]
 
 # The manifests declaring what each service provides. The Loader reads them from the boot archive
@@ -210,7 +210,6 @@ service_manifests += files(
   'archivefs/archivefs.json',
   'vfs/vfs.json',
   'stats/stats.json',
-  'journal/journal.json',
   'power/power.json',
 )
 

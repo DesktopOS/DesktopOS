@@ -1,8 +1,8 @@
 # Boot command line
 
 The boot loader passes a command line to the kernel, which stores it for user-space
-configuration. The Loader interprets `log=` and `trace=` and propagates them to
-child environments.
+configuration. The Loader interprets `log=`, `trace=` and `keeplog=` and propagates
+them to child environments.
 
 | Boot option | Environment | Meaning |
 |---|---|---|
@@ -10,6 +10,7 @@ child environments.
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `keepconsole=1` | none | Keep drawing kernel output after a display driver takes the screen |
+| `keeplog=1` | none | Keep the log in `Logs/System.log` on the home volume; see [kept logs](../services/output.md#kept-logs) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `bootvolume=none` | none | Set by `tools/run.py --network`; the test suite expects no boot volume |
 

@@ -36,6 +36,8 @@
 #include <filesystem.rpc.h>
 #include <filesystem/name.h>
 #include <loader.rpc.h>
+#include <logger.capnp.h>
+#include <logger.rpc.h>
 #include <map>
 #include <memory>
 #include <optional>
@@ -75,10 +77,10 @@ constexpr const char *kNamespaceService = "vfs";
 // volume, it is the only program that knows drivers can now be read from it.
 constexpr const char *kDeviceService = "devices";
 
-// The service that keeps the kernel's log on the home volume. Started as soon as a volume can
-// supply it, before the drivers the volume adds and before the initial program, so a machine that
-// stops during either leaves a record. See services/output.md.
-constexpr const char *kJournalService = "journal";
+// The Logger, asked to keep the log on the home volume when the command line says keeplog=1. Asked
+// as soon as the volume is mounted, before the drivers it adds and before the initial program, so a
+// machine that stops during either leaves a record. See services/output.md.
+constexpr const char *kLoggerService = "logger";
 
 // The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
 // build namespace paths.
@@ -170,12 +172,13 @@ std::string commandLine() {
   return line;
 }
 
-// The command line words the loader interprets. Both are optional and distinguish absent from
-// empty: `trace=` means trace nothing, overriding an install whose system.boot settings trace
-// everything.
+// The command line words the loader interprets. `log` and `trace` distinguish absent from empty:
+// `trace=` means trace nothing, overriding an install whose system.boot settings trace everything.
+// `keepLog` is `keeplog=1`, which has the Logger keep the log; see services/output.md.
 struct BootRequest {
   std::optional<std::string> log;
   std::optional<std::string> trace;
+  bool keepLog = false;
 };
 
 // Words that are not `key=value`, and unknown keys, are ignored rather than rejected. A typo on the
@@ -205,6 +208,8 @@ BootRequest parseCommandLine(std::string_view line) {
       request.log = std::string(value);
     } else if (key == "trace") {
       request.trace = std::string(value);
+    } else if (key == "keeplog") {
+      request.keepLog = (value == "1");
     }
   }
 
@@ -769,6 +774,7 @@ public:
   // own threshold was set before the first line it said, which is before there was a service here
   // to hold anything.
   void setLogSpecification(const std::string &requested) { logRequest_ = requested; }
+  void setKeepLog(bool keep) { keepLog_ = keep; }
 
   // What the manifests in the boot archive declare, read once before anything runs.
   //
@@ -853,11 +859,28 @@ public:
       // Answers once the log file is chosen and holds everything logged so far. Kept open, like the
       // mount's own connection, for the life of the Loader. A warning rather than a failure: the
       // system runs without a kept log.
-      auto journalChannel = co_await connectTo(kJournalService, status);
-      if (journalChannel.isValid()) {
-        journal_ = desktop::base::Channel(journalChannel);
-      } else {
-        desktop::base::logWarning("Could not start the journal: %ld.", static_cast<long>(status));
+      // Answers once the file is chosen and holds everything logged so far. A warning rather than a
+      // failure: the system runs without a kept log.
+      if (keepLog_) {
+        auto loggerChannel = co_await connectTo(kLoggerService, status);
+        if (loggerChannel.isValid()) {
+          desktop::base::Channel logger(loggerChannel);
+          desktop::base::rpc::Client transport(executor_, logger.handle(),
+                                               desktop::rpc::Logger::kInterfaceId);
+          desktop::rpc::Logger::Client client(transport);
+          transport.start();
+
+          auto kept = co_await client.keepRequest().send();
+          if (!kept.ok()) {
+            desktop::base::logWarning("The logger could not keep the log: %ld.",
+                                      static_cast<long>(kept.status()));
+          }
+
+          transport.stop();
+        } else {
+          desktop::base::logWarning("Could not reach the logger to keep the log: %ld.",
+                                    static_cast<long>(status));
+        }
       }
 
       // Bind drivers the archive could not. The device manager's first pass only considered the
@@ -2040,12 +2063,12 @@ private:
   // Empty when the command line requested no level, the usual case; the system.log settings apply.
   std::string logRequest_;
 
+  // Whether the command line asked for the log to be kept. See kLoggerService.
+  bool keepLog_ = false;
+
   // Connections to the loader's own Loader interface, kept here since nothing else owns them.
   // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
-
-  // The journal's connection, held so the service knows it was wanted. See kJournalService.
-  desktop::base::Channel journal_;
 };
 
 // Defined out of line because each forwards to the loader with a session attached. None is a
@@ -2111,6 +2134,7 @@ int main(int, char *argv[], char *[]) {
   // that traces.
   service.setTraceCategories(request.trace.value_or(configuration.traceCategories));
   service.setLogSpecification(request.log.value_or(std::string()));
+  service.setKeepLog(request.keepLog);
 
   executor.spawn(service.bootstrap(std::move(configuration.initialProgram),
                                    std::move(configuration.environment)));

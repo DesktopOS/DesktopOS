@@ -1,5 +1,0 @@
-{
-  "program": "Journal",
-  "services": ["journal"],
-  "system": ["read-log"]
-}

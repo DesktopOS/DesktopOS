@@ -726,8 +726,6 @@ base_cpp_schemas = [
   'console',
   'stats',
   'power',
-  # logSync asks the Journal to store what the Logger wrote.
-  'journal',
   # spawn.cpp starts programs through the Loader and serves the started program's streams through
   # the console's Stream.
   'loader',

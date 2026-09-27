@@ -5,13 +5,10 @@
  *   Logging over a channel
  *   Desktop C++ Base Library
  **********************************************************/
-#include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
-#include <journal.capnp.h>
-#include <journal.rpc.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <memory>
@@ -91,9 +88,9 @@ public:
     sending_ = false;
   }
 
-  // A round trip to the Logger first: it handles one caller's messages in order, so once it
-  // answers, every line sent before has been written to the kernel's debug port, where the Journal
-  // reads.
+  // One round trip on the channel the lines went down. The Logger handles a channel's messages in
+  // order, so its answer comes after every earlier line is written and, on a boot keeping its log,
+  // stored.
   void sync() {
     if (sending_ || !reach()) {
       return;
@@ -152,39 +149,8 @@ private:
     executor.stop();
   }
 
-  // Opens the Journal each time rather than keeping it: this is rare, and a program that never
-  // syncs should not hold a channel to it.
   static base::Task syncing(base::Executor &executor, rpc::Logger::Client &logger) {
-    auto written = logger.levelOfRequest();
-    written.setTag("");
-    co_await written.send();
-
-    ChannelHandle journal;
-    auto bootstrap = base::bootstrapChannel();
-    if (bootstrap.isValid()) {
-      base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-      rpc::ServiceRegistry::Client registry(transport);
-      transport.start();
-
-      auto request = registry.openRequest();
-      request.setName("journal");
-      auto opened = co_await request.send();
-      if (opened.ok()) {
-        journal = opened.handles.service;
-      }
-
-      transport.stop();
-    }
-
-    if (journal.isValid()) {
-      base::Channel owned(journal);
-      base::rpc::Client transport(executor, owned.handle(), rpc::Journal::kInterfaceId);
-      rpc::Journal::Client client(transport);
-      transport.start();
-      co_await client.syncRequest().send();
-      transport.stop();
-    }
-
+    co_await logger.syncRequest().send();
     executor.stop();
   }
 

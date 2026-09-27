@@ -333,7 +333,7 @@ private:
   base::Async<bool> flushVolumes() {
     enterStage(::Power::Stage::FLUSHING);
 
-    // The kept log's last chance: nothing the Journal copies after the flush reaches the volume.
+    // The kept log's last chance: nothing the Logger copies after the flush reaches the volume.
     base::logSync();
 
     auto *namespaceTree = co_await reachNamespace();

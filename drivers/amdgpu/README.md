@@ -110,5 +110,6 @@ Architectural work this needs:
   the driver can read.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung
   GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
-  survives on the stick's data volume; each step that can hang should call
-  `logSync` first, so the lines saying what it was about to do are stored.
+  survives on the stick's data volume on a boot with `keeplog=1`; each step that can
+  hang should call `logSync` first, so the lines saying what it was about to do are
+  stored.

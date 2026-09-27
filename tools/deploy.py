@@ -9,6 +9,7 @@
     tools/deploy.py system    test --disk /dev/disk4           the system volume, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py log       test --disk /dev/disk4           what the loader and the system said on the last boot
+                                                               (the system's only after a boot with keeplog=1)
     tools/deploy.py log       test --disk /dev/disk4 --previous  the system's log from the boot before
 
 The build is named as tools/run.py names it, and is required: the test and production builds
@@ -54,7 +55,7 @@ COMMAND_LINE_PATH = "Desktop/System/CommandLine.txt"
 # see kernel/machine/pc/efi/loader.cpp.
 BOOT_LOG_PATH = "Desktop/System/BootLog.txt"
 
-# Where the Journal keeps the system's log, on the data volume, and the previous boot's. See services/output.md.
+# Where the Logger keeps the system's log, on the data volume, and the previous boot's. See services/output.md.
 SYSTEM_LOG_PATH = "/Logs/System.log"
 PREVIOUS_LOG_PATH = "/Logs/Previous.log"
 
@@ -350,7 +351,7 @@ def copy_region(source: str, source_offset: int, target: str, target_offset: int
 
 
 def system_log(identifier: str, entry: dict, previous: bool) -> bytes | None:
-    """The Journal's file, read off the stick's data partition, or None if it has none.
+    """The kept log, read off the stick's data partition, or None if it has none.
 
     The data volume is desktopfs, which macOS cannot mount, so the partition is read whole through the raw device.
     """
@@ -489,7 +490,8 @@ def main() -> int:
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if text is None and kept is None:
             raise SystemExit(
-                "deploy: the stick holds no log; the loader and the Journal write them as the machine boots."
+                "deploy: the stick holds no log; the loader writes one as the machine boots, and the Logger another"
+                " on a boot with keeplog=1."
             )
 
         if text is not None:

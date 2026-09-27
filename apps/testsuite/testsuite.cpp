@@ -434,9 +434,12 @@ static int useCommandLine() {
   return failures;
 }
 
-// The Journal keeps the kernel's log on the home volume, and logSync waits until this program's own
-// lines are in it. The kernel's copy is only for programs granted read-log, which this is not.
-static int useJournal() {
+static std::string bootOption(const char *name, const char *fallback);
+
+// With keeplog=1 the Logger keeps the kernel's log on the home volume, and logSync waits until this
+// program's own lines are in it; otherwise nothing is kept and logSync returns at once. Either way
+// the kernel's copy is only for programs granted read-log, which this is not.
+static int useKeptLog() {
   int failures = 0;
 
   char byte = 0;
@@ -453,7 +456,7 @@ static int useJournal() {
   uint64_t unique = 0;
   desktop::base::randomRead(&unique, sizeof(unique), -1);
   char marker[64];
-  snprintf(marker, sizeof(marker), "Journal marker %016llx",
+  snprintf(marker, sizeof(marker), "Kept-log marker %016llx",
            static_cast<unsigned long long>(unique));
   desktop::base::logInfo("%s.", marker);
   desktop::base::logSync();
@@ -467,8 +470,15 @@ static int useJournal() {
 
   std::string path(home, static_cast<size_t>(length));
   path = path.substr(0, path.rfind('/')) + "/Logs/System.log";
+  // Without keeplog there may be no file at all, or one from an earlier boot that did keep its log;
+  // either way it must not gain this line.
+  const bool keeping = bootOption("keeplog", "0") == "1";
   auto *file = fopen(path.c_str(), "r");
   if (!file) {
+    if (!keeping && (errno == ENOENT)) {
+      return failures;
+    }
+
     debugf("  opening %s failed (%d).\n", path.c_str(), errno);
     return failures + 1;
   }
@@ -481,8 +491,10 @@ static int useJournal() {
   }
   fclose(file);
 
-  if (text.find(marker) == std::string::npos) {
-    debugf("  %s does not hold the line logged before logSync.\n", path.c_str());
+  auto kept = text.find(marker) != std::string::npos;
+  if (kept != keeping) {
+    debugf("  %s %s the line logged before logSync.\n", path.c_str(),
+           kept ? "holds" : "does not hold");
     ++failures;
   }
 
@@ -15959,7 +15971,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("journal", useJournal)) {
+  if (auto result = runTest("kept log", useKeptLog)) {
     return result;
   }
 

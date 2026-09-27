@@ -35,4 +35,15 @@ interface Logger {
   # The level in force for a tag: its own rule or the default. Queried rather than assumed so
   # callers can skip formatting lines that will be dropped.
   levelOf @2 (tag :Text) -> (level :Level);
+
+  # Starts keeping the kernel's copy of the debug port in Logs/System.log on the home volume, moving
+  # the previous kept boot's file to Logs/Previous.log. The Loader calls this once the system volume
+  # is mounted, and only when the boot command line says keeplog=1. Answers once the file is chosen
+  # and holds everything so far. See services/output.md.
+  keep @3 () -> ();
+
+  # Answers once every line written before it on this channel is stored in the kept log, or at once
+  # when the log is not being kept. The lines of one channel are handled in order, so this also
+  # covers the caller's own earlier writes. Programs call it through logSync in <base/log.h>.
+  sync @4 () -> ();
 }

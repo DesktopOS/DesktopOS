@@ -1,4 +1,5 @@
 {
   "program": "Logger",
-  "services": ["logger"]
+  "services": ["logger"],
+  "system": ["read-log"]
 }

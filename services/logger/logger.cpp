@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "filter.h"
+#include "keeper.h"
 
 #include <base/executor.h>
 #include <base/log.h>
@@ -42,7 +43,7 @@ namespace {
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
 
 // Logger output target: the kernel debug port. The kernel keeps a copy of what reaches it, which
-// the Journal stores; see services/output.md.
+// the Keeper stores on a boot that asks; see services/output.md.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
   // logToPort rather than logTagged, which would apply a second filter with the wrong thresholds:
   // the filter above has already decided to keep this line.
@@ -65,6 +66,8 @@ desktop::base::LogLevel toLogLevel(::Level level) {
 
 class LoggerImplementation : public desktop::rpc::Logger::Service {
 public:
+  explicit LoggerImplementation(desktop::logger::Keeper &keeper) : keeper_(keeper) {}
+
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto parameters = context.params();
     auto tag = parameters.getTag();
@@ -104,10 +107,24 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled keep(KeepContext context) override {
+    co_await keeper_.keep();
+    context.reply();
+  }
+
+  desktop::base::rpc::Handled sync(SyncContext context) override {
+    if (keeper_.keeping()) {
+      co_await keeper_.sync();
+    }
+
+    context.reply();
+  }
+
   desktop::logger::Filter &filter() { return filter_; }
 
 private:
   desktop::logger::Filter filter_;
+  desktop::logger::Keeper &keeper_;
 };
 
 // This program's own lines, filtered and written like everything else it receives rather than
@@ -212,7 +229,9 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  LoggerImplementation service;
+  // Idle, with no thread, unless the Loader asks it to keep the log.
+  desktop::logger::Keeper keeper(executor.port());
+  LoggerImplementation service(keeper);
   Self = &service;
   desktop::base::setLogOperations(&kOwnOperations);
 
@@ -238,6 +257,8 @@ int main(int, char *argv[], char *[]) {
   ProviderImplementation provided(executor, service);
   desktop::rpc::Provider::Server server(executor, provider, provided);
   server.start();
-  executor.run();
+
+  // The only packets not belonging to a binding are the keeper's answers.
+  executor.run(desktop::logger::Keeper::resume);
   return 0;
 }

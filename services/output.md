@@ -6,7 +6,7 @@ caller. Keeping service diagnostics independent of the Console avoids dependency
 cycles while the display and terminal services start.
 
 ```text
-kernel diagnostics ------------------------> debug port --> kernel log ring --> Journal --> file
+kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=1)
 service/driver logs --> Logger -------------> debug port
 application stdout --> descriptor --> Stream --> Console window --> Compositor --> Display
 ```
@@ -54,29 +54,32 @@ or unwinder can prevent these later diagnostics from completing.
 The kernel keeps the most recent 1 MiB written to the debug port: its own
 diagnostics, every line the Logger kept, and what programs wrote there directly.
 `debugLogRead` in [debug.h](../common-include/base/system/debug.h) reads it by
-position, and requires the `read-log` right.
+position, and requires the `read-log` right, which only the Logger holds.
 
-The [Journal](journal/journal.cpp) is the one program that holds that right, and
-the place logs go once written. Today it copies them to `Logs/System.log` on the
-home volume, which on a USB stick is the data partition, moving the previous boot's
-file to `Logs/Previous.log`. It stores new text every second and at most 16 MiB per
-boot. The Loader starts it as soon as the system volume is mounted, before the
-drivers the volume adds and before the initial program; it chooses the file and
-stores everything so far before answering. The file therefore starts with the
-kernel's first line. A machine with no `/Home` keeps nothing.
+On a boot whose command line says `keeplog=1`, the Logger copies that text to
+`Logs/System.log` on the home volume, which on a USB stick is the data partition,
+moving the previous kept boot's file to `Logs/Previous.log`. A normal boot writes
+no log to any volume. The Loader asks for this with `Logger.keep` as soon as the
+system volume is mounted, before the drivers the volume adds and before the
+initial program, and the Logger answers once the file is chosen and holds
+everything so far, so the file starts with the kernel's first line. New text is
+stored every second, at most 16 MiB per boot. A machine with no `/Home` keeps
+nothing.
+
+The file is written on a thread of its own in the Logger,
+[keeper.cpp](logger/keeper.cpp), never on the executor's. Every program's first
+line waits for the executor's answer, including the file system's, so an executor
+waiting on a write could wait on a program waiting on it. The thread answers a
+waiting request by sending a packet keyed by the suspended coroutine to the
+executor's port, as the [ACPI service's](acpi/acpi.md) worker does.
 
 `logSync` in [log.h](../user-include/base/log.h) returns once the caller's earlier
-lines are stored: a round trip to the Logger, which handles a caller's messages in
-order, and then `Journal.sync`. A driver about to do something that may stop the
-machine calls it first, since a hang loses up to a second otherwise. Power calls
-it before flushing volumes, so a shutdown's own lines up to that stage are kept.
-
-The Journal is a separate service rather than a Logger target. The Logger starts
-from the boot archive before any volume exists, and every program's first line
-waits for its answer, so a Logger waiting on a file system could wait on a program
-waiting on it. The kernel's copy also holds lines that never passed through the
-Logger. Other destinations, such as a viewer or a network sink, belong in the
-Journal for the same reasons.
+lines are stored. It is one `Logger.sync` on the caller's channel: the Logger
+handles a channel's messages in order, so the earlier lines are written by then.
+Without `keeplog=1` the Logger answers at once. A driver about to do something that
+may stop the machine calls it first, since a hang loses up to a second otherwise.
+Power calls it before flushing volumes, so a shutdown's own lines up to that stage
+are kept.
 
 `tools/deploy.py log` prints the loader's log and the kept log from a USB stick;
 `tools/mkdesktopfs.py --read` extracts the file from any desktopfs image, such as
