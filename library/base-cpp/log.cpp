@@ -5,10 +5,13 @@
  *   Logging over a channel
  *   Desktop C++ Base Library
  **********************************************************/
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <journal.capnp.h>
+#include <journal.rpc.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <memory>
@@ -88,6 +91,20 @@ public:
     sending_ = false;
   }
 
+  // A round trip to the Logger first: it handles one caller's messages in order, so once it
+  // answers, every line sent before has been written to the kernel's debug port, where the Journal
+  // reads.
+  void sync() {
+    if (sending_ || !reach()) {
+      return;
+    }
+
+    sending_ = true;
+    executor_.spawn(syncing(executor_, *client_));
+    executor_.run();
+    sending_ = false;
+  }
+
   bool enabled(base::LogLevel level, const char *tag) {
     // Only this program's own tag is answered locally. Lines under another tag are sent and
     // filtered at the Logger, since the level for a tag this program does not own cannot be cached
@@ -135,6 +152,42 @@ private:
     executor.stop();
   }
 
+  // Opens the Journal each time rather than keeping it: this is rare, and a program that never
+  // syncs should not hold a channel to it.
+  static base::Task syncing(base::Executor &executor, rpc::Logger::Client &logger) {
+    auto written = logger.levelOfRequest();
+    written.setTag("");
+    co_await written.send();
+
+    ChannelHandle journal;
+    auto bootstrap = base::bootstrapChannel();
+    if (bootstrap.isValid()) {
+      base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
+      rpc::ServiceRegistry::Client registry(transport);
+      transport.start();
+
+      auto request = registry.openRequest();
+      request.setName("journal");
+      auto opened = co_await request.send();
+      if (opened.ok()) {
+        journal = opened.handles.service;
+      }
+
+      transport.stop();
+    }
+
+    if (journal.isValid()) {
+      base::Channel owned(journal);
+      base::rpc::Client transport(executor, owned.handle(), rpc::Journal::kInterfaceId);
+      rpc::Journal::Client client(transport);
+      transport.start();
+      co_await client.syncRequest().send();
+      transport.stop();
+    }
+
+    executor.stop();
+  }
+
   static base::Task levelOf(base::Executor &executor, rpc::Logger::Client &logger, std::string tag,
                             base::LogLevel &found) {
     auto request = logger.levelOfRequest();
@@ -170,7 +223,9 @@ void writeLine(base::LogLevel level, const char *tag, const char *message, size_
 
 bool enabledLine(base::LogLevel level, const char *tag) { return logging().enabled(level, tag); }
 
-constexpr base::LogOperations kOperations = {writeLine, enabledLine};
+void syncLines() { logging().sync(); }
+
+constexpr base::LogOperations kOperations = {writeLine, enabledLine, syncLines};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor provides that timing, and only stores one pointer.

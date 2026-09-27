@@ -75,6 +75,11 @@ constexpr const char *kNamespaceService = "vfs";
 // volume, it is the only program that knows drivers can now be read from it.
 constexpr const char *kDeviceService = "devices";
 
+// The service that keeps the kernel's log on the home volume. Started as soon as a volume can
+// supply it, before the drivers the volume adds and before the initial program, so a machine that
+// stops during either leaves a record. See services/output.md.
+constexpr const char *kJournalService = "journal";
+
 // The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
 // build namespace paths.
 constexpr std::string_view kLibrariesName = "Libraries";
@@ -844,6 +849,16 @@ public:
       // Needed only for the activation it carried, so it is closed at the end of this scope. The
       // loader opens its own namespace connection whenever it starts a program from the volume.
       desktop::base::Channel mounted(namespaceChannel);
+
+      // Answers once the log file is chosen and holds everything logged so far. Kept open, like the
+      // mount's own connection, for the life of the Loader. A warning rather than a failure: the
+      // system runs without a kept log.
+      auto journalChannel = co_await connectTo(kJournalService, status);
+      if (journalChannel.isValid()) {
+        journal_ = desktop::base::Channel(journalChannel);
+      } else {
+        desktop::base::logWarning("Could not start the journal: %ld.", static_cast<long>(status));
+      }
 
       // Bind drivers the archive could not. The device manager's first pass only considered the
       // archive's drivers; the rest are on the volume just mounted, and this tells it so.
@@ -2028,6 +2043,9 @@ private:
   // Connections to the loader's own Loader interface, kept here since nothing else owns them.
   // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
+
+  // The journal's connection, held so the service knows it was wanted. See kJournalService.
+  desktop::base::Channel journal_;
 };
 
 // Defined out of line because each forwards to the loader with a session attached. None is a

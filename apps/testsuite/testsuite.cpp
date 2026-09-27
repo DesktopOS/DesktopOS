@@ -434,6 +434,61 @@ static int useCommandLine() {
   return failures;
 }
 
+// The Journal keeps the kernel's log on the home volume, and logSync waits until this program's own
+// lines are in it. The kernel's copy is only for programs granted read-log, which this is not.
+static int useJournal() {
+  int failures = 0;
+
+  char byte = 0;
+  uint64_t start = 0;
+  size_t copied = 0;
+  failures += desktop::base::debugLogRead(desktop::base::systemHandle(), 0, &byte, 1, &start,
+                                          &copied) == desktop::SystemCallError::kSuccess;
+
+  // A line the log cannot already hold, and nothing to look for if this boot's level drops it.
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
+    return failures;
+  }
+
+  uint64_t unique = 0;
+  desktop::base::randomRead(&unique, sizeof(unique), -1);
+  char marker[64];
+  snprintf(marker, sizeof(marker), "Journal marker %016llx",
+           static_cast<unsigned long long>(unique));
+  desktop::base::logInfo("%s.", marker);
+  desktop::base::logSync();
+
+  char home[PATH_MAX];
+  auto length = readlink("/Home", home, sizeof(home) - 1);
+  if (length <= 0) {
+    debugf("  /Home is not a link (%d).\n", errno);
+    return failures + 1;
+  }
+
+  std::string path(home, static_cast<size_t>(length));
+  path = path.substr(0, path.rfind('/')) + "/Logs/System.log";
+  auto *file = fopen(path.c_str(), "r");
+  if (!file) {
+    debugf("  opening %s failed (%d).\n", path.c_str(), errno);
+    return failures + 1;
+  }
+
+  std::string text;
+  char buffer[4096];
+  size_t count = 0;
+  while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+    text.append(buffer, count);
+  }
+  fclose(file);
+
+  if (text.find(marker) == std::string::npos) {
+    debugf("  %s does not hold the line logged before logSync.\n", path.c_str());
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Creates and fills a pageset with a recognizable pattern. Reuses the reservation on subsequent
 // calls so the caller can release all mappings together.
 static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
@@ -15901,6 +15956,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("command line", useCommandLine)) {
+    return result;
+  }
+
+  if (auto result = runTest("journal", useJournal)) {
     return result;
   }
 

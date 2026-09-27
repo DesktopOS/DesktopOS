@@ -733,6 +733,24 @@ class Volume:
 
         return self.faults
 
+    def file(self, path: str) -> bytes:
+        """A file's contents, by absolute path, with names matched as the volume matches them."""
+        number = OBJECT_ROOT
+        parts = [part for part in path.split("/") if part]
+        for index, part in enumerate(parts):
+            wanted = TYPE_FILE if index == len(parts) - 1 else TYPE_DIRECTORY
+            found = [(obj, kind) for name, obj, kind, _ in self.entries(number) if fold(name) == fold(part)]
+            if not found or found[0][1] != wanted:
+                raise SystemExit(f"mkdesktopfs: the volume holds no file {path}")
+            number = found[0][0]
+
+        header = self.header(number)
+        (_, flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+        if flags & FLAG_COMPRESSED:
+            raise SystemExit(f"mkdesktopfs: {path} is compressed, which this does not read")
+
+        return self.read(header)
+
     def show(self) -> None:
         print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
@@ -763,11 +781,17 @@ def main() -> int:
     parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
     parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
     parser.add_argument(
+        "--read",
+        nargs=2,
+        metavar=("IMAGE", "PATH"),
+        help="write one file of an image to standard output instead of writing one",
+    )
+    parser.add_argument(
         "--offset",
         type=int,
         default=None,
         metavar="BYTES",
-        help="where the volume begins in what --check or --list was given, for looking inside a"
+        help="where the volume begins in what --check, --list or --read was given, for looking inside a"
         " disk rather than at a volume of its own",
     )
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
@@ -830,8 +854,8 @@ def main() -> int:
     )
     options = parser.parse_args()
 
-    if options.check or options.list:
-        name = options.check or options.list
+    if options.check or options.list or options.read:
+        name = options.check or options.list or options.read[0]
         with open(name, "rb") as handle:
             data = handle.read()
 
@@ -846,6 +870,10 @@ def main() -> int:
 
         if options.list:
             volume.show()
+            return 0
+
+        if options.read:
+            sys.stdout.buffer.write(volume.file(options.read[1]))
             return 0
 
         complaints = volume.check()

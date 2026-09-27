@@ -41,7 +41,8 @@ namespace {
 
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
 
-// Logger output target: the kernel debug port. File logging is unsupported.
+// Logger output target: the kernel debug port. The kernel keeps a copy of what reaches it, which
+// the Journal stores; see services/output.md.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
   // logToPort rather than logTagged, which would apply a second filter with the wrong thresholds:
   // the filter above has already decided to keep this line.
@@ -122,7 +123,7 @@ bool keepsOwnLine(desktop::base::LogLevel level, const char *tag) {
   return !Self || Self->filter().keeps(level, tag ? tag : "");
 }
 
-constexpr desktop::base::LogOperations kOwnOperations = {writeOwnLine, keepsOwnLine};
+constexpr desktop::base::LogOperations kOwnOperations = {writeOwnLine, keepsOwnLine, nullptr};
 
 // Each connect carries one caller's channel. The channel identifies the caller, which would allow
 // per-caller levels later.

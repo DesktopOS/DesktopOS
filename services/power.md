@@ -15,7 +15,7 @@ when it starts and reported through `watch` as `stageChanged`.
 |---|---|
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` waits for apps to exit, ends the rest, and waits for their memory to be freed. |
-| `flushing` | `Vfs.flush` writes every mounted volume to its device and waits for the device. |
+| `flushing` | `logSync` has the [Journal](output.md#kept-logs) store the log so far, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
 | `stopping` | `Acpi.powerOff` or `Acpi.reset` if there is firmware, then `systemPower` if that did not stop the machine. |
 
 **Only apps are ended.** Volumes are safe to flush once no program is writing to

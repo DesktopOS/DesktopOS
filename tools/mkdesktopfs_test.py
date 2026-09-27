@@ -125,6 +125,14 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(volume.read(volume.header(inside["one"][0])), b"first")
         self.assertEqual(volume.read(volume.header(inside["two"][0])), b"second")
 
+    def test_a_file_is_found_by_path_as_the_volume_matches_names(self) -> None:
+        volume = self.build(entries=[("/Logs/System.log", self.file(b"kept"))])
+        self.assertEqual(volume.file("/logs/SYSTEM.LOG"), b"kept")
+        with self.assertRaises(SystemExit):
+            volume.file("/Logs/Previous.log")
+        with self.assertRaises(SystemExit):
+            volume.file("/Logs")
+
     def test_a_file_larger_than_one_node_round_trips(self) -> None:
         # Past FANOUT blocks, so the object has two levels and the walk descends twice. This is the
         # case a one-level tree passes and a wrong shift does not.

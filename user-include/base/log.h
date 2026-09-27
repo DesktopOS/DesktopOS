@@ -185,6 +185,10 @@ struct LogOperations {
   // Whether a line at this level would be kept, so callers can skip formatting discarded lines.
   // Tables that do not filter return true.
   bool (*enabled)(LogLevel level, const char *tag);
+
+  // Returns once every line this program wrote before the call is stored; see logSync. Null in a
+  // table with nowhere to store them.
+  void (*sync)();
 };
 
 // Installs the table; whatever provides logging does this once before use. Null uninstalls, which
@@ -217,4 +221,11 @@ Export void setLogThreshold(const char *specification);
 
 // Whether a line at this level would be kept. Worth checking before building an expensive message.
 Export bool logEnabled(LogLevel level);
+
+// Returns once every line this program logged before the call is stored durably by the Journal, or
+// once it is clear there is nowhere to store it. For a program about to do something that may stop
+// the machine, such as a driver's first command to a device, so its lines explaining what it was
+// about to do survive. Costs a round trip to the Logger and a flush of the log file. See
+// services/output.md.
+Export void logSync();
 } // namespace desktop::base

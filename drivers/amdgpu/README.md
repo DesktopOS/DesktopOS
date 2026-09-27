@@ -109,5 +109,6 @@ Architectural work this needs:
   `raven_*.bin` and `raven2_*.bin`; they need to be on the system volume in a form
   the driver can read.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung
-  GPU can take the screen with it. A log that survives a reboot is needed before the
-  steps that can hang.
+  GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
+  survives on the stick's data volume; each step that can hang should call
+  `logSync` first, so the lines saying what it was about to do are stored.

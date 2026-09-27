@@ -72,6 +72,8 @@ program_sources += {
   # Machine statistics: one place that knows where each answer lives, so a program printing one
   # screen uses one schema rather than four. See services/stats.md.
   'Stats': files('stats/stats.cpp'),
+  # Copies the kernel's log to the home volume. See services/output.md.
+  'Journal': files('journal/journal.cpp'),
 }
 
 # The Console draws, so it links the window client library, and takes its font from the appearance
@@ -104,6 +106,7 @@ capnp_schemas += {
   'filesystem': 'services/filesystem.capnp',
   'vfs': 'services/vfs/vfs.capnp',
   'stats': 'services/stats/stats.capnp',
+  'journal': 'services/journal/journal.capnp',
 }
 
 # Channel logging uses the logger schema. Loader and Logger send their own
@@ -146,6 +149,7 @@ program_schemas += {
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'service_registry', 'logger'],
+  'Journal': ['journal', 'service_registry', 'logger'],
 }
 
 # The icon names for the frame pictures and the pointer; see icons/meson.build.
@@ -189,6 +193,7 @@ service_programs += [
   'ArchiveFs',
   'Vfs',
   'Stats',
+  'Journal',
 ]
 
 # The manifests declaring what each service provides. The Loader reads them from the boot archive
@@ -205,6 +210,7 @@ service_manifests += files(
   'archivefs/archivefs.json',
   'vfs/vfs.json',
   'stats/stats.json',
+  'journal/journal.json',
   'power/power.json',
 )
 

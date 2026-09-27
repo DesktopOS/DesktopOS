@@ -96,6 +96,13 @@ void logToDebugPort() { Installed = nullptr; }
 
 const LogOperations *logOperations() { return Installed; }
 
+void logSync() {
+  const auto *operations = Installed;
+  if (operations && operations->sync) {
+    operations->sync();
+  }
+}
+
 void setLogTag(const char *tag) { Tag = tag; }
 
 const char *logTag() { return Tag; }

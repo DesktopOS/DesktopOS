@@ -8,7 +8,8 @@
     tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py system    test --disk /dev/disk4           the system volume, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
-    tools/deploy.py log       test --disk /dev/disk4           what the loader said on its last boot
+    tools/deploy.py log       test --disk /dev/disk4           what the loader and the system said on the last boot
+    tools/deploy.py log       test --disk /dev/disk4 --previous  the system's log from the boot before
 
 The build is named as tools/run.py names it, and is required: the test and production builds
 differ in what the machine reports while booting, and a silent default risks writing the wrong
@@ -35,6 +36,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from mkdesktopfs import Volume
 from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
 
 # The files the EFI loader reads, which must be updated together, relative to the EFI system partition. BOOTX64.EFI and
@@ -51,6 +53,10 @@ COMMAND_LINE_PATH = "Desktop/System/CommandLine.txt"
 # Where the EFI loader records what it found. A machine whose debug port decodes nothing has no other way to report it;
 # see kernel/machine/pc/efi/loader.cpp.
 BOOT_LOG_PATH = "Desktop/System/BootLog.txt"
+
+# Where the Journal keeps the system's log, on the data volume, and the previous boot's. See services/output.md.
+SYSTEM_LOG_PATH = "/Logs/System.log"
+PREVIOUS_LOG_PATH = "/Logs/Previous.log"
 
 # Files macOS leaves on a volume it mounted, removed before the stick is used to boot. The loader opens files by name
 # and never reads directories, so they are harmless but untidy.
@@ -343,6 +349,34 @@ def copy_region(source: str, source_offset: int, target: str, target_offset: int
     )
 
 
+def system_log(identifier: str, entry: dict, previous: bool) -> bytes | None:
+    """The Journal's file, read off the stick's data partition, or None if it has none.
+
+    The data volume is desktopfs, which macOS cannot mount, so the partition is read whole through the raw device.
+    """
+    block = 1024 * 1024
+    quiesce(identifier)
+    result = subprocess.run(
+        [
+            "sudo",
+            "dd",
+            f"if={raw(identifier)}",
+            f"bs={block}",
+            f"iseek={entry['offset'] // block}",
+            f"count={entry['size'] // block}",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit("deploy: reading the data partition failed:\n" + result.stderr.decode(errors="replace"))
+
+    try:
+        return Volume(result.stdout).file(PREVIOUS_LOG_PATH if previous else SYSTEM_LOG_PATH)
+    except SystemExit:
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
@@ -357,6 +391,7 @@ def main() -> int:
     parser.add_argument("--command-line", default="", help="the kernel command line, for boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
     parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
+    parser.add_argument("--previous", action="store_true", help="for log, the system's log from the boot before")
     options = parser.parse_args()
 
     if options.image and options.action not in ("write", "update"):
@@ -443,17 +478,25 @@ def main() -> int:
     if options.action == "log":
         # Read from the stick rather than the build, since the point is what the machine wrote.
         text = None
-        with esp(identifier) as point:
-            written = os.path.join(point, BOOT_LOG_PATH)
-            if os.path.exists(written):
-                with open(written, "rb") as log:
-                    text = log.read()
+        if not options.previous:
+            with esp(identifier) as point:
+                written = os.path.join(point, BOOT_LOG_PATH)
+                if os.path.exists(written):
+                    with open(written, "rb") as log:
+                        text = log.read()
 
+        kept = system_log(identifier, partition(directory, "desktopfs", "Data"), options.previous)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
-        if text is None:
-            raise SystemExit("deploy: the stick holds no boot log; it is written by the loader as it starts.")
+        if text is None and kept is None:
+            raise SystemExit(
+                "deploy: the stick holds no log; the loader and the Journal write them as the machine boots."
+            )
 
-        sys.stdout.write(text.decode("ascii", "replace"))
+        if text is not None:
+            sys.stdout.write("== The loader's log ==\n" + text.decode("ascii", "replace") + "\n")
+        if kept is not None:
+            which = "previous boot's" if options.previous else "system's"
+            sys.stdout.write(f"== The {which} log ==\n" + kept.decode("utf-8", "replace"))
         return 0
 
     line = options.command_line
