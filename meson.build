@@ -1402,6 +1402,29 @@ foreach name : font_files
   desktop_inputs += files('fonts' / name)
 endforeach
 
+# The GPU firmware drivers hand to their devices, which drivers/amdgpu reads at
+# /Desktop/Firmware/amdgpu, with the license its redistribution requires beside it. x86-64 only,
+# since the only chips it serves are integrated in x86 processors. firmware/README.md records each
+# file's source.
+if arch == 'x86_64'
+  foreach name : [
+    'picasso_asd.bin',
+    'picasso_ce.bin',
+    'picasso_gpu_info.bin',
+    'picasso_me.bin',
+    'picasso_mec.bin',
+    'picasso_mec2.bin',
+    'picasso_pfp.bin',
+    'picasso_rlc.bin',
+    'picasso_rlc_am4.bin',
+    'picasso_sdma.bin',
+    'LICENSE.amdgpu',
+  ]
+    desktop_command += ['--entry', '/Firmware/amdgpu/' + name, files('firmware/amdgpu' / name)[0]]
+    desktop_inputs += files('firmware/amdgpu' / name)
+  endforeach
+endif
+
 # Every toybox command, linked to the single binary containing them all, as upstream installs a
 # multicall binary. The shell finds the link on PATH, the Loader follows it to the image, and the
 # image reads its name from argv[0]. The shell needs no list of commands.

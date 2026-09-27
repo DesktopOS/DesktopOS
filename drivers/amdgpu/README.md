@@ -7,8 +7,9 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 ## Current behavior
 
-The driver identifies the chip, reports the state firmware left it in, and asks the
-SMU what it is running. Its only register writes are the SMU's mailbox. On binding it:
+The driver identifies the chip, reports the state firmware left it in, asks the SMU
+what it is running, reads the firmware the PSP will load, and maps the carve-out. Its
+only register writes are the SMU's mailbox. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -24,6 +25,22 @@ SMU what it is running. Its only register writes are the SMU's mailbox. On bindi
    mailbox handshake, in [smu.cpp](smu.cpp), is amdgpu's `smu10_smumgr.c`: wait for
    the previous response, clear it, write any argument, write the message, and wait
    for the new response, each wait bounded at 100 ms.
+5. Reads the firmware the PSP will load from `/Desktop/Firmware/amdgpu`: ASD, SDMA,
+   CE, PFP, ME, both MECs and the RLC, whose file depends on the package; see
+   [firmware/README.md](../../firmware/README.md). Each file must pass amdgpu's one
+   check, that its header's size is the file's, and hold its image within it. The
+   versions are logged. Only Picasso's files are installed, so a Raven or Raven2 logs
+   that its files are missing.
+6. Maps the whole carve-out write-combining, as amdgpu maps the GPU's memory for the
+   CPU, through a physical pageset at the location the memory controller reports; the
+   manifest grants `physical-memory` for it. The kernel must not also allocate the
+   carve-out. It does not on the Ryzen 5 PRO 3500U: the EFI loader passes the kernel
+   only conventional, boot-services and loader memory, the types Linux counts as RAM,
+   and Linux's memory map there shows no RAM in the carve-out. Nothing checks this at
+   run time; the kernel has no call that reports whether a range is RAM. The driver
+   checks CPU access by writing 64 bytes 1 GiB in, reading them back, and restoring
+   what was there, far from the firmware framebuffer at the start and the PSP's
+   region at the end.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -78,6 +95,9 @@ clock range of 200 to 1200 MHz; each answer came within about 150 polls of the
 response register. This driver's queries (commit `2ea2f90f`) returned the same four
 values on the same machine.
 
+The firmware files' versions match those amdgpu reported in debugfs: ASD `210000ed`,
+SDMA `a9`, CE `50`, PFP `c3`, ME `a7`, MEC and MEC2 `1d8`, and RLC `6f`.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -127,14 +147,9 @@ Architectural work this needs:
   capsets, blob IDs and virtio flags. Contexts, memory objects, mappings, submission
   and the [progress page](../../user-include/gpu/progress.h) should become a common
   core, with device-specific parts beside it.
-- **Carve-out ownership.** The driver needs a physical pageset over the carve-out,
-  whose extent it learns from the GPU, and write-combined CPU mappings of it.
 - **Pinned system memory.** Buffers outside the carve-out need pages that stay
   resident with known physical addresses for as long as the GPU can reach them.
   Scattered pagesets are not pinned today.
-- **Firmware files.** linux-firmware ships them zstd-compressed, as `picasso_*.bin`,
-  `raven_*.bin` and `raven2_*.bin`; they need to be on the system volume in a form
-  the driver can read.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung
   GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on the stick's data volume on a boot with `keeplog=1`; each step that can

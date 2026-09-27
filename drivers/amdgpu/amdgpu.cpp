@@ -5,6 +5,7 @@
  *   AMD GPU driver
  *   Desktop Drivers
  **********************************************************/
+#include "firmware.h"
 #include "registers.h"
 #include "smu.h"
 
@@ -18,6 +19,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
@@ -47,15 +49,33 @@ constexpr uint32_t kRaven2Revision = 8;
 struct Chip {
   uint16_t device;
   const char *name;
+  // The prefix linux-firmware gives this chip's files.
+  const char *firmware;
   const IpBases *bases;
 };
 
 // Device IDs amdgpu gives CHIP_RAVEN, whose variants it tells apart by device ID and strap
 // revision.
 constexpr Chip kChips[] = {
-    {0x15dd, "Raven", &kVega10Bases},
-    {0x15d8, "Picasso", &kVega10Bases},
+    {0x15dd, "Raven", "raven", &kVega10Bases},
+    {0x15d8, "Picasso", "picasso", &kVega10Bases},
 };
+constexpr Chip kRaven2 = {0x15dd, "Raven2", "raven2", &kVega10Bases};
+
+// The firmware the PSP loads, in the order amdgpu loads it, by linux-firmware's file names. The RLC
+// is named separately, since its file depends on the package; see rlcFirmware.
+constexpr const char *kFirmwareNames[] = {"asd", "sdma", "ce", "pfp", "me", "mec", "mec2"};
+
+// A Picasso in an AM4 socket takes a different RLC image, which amdgpu's
+// gfx_v9_0_init_rlc_microcode recognizes by PCI revision.
+bool isAm4Picasso(uint8_t revision) {
+  return ((revision >= 0xc8) && (revision <= 0xcf)) || ((revision >= 0xd8) && (revision <= 0xdf));
+}
+
+// Where a carve-out's CPU access is checked: far from the firmware framebuffer at its start and the
+// region amdgpu gives the PSP at its end.
+constexpr uint64_t kCarveOutProbe = 1ull << 30;
+constexpr size_t kProbeBytes = 64;
 
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -112,6 +132,8 @@ public:
 
     report();
     querySmu();
+    readFirmware();
+    mapCarveOut();
 
     auto pair = base::Channel::create();
     provider_ = std::move(pair.first);
@@ -186,6 +208,76 @@ private:
 
   void dump(const Register &reg) const { base::logInfo("  %-24s %08x", reg.name, read(reg)); }
 
+  // Reads and checks the firmware the PSP will load, logging each version. Nothing is loaded yet.
+  void readFirmware() {
+    std::string prefix = variant().firmware;
+    std::vector<std::string> names(std::begin(kFirmwareNames), std::end(kFirmwareNames));
+    names.push_back(((prefix == "picasso") && isAm4Picasso(pciRevision_)) ? "rlc_am4" : "rlc");
+
+    std::string versions;
+    for (const auto &name : names) {
+      auto firmware = Firmware::read(prefix, name);
+      if (!firmware.valid()) {
+        base::logError("Not using %s: %s.", firmware.path().c_str(), firmware.error().c_str());
+        firmware_.clear();
+        return;
+      }
+
+      char entry[64];
+      snprintf(entry, sizeof(entry), "%s%s %x", versions.empty() ? "" : ", ", name.c_str(),
+               firmware.version());
+      versions += entry;
+      firmware_.push_back(std::move(firmware));
+    }
+
+    base::logInfo("Firmware from %s: %s.", kFirmwareDirectory, versions.c_str());
+  }
+
+  // Maps the frame buffer carve-out write-combining, as amdgpu maps the GPU's memory for the CPU,
+  // then checks one write reads back. The check saves and restores what it overwrites, at an offset
+  // nothing uses yet; see kCarveOutProbe.
+  void mapCarveOut() {
+    auto memory = frameBuffer();
+    if (memory.size <= kCarveOutProbe + kProbeBytes) {
+      base::logError("The carve-out is %llu MiB, too small to check at %llu MiB.",
+                     static_cast<unsigned long long>(memory.size >> 20),
+                     static_cast<unsigned long long>(kCarveOutProbe >> 20));
+      return;
+    }
+
+    try {
+      carveOutPages_ =
+          base::Pageset::createPhysical(base::systemHandle(), memory.physical, memory.size);
+      carveOutMapping_ = base::Vmar::reserve(kCurrentAddressSpace, memory.size);
+      carveOut_ = reinterpret_cast<volatile uint8_t *>(
+          carveOutMapping_.map(carveOutPages_, memory.size, MemoryPermissions::kReadWrite,
+                               MemoryCache::kWriteCombining, 0, carveOutMapping_.start()));
+    } catch (const std::exception &thrown) {
+      base::logError("Could not map the carve-out: %s.", thrown.what());
+      return;
+    }
+
+    auto *probe = const_cast<uint8_t *>(carveOut_ + kCarveOutProbe);
+    uint8_t saved[kProbeBytes];
+    uint8_t pattern[kProbeBytes];
+    uint8_t back[kProbeBytes];
+    for (size_t i = 0; i < kProbeBytes; ++i) {
+      pattern[i] = static_cast<uint8_t>(0xa5 ^ i);
+    }
+
+    memcpy(saved, probe, kProbeBytes);
+    memcpy(probe, pattern, kProbeBytes);
+    asm volatile("sfence" ::: "memory");
+    memcpy(back, probe, kProbeBytes);
+    memcpy(probe, saved, kProbeBytes);
+    asm volatile("sfence" ::: "memory");
+
+    base::logInfo("Mapped the %llu MiB carve-out write-combining; a write at %llu MiB %s.",
+                  static_cast<unsigned long long>(memory.size >> 20),
+                  static_cast<unsigned long long>(kCarveOutProbe >> 20),
+                  memcmp(back, pattern, kProbeBytes) ? "did not read back" : "read back");
+  }
+
   // The first messages to the hardware: the SMU's firmware version, the interface it offers the
   // driver, and the graphics clock range, the queries amdgpu starts with. None changes the SMU's
   // state. Synced first, so a hang leaves the lines before it.
@@ -219,27 +311,45 @@ private:
 
   // What firmware left: the chip, where its memory is, and whether its engines and the processors
   // it needs for power-up are running.
-  void report() const {
-    auto strap = read(kRccDev0Epf0Strap0);
-    auto revision = (strap & kStrapRevisionMask) >> kStrapRevisionShift;
-    auto variant = (revision >= kRaven2Revision) ? "Raven2" : chip_->name;
-    base::logInfo("Took %s: %s (%04x, PCI revision %02x, strap revision %u), %llu KiB of "
-                  "registers.",
-                  name_.c_str(), variant, device_, pciRevision_, revision,
-                  static_cast<unsigned long long>(registerSize_ / 1024));
+  // The Raven variant, which the strap revision tells apart from the device ID's.
+  uint32_t strapRevision() const {
+    return (read(kRccDev0Epf0Strap0) & kStrapRevisionMask) >> kStrapRevisionShift;
+  }
 
-    // The frame buffer's range in the GPU's own address space, and where it is in physical memory.
-    // On an APU it is a carve-out of system memory the processor reaches directly.
+  const Chip &variant() const { return (strapRevision() >= kRaven2Revision) ? kRaven2 : *chip_; }
+
+  // The frame buffer's range in the GPU's own address space, and where it is in physical memory.
+  // On an APU it is a carve-out of system memory the processor reaches directly.
+  struct FrameBuffer {
+    uint64_t gpu = 0;
+    uint64_t physical = 0;
+    uint64_t size = 0;
+  };
+
+  FrameBuffer frameBuffer() const {
+    FrameBuffer found;
     auto base = uint64_t{read(kMcVmFbLocationBase) & kFbLocationMask} << kFbLocationShift;
     auto top = uint64_t{read(kMcVmFbLocationTop) & kFbLocationMask} << kFbLocationShift;
-    auto physical = uint64_t{read(kGcMcVmFbOffset)} << kFbLocationShift;
+    found.gpu = base;
+    found.physical = uint64_t{read(kGcMcVmFbOffset)} << kFbLocationShift;
+    found.size = (top >= base) ? top - base + (uint64_t{1} << kFbLocationShift) : 0;
+    return found;
+  }
+
+  void report() const {
+    base::logInfo("Took %s: %s (%04x, PCI revision %02x, strap revision %u), %llu KiB of "
+                  "registers.",
+                  name_.c_str(), variant().name, device_, pciRevision_, strapRevision(),
+                  static_cast<unsigned long long>(registerSize_ / 1024));
+
+    auto memory = frameBuffer();
     auto megabytes = uint64_t{read(kRccConfigMemsize)};
-    auto size = (top >= base) ? top - base + (uint64_t{1} << kFbLocationShift) : 0;
     base::logInfo("Frame buffer: %llu MiB at GPU %llx, physical %llx-%llx%s.",
-                  static_cast<unsigned long long>(size >> 20),
-                  static_cast<unsigned long long>(base), static_cast<unsigned long long>(physical),
-                  static_cast<unsigned long long>(physical + size - 1),
-                  (size == (megabytes << 20)) ? "" : " (differs from RCC_CONFIG_MEMSIZE)");
+                  static_cast<unsigned long long>(memory.size >> 20),
+                  static_cast<unsigned long long>(memory.gpu),
+                  static_cast<unsigned long long>(memory.physical),
+                  static_cast<unsigned long long>(memory.physical + memory.size - 1),
+                  (memory.size == (megabytes << 20)) ? "" : " (differs from RCC_CONFIG_MEMSIZE)");
 
     for (const auto *reg :
          {&kRccConfigMemsize, &kRccDev0Epf0Strap0, &kMcVmFbLocationBase, &kMcVmFbLocationTop,
@@ -258,6 +368,10 @@ private:
   volatile uint8_t *registers_ = nullptr;
   size_t registerSize_ = 0;
   Mmio mmio_;
+  std::vector<Firmware> firmware_;
+  base::Pageset carveOutPages_;
+  base::Vmar carveOutMapping_;
+  volatile uint8_t *carveOut_ = nullptr;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;
