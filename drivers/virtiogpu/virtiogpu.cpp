@@ -218,6 +218,10 @@ struct BoundDevice {
   uint32_t generation = 0;
   uint32_t resourceId = kNoResource;
 
+  // Whether Display.blank turned the picture off. The scanout then names no resource, and flushes
+  // send nothing.
+  bool blanked = false;
+
   // Present only when the PCI function negotiated the complete Venus transport. The aperture is
   // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
   bool accelerated = false;
@@ -711,10 +715,38 @@ desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device
                                    sizeof(desktop::virtiogpu::Header));
 }
 
+// Copies a rectangle of the framebuffer to the device and shows it. The caller holds the display
+// lock and has clipped the rectangle to the mode.
+//
+// Two commands: the pixels are in this process's memory while the device's copy of the resource is
+// elsewhere, so transfer copies the rectangle and flush displays the resource. Skipping the
+// transfer would show the previous frame.
+desktop::base::Async<bool> show(Commands &commands, BoundDevice &device, uint32_t x, uint32_t y,
+                                uint32_t width, uint32_t height) {
+  auto &transfer =
+      commands.as<desktop::virtiogpu::TransferToHost2d>(desktop::virtiogpu::kCmdTransferToHost2d);
+  transfer.rect = {x, y, width, height};
+  transfer.offset =
+      static_cast<uint64_t>(y) * device.stride + static_cast<uint64_t>(x) * kBytesPerPixel;
+  transfer.resourceId = device.resourceId;
+
+  if (!co_await commands.send(sizeof(transfer), sizeof(desktop::virtiogpu::Header))) {
+    co_return false;
+  }
+
+  auto &shown =
+      commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
+  shown.rect = {x, y, width, height};
+  shown.resourceId = device.resourceId;
+
+  co_return co_await commands.send(sizeof(shown), sizeof(desktop::virtiogpu::Header));
+}
+
 // Points the scanout at a new resource of the given size over the existing framebuffer.
 //
 // Uses the other resource ID: created, backed and shown before the old one is destroyed, so the
-// scanout never names nothing.
+// scanout never names a destroyed resource. A blanked display is left blank; unblanking shows the
+// new resource.
 desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint32_t width,
                                    uint32_t height) {
   auto wanted = (device.resourceId == kFirstResourceId) ? kSecondResourceId : kFirstResourceId;
@@ -734,13 +766,15 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
     co_return false;
   }
 
-  auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
-  scanout.rect = {0, 0, width, height};
-  scanout.scanoutId = kScanoutId;
-  scanout.resourceId = wanted;
+  if (!device.blanked) {
+    auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+    scanout.rect = {0, 0, width, height};
+    scanout.scanoutId = kScanoutId;
+    scanout.resourceId = wanted;
 
-  if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
-    co_return false;
+    if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
+      co_return false;
+    }
   }
 
   // Reported by send() but not fatal here. The screen already shows the new resource, so a failure
@@ -1036,8 +1070,14 @@ public:
       co_return;
     }
 
-    // The scanout is the display's, which a flush or resize also changes.
+    // The scanout is the display's, which a flush, resize or blank also changes. A blanked display
+    // stays blank until Display.blank says otherwise.
     auto shownLock = co_await device_.display.lock();
+    if (device_.blanked) {
+      context_.finish(sequence);
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
     InFlight counted(executor_, context_);
     Commands commands(device_);
     auto &command =
@@ -1593,36 +1633,45 @@ public:
     width = (width > device_.width - x) ? device_.width - x : width;
     height = (height > device_.height - y) ? device_.height - y : height;
 
-    if (!width || !height) {
+    // Blanked, the scanout names no resource; unblanking transfers everything.
+    if (!width || !height || device_.blanked) {
       context.reply();
       co_return;
     }
 
-    // Two commands: the pixels are in this process's memory while the device's copy of the resource
-    // is elsewhere, so transfer copies the rectangle and flush displays the resource. Skipping the
-    // transfer would show the previous frame.
-    auto &transfer = commands_.as<desktop::virtiogpu::TransferToHost2d>(
-        desktop::virtiogpu::kCmdTransferToHost2d);
-    transfer.rect = {x, y, width, height};
-    transfer.offset =
-        static_cast<uint64_t>(y) * device_.stride + static_cast<uint64_t>(x) * kBytesPerPixel;
-    transfer.resourceId = device_.resourceId;
-
-    if (!co_await commands_.send(sizeof(transfer), sizeof(desktop::virtiogpu::Header))) {
+    if (!co_await show(commands_, device_, x, y, width, height)) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
-    auto &shown =
-        commands_.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
-    shown.rect = {x, y, width, height};
-    shown.resourceId = device_.resourceId;
+    context.reply();
+    co_return;
+  }
 
-    if (!co_await commands_.send(sizeof(shown), sizeof(desktop::virtiogpu::Header))) {
+  // Blanking points the scanout at no resource, which the host shows as no signal. Unblanking
+  // points it back and transfers the whole framebuffer, since flushes meanwhile sent nothing.
+  desktop::base::rpc::Handled blank(BlankContext context) override {
+    auto held = co_await device_.display.lock();
+    auto blanked = context.params().getBlanked();
+    if (blanked == device_.blanked) {
+      context.reply();
+      co_return;
+    }
+
+    auto &scanout =
+        commands_.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+    scanout.rect = blanked ? desktop::virtiogpu::Rect{}
+                           : desktop::virtiogpu::Rect{0, 0, device_.width, device_.height};
+    scanout.scanoutId = kScanoutId;
+    scanout.resourceId = blanked ? kNoResource : device_.resourceId;
+
+    if (!co_await commands_.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header)) ||
+        (!blanked && !co_await show(commands_, device_, 0, 0, device_.width, device_.height))) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
 
+    device_.blanked = blanked;
     context.reply();
     co_return;
   }

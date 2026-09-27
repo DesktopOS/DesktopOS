@@ -195,6 +195,32 @@ and the caption icon come from the Window [icon set](../icons/README.md). The po
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
+### Blanking when idle
+
+The Compositor turns the picture off with `Display.blank` (see
+[display.capnp](../drivers/display.capnp)) once no keyboard or pointer input has arrived for
+`system.display.blankAfter` minutes, ten by default; zero never blanks. The countdown starts when
+the Compositor starts, and a changed setting applies at once, counted from the last input. Nothing
+else holds the screen on: a program playing video cannot yet ask for it to stay lit.
+
+Any input lights it again. What arrived in the batch of reports that woke it is partly kept from
+windows, since it was aimed at a screen showing nothing: key and button presses, with their
+repeats and releases, and scrolling. Motion is delivered, so the cursor is where the pointer went.
+The rules are in [idle.h](compositor/idle.h) and tested on the build machine.
+
+While blank, the Compositor keeps compositing and answering commits, so clients do not stall, but
+sends no flushes; unblanking shows the whole framebuffer. The input readers read the clock once per
+batch rather than rearming a timer, and the idle timer is armed only while a countdown runs, with a
+second of slack.
+
+What blanking does to the hardware depends on the driver. virtio-gpu points the scanout at no
+resource, which the host shows as inactive output. The firmware framebuffer can only write black,
+so on a laptop the backlight stays on; see
+[the firmware framebuffer](../drivers/firmwarefb/README.md#native-amd-work).
+
+A display that refuses `blank` turns blanking off for the rest of the Compositor's run, and a
+warning says so.
+
 ### Cursors
 
 Cursors are named: the names are the icons in the Cursors set,

@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "frame.h"
+#include "idle.h"
 #include "layout.h"
 #include "scene.h"
 #include "seat.h"
@@ -20,6 +21,8 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <cmath>
 #include <cstdint>
@@ -65,6 +68,21 @@ namespace {
 // so the device reports its pixel count but not their physical size. 240 is two pixels per logical
 // unit, also the schema default; this constant is only a fallback for a broken install.
 constexpr uint32_t kFallbackScale = 240;
+
+// How long input may stop before the screen blanks, used when settings are unavailable. Matches the
+// schema default of ten minutes.
+constexpr uint64_t kFallbackBlankAfter = 10 * 60'000'000ull;
+
+// Microseconds on the monotonic clock, the unit timers and the Idle policy count in.
+uint64_t monotonicNow() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+      desktop::SystemCallError::kSuccess) {
+    return 0;
+  }
+  return seconds * 1'000'000 + nanoseconds / 1000;
+}
 constexpr uint32_t kGpuMemoryHost3d = 2;
 constexpr uint32_t kGpuBlobMappable = 1;
 
@@ -95,17 +113,27 @@ public:
   // The screen density in 120ths.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
 
-  // Calls `changed` with the new density whenever the saved scale changes, until this is destroyed.
-  void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> changed) {
+  // How long input may stop before the screen blanks, in microseconds. Zero never blanks.
+  uint64_t blankAfter() const {
+    return store_ ? blankAfterOf(store_->get("blankAfter")) : kFallbackBlankAfter;
+  }
+
+  // Calls `rescaled` with the new density whenever the saved scale changes, and `retimed` with the
+  // new timeout whenever the saved blanking delay does, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
+              std::function<void(uint64_t)> retimed) {
     if (!store_) {
       return;
     }
 
-    store_->subscribe(
-        "scale", [changed = std::move(changed)](std::string_view, const desktop::settings::Value *,
-                                                const desktop::settings::Value *after) {
-          changed(scaleOf(after));
-        });
+    store_->subscribe("scale",
+                      [rescaled = std::move(rescaled)](
+                          std::string_view, const desktop::settings::Value *,
+                          const desktop::settings::Value *after) { rescaled(scaleOf(after)); });
+    store_->subscribe("blankAfter",
+                      [retimed = std::move(retimed)](
+                          std::string_view, const desktop::settings::Value *,
+                          const desktop::settings::Value *after) { retimed(blankAfterOf(after)); });
 
     watcher_ = std::make_unique<desktop::settings::Watcher>(
         executor, *store_, desktop::settings::Roots{}, "system.display",
@@ -123,6 +151,14 @@ private:
     return static_cast<uint32_t>(std::lround(scale->asNumber() * 120.0));
   }
 
+  // The schema counts in minutes and bounds them, so the product cannot overflow.
+  static uint64_t blankAfterOf(const desktop::settings::Value *minutes) {
+    if (minutes == nullptr || !minutes->isNumber()) {
+      return kFallbackBlankAfter;
+    }
+    return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
+  }
+
   std::unique_ptr<desktop::settings::Store> store_;
 
   // Declared after the store so it is destroyed first.
@@ -132,6 +168,10 @@ private:
 // The height the panel's surface is given, in logical units, and taken from the tiled area: the
 // shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
+
+// How late the idle timer may fire. Blanking a second late is unnoticeable, and the slack lets the
+// wakeup share an interrupt with other timers.
+constexpr uint64_t kIdleSlack = 1'000'000;
 
 // The caption face for a logical size and a scale, or null if the font is unavailable, which
 // callers must handle. Without a font the compositor still draws windows, borders and buttons, but
@@ -248,6 +288,13 @@ public:
   // meanwhile, so calling this during a pass does nothing extra.
   void wake();
 
+  // A batch of input arrived from a device: lights a blank screen and restarts the idle countdown.
+  // Called before the batch's events, which the Idle policy may then keep from windows.
+  void touched();
+
+  // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
+  void blankAfter(uint64_t timeout);
+
   // The window with this identifier, or null if it is gone. Looked up rather than held across
   // waits, since a client can close its channel at any time and reaping invalidates pointers.
   WindowService *windowFor(uint32_t identifier);
@@ -257,6 +304,17 @@ public:
 private:
   // Composites, presents the result, and answers the commits it included.
   desktop::base::Task present();
+
+  // Starts the idle countdown if one is due and none is running, or moves a running one to the
+  // current deadline.
+  void countDown(bool moved);
+
+  // Waits for the idle deadline, which input can move meanwhile, and blanks the display once it
+  // has passed.
+  desktop::base::Task watchIdle();
+
+  // Asks the display to blank or unblank. After a display refuses, blanking is off.
+  desktop::base::Task setBlank(bool blanked);
 
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
@@ -325,6 +383,14 @@ private:
   uint32_t panel_ = 0;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
+
+  // Blanking for want of input. The timer is armed only while watchIdle runs, and input does not
+  // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
+  // one clock read per batch rather than a timer call.
+  desktop::compositor::Idle idle_{0, monotonicNow()};
+  desktop::base::Timer idleTimer_;
+  bool idleWatching_ = false;
+  bool blankable_ = true;
 
   // The frame state currently drawn, compared against the Seat's so a pointer report that crosses
   // no button redraws no caption.
@@ -567,6 +633,14 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                      int32_t scrollVertical, int32_t scrollHorizontal) {
+  if (button && !idle_.passButton(button, action)) {
+    button = 0;
+  }
+  if (!idle_.passScroll()) {
+    scrollVertical = 0;
+    scrollHorizontal = 0;
+  }
+
   std::vector<Delivery> deliveries;
   auto gesture =
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
@@ -599,6 +673,10 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 }
 
 void Screen::key(uint16_t code, uint8_t action) {
+  if (!idle_.passKey(code, action)) {
+    return;
+  }
+
   std::vector<Delivery> deliveries;
   seat_.key(code, action, deliveries);
   deliver(deliveries);
@@ -852,6 +930,12 @@ desktop::base::Task Screen::present() {
       carried.push_back(entry.service->identifier());
     }
 
+    // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
+    // round trips are skipped. The pixels are composited either way.
+    if (idle_.blank()) {
+      rectangles.clear();
+    }
+
     for (const auto &rectangle : rectangles) {
       auto request = display_->flushRequest();
       request.setX(rectangle.x);
@@ -888,6 +972,95 @@ desktop::base::Task Screen::present() {
   if (scene_.dirty()) {
     wake();
   }
+}
+
+void Screen::touched() {
+  if (idle_.touch(monotonicNow())) {
+    desktop::base::logInfo("Input woke the screen.");
+    executor_.spawn(setBlank(false));
+  }
+  countDown(false);
+}
+
+void Screen::blankAfter(uint64_t timeout) {
+  idle_.setTimeout(timeout);
+  countDown(true);
+}
+
+void Screen::countDown(bool moved) {
+  if (!blankable_ || display_ == nullptr) {
+    return;
+  }
+
+  auto deadline = idle_.deadline();
+  if (idleWatching_) {
+    // Arming again replaces the deadline the running wait is bound to; cancelling leaves it waiting
+    // for a deadline that never comes, until the next arm.
+    if (!moved) {
+      return;
+    }
+    if (deadline) {
+      idleTimer_.set(desktop::kSystemCallTimerAbsolute, *deadline, kIdleSlack);
+    } else {
+      idleTimer_.cancel();
+    }
+    return;
+  }
+
+  if (deadline) {
+    // Created here rather than in watchIdle, which is queued, so a timeout changed before it starts
+    // finds a timer to arm.
+    if (!idleTimer_.valid()) {
+      try {
+        idleTimer_ = desktop::base::Timer::create();
+      } catch (const std::exception &thrown) {
+        desktop::base::logWarning("Could not make the idle timer (%s); the screen stays lit.",
+                                  thrown.what());
+        blankable_ = false;
+        return;
+      }
+    }
+    idleWatching_ = true;
+    executor_.spawn(watchIdle());
+  }
+}
+
+desktop::base::Task Screen::watchIdle() {
+  for (auto deadline = idle_.deadline(); blankable_ && deadline; deadline = idle_.deadline()) {
+    idleTimer_.set(desktop::kSystemCallTimerAbsolute, *deadline, kIdleSlack);
+    auto status = co_await desktop::base::Awaitable(executor_, idleTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("Waiting for the screen to go idle failed with %ld.",
+                              static_cast<long>(status));
+      break;
+    }
+
+    // Input since arming moved the deadline later, and the loop waits for that one instead.
+    if (idle_.expire(monotonicNow())) {
+      desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
+      executor_.spawn(setBlank(true));
+    }
+  }
+
+  // Input lights the screen and starts another countdown.
+  idleWatching_ = false;
+}
+
+desktop::base::Task Screen::setBlank(bool blanked) {
+  auto request = display_->blankRequest();
+  request.setBlanked(blanked);
+  auto answered = co_await request.send();
+  if (answered.ok()) {
+    co_return;
+  }
+
+  // Blanking is given up either way. After a failed unblank the screen may be dark whatever this
+  // records, but asking again would fail the same way.
+  desktop::base::logWarning("The display could not %s (%ld); idle blanking is off.",
+                            blanked ? "blank" : "unblank", static_cast<long>(answered.status()));
+  blankable_ = false;
+  idle_.light();
+  wake();
 }
 
 // The interface clients open. It only hands out windows; each window is its own channel.
@@ -1051,6 +1224,7 @@ desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &
       co_return;
     }
 
+    screen.touched();
     for (auto event : received.results().getEvents()) {
       screen.pointer(static_cast<uint8_t>(event.getMotion()), event.getX(), event.getY(),
                      static_cast<uint16_t>(event.getButton()),
@@ -1074,6 +1248,7 @@ desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Scree
       co_return;
     }
 
+    screen.touched();
     for (auto event : received.results().getEvents()) {
       screen.key(static_cast<uint16_t>(event.getKey()), static_cast<uint8_t>(event.getAction()));
     }
@@ -1188,13 +1363,19 @@ int main(int, char *argv[], char *[]) {
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
 
-  // A scale saved while this runs is applied immediately.
-  displaySettings.follow(executor, [&screen](uint32_t scale) {
-    if (screen.rescale(scale)) {
-      desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
-      screen.wake();
-    }
-  });
+  // Counted from startup, as if the boot were input.
+  screen.blankAfter(displaySettings.blankAfter());
+
+  // A scale or blanking delay saved while this runs is applied immediately.
+  displaySettings.follow(
+      executor,
+      [&screen](uint32_t scale) {
+        if (screen.rescale(scale)) {
+          desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
+          screen.wake();
+        }
+      },
+      [&screen](uint64_t timeout) { screen.blankAfter(timeout); });
 
   // Likewise an appearance saved while this runs.
   appearanceSettings.follow(executor, [&screen, &appearanceSettings] {

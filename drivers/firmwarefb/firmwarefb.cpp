@@ -66,11 +66,30 @@ public:
   }
 
   base::rpc::Handled flush(FlushContext context) override {
-    auto rectangle = context.params();
-    copy(layout_, scanout_, pixels_, rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
-         rectangle.getHeight());
-    // Completion releases the source to callers; it does not promise a vertical blank.
-    completeWrites();
+    // Blanked, the scanout keeps its black; unblanking copies everything.
+    if (!blanked_) {
+      auto rectangle = context.params();
+      copy(layout_, scanout_, pixels_, rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
+           rectangle.getHeight());
+      // Completion releases the source to callers; it does not promise a vertical blank.
+      completeWrites();
+    }
+    context.reply();
+    co_return;
+  }
+
+  // The firmware's display engine keeps scanning out; without a native driver, black is the only
+  // way to blank, and the backlight stays on.
+  base::rpc::Handled blank(BlankContext context) override {
+    auto blanked = context.params().getBlanked();
+    if (blanked != blanked_) {
+      blanked_ = blanked;
+      if (blanked)
+        clear(layout_, scanout_);
+      else
+        copy(layout_, scanout_, pixels_, 0, 0, layout_.width, layout_.height);
+      completeWrites();
+    }
     context.reply();
     co_return;
   }
@@ -112,6 +131,7 @@ private:
   base::Vmar frameMapping_;
   uint32_t *pixels_ = nullptr;
   size_t frameSize_ = 0;
+  bool blanked_ = false;
   base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;

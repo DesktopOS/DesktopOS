@@ -56,6 +56,11 @@ copy is complete and the caller may reuse the source. It does not promise vblank
 atomic presentation or freedom from tearing. The mode and buffer allocation stay
 fixed; `watch` answers an old generation immediately and otherwise remains pending.
 
+`blank` writes black over every visible scanout pixel, leaving row padding untouched,
+and later flushes copy nothing until `blank(false)` copies the whole frame back.
+Firmware keeps the display engine scanning out and the panel's backlight on, so
+blanking saves the copies but not the panel's power.
+
 The compositor retains its existing renderer and presentation boundaries. A future
 GPU renderer can use its own resource and completion interfaces; the firmware
 aperture is not exposed as a requirement of scene drawing.

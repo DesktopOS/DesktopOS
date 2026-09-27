@@ -1,0 +1,58 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   When the screen goes dark
+ *   Desktop Core Program
+ **********************************************************/
+#include "idle.h"
+
+#include <algorithm>
+
+namespace desktop::compositor {
+namespace {
+constexpr uint8_t kRelease = 0;
+constexpr uint8_t kPress = 1;
+} // namespace
+
+bool Idle::touch(uint64_t now) {
+  last_ = now;
+  waking_ = blank_;
+  blank_ = false;
+  return waking_;
+}
+
+bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
+  auto found = std::find(held.begin(), held.end(), code);
+  if (found != held.end()) {
+    if (action == kRelease) {
+      held.erase(found);
+    }
+    return false;
+  }
+
+  if (waking_ && action == kPress) {
+    held.push_back(code);
+    return false;
+  }
+
+  return true;
+}
+
+std::optional<uint64_t> Idle::deadline() const {
+  if (blank_ || !timeout_) {
+    return std::nullopt;
+  }
+  return last_ + timeout_;
+}
+
+bool Idle::expire(uint64_t now) {
+  auto due = deadline();
+  if (!due || now < *due) {
+    return false;
+  }
+
+  blank_ = true;
+  return true;
+}
+} // namespace desktop::compositor

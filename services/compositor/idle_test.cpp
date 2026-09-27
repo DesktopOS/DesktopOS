@@ -1,0 +1,108 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Idle blanking tests
+ *   Desktop Core Program
+ **********************************************************/
+#include "idle.h"
+
+#include <stdio.h>
+
+// When the screen blanks, and which input waking it reaches windows, are rules, so they are tested
+// on the build machine, as the Seat's are.
+namespace {
+
+int failures = 0;
+
+void check(const char *what, bool held) {
+  if (!held) {
+    printf("%s\n", what);
+    ++failures;
+  }
+}
+
+constexpr uint8_t kRelease = 0;
+constexpr uint8_t kPress = 1;
+constexpr uint8_t kRepeat = 2;
+constexpr uint64_t kMinute = 60'000'000;
+} // namespace
+
+int main() {
+  using desktop::compositor::Idle;
+
+  {
+    Idle idle(kMinute, 1000);
+    check("the deadline counts from start", idle.deadline() == 1000 + kMinute);
+    check("nothing blanks before it", !idle.expire(1000 + kMinute - 1) && !idle.blank());
+
+    idle.touch(5000);
+    check("input moves the deadline", idle.deadline() == 5000 + kMinute);
+    check("so the old one no longer blanks", !idle.expire(1000 + kMinute));
+    check("and the new one does", idle.expire(5000 + kMinute) && idle.blank());
+    check("a blank screen has no deadline", !idle.deadline());
+    check("and does not blank twice", !idle.expire(5000 + 2 * kMinute));
+
+    check("input wakes it", idle.touch(9000) && !idle.blank());
+    check("with a new deadline", idle.deadline() == 9000 + kMinute);
+    check("and the next batch is not waking", !idle.touch(9001));
+  }
+
+  {
+    Idle idle(0, 0);
+    check("no timeout never blanks", !idle.deadline() && !idle.expire(UINT64_MAX));
+
+    idle.setTimeout(kMinute);
+    check("a timeout set later counts from the last input", idle.deadline() == kMinute);
+    idle.setTimeout(0);
+    check("and clearing it again stops blanking", !idle.expire(kMinute));
+  }
+
+  {
+    Idle idle(kMinute, 0);
+    idle.expire(kMinute);
+
+    idle.touch(kMinute + 1);
+    check("a press that wakes the screen is kept", !idle.passKey(30, kPress));
+    check("as is its repeat", !idle.passKey(30, kRepeat));
+    check("a click that wakes it is kept", !idle.passButton(1, kPress));
+    check("scrolling that wakes it is kept", !idle.passScroll());
+    check("a key held from before is released normally", idle.passKey(42, kRelease));
+
+    idle.touch(kMinute + 2);
+    check("the next batch scrolls", idle.passScroll());
+    check("and types", idle.passKey(31, kPress));
+    check("but the kept key still repeats unseen", !idle.passKey(30, kRepeat));
+    check("and is released unseen", !idle.passKey(30, kRelease));
+    check("after which it types again", idle.passKey(30, kPress));
+    check("the kept click is released unseen", !idle.passButton(1, kRelease));
+    check("and the next click lands", idle.passButton(1, kPress));
+  }
+
+  {
+    Idle idle(kMinute, 0);
+    idle.expire(kMinute);
+    idle.touch(kMinute + 1);
+    check("a tap within the waking batch is kept whole",
+          !idle.passKey(30, kPress) && !idle.passKey(30, kRelease));
+    idle.touch(kMinute + 2);
+    check("leaving nothing held", idle.passKey(30, kPress));
+  }
+
+  {
+    Idle idle(kMinute, 0);
+    idle.expire(kMinute);
+    idle.light();
+    check("a display that could not blank is lit without waking", !idle.blank());
+    idle.touch(1);
+    check("so nothing is kept", idle.passKey(30, kPress));
+  }
+
+  if (failures) {
+    printf("%d idle decision(s) were wrong.\n", failures);
+    return 1;
+  }
+
+  printf("Idle blanking behaved.\n");
+  return 0;
+}

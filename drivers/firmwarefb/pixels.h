@@ -43,6 +43,16 @@ inline void copy(const FramebufferLayout &layout, volatile uint8_t *scanout, con
   }
 }
 
+// Writes black over every visible pixel. Row padding is untouched, as in copy().
+inline void clear(const FramebufferLayout &layout, volatile uint8_t *scanout) {
+  for (uint32_t row = 0; row < layout.height; ++row) {
+    auto output = scanout + size_t{row} * layout.stride;
+    for (size_t byte = 0; byte < size_t{layout.width} * layout.bytesPerPixel; ++byte) {
+      output[byte] = 0;
+    }
+  }
+}
+
 inline void completeWrites() {
 #if defined(__x86_64__)
   asm volatile("sfence" ::: "memory");

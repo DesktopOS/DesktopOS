@@ -13,6 +13,15 @@
       "maximum": 4.0,
       "default": 2.0,
       "x-ui-unit": "x"
+    },
+    "blankAfter": {
+      "type": "number",
+      "title": "Turn off the screen after",
+      "description": "Minutes without keyboard or pointer input before the screen goes dark. Any input lights it again, and the key or click that does is not passed on. 0 never turns it off.",
+      "minimum": 0,
+      "maximum": 240,
+      "default": 10,
+      "x-ui-unit": "min"
     }
   }
 }

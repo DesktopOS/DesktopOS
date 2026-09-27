@@ -56,7 +56,8 @@ interface GpuResource {
   unmap @2 () -> ();
 
   # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB; the first version
-  # accepts one packed plane and a full-resource rectangle.
+  # accepts one packed plane and a full-resource rectangle. kNotReady while Display.blank has the
+  # display off.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
               stride :UInt32, offset :UInt32) -> (completion :UInt64);
 

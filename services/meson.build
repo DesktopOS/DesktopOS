@@ -31,6 +31,7 @@ program_sources += {
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
+    'compositor/idle.cpp',
   ) + compositor_frame_source,
   # One program per format, each in its own directory like every service, since the file systems a
   # program reads are declared in its manifest and probed. Reading, caching and paging are shared in
@@ -377,3 +378,15 @@ seat_test = executable(
   ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('input routing', seat_test)
+
+# Idle blanking: when the screen goes dark and what waking it swallows, with the clock passed in.
+idle_test = executable(
+  'idle-test',
+  files('compositor/idle_test.cpp', 'compositor/idle.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('idle blanking', idle_test)

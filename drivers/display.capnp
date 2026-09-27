@@ -49,4 +49,17 @@ interface Display {
   # and virtio devices without Venus, blob, context-init and host-visible-memory support answer
   # kNoCall. Callers retain frame() and flush() as an independent fallback.
   accelerator @4 () -> (gpu :UInt32 $Rpc.handle(channel));
+
+  # Turns the picture off or back on. Blanked, the screen shows black or no signal, whichever the
+  # device can do; the framebuffer still accepts writes and flush still answers, but nothing flushed
+  # reaches the screen. Unblanking shows the whole framebuffer as it is then, so a caller need not
+  # flush what it drew in the meantime. Asking for the current state does nothing.
+  #
+  # Like the framebuffer, the state is the device's, not the caller's: one caller unblanks what
+  # another blanked. The compositor is the only caller that blanks, when input has stopped for as
+  # long as the display settings say.
+  #
+  # This stops scanout, not the panel: a laptop's backlight stays on until something that can
+  # control it exists. See drivers/firmwarefb/README.md.
+  blank @5 (blanked :Bool) -> ();
 }
