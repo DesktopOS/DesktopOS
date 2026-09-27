@@ -112,10 +112,11 @@ boots a file rather than a command. Its absence is an empty line. See
 
 The loader also reads `\Desktop\System\RamDisk0.img` through `RamDisk3.img`, in
 order, stopping at the first that is absent, and places each in memory as a whole
-disk. This is how the machine boots with no drive holding its volumes. Neither
-`Boot.disk` nor `Desktop.usb` carries one; `RamDisk.disk` carries the system and
-data volumes as `RamDisk0.img` and `RamDisk1.img`, and `tools/run.py --ram-disk`
-boots it with no other drive attached.
+disk. This is how the machine boots with no drive holding its volumes, which a
+[network boot](#network-boot) depends on. Neither `Boot.disk` nor `Desktop.usb`
+carries one; `RamDisk.disk` carries the system and data volumes as `RamDisk0.img`
+and `RamDisk1.img`, and `tools/run.py --ram-disk` boots it with no other drive
+attached.
 
 A file is a disk image, optionally with its trailing zeros removed and a 16-byte
 trailer naming the full size, the `RamDiskTrailer` in
@@ -135,6 +136,43 @@ disks are volumes like any other: Volumes reads their partition tables and the
 namespace finds the system and data volumes by identity. Writes to one last until
 the machine stops, and its flush does nothing, since there is nowhere more durable
 to put them.
+
+### Network boot
+
+A PC whose firmware can boot over PXE runs the same loader fetched over the
+network, and the loader fetches everything else from the same place. When its
+device handle has no file system, it looks for the firmware's
+`EFI_PXE_BASE_CODE_PROTOCOL` there instead, takes the server's address and the boot
+file's directory from the DHCP reply that named it (a PXE boot server's reply, else
+a proxy DHCP offer, else the address server's acknowledgement), and reads each file
+with that protocol's TFTP client. Files are named by their leaf alone in that
+directory: `Kernel`, `Boot.img`, `RamDisk0.img` to `RamDisk3.img` and
+`CommandLine.txt`. It asks for 1468-byte blocks, the most a 1500-byte Ethernet frame
+carries, since TFTP waits for each block's acknowledgement. There is nowhere to
+write the boot log. IPv6 and firmware HTTP boot are not supported.
+
+`ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,
+archive, and the system and data volumes as RAM disks, about 55 MB in all.
+
+- `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
+  DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
+  device. The test suite, told by `bootvolume=none` on the command line, then
+  expects no boot volume.
+- `tools/netboot.py serve test` (or `production`) serves that build's directory to a physical PC
+  with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy DHCP names
+  the boot file without assigning addresses, so it works beside the network's
+  existing DHCP server. dnsmasq needs root for DHCP, so run it with `sudo`. It
+  serves on the interface of the default route unless `--interface` names
+  another, and `--command-line` sets the kernel command line. It keeps serving
+  across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC.
+
+The PC needs network boot enabled in its firmware settings, with Secure Boot off,
+and a wired interface its firmware can boot from. The network path has passed the
+test suite under QEMU only; `tools/netboot.py` has not yet booted a physical
+machine.
+
+Nothing a network-booted machine writes survives it: the data volume is a RAM
+disk too.
 
 ## The ARM boards
 

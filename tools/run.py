@@ -10,6 +10,7 @@ build boots at log=info so that the line saying it came up is kept.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
+--network boots the same RAM disks over QEMU's own DHCP and TFTP server, as tools/netboot.py does a PC.
 --graphics vulkan boots the UTM machine with a Venus GPU on macOS, for offscreen Vulkan."""
 
 from __future__ import annotations
@@ -373,6 +374,12 @@ def set_command_line(
         command += ["-append", line]
         return
 
+    # A network boot reads the same file from the server's directory. See tools/netboot.py.
+    if medium == "Netboot.stamp":
+        with open(os.path.join(directory, "Netboot", "CommandLine.txt"), "w", encoding="utf-8") as into:
+            into.write(line + "\n")
+        return
+
     disk = os.path.join(directory, medium)
     environment = dict(os.environ)
     # As tools/mkfatimage.py sets it: mtools otherwise rejects an image whose sector count is not a whole number of
@@ -408,6 +415,7 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
     name = {
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
+        "Netboot.stamp": "qemu-command-network.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
     path = os.path.join(directory, name)
     if not os.path.exists(path):
@@ -706,6 +714,13 @@ def main() -> int:
         " until the machine stops",
     )
     parser.add_argument(
+        "--network",
+        action="store_true",
+        help="boot over the network with no drive attached: the firmware fetches the EFI loader from"
+        " QEMU's own DHCP and TFTP server, and the loader fetches the kernel, the boot archive and"
+        " the same RAM disks as --ram-disk from there. What tools/netboot.py does for a physical PC",
+    )
+    parser.add_argument(
         "--screenshot",
         metavar="PATH",
         help="write what the guest is displaying when the run ends. The kernel console draws"
@@ -729,14 +744,25 @@ def main() -> int:
             " comes up. The headless test build plugs its own in, over QMP."
         )
 
-    if (arguments.usb_image or arguments.ram_disk) and arguments.architecture != "x86_64":
-        raise SystemExit("--usb-image and --ram-disk are PC boot media; the virt board takes its kernel directly.")
-    if arguments.usb_image and arguments.ram_disk:
-        raise SystemExit("--usb-image and --ram-disk are different boot media; choose one.")
-    if arguments.ram_disk and arguments.hardware:
-        raise SystemExit("--ram-disk attaches no drives, so there is no storage for --hardware to change.")
+    media = [
+        medium
+        for medium, chosen in (
+            ("Desktop.usb", arguments.usb_image),
+            ("RamDisk.disk", arguments.ram_disk),
+            ("Netboot.stamp", arguments.network),
+        )
+        if chosen
+    ]
+    if media and arguments.architecture != "x86_64":
+        raise SystemExit(
+            "--usb-image, --ram-disk and --network are PC boot media; the virt board takes its kernel directly."
+        )
+    if len(media) > 1:
+        raise SystemExit("--usb-image, --ram-disk and --network are different boot media; choose one.")
+    if (arguments.ram_disk or arguments.network) and arguments.hardware:
+        raise SystemExit("--ram-disk and --network attach no drives, so there is no storage for --hardware to change.")
 
-    medium = "Desktop.usb" if arguments.usb_image else "RamDisk.disk" if arguments.ram_disk else "Boot.disk"
+    medium = media[0] if media else "Boot.disk"
 
     directory = build_directory(arguments.mode, arguments.architecture)
     prepare(directory, arguments.mode, arguments.architecture, None if medium == "Boot.disk" else medium)
@@ -763,6 +789,9 @@ def main() -> int:
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
+        # A network boot mounts no boot volume, which the suite otherwise checks is read only.
+        if medium == "Netboot.stamp":
+            line += " bootvolume=none"
 
     if arguments.memory:
         set_memory(command, arguments.memory)

@@ -1617,6 +1617,34 @@ if machine == 'pc'
   )
 
   alias_target('ramdisk', ram_disk_boot_disk)
+
+  # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a TFTP
+  # server for. tools/netboot.py serves the directory to a physical PC, and tools/run.py --network
+  # to QEMU's own TFTP server. Not built by default; `ninja netboot` refreshes it. The stamp stands
+  # for the directory, which a target cannot name as its output.
+  netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
+  netboot_directory = meson.current_build_dir() / 'Netboot'
+  netboot_stamp = custom_target(
+    'Netboot.stamp',
+    output: 'Netboot.stamp',
+    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
+    command: [
+      netboot_tool,
+      'stage',
+      '--directory',
+      netboot_directory,
+      '--stamp',
+      '@OUTPUT@',
+      'BOOTX64.EFI=@INPUT0@',
+      'Kernel=@INPUT1@',
+      'Boot.img=@INPUT2@',
+      'RamDisk0.img=@INPUT3@',
+      'RamDisk1.img=@INPUT4@',
+    ],
+    build_by_default: false,
+  )
+
+  alias_target('netboot', netboot_stamp)
 endif
 
 # The boot medium differs most between the two machines, by necessity. The PC requires UEFI, so QEMU
@@ -1767,6 +1795,15 @@ if machine == 'pc'
     'if=none,format=raw,id=boot0,file=' + ram_disk_boot_disk.full_path(),
     '-device',
     'virtio-blk-pci,drive=boot0,bootindex=0',
+  ]
+
+  # A network boot and no drives: the firmware fetches the loader from QEMU's own DHCP and TFTP
+  # server, which serves the Netboot directory, and the loader fetches the rest from there.
+  qemu_network_storage_args = [
+    '-netdev',
+    'user,id=net0,tftp=' + netboot_directory + ',bootfile=BOOTX64.EFI',
+    '-device',
+    'virtio-net-pci,netdev=net0,bootindex=0',
   ]
 
   # A tablet rather than a mouse, so the pointer reports position rather than movement. In a virtual
@@ -2010,6 +2047,16 @@ if qemu.found()
       output: 'qemu-command-ramdisk.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
         qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+      ),
+      build_by_default: true,
+    )
+
+    # The virtio device set booting over the network. See tools/run.py's --network.
+    custom_target(
+      'qemu-command-network.txt',
+      output: 'qemu-command-network.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_network_storage_args + qemu_virtio_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )

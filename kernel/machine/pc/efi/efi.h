@@ -308,4 +308,92 @@ struct GraphicsOutputProtocol {
   void *unusedBlt;
   GraphicsOutputMode *mode;
 };
+// The network boot protocol. A loader the firmware fetched over PXE finds this on its device
+// handle in place of a file system, already started and configured by the DHCP exchange that
+// found it. Only the TFTP client and the record of that exchange are used.
+constexpr Guid kPxeBaseCodeProtocol{
+    0x03c4e603, 0xac28, 0x11d3, {0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
+
+constexpr Status kTftpError = kError | 23;
+
+struct IpAddress {
+  uint32_t address[4];
+};
+
+// A DHCPv4 packet as the firmware recorded it. The union in the specification is 1472 bytes, and
+// options continue past the fixed part.
+struct PxePacket {
+  uint8_t opcode;
+  uint8_t hardwareType;
+  uint8_t hardwareAddressLength;
+  uint8_t hops;
+  uint32_t identifier;
+  uint16_t seconds;
+  uint16_t flags;
+  uint8_t clientAddress[4];
+  uint8_t yourAddress[4];
+  uint8_t serverAddress[4];
+  uint8_t gatewayAddress[4];
+  uint8_t hardwareAddress[16];
+  uint8_t serverName[64];
+  uint8_t bootFile[128];
+  uint32_t magic;
+  uint8_t options[1472 - 240];
+};
+static_assert(sizeof(PxePacket) == 1472);
+
+struct PxeBaseCodeMode {
+  uint8_t started;
+  uint8_t ipv6Available;
+  uint8_t ipv6Supported;
+  uint8_t usingIpv6;
+  uint8_t bisSupported;
+  uint8_t bisDetected;
+  uint8_t autoArp;
+  uint8_t sendGuid;
+  uint8_t dhcpDiscoverValid;
+  uint8_t dhcpAckReceived;
+  uint8_t proxyOfferReceived;
+  uint8_t pxeDiscoverValid;
+  uint8_t pxeReplyReceived;
+  uint8_t pxeBisReplyReceived;
+  uint8_t icmpErrorReceived;
+  uint8_t tftpErrorReceived;
+  uint8_t makeCallbacks;
+  uint8_t ttl;
+  uint8_t tos;
+  IpAddress stationIp;
+  IpAddress subnetMask;
+  PxePacket dhcpDiscover;
+  PxePacket dhcpAck;
+  PxePacket proxyOffer;
+  PxePacket pxeDiscover;
+  PxePacket pxeReply;
+  // More follows, none of it used.
+};
+
+enum class TftpOperation : uint32_t {
+  kGetFileSize = 1,
+  kReadFile = 2,
+};
+
+struct PxeBaseCodeProtocol {
+  uint64_t revision;
+  void *unusedStart;
+  void *unusedStop;
+  void *unusedDhcp;
+  void *unusedDiscover;
+  Status (*mtftp)(PxeBaseCodeProtocol *self, TftpOperation operation, void *buffer,
+                  uint8_t overwrite, uint64_t *bufferSize, uint64_t *blockSize,
+                  const IpAddress *server, const uint8_t *fileName, void *info,
+                  uint8_t dontUseBuffer);
+  void *unusedUdpWrite;
+  void *unusedUdpRead;
+  void *unusedSetIpFilter;
+  void *unusedArp;
+  void *unusedSetParameters;
+  void *unusedSetStationIp;
+  void *unusedSetPackets;
+  PxeBaseCodeMode *mode;
+};
 } // namespace desktop::efi

@@ -12019,37 +12019,44 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
   }
 
-  if (!mounts.ok() || (mounts.results().getEntries().size() < 2) || !data || !boot) {
-    debugf("  /Volumes does not hold both permanently attached volumes.\n");
+  // A network boot has no boot volume: the loader came from a server, not a partition.
+  // tools/run.py --network says so.
+  const bool bootVolume = bootOption("bootvolume", "present") != "none";
+  if (!mounts.ok() || (mounts.results().getEntries().size() < (bootVolume ? 2u : 1u)) || !data ||
+      (boot != bootVolume)) {
+    debugf("  /Volumes does not hold the permanently attached volumes.\n");
     ++failures;
   }
 
   // The boot volume refuses writes. This is the configuration's choice rather than the device's:
   // its disk is as writable as the data volume's.
-  auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
-  if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
-    debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
-    ++failures;
-  } else {
-    desktop::base::rpc::Client bootTransport(executor, bootOpened.directory,
-                                             desktop::rpc::Directory::kInterfaceId);
-    desktop::rpc::Directory::Client bootRoot(bootTransport);
-    bootTransport.start();
-
-    auto made = bootRoot.createRequest();
-    made.setName("Written.txt");
-    made.setDirectory(false);
-
-    auto refused = co_await made.send();
-    debugf("  creating a file on the boot volume said %ld.\n", static_cast<long>(refused.status()));
-    if (refused.ok()) {
-      debugf("  the boot volume holds the running kernel and may not be written to.\n");
+  if (bootVolume) {
+    auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
+    if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
+      debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
       ++failures;
-      desktop::base::handleClose(refused.handles.file);
-    }
+    } else {
+      desktop::base::rpc::Client bootTransport(executor, bootOpened.directory,
+                                               desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client bootRoot(bootTransport);
+      bootTransport.start();
 
-    bootTransport.stop();
-    desktop::base::handleClose(bootOpened.directory);
+      auto made = bootRoot.createRequest();
+      made.setName("Written.txt");
+      made.setDirectory(false);
+
+      auto refused = co_await made.send();
+      debugf("  creating a file on the boot volume said %ld.\n",
+             static_cast<long>(refused.status()));
+      if (refused.ok()) {
+        debugf("  the boot volume holds the running kernel and may not be written to.\n");
+        ++failures;
+        desktop::base::handleClose(refused.handles.file);
+      }
+
+      bootTransport.stop();
+      desktop::base::handleClose(bootOpened.directory);
+    }
   }
 
   volumesTransport.stop();

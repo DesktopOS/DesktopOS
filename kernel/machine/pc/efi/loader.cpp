@@ -10,9 +10,9 @@
 #include <machine/boot_info.h>
 #include <stddef.h>
 
-// The EFI application the firmware runs. It reads the kernel and boot archive from the volume it
-// was loaded from, describes the machine in a BootInfo, exits boot services and enters the kernel.
-// It replaces GRUB and the Multiboot2 header.
+// The EFI application the firmware runs. It reads the kernel and boot archive from the volume or
+// network boot server it was loaded from, describes the machine in a BootInfo, exits boot services
+// and enters the kernel.
 //
 // A separate program from the kernel, built for a different target by tools/link-efi.py, sharing
 // the handoff structure in <machine/boot_info.h>. See kernel/boot.md.
@@ -34,7 +34,8 @@ constexpr uint64_t kPageSize = 0x1000;
 // first access to it. See kernel/arch/x86_64/boot_tables.cpp.
 constexpr uint64_t kBootInfoAddressLimit = 0x40000000;
 
-// Paths on the EFI system partition, written by the boot_disk target in the root meson.build.
+// Paths on the EFI system partition, written by the boot_disk target in the root meson.build. Over
+// the network only the leaf names are used; see readNetworkFile.
 constexpr const char16_t *kKernelPath = u"\\Desktop\\System\\Kernel";
 constexpr const char16_t *kArchivePath = u"\\Desktop\\System\\Boot.img";
 constexpr const char16_t *kCommandLinePath = u"\\Desktop\\System\\CommandLine.txt";
@@ -191,9 +192,21 @@ void writeBootLog(FileProtocol *root) {
   }
 }
 
-// Every file the loader reads is on the EFI system partition, and reading one is the same three
-// steps: get its size, allocate, read. When `pages` is set, `address` is an in/out page allocation
-// limit: the caller's limit going in, the allocated address coming out.
+// Where the loader's files come from: the volume it was loaded from, or, when the firmware fetched
+// it over the network, the TFTP server that sent it. Either way a file is read whole into boot
+// services memory, which the caller frees once it has placed the contents.
+struct Medium {
+  // The EFI system partition. Null when booted over the network.
+  FileProtocol *root = nullptr;
+
+  // The network boot's TFTP client, the server that sent this loader, and the directory the loader
+  // was in on that server, with a trailing slash unless it is the root.
+  PxeBaseCodeProtocol *pxe = nullptr;
+  IpAddress server{};
+  uint8_t directory[128]{};
+  uint64_t directoryLength = 0;
+};
+
 uint64_t fileSize(FileProtocol *file) {
   // Room for the fixed part of the info and a name; the firmware sizes its reply to include both.
   uint8_t buffer[512];
@@ -222,37 +235,199 @@ void readFully(FileProtocol *file, void *into, uint64_t size) {
   }
 }
 
-FileProtocol *openFile(FileProtocol *root, const char16_t *path) {
+void *allocateFor(uint64_t size) {
+  void *buffer = nullptr;
+  if (Boot->allocatePool(MemoryType::kBootServicesData, size ? size : 1, &buffer) != kSuccess) {
+    debugHex("boot: wanted bytes", size);
+    fail(u"cannot allocate room to read a file", "boot: AllocatePool failed for a file");
+  }
+
+  return buffer;
+}
+
+void *readVolumeFile(FileProtocol *root, const char16_t *path, uint64_t &size) {
   FileProtocol *file = nullptr;
   if (root->open(root, &file, path, kFileModeRead, 0) != kSuccess) {
     return nullptr;
   }
 
-  return file;
+  size = fileSize(file);
+  auto *contents = allocateFor(size);
+  readFully(file, contents, size);
+  file->close(file);
+  return contents;
 }
 
-// The volume this loader was loaded from, which holds everything else it needs. A machine may have
-// several EFI system partitions; the one that started this loader is the intended one.
-FileProtocol *openBootVolume(Handle image) {
+// The largest TFTP block a 1500-byte Ethernet frame carries. Transfers wait for each block's
+// acknowledgement, so this is most of what a transfer's speed depends on; a server that cannot
+// send blocks this large negotiates smaller ones.
+constexpr uint64_t kTftpBlockSize = 1468;
+
+// Over the network, files are named by their leaf alone, in the directory the loader came from:
+// \Desktop\System\Kernel is Kernel. tools/netboot.py stages them that way.
+void *readNetworkFile(Medium &medium, const char16_t *path, uint64_t &size) {
+  const char16_t *leaf = path;
+  for (const char16_t *at = path; *at; ++at) {
+    if (*at == u'\\') {
+      leaf = at + 1;
+    }
+  }
+
+  uint8_t name[256];
+  uint64_t used = 0;
+  for (uint64_t at = 0; at < medium.directoryLength; ++at) {
+    name[used++] = medium.directory[at];
+  }
+  for (; *leaf && used < sizeof(name) - 1; ++leaf) {
+    name[used++] = static_cast<uint8_t>(*leaf);
+  }
+  name[used] = 0;
+
+  uint64_t blockSize = kTftpBlockSize;
+  size = 0;
+  auto status = medium.pxe->mtftp(medium.pxe, TftpOperation::kGetFileSize, nullptr, 0, &size,
+                                  &blockSize, &medium.server, name, nullptr, 0);
+  // A server that answers with an error has no such file. Anything else, such as a timeout, is a
+  // network that stopped working, and saying a file is absent would send the search elsewhere.
+  if (status == kTftpError) {
+    return nullptr;
+  }
+
+  if (status != kSuccess) {
+    debug(reinterpret_cast<const char *>(name));
+    debugHex("boot: TFTP size status", status);
+    fail(u"the network boot server did not answer", "boot: TFTP size request failed");
+  }
+
+  auto *contents = allocateFor(size);
+  auto read = size;
+  blockSize = kTftpBlockSize;
+  status = medium.pxe->mtftp(medium.pxe, TftpOperation::kReadFile, contents, 0, &read, &blockSize,
+                             &medium.server, name, nullptr, 0);
+  if (status != kSuccess || read != size) {
+    debug(reinterpret_cast<const char *>(name));
+    debugHex("boot: TFTP read status", status);
+    fail(u"cannot read a file from the network boot server", "boot: TFTP read failed");
+  }
+
+  debug(reinterpret_cast<const char *>(name));
+  debugHex("boot: TFTP bytes", size);
+  return contents;
+}
+
+// Reads a file whole, or returns null if the medium has none by that name.
+void *readFile(Medium &medium, const char16_t *path, uint64_t &size) {
+  return medium.root ? readVolumeFile(medium.root, path, size)
+                     : readNetworkFile(medium, path, size);
+}
+
+// The DHCP reply that named this loader, which also names the server and directory it came from.
+// A PXE boot server's reply supersedes a proxy DHCP offer, which supersedes the address server's
+// acknowledgement: each is only present when the one before it was not the whole answer.
+const PxePacket *bootReply(const PxeBaseCodeMode &mode) {
+  if (mode.pxeReplyReceived && mode.pxeReply.bootFile[0]) {
+    return &mode.pxeReply;
+  }
+
+  if (mode.proxyOfferReceived && mode.proxyOffer.bootFile[0]) {
+    return &mode.proxyOffer;
+  }
+
+  return mode.dhcpAckReceived ? &mode.dhcpAck : nullptr;
+}
+
+// The server's address: the packet's next-server field, or failing that the DHCP server identifier
+// option, which some servers leave as the only record of who answered.
+bool serverAddress(const PxePacket &packet, IpAddress &server) {
+  const auto *field = packet.serverAddress;
+  if (!(field[0] | field[1] | field[2] | field[3])) {
+    field = nullptr;
+    for (uint64_t at = 0; at + 1 < sizeof(packet.options);) {
+      auto code = packet.options[at];
+      if (code == 255) {
+        break;
+      }
+      if (code == 0) {
+        ++at;
+        continue;
+      }
+
+      auto length = packet.options[at + 1];
+      if (code == 54 && length == 4 && at + 6 <= sizeof(packet.options)) {
+        field = &packet.options[at + 2];
+        break;
+      }
+      at += 2 + length;
+    }
+  }
+
+  if (!field) {
+    return false;
+  }
+
+  server = {};
+  auto *bytes = reinterpret_cast<uint8_t *>(server.address);
+  for (unsigned at = 0; at < 4; ++at) {
+    bytes[at] = field[at];
+  }
+  return true;
+}
+
+// Where this loader came from, which holds everything else it needs: the EFI system partition it
+// was loaded from, or the network boot server that sent it. A machine may have several of either;
+// the one that started this loader is the intended one.
+Medium openBootMedium(Handle image) {
   LoadedImageProtocol *loaded = nullptr;
   if (Boot->handleProtocol(image, &kLoadedImageProtocol, reinterpret_cast<void **>(&loaded)) !=
       kSuccess) {
     fail(u"the firmware does not describe this loader", "boot: no EFI_LOADED_IMAGE_PROTOCOL");
   }
 
+  Medium medium;
   SimpleFileSystemProtocol *filesystem = nullptr;
   if (Boot->handleProtocol(loaded->deviceHandle, &kSimpleFileSystemProtocol,
-                           reinterpret_cast<void **>(&filesystem)) != kSuccess) {
-    fail(u"the volume this loader came from has no file system",
-         "boot: no EFI_SIMPLE_FILE_SYSTEM_PROTOCOL");
+                           reinterpret_cast<void **>(&filesystem)) == kSuccess) {
+    if (filesystem->openVolume(filesystem, &medium.root) != kSuccess) {
+      fail(u"cannot open the boot volume", "boot: OpenVolume failed");
+    }
+
+    return medium;
   }
 
-  FileProtocol *root = nullptr;
-  if (filesystem->openVolume(filesystem, &root) != kSuccess) {
-    fail(u"cannot open the boot volume", "boot: OpenVolume failed");
+  if (Boot->handleProtocol(loaded->deviceHandle, &kPxeBaseCodeProtocol,
+                           reinterpret_cast<void **>(&medium.pxe)) != kSuccess ||
+      !medium.pxe->mode || !medium.pxe->mode->started || medium.pxe->mode->usingIpv6) {
+    fail(u"this loader came from neither a file system nor an IPv4 network boot",
+         "boot: no EFI_SIMPLE_FILE_SYSTEM_PROTOCOL or started EFI_PXE_BASE_CODE_PROTOCOL");
   }
 
-  return root;
+  const auto *reply = bootReply(*medium.pxe->mode);
+  if (!reply || !serverAddress(*reply, medium.server)) {
+    fail(u"the network boot did not say which server sent this loader",
+         "boot: no DHCP reply naming a server");
+  }
+
+  // The boot file's directory, up to and including its last slash.
+  uint64_t length = 0;
+  while (length < sizeof(reply->bootFile) && reply->bootFile[length]) {
+    ++length;
+  }
+  while (length && reply->bootFile[length - 1] != '/') {
+    --length;
+  }
+  if (length >= sizeof(medium.directory)) {
+    fail(u"the network boot file's directory is too long", "boot: boot file directory too long");
+  }
+  for (uint64_t at = 0; at < length; ++at) {
+    medium.directory[at] = reply->bootFile[at];
+  }
+  medium.directoryLength = length;
+
+  const auto *address = reinterpret_cast<const uint8_t *>(medium.server.address);
+  recordHex("tftp.server", uint64_t{address[0]} << 24 | uint64_t{address[1]} << 16 |
+                               uint64_t{address[2]} << 8 | address[3]);
+  debug("boot: loading over TFTP");
+  return medium;
 }
 
 // Reports what the firmware says owns a range it refused to allocate. The kernel is linked non-PIC
@@ -394,8 +569,8 @@ uint64_t loadKernel(const uint8_t *image) {
        "boot: e_entry is in no PT_LOAD");
 }
 
-// String instructions rather than the byte loops below efi_main, for the RAM disks, which are tens
-// of megabytes.
+// String instructions rather than the byte loops below efi_main, for the boot archive and the RAM
+// disks, which are megabytes.
 void copyBytes(void *to, const void *from, uint64_t size) {
   asm volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
 }
@@ -404,21 +579,12 @@ void fillZero(void *to, uint64_t size) {
   asm volatile("rep stosb" : "+D"(to), "+c"(size) : "a"(0) : "memory");
 }
 
-// Places one disk image in memory and records it. The file is read whole first, since its trailer
-// says how large the disk is, and only then is the disk allocated: page aligned, because the kernel
-// hands the pages to drivers/ramdisk as they are.
-void loadRamDisk(FileProtocol *file, BootInfo *info) {
+// Places one disk image in memory and records it, then frees the file's contents. The file is read
+// whole first, since its trailer says how large the disk is, and only then is the disk allocated:
+// page aligned, because the kernel hands the pages to drivers/ramdisk as they are.
+void loadRamDisk(void *contents, uint64_t fileBytes, BootInfo *info) {
   using kernel::boot::kRamDiskTrailerMagic;
   using kernel::boot::RamDiskTrailer;
-
-  auto fileBytes = fileSize(file);
-  void *contents = nullptr;
-  if (Boot->allocatePool(MemoryType::kBootServicesData, fileBytes ? fileBytes : 1, &contents) !=
-      kSuccess) {
-    fail(u"cannot allocate room to read a RAM disk", "boot: AllocatePool failed for a RAM disk");
-  }
-
-  readFully(file, contents, fileBytes);
 
   auto imageBytes = fileBytes;
   auto diskBytes = fileBytes;
@@ -764,31 +930,23 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   info->reserved[info->reservedCount++] =
       BootRange{infoAddress, pagesFor(sizeof(BootInfo)) * kPageSize};
 
-  auto *root = openBootVolume(image);
+  auto medium = openBootMedium(image);
 
-  auto *kernelFile = openFile(root, kKernelPath);
-  if (!kernelFile) {
-    fail(u"there is no kernel on the boot volume", "boot: cannot open the kernel");
+  uint64_t kernelSize = 0;
+  auto *kernelImage = readFile(medium, kKernelPath, kernelSize);
+  if (!kernelImage) {
+    fail(u"there is no kernel on the boot medium", "boot: cannot open the kernel");
   }
 
-  auto kernelSize = fileSize(kernelFile);
-  void *kernelImage = nullptr;
-  if (Boot->allocatePool(MemoryType::kBootServicesData, kernelSize, &kernelImage) != kSuccess) {
-    fail(u"cannot allocate room to read the kernel", "boot: AllocatePool failed for the kernel");
-  }
-
-  readFully(kernelFile, kernelImage, kernelSize);
-  kernelFile->close(kernelFile);
   auto entry = loadKernel(static_cast<const uint8_t *>(kernelImage));
   Boot->freePool(kernelImage);
   debugHex("boot: kernel entry", entry);
 
-  auto *archiveFile = openFile(root, kArchivePath);
-  if (!archiveFile) {
-    fail(u"there is no boot archive on the boot volume", "boot: cannot open the boot archive");
+  auto *archiveContents = readFile(medium, kArchivePath, info->archiveSize);
+  if (!archiveContents) {
+    fail(u"there is no boot archive on the boot medium", "boot: cannot open the boot archive");
   }
 
-  info->archiveSize = fileSize(archiveFile);
   PhysicalAddress archive = 0;
   if (Boot->allocatePages(AllocateType::kAnyPages, MemoryType::kLoaderData,
                           pagesFor(info->archiveSize), &archive) != kSuccess) {
@@ -797,33 +955,33 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   }
 
   info->archiveBase = archive;
-  readFully(archiveFile, reinterpret_cast<void *>(archive), info->archiveSize);
-  archiveFile->close(archiveFile);
+  copyBytes(reinterpret_cast<void *>(archive), archiveContents, info->archiveSize);
+  Boot->freePool(archiveContents);
   debugHex("boot: boot archive", archive);
 
   for (auto *path : kRamDiskPaths) {
-    auto *file = openFile(root, path);
-    if (!file) {
+    uint64_t size = 0;
+    auto *contents = readFile(medium, path, size);
+    if (!contents) {
       break;
     }
 
-    loadRamDisk(file, info);
-    file->close(file);
+    loadRamDisk(contents, size, info);
   }
 
   // Optional; absent or empty means the log level and trace mask the build was configured with.
-  if (auto *commandLineFile = openFile(root, kCommandLinePath)) {
-    auto size = fileSize(commandLineFile);
-    if (size > sizeof(info->commandLine) - 1) {
-      size = sizeof(info->commandLine) - 1;
+  uint64_t commandLineSize = 0;
+  if (auto *commandLine = readFile(medium, kCommandLinePath, commandLineSize)) {
+    if (commandLineSize > sizeof(info->commandLine) - 1) {
+      commandLineSize = sizeof(info->commandLine) - 1;
     }
 
-    readFully(commandLineFile, info->commandLine, size);
-    commandLineFile->close(commandLineFile);
+    copyBytes(info->commandLine, commandLine, commandLineSize);
+    Boot->freePool(commandLine);
 
     // Written by a text editor or tools/run.py, so it may end in a newline that is not part of the
     // line.
-    for (uint64_t at = 0; at < size; ++at) {
+    for (uint64_t at = 0; at < commandLineSize; ++at) {
       if (info->commandLine[at] == '\r' || info->commandLine[at] == '\n') {
         info->commandLine[at] = '\0';
         break;
@@ -858,9 +1016,11 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   recordHex("bootinfo.at", infoAddress);
 
   // Written last so everything has been recorded, and here because there is no file system after
-  // ExitBootServices.
-  writeBootLog(root);
-  root->close(root);
+  // ExitBootServices. A network boot has nowhere to write it.
+  if (medium.root) {
+    writeBootLog(medium.root);
+    medium.root->close(medium.root);
+  }
 
   exitBootServices(image, info);
   reinterpret_cast<KernelEntry>(entry)(info);
