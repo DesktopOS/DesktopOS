@@ -6,10 +6,13 @@
  *   Desktop Drivers
  **********************************************************/
 #include "firmware.h"
+#include "hub.h"
 #include "psp.h"
 #include "registers.h"
+#include "sdma.h"
 #include "smu.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -32,7 +35,8 @@
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
-// firmware left it in, and asks the SMU what it is running; see README.md for the bring-up plan.
+// firmware left it in, has the PSP load the engines' firmware, and checks that SDMA runs; see
+// README.md for the bring-up plan.
 namespace desktop::amdgpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -82,14 +86,25 @@ constexpr size_t kProbeBytes = 64;
 
 // Where the driver's own structures go in the carve-out. The firmware framebuffer is at its start,
 // sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MiB, where
-// amdgpu places it and aligned to its size as the PSP prefers, and the PSP's ring, fence, command
-// buffer and firmware staging buffer in the 4 MiB below.
+// amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MiB
+// below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
+// page; SDMA's ring and writeback page; the buffer SDMA fills; and the firmware staging area.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
 constexpr uint64_t kRingOffset = 0;
 constexpr uint64_t kFenceOffset = 0x1000;
 constexpr uint64_t kCommandOffset = 0x2000;
+constexpr uint64_t kPageTableOffset = 0x3000;
+constexpr uint64_t kDefaultPageOffset = 0x4000;
+constexpr uint64_t kSdmaRingOffset = 0x5000;
+constexpr uint64_t kSdmaWritebackOffset = 0x6000;
 constexpr size_t kPspPage = 0x1000;
+
+// The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
+constexpr uint64_t kFillOffset = 0x10000;
+constexpr size_t kFillSize = 0x10000;
+constexpr uint32_t kFillPattern = 0xa5c3e1f0;
+constexpr uint32_t kFillGuard = 0x5a5a5a5a;
 
 // Where firmware is copied for the PSP to read, in the same 4 MiB, and how much room it has. The
 // images this driver loads take about 700 KiB.
@@ -319,10 +334,10 @@ private:
 
     memcpy(saved, probe, kProbeBytes);
     memcpy(probe, pattern, kProbeBytes);
-    asm volatile("sfence" ::: "memory");
+    publish();
     memcpy(back, probe, kProbeBytes);
     memcpy(probe, saved, kProbeBytes);
-    asm volatile("sfence" ::: "memory");
+    publish();
 
     base::logInfo("Mapped the %llu MiB carve-out write-combining; a write at %llu MiB %s.",
                   static_cast<unsigned long long>(memory.size >> 20),
@@ -382,7 +397,9 @@ private:
       base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
     } else {
       base::logInfo("The PSP set up its trusted region.");
-      loadFirmware(psp, work);
+      if (loadFirmware(psp, work)) {
+        startSdma(work);
+      }
     }
   }
 
@@ -458,13 +475,13 @@ private:
 
   // Copies each image into the staging area, page-aligned as amdgpu lays them out, and has the PSP
   // load it. Stops at the first the PSP does not accept. Loading starts nothing: every engine stays
-  // halted until the driver starts it.
-  void loadFirmware(Psp &psp, uint64_t work) {
+  // halted until the driver starts it. False if any image was not loaded.
+  bool loadFirmware(Psp &psp, uint64_t work) {
     std::string error;
     auto images = firmwareImages(error);
     if (images.empty()) {
       base::logError("Not loading firmware: %s.", error.c_str());
-      return;
+      return false;
     }
 
     uint64_t used = 0;
@@ -473,7 +490,7 @@ private:
       if (used + size > kStagingSize) {
         base::logError("The firmware does not fit the %llu KiB staging area.",
                        static_cast<unsigned long long>(kStagingSize >> 10));
-        return;
+        return false;
       }
 
       auto staged = carveOut(work + kStagingOffset + used, image.bytes.size());
@@ -487,15 +504,122 @@ private:
       if (!result.completed) {
         base::logError("The PSP did not complete loading %s; its status reads %x.",
                        image.name.c_str(), result.status);
-        return;
+        return false;
       }
       if (result.status) {
         base::logError("The PSP refused %s with status %x.", image.name.c_str(), result.status);
-        return;
+        return false;
       }
     }
 
     base::logInfo("The PSP loaded all %zu images.", images.size());
+    return true;
+  }
+
+  // The first work for an engine: sets up the MMHUB's VMID 0 so SDMA reaches the carve-out, has
+  // the SMU power SDMA up, starts its ring, and has it write one value and then fill a buffer,
+  // polling memory for each. amdgpu's order, less interrupts and doorbells. Each step that can hang
+  // is synced first, and a failure reports the engine's and hub's state.
+  void startSdma(uint64_t work) {
+    auto memory = frameBuffer();
+    auto pageTable = carveOut(work + kPageTableOffset, kPspPage);
+    auto defaultPage = carveOut(work + kDefaultPageOffset, kPspPage);
+    memset(const_cast<uint8_t *>(pageTable.cpu), 0, pageTable.size);
+    memset(const_cast<uint8_t *>(defaultPage.cpu), 0, defaultPage.size);
+    publish();
+
+    base::logInfo("Enabling the MMHUB's system aperture over GPU %llx-%llx.",
+                  static_cast<unsigned long long>(memory.gpu),
+                  static_cast<unsigned long long>(memory.gpu + memory.size - 1));
+    base::logSync();
+    MemoryHub hub(mmio_);
+    hub.enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage);
+    if (!hub.flush()) {
+      base::logError("The MMHUB did not acknowledge a TLB flush.");
+      return;
+    }
+    for (const auto *reg : {&kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
+                            &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
+      dump(*reg);
+    }
+
+    base::logInfo("Powering SDMA up.");
+    base::logSync();
+    Smu smu(mmio_);
+    auto power = smu.send(smu10::kPowerUpSdma);
+    if (!power.ok()) {
+      base::logError("The SMU answered PowerUpSdma with %s (%x).", Smu::describe(power.response),
+                     power.response);
+      return;
+    }
+
+    auto ring = carveOut(work + kSdmaRingOffset, kPspPage);
+    Sdma sdma(mmio_, ring, carveOut(work + kSdmaWritebackOffset, kPspPage));
+    base::logInfo("Starting SDMA's ring at GPU %llx.", static_cast<unsigned long long>(ring.gpu));
+    for (const auto *reg : {&kSdmaF32Cntl, &kSdmaStatus, &kSdmaCntl, &kSdmaRbCntl}) {
+      dump(*reg);
+    }
+    base::logSync();
+    sdma.start(&variant() == &kRaven2);
+
+    base::logInfo("SDMA started. Writing one value through it.");
+    base::logSync();
+    if (!sdma.testRing()) {
+      base::logError("SDMA did not write the value.");
+      reportSdma(sdma, hub);
+      return;
+    }
+
+    auto target = carveOut(work + kFillOffset, kFillSize);
+    auto *before = target.cpu - 4;
+    auto *after = target.cpu + kFillSize;
+    write32(before, kFillGuard);
+    write32(after, kFillGuard);
+    memset(const_cast<uint8_t *>(target.cpu), 0, kFillSize);
+    publish();
+
+    base::logInfo("SDMA wrote the value. Filling %zu KiB at GPU %llx with %08x.", kFillSize >> 10,
+                  static_cast<unsigned long long>(target.gpu), kFillPattern);
+    base::logSync();
+    if (!sdma.fill(target, kFillPattern)) {
+      base::logError("SDMA did not write the fill's fence.");
+      reportSdma(sdma, hub);
+      return;
+    }
+
+    size_t wrong = 0;
+    size_t first = kFillSize;
+    for (size_t offset = 0; offset < kFillSize; offset += 4) {
+      if (read32(target.cpu + offset) != kFillPattern) {
+        first = std::min(first, offset);
+        ++wrong;
+      }
+    }
+    auto guards = (read32(before) == kFillGuard) && (read32(after) == kFillGuard);
+    if (wrong || !guards) {
+      base::logError("SDMA's fill is wrong: %zu of %zu dwords differ, the first at %zx (%08x); the "
+                     "guards %s.",
+                     wrong, kFillSize / 4, first,
+                     (first < kFillSize) ? read32(target.cpu + first) : 0,
+                     guards ? "are intact" : "were overwritten");
+      return;
+    }
+
+    base::logInfo("SDMA filled %zu KiB and wrote its fence.", kFillSize >> 10);
+  }
+
+  void reportSdma(const Sdma &sdma, const MemoryHub &hub) const {
+    base::logError("  read pointer %llx (written back %llx), write pointer %llx",
+                   static_cast<unsigned long long>(sdma.readPointer()),
+                   static_cast<unsigned long long>(sdma.writtenBackReadPointer()),
+                   static_cast<unsigned long long>(sdma.writePointer()));
+    for (const auto *reg : {&kSdmaStatus, &kSdmaStatus1, &kSdmaF32Cntl, &kSdmaCntl, &kSdmaRbCntl,
+                            &kGrbmStatus, &kGrbmStatus2}) {
+      dump(*reg);
+    }
+    auto fault = hub.lastFault();
+    base::logError("  MMHUB fault status %08x at GPU %llx", fault.status,
+                   static_cast<unsigned long long>(fault.address));
   }
 
   // The first messages to the hardware: the SMU's firmware version, the interface it offers the

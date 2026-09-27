@@ -52,16 +52,6 @@ constexpr auto kRingSettle = std::chrono::milliseconds(20);
 constexpr auto kRingTimeout = std::chrono::milliseconds(100);
 constexpr auto kCommandTimeout = std::chrono::seconds(2);
 
-// Stores through the write-combining mapping reach memory before the PSP is told to read it.
-void publish() { asm volatile("sfence" ::: "memory"); }
-
-void write32(volatile uint8_t *at, uint32_t value) {
-  *reinterpret_cast<volatile uint32_t *>(at) = value;
-}
-
-uint32_t read32(const volatile uint8_t *at) {
-  return *reinterpret_cast<const volatile uint32_t *>(at);
-}
 } // namespace
 
 bool Psp::createRing(std::string &error) {

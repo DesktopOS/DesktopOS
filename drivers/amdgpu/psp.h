@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "carveout.h"
 #include "registers.h"
 
 #include <cstddef>
@@ -13,14 +14,6 @@
 #include <string>
 
 namespace desktop::amdgpu {
-
-// A piece of the frame buffer carve-out, as the CPU, the GPU and physical memory each address it.
-struct CarveOutRange {
-  volatile uint8_t *cpu = nullptr;
-  uint64_t gpu = 0;
-  uint64_t physical = 0;
-  size_t size = 0;
-};
 
 // The PSP's kernel-mode ring, as amdgpu_psp.c and psp_v10_0.c drive it. A command is a 1 KiB buffer
 // the PSP reads and answers in place; a 64-byte ring frame points at it and at a fence, a dword the

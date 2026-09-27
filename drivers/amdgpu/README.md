@@ -8,9 +8,9 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 ## Current behavior
 
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
-what it is running, reads the firmware the PSP will load, maps the carve-out, and
-starts the PSP and has it load the engines' firmware. Its register writes are the
-SMU's mailbox and the PSP's ring. On binding it:
+what it is running, reads the firmware the PSP will load, maps the carve-out, starts
+the PSP and has it load the engines' firmware, then starts SDMA and checks that it
+writes memory. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -54,6 +54,23 @@ SMU's mailbox and the PSP's ring. On binding it:
    table's, and the RLC file four, its three save/restore lists before the RLC's own.
    Twelve images in all, about 700 KiB. Video and display firmware, ASD and the trusted
    applications are not loaded. Loading starts nothing; every engine stays halted.
+9. Sets up the MMHUB's VMID 0, the address space SDMA's kernel queue uses, as
+   `mmhub_v1_0.c` does: the system aperture over the frame buffer, so a carve-out
+   address reaches memory untranslated; the L1 TLB and L2 cache on; and context 0 over a
+   2 MiB GART range at GPU address zero whose one-page table maps nothing, so a stray
+   access faults to a default page in the carve-out. It then flushes VMID 0's
+   translations. The GFXHUB is not programmed. See [hub.cpp](hub.cpp).
+10. Sends the SMU `PowerUpSdma`, writes amdgpu's golden SDMA settings, unhalts the
+    engine and starts its graphics queue on a 4 KiB ring with read pointer writeback,
+    as `sdma_v4_0_start` does. There is no doorbell or interrupt: the driver moves the
+    write pointer register, pads each submission to 256 dwords with NOPs as amdgpu
+    does, and polls memory. The engine then writes one value (amdgpu's ring test), and
+    fills a 64 KiB buffer with a pattern followed by a fence; the driver checks every
+    dword and a guard on each side. A failure logs the read and write pointers, the
+    engine's status and the MMHUB's last fault. See [sdma.cpp](sdma.cpp).
+
+   The ring, writeback page, page table, default page and fill buffer share the 4 MiB
+   below the PSP's region with the PSP's structures.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -114,6 +131,9 @@ machine this driver (commit `56c6bdd7`) read the same versions from the installe
 files, chose `picasso_rlc.bin` for PCI revision `d2`, and mapped the carve-out, whose
 probe write read back.
 
+On the same machine this driver (commit `08a55e00`) had the PSP load all twelve
+images, still without programming either memory hub.
+
 In the trace amdgpu programmed both memory hubs and the interrupt ring before its
 first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
 the PSP answered with `80020000`, and submitted twenty commands back to back, each a
@@ -126,6 +146,14 @@ The trace records registers, not the commands in memory, but amdgpu's code accou
 for its twenty: `SETUP_TMR`, fifteen `LOAD_IP_FW` (this driver's twelve, video, and
 the display microcontroller's two), ASD, and the trusted applications, one of which
 fails with status `0x7` on every boot.
+
+In the trace amdgpu started SDMA about 200 ms after its PSP traffic: `PowerUpSdma`,
+the golden settings, then the queue. Its ring and writeback were in the GART
+(`SDMA0_GFX_RB_BASE` `00002660`, GPU `266000`) rather than the carve-out, and it
+enabled the queue's doorbell. The MMHUB's control registers as firmware left them
+read `MC_VM_MX_L1_TLB_CNTL` `00002501`, `VM_L2_CNTL` `00080602` (L2 cache off) and
+`VM_CONTEXT0_CNTL` `007ffe80` (context 0 off); amdgpu wrote `00003d59`, `00080603` and
+`007ffe01`, the values this driver's field changes produce.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -147,15 +175,17 @@ against the trace:
    The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before
    starting it.
 2. **The PSP.** Done; see [Current behavior](#current-behavior). The trusted region
-   and ring were confirmed on the laptop with commit `2a334d57`, before any memory
-   hub was programmed. This comes first because firmware leaves every engine halted
-   with no firmware loaded: in the trace amdgpu's PSP ring traffic starts before its
-   first SMU message, and it touches no SDMA register until the PSP has loaded
-   firmware. amdgpu also sets up GMC 9's system aperture and a VMID 0 GART before
-   this; neither is needed while everything the GPU reads is in the carve-out.
-3. **SDMA.** One SDMA ring. The first milestone is an SDMA fill of a carve-out buffer
-   followed by a fence written to memory, which the driver polls, so interrupts are
-   not yet needed.
+   and ring were confirmed on the laptop with commit `2a334d57`, and the twelve images
+   with `08a55e00`, before any memory hub was programmed. This comes first because
+   firmware leaves every engine halted with no firmware loaded: in the trace amdgpu's
+   PSP ring traffic starts before its first SMU message, and it touches no SDMA register
+   until the PSP has loaded firmware. amdgpu also sets up GMC 9's system aperture and a
+   VMID 0 GART before this; the PSP needs neither, and the driver sets up the MMHUB's
+   only for SDMA.
+3. **SDMA.** Written, not yet run on hardware; see
+   [Current behavior](#current-behavior). If the ring test times out, the MMHUB setup
+   is the first suspect, since amdgpu's ring lived in the GART and this driver's lives
+   in the system aperture.
 4. **Interrupts and the graphics engines.** The IH ring on an MSI-X vector, so
    fences can wake waiters, then the graphics ring and one compute queue completing an
    end-of-pipe fence.

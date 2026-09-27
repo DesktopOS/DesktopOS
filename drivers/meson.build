@@ -83,7 +83,9 @@ if arch == 'x86_64'
     'AmdGpu': files(
       'amdgpu/amdgpu.cpp',
       'amdgpu/firmware.cpp',
+      'amdgpu/hub.cpp',
       'amdgpu/psp.cpp',
+      'amdgpu/sdma.cpp',
       'amdgpu/smu.cpp',
     ),
   }
