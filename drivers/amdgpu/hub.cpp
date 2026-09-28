@@ -107,9 +107,9 @@ void MemoryHub::enableContext(uint32_t vmid, uint64_t root) {
   mmio_.write(shift(r.context1StartHi, two), 0);
   mmio_.write(shift(r.context1EndLo, two), static_cast<uint32_t>(kLastProcessPage));
   mmio_.write(shift(r.context1EndHi, two), static_cast<uint32_t>(kLastProcessPage >> 32));
-  mmio_.modify(shift(r.context1Cntl, one),
-               kContextPageTableDepthMask | kContextBlockSizeMask | kContextRetryFault,
-               kContextEnable | (kProcessDepth << kContextPageTableDepthShift));
+  mmio_.modify(shift(r.context1Cntl, one), kContextPageTableDepthMask | kContextBlockSizeMask,
+               kContextEnable | (kProcessDepth << kContextPageTableDepthShift) |
+                   kContextRetryFault);
 }
 
 bool MemoryHub::flush(uint32_t vmid) {

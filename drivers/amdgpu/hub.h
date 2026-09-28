@@ -123,9 +123,10 @@ public:
                           bool raven2);
 
   // A process VMID (1-15), set up as gfxhub_v1_0_setup_vmid_config does on Raven: a four-level
-  // table rooted at `root`, a physical address, over the whole 48-bit range. Faults on it do not
-  // retry: the access goes to the default page and the fault is reported once, where amdgpu lets
-  // them retry for recoverable faults it does not need here.
+  // table rooted at `root`, a physical address, over the whole 48-bit range. Faults on it retry, as
+  // amdgpu leaves them on the Raven family: the access stalls and the hub raises the fault again
+  // until the page it names is mapped. With retry off, a compute queue's write to an unmapped page
+  // on Picasso reached neither memory nor the default page, and the queue never went on.
   void enableContext(uint32_t vmid, uint64_t root);
 
   // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.

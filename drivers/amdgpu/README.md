@@ -131,13 +131,15 @@ in a translated address space. On binding it:
     `100000000`, enables VMID 1 on the GFXHUB with a depth of 3 over the whole 48-bit
     range, and flushes it. The queue, on the same pipe with the next doorbell, runs in
     VMID 1; its MQD stays in VMID 0. It writes three fences through translation, then
-    one to an unmapped page in the same page table, which should raise a GPUVM fault
-    interrupt naming that address, then three more to show the queue survived.
-    Unlike amdgpu, VMID 1 does not retry faults: the write goes to the default page and
-    the fault is reported once, where a retry would stall the queue until the page
-    appeared. The fault's IH entry is decoded as `gmc_v9_0_process_interrupt` decodes
-    it, and logged with the GFXHUB's fault registers and whether the fence reached the
-    default page.
+    one to an unmapped page in the same page table, then three more to show the queue
+    survived it. VMID 1 retries faults, as amdgpu leaves it on the Raven family: the
+    unmapped write stalls the queue and raises a retry fault, which the pump decodes as
+    `gmc_v9_0_process_interrupt` does and answers as `amdgpu_vm_handle_fault` does for
+    a graphics context, mapping the default page read-write at that address without a
+    flush. The retried write should then land there. The driver logs the fault, how
+    many entries the hub raised, the GFXHUB's fault registers, and whether the fence
+    reached the default page. If the fence's interrupt does not follow within a second,
+    it flushes VMID 1 and waits once more.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
@@ -277,6 +279,19 @@ it; after, the queue was active with doorbell control `40000018` and PQ control
 fetched the MQD; nine interrupts carried nine entries, none from another source, and
 write pointer polling was never needed.
 
+amdgpu enabled VMIDs 1 to 15 on the GFXHUB with `VM_CONTEXT1_CNTL` `007ffe87`: depth
+3 and retry faults on. Picasso's GC 9.1 is not among the versions `amdgpu_gmc_noretry_set`
+defaults to no retry; when the default was introduced (commit `d5cc02d97ab1`), Raven was
+excluded as having "issues with noretry". Firmware leaves `VM_L2_PROTECTION_FAULT_CNTL`
+`3ffffffc`, every fault redirected to the default page and none fatal, which amdgpu writes
+back unchanged. With retry off (`007ffe07`, commit `72c1dad6`), this driver's VMID 1 queue
+wrote three fences through its page tables, taking 41, 38 and 37 us (test build,
+`keeplog=1`, 2026-09-28). Its write to the unmapped page raised one no-retry fault from
+the UTCL2 (client `1b`) naming VMID 1 and the right address, with fault status
+`00140b5c`: a write by client 5, the CPC. The fence never reached the default page and
+the queue stopped. Its read pointer rested past the faulting packet (`400`, write
+pointer `500`), with `CP_CPC_STATUS` `a0000041` reporting MEC1 busy.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -315,9 +330,11 @@ against the trace:
    with commit `898fc6d9`, and the compute queue's three, rung through its doorbell,
    with `932da044`.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
-   tables. The first half, a VMID with page tables the driver writes and a queue that
-   runs in it and faults on an unmapped page, is written, not yet run on hardware; see
-   [Current behavior](#current-behavior). The second is the interface for them: a
+   tables. The first half is a VMID with page tables the driver writes and a queue that
+   runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
+   Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
+   The queue did not survive a fault without retry, and answering a retry fault is
+   written but has not yet run on hardware. The second is the interface for them: a
    device-neutral GPU interface and pinned system memory, below, which want a proposal
    first.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
