@@ -54,6 +54,9 @@ constexpr size_t kCompletionOffset = 0x3000;
 constexpr size_t kIdentifyOffset = 0x4000;
 constexpr size_t kPrpListOffset = 0x5000;
 constexpr size_t kPayloadOffset = 0x8000;
+static_assert((kAdminSubmissionOffset < kIdentifyOffset) &&
+              (kAdminCompletionOffset < kIdentifyOffset) && (kSubmissionOffset < kIdentifyOffset) &&
+              (kCompletionOffset < kIdentifyOffset) && (kIdentifyOffset < kPrpListOffset));
 constexpr size_t kQueuePages = kPayloadOffset / kPageSize;
 
 // Queue depths. The admin queue carries only the commands bind issues, one at a time. The I/O queue
@@ -675,7 +678,9 @@ private:
       co_return false;
     }
 
-    memset(pool_, 0, kPayloadOffset);
+    // The queues only. The identify buffer and the PRP lists follow them, and a command that brings
+    // the controller back after a shutdown has already written its PRP list.
+    memset(pool_, 0, kIdentifyOffset);
     setUp(adminSubmission_, kAdminSubmissionOffset, kAdminQueueSize, stride_, 0);
     setUp(adminCompletion_, kAdminCompletionOffset, kAdminQueueSize, stride_, 0);
 
@@ -723,7 +728,7 @@ public:
   // after being brought back, for kStoppingWindow.
   base::Async<bool> prepareToStop() {
     stoppingUntil_ = now() + kStoppingWindow;
-    co_return co_await shutdown();
+    co_return co_await shutdown(!announced_);
   }
 
 private:
@@ -759,7 +764,7 @@ private:
       }
 
       if ((seen == commands_) && !outstanding()) {
-        (void)co_await shutdown();
+        (void)co_await shutdown(false);
         break;
       }
     }
@@ -770,7 +775,9 @@ private:
   // Sends the normal shutdown notification (3.6.2) once the commands already issued have finished,
   // and waits for the controller to report it complete. Commands arriving meanwhile wait, and bring
   // the controller back afterwards; see ready(). Returns whether the controller reported it.
-  base::Async<bool> shutdown() {
+  //
+  // The first is logged at info; the repeats the stopping window brings are logged at debug.
+  base::Async<bool> shutdown(bool announce) {
     auto held = co_await stateLock_.lock();
     if (!registers_ || !completion_.entries || stopped_ || shutDown_) {
       co_return shutDown_;
@@ -802,8 +809,10 @@ private:
     shutDown_ = true;
     quiescing_ = false;
     if (complete) {
-      base::logInfo("%s is shut down (%llu ms).", name_.c_str(),
-                    static_cast<unsigned long long>((now() - notified) / 1000));
+      base::log(announce ? base::LogLevel::kInfo : base::LogLevel::kDebug,
+                "%s is shut down (%llu ms).", name_.c_str(),
+                static_cast<unsigned long long>((now() - notified) / 1000));
+      announced_ = true;
     } else {
       base::logWarning("%s did not finish shutting down in %llu ms.", name_.c_str(),
                        static_cast<unsigned long long>(shutdownTimeout_ / 1000));
@@ -843,7 +852,8 @@ private:
     }
 
     shutDown_ = false;
-    base::logInfo("%s was asked for more after its shutdown, and is running again.", name_.c_str());
+    base::logDebug("%s was asked for more after its shutdown, and is running again.",
+                   name_.c_str());
     co_return true;
   }
 
@@ -1215,6 +1225,7 @@ private:
   // task is waiting for the controller to go idle, which counts commands to know.
   uint64_t stoppingUntil_ = 0;
   bool renotifying_ = false;
+  bool announced_ = false;
   uint64_t commands_ = 0;
   std::string model_;
   uint32_t namespaceId_ = 0;
