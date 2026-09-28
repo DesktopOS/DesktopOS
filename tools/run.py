@@ -375,10 +375,10 @@ def set_command_line(
         command += ["-append", line]
         return
 
-    # A network boot reads the same file from the server's directory. See tools/netboot.py.
+    # A network boot reads the same file from the server's directory: QEMU's own, not the Netboot directory
+    # tools/netboot.py serves to a physical PC, which a line meant for this run must never reach.
     if medium == "Netboot.stamp":
-        with open(os.path.join(directory, "Netboot", "CommandLine.txt"), "w", encoding="utf-8") as into:
-            into.write(line + "\n")
+        stage_qemu_netboot(directory, line)
         return
 
     disk = os.path.join(directory, medium)
@@ -396,6 +396,24 @@ def set_command_line(
     if result.returncode != 0:
         sys.stderr.write(result.stderr.decode(errors="replace"))
         raise SystemExit("The command line could not be written into " + disk + ".")
+
+
+def stage_qemu_netboot(directory: str, line: str) -> None:
+    """Fill Netboot-QEMU, the directory QEMU's TFTP server serves, from Netboot plus this run's command line.
+
+    Links rather than copies, made again every run: tools/netboot.py stage replaces a changed file rather than
+    rewriting it, so a link made before a rebuild would keep the old contents.
+    """
+    source = os.path.join(directory, "Netboot")
+    target = os.path.join(directory, "Netboot-QEMU")
+    os.makedirs(target, exist_ok=True)
+    for name in os.listdir(target):
+        os.remove(os.path.join(target, name))
+    for name in os.listdir(source):
+        if name != "CommandLine.txt":
+            os.link(os.path.join(source, name), os.path.join(target, name))
+    with open(os.path.join(target, "CommandLine.txt"), "w", encoding="utf-8") as into:
+        into.write(line + "\n")
 
 
 def set_memory(command: list[str], size: str) -> None:

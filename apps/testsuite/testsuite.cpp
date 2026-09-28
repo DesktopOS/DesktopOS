@@ -15720,9 +15720,19 @@ static int installSystem() {
   long code = 0;
   constexpr const char *kProgram = "/Desktop/Apps/sysinstall";
 
+  // The first slot of tools/run.py's Install.disk, whose unique GUID tools/gpt.py derives from
+  // "partition:empty0", so no disk made any other way has it. The install below writes whatever
+  // disk has slots, so a line naming this mode on any other machine installs nothing.
+  constexpr const char *kTestSlot = "a228577f-ab91-5ada-8e01-27f826d485ab";
+
   auto listed = runToybox({kProgram, "--list"}, code, failures);
   logOutput("sysinstall --list", listed);
   failures += code != 0;
+  if (listed.find(kTestSlot) == std::string::npos) {
+    desktop::base::logError("installtest=write installs only onto the disk tools/run.py --install "
+                            "attaches, and this machine has none; nothing was written.");
+    return failures + 1;
+  }
 
   auto dry = runToybox({kProgram, "--dry-run"}, code, failures);
   logOutput("sysinstall --dry-run", dry);

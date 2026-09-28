@@ -190,7 +190,9 @@ none of as files; it adds about 11 MB to the transfer.
 
 - `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
   DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
-  device. That server grants 1428-byte blocks and no window, so this does not
+  device. It serves `Netboot-QEMU/`, links to the same files beside the run's own
+  command line, so a run never changes the command line `tools/netboot.py` is
+  serving to a physical PC from `Netboot/`. That server grants 1428-byte blocks and no window, so this does not
   exercise windows or loss. The test suite checks the mounted volumes it finds,
   since network boot needs no boot volume.
 - `tools/netboot.py serve test` (or `production`) serves that build's directory to

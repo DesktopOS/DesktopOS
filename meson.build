@@ -1871,10 +1871,12 @@ if machine == 'pc'
   ]
 
   # A network boot and no drives: the firmware fetches the loader from QEMU's own DHCP and TFTP
-  # server, which serves the Netboot directory, and the loader fetches the rest from there.
+  # server, and the loader fetches the rest from there. QEMU serves a directory of its own, which
+  # tools/run.py fills from Netboot with the run's command line, so a run never changes what
+  # tools/netboot.py is serving to a physical PC from Netboot.
   qemu_network_storage_args = [
     '-netdev',
-    'user,id=net0,tftp=' + netboot_directory + ',bootfile=BOOTX64.EFI',
+    'user,id=net0,tftp=' + meson.current_build_dir() / 'Netboot-QEMU' + ',bootfile=BOOTX64.EFI',
     '-device',
     'virtio-net-pci,netdev=net0,bootindex=0',
   ]
