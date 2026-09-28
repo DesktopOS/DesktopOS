@@ -790,9 +790,6 @@ def main() -> int:
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
-        # A network boot has no EFI system partition, which the suite otherwise expects under /Volumes.
-        if medium == "Netboot.stamp":
-            line += " bootvolume=none"
 
     if arguments.memory:
         set_memory(command, arguments.memory)

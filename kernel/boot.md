@@ -179,8 +179,8 @@ archive, and the system and data volumes as RAM disks, about 55 MB in all.
 - `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
   DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
   device. That server grants 1428-byte blocks and no window, so this does not
-  exercise windows or loss. The test suite, told by `bootvolume=none` on the
-  command line, expects no boot volume.
+  exercise windows or loss. The test suite checks the mounted volumes it finds,
+  since network boot needs no boot volume.
 - `tools/netboot.py serve test` (or `production`) serves that build's directory to
   a physical PC with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy
   DHCP names the boot file without assigning addresses, so it works beside the

@@ -49,5 +49,4 @@ would stop the system. The fix is for the loader to record where it booted from:
 - The namespace prefers, in order: a RAM disk, then a copy on the disk the loader
   came from, then anything else.
 
-This also lets the test suite learn whether there is a boot partition, instead of
-being told `bootvolume=none`.
+This would also let diagnostics identify the disk that supplied the boot files.

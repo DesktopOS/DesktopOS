@@ -13,7 +13,6 @@ them to child environments.
 | `home=desktopfs:<uuid>` | none | The volume `/Home` links into, in place of the build's `homeVolume`; `home=none` means no `/Home`. See [storage.md](../services/storage.md#the-system-and-home-volumes) |
 | `keeplog=1` | none | Keep the log in `Logs/System.log` on the home volume; see [kept logs](../services/output.md#kept-logs) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
-| `bootvolume=none` | none | Set by `tools/run.py --network`; the test suite expects no boot volume |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 
 `keepconsole=`: Setting this keeps the kernel drawing. The driver then draws

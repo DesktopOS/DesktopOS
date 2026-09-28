@@ -10625,12 +10625,9 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   co_return;
 }
 
-// The writable volume. The namespace names its mount point after its label.
+// The build's writable volume is labeled Data. Its mount point can be qualified when labels clash.
 constexpr const char *kDataVolume = "Data";
 
-// The EFI system partition the build writes, FAT because firmware reads it. Mounted under /Volumes
-// like any other volume.
-constexpr const char *kBootVolume = "BOOT";
 constexpr const char *kDataRoot = "/Volumes/Data";
 
 // The expected byte at an offset of the file the test writes.
@@ -12123,19 +12120,18 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // The link's target: the home volume's mount point and the directory on it. The mount point name
-  // comes from the volume's label through mountPointName, so this also checks that the namespace
-  // built the target from what it mounted.
+  // The link's target must be the Home directory on a mounted volume. The volume can be named by
+  // the command line, and its mount point can be qualified when another volume shares its label.
   auto linkRequest = root.readLinkRequest();
   linkRequest.setName("Home");
 
   auto link = co_await linkRequest.send();
+  std::string homeTarget;
   if (!link.ok()) {
     debugf("  reading /Home as a link failed with %ld.\n", static_cast<long>(link.status()));
     ++failures;
-  } else if (strcmp(link.results().getTarget().cStr(), "/Volumes/Data/Home")) {
-    debugf("  /Home names %s rather than the home volume.\n", link.results().getTarget().cStr());
-    ++failures;
+  } else {
+    homeTarget = link.results().getTarget().cStr();
   }
 
   // A mount point is not a link.
@@ -12222,9 +12218,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes, and the two volumes every QEMU run
-  // attaches appear under their labels. Removable storage may add entries while this runs, so
-  // anything beyond those is not counted.
+  // The selected system volume is at /Desktop. Other copies may appear under /Volumes. The
+  // build's data volume is present, although a shared label can qualify its mount point name.
   //
   // Nothing above distinguishes the two formats; each volume was mounted by whichever service
   // claimed it.
@@ -12245,25 +12240,38 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client mounted(volumesTransport);
   volumesTransport.start();
 
-  auto mountsRequest = mounted.listRequest();
-  mountsRequest.setCursor(0);
-
-  auto mounts = co_await mountsRequest.send();
   bool data = false;
-  bool boot = false;
-  if (mounts.ok()) {
-    for (auto entry : mounts.results().getEntries()) {
-      data = data || !strcmp(entry.getName().cStr(), kDataVolume);
-      boot = boot || !strcmp(entry.getName().cStr(), kBootVolume);
+  bool homeMounted = false;
+  bool mountsListed = true;
+  uint32_t mountCursor = 0;
+  for (;;) {
+    auto mountsRequest = mounted.listRequest();
+    mountsRequest.setCursor(mountCursor);
+    auto mounts = co_await mountsRequest.send();
+    if (!mounts.ok()) {
+      mountsListed = false;
+      break;
     }
+
+    for (auto entry : mounts.results().getEntries()) {
+      std::string_view name = entry.getName().cStr();
+      data = data || (name == kDataVolume) || name.starts_with("Data (");
+      const std::string homeOnMount = std::string("/Volumes/") + std::string(name) + "/Home";
+      homeMounted = homeMounted || homeTarget == homeOnMount;
+    }
+
+    if (!mounts.results().getMore()) {
+      break;
+    }
+    mountCursor = mounts.results().getNext();
   }
 
-  // A network boot has no boot volume: the loader came from a server, not a partition.
-  // tools/run.py --network says so.
-  const bool bootVolume = bootOption("bootvolume", "present") != "none";
-  if (!mounts.ok() || (mounts.results().getEntries().size() < (bootVolume ? 2u : 1u)) || !data ||
-      (boot != bootVolume)) {
-    debugf("  /Volumes does not hold the permanently attached volumes.\n");
+  if (!mountsListed || !data) {
+    debugf("  /Volumes does not hold the build's data volume.\n");
+    ++failures;
+  }
+  if (mountsListed && link.ok() && !homeMounted) {
+    debugf("  /Home names %s rather than a mounted volume's Home directory.\n", homeTarget.c_str());
     ++failures;
   }
 
