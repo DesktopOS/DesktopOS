@@ -51,11 +51,3 @@ would stop the system. The fix is for the loader to record where it booted from:
 
 This also lets the test suite learn whether there is a boot partition, instead of
 being told `bootvolume=none`.
-
-## 3. Telling drives the machine is stopping
-
-The Power service flushes every volume before stopping the machine, but no driver
-is told the machine is stopping. An NVMe drive therefore records each power-off
-as an unsafe shutdown. A driver stage in the Power service's ordered stop, after
-`flushing`, would let the NVMe driver send a normal shutdown notification
-(`CC.SHN`) and wait for `CSTS.SHST`.

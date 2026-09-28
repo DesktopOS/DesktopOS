@@ -97,8 +97,25 @@ constexpr size_t kDoorbells = 0x1000;
 constexpr uint32_t kConfigurationEnable = 1u << 0;
 constexpr uint32_t kConfigurationSubmissionEntry = 6u << 16;
 constexpr uint32_t kConfigurationCompletionEntry = 4u << 20;
+constexpr uint32_t kConfigurationShutdownMask = 3u << 14;
+constexpr uint32_t kConfigurationShutdownNormal = 1u << 14;
 constexpr uint32_t kStatusReady = 1u << 0;
 constexpr uint32_t kStatusFatal = 1u << 1;
+constexpr uint32_t kStatusShutdownMask = 3u << 2;
+constexpr uint32_t kStatusShutdownComplete = 2u << 2;
+
+// How long a shutdown notification may take: what the controller declares as its entry latency
+// (RTD3E), but at least five seconds, since many declare nothing, and at most a minute, the bounds
+// Linux uses.
+constexpr uint64_t kShutdownMinimum = 5ull * 1000 * 1000;
+constexpr uint64_t kShutdownMaximum = 60ull * 1000 * 1000;
+
+// Programs are demand-paged from volumes until the machine stops, so a controller told it is
+// stopping may be asked for more and brought back. For this long after being told, it is told again
+// once it has been idle for kRenotifyDelay, so it is shut down when the power goes. A stop that has
+// not happened by then has failed, and the controller is left running.
+constexpr uint64_t kStoppingWindow = 30ull * 1000 * 1000;
+constexpr uint64_t kRenotifyDelay = 50 * 1000;
 
 constexpr uint64_t kCapabilityNvmCommandSet = uint64_t{1} << 37;
 
@@ -302,7 +319,9 @@ private:
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:
   DeviceServer(base::Executor &executor, Controller &controller)
-      : executor_(executor), service_(controller) {}
+      : executor_(executor), controller_(controller), service_(controller) {}
+
+  base::rpc::Handled prepareToStop(PrepareToStopContext context) override;
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server =
@@ -315,6 +334,7 @@ public:
 
 private:
   base::Executor &executor_;
+  Controller &controller_;
   BlockService service_;
   std::vector<std::unique_ptr<rpc::Block::Server>> callers_;
 };
@@ -323,7 +343,8 @@ private:
 // each through one of these.
 class Controller {
 public:
-  explicit Controller(base::Executor &executor) : executor_(executor), devices_(executor, *this) {}
+  explicit Controller(base::Executor &executor)
+      : executor_(executor), stateLock_(executor), devices_(executor, *this) {}
 
   base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
@@ -550,28 +571,11 @@ private:
     }
 
     readyTimeout_ = std::max<uint64_t>((capabilities >> 24) & 0xff, 1) * 500 * 1000;
-    auto stride = size_t{4} << ((capabilities >> 32) & 0xf);
-    auto largest = static_cast<uint16_t>(capabilities & 0xffff) + 1u;
+    stride_ = size_t{4} << ((capabilities >> 32) & 0xf);
+    queueSize_ = static_cast<uint16_t>(
+        std::min<unsigned>(kQueueSize, static_cast<unsigned>(capabilities & 0xffff) + 1u));
 
-    // Firmware may have left the controller enabled. Disabling it resets every queue.
-    if (read32(registers_, kConfiguration) & kConfigurationEnable) {
-      write32(registers_, kConfiguration, 0);
-    }
-    if (!co_await waitReady(false, reason)) {
-      co_return false;
-    }
-
-    memset(pool_, 0, kPayloadOffset);
-    setUp(adminSubmission_, kAdminSubmissionOffset, kAdminQueueSize, stride, 0);
-    setUp(adminCompletion_, kAdminCompletionOffset, kAdminQueueSize, stride, 0);
-
-    write32(registers_, kAdminQueueAttributes,
-            (uint32_t{kAdminQueueSize - 1u} << 16) | (kAdminQueueSize - 1u));
-    write64(registers_, kAdminSubmissionQueue, adminSubmission_.address);
-    write64(registers_, kAdminCompletionQueue, adminCompletion_.address);
-    write32(registers_, kConfiguration,
-            kConfigurationEnable | kConfigurationSubmissionEntry | kConfigurationCompletionEntry);
-    if (!co_await waitReady(true, reason)) {
+    if (!co_await enable(reason)) {
       co_return false;
     }
 
@@ -590,6 +594,10 @@ private:
     model_ = identifyText(identify + 24, 40);
     maximumTransfer_ = identify[77] ? (kPageSize << identify[77]) : 0;
     volatileCache_ = identify[525] & 1;
+
+    uint32_t entryLatency = 0;
+    memcpy(&entryLatency, identify + 88, sizeof(entryLatency));
+    shutdownTimeout_ = std::clamp<uint64_t>(entryLatency, kShutdownMinimum, kShutdownMaximum);
 
     // The first active namespace. A controller older than 1.1 cannot list them, and one that
     // refuses is taken to have namespace 1, which is where a single-namespace device keeps it.
@@ -634,40 +642,12 @@ private:
     }
     blockSize_ = 1u << shift;
 
-    // One queue pair, zero-based.
-    command = {};
-    command.dword0 = kSetFeatures;
-    command.dword10 = kFeatureQueueCount;
-    command.dword11 = 0;
-    if (!co_await admin(command, "request an I/O queue", reason)) {
-      co_return false;
-    }
-
-    auto size = static_cast<uint16_t>(std::min<unsigned>(kQueueSize, largest));
-    setUp(submission_, kSubmissionOffset, size, stride, kQueueId);
-    setUp(completion_, kCompletionOffset, size, stride, kQueueId);
-
-    // Physically contiguous, interrupts enabled on vector 0.
-    command = {};
-    command.dword0 = kCreateCompletionQueue;
-    command.prp1 = completion_.address;
-    command.dword10 = (uint32_t{size - 1u} << 16) | kQueueId;
-    command.dword11 = (1u << 1) | 1u;
-    if (!co_await admin(command, "create the completion queue", reason)) {
-      co_return false;
-    }
-
-    command = {};
-    command.dword0 = kCreateSubmissionQueue;
-    command.prp1 = submission_.address;
-    command.dword10 = (uint32_t{size - 1u} << 16) | kQueueId;
-    command.dword11 = (uint32_t{kQueueId} << 16) | 1u;
-    if (!co_await admin(command, "create the submission queue", reason)) {
+    if (!co_await createQueues(reason)) {
       co_return false;
     }
 
     auto slots =
-        std::min<size_t>({kMaxSlots, size - 1u, (kDmaPoolSize - kPayloadOffset) / kSlotSize});
+        std::min<size_t>({kMaxSlots, queueSize_ - 1u, (kDmaPoolSize - kPayloadOffset) / kSlotSize});
     slots_.resize(slots);
     for (size_t index = 0; index < slots; ++index) {
       auto &slot = slots_[index];
@@ -683,6 +663,189 @@ private:
   }
 
   static_assert(kQueuePages * kPageSize == kPayloadOffset);
+
+  // Disables the controller, which resets every queue, gives it fresh admin queues and enables it
+  // again (3.5.1). Firmware may have left it enabled, and a controller that was sent a shutdown
+  // notification needs this before it runs commands again.
+  base::Async<bool> enable(const char *&reason) {
+    if (read32(registers_, kConfiguration) & kConfigurationEnable) {
+      write32(registers_, kConfiguration, 0);
+    }
+    if (!co_await waitReady(false, reason)) {
+      co_return false;
+    }
+
+    memset(pool_, 0, kPayloadOffset);
+    setUp(adminSubmission_, kAdminSubmissionOffset, kAdminQueueSize, stride_, 0);
+    setUp(adminCompletion_, kAdminCompletionOffset, kAdminQueueSize, stride_, 0);
+
+    write32(registers_, kAdminQueueAttributes,
+            (uint32_t{kAdminQueueSize - 1u} << 16) | (kAdminQueueSize - 1u));
+    write64(registers_, kAdminSubmissionQueue, adminSubmission_.address);
+    write64(registers_, kAdminCompletionQueue, adminCompletion_.address);
+    write32(registers_, kConfiguration,
+            kConfigurationEnable | kConfigurationSubmissionEntry | kConfigurationCompletionEntry);
+    co_return co_await waitReady(true, reason);
+  }
+
+  // Asks for one I/O queue pair and creates it, physically contiguous, completions on vector 0.
+  base::Async<bool> createQueues(const char *&reason) {
+    Command command{};
+    command.dword0 = kSetFeatures;
+    command.dword10 = kFeatureQueueCount;
+    command.dword11 = 0;
+    if (!co_await admin(command, "request an I/O queue", reason)) {
+      co_return false;
+    }
+
+    setUp(submission_, kSubmissionOffset, queueSize_, stride_, kQueueId);
+    setUp(completion_, kCompletionOffset, queueSize_, stride_, kQueueId);
+
+    command = {};
+    command.dword0 = kCreateCompletionQueue;
+    command.prp1 = completion_.address;
+    command.dword10 = (uint32_t{queueSize_ - 1u} << 16) | kQueueId;
+    command.dword11 = (1u << 1) | 1u;
+    if (!co_await admin(command, "create the completion queue", reason)) {
+      co_return false;
+    }
+
+    command = {};
+    command.dword0 = kCreateSubmissionQueue;
+    command.prp1 = submission_.address;
+    command.dword10 = (uint32_t{queueSize_ - 1u} << 16) | kQueueId;
+    command.dword11 = (uint32_t{kQueueId} << 16) | 1u;
+    co_return co_await admin(command, "create the submission queue", reason);
+  }
+
+public:
+  // The machine is about to stop: shut the controller down now, and again whenever it goes idle
+  // after being brought back, for kStoppingWindow.
+  base::Async<bool> prepareToStop() {
+    stoppingUntil_ = now() + kStoppingWindow;
+    co_return co_await shutdown();
+  }
+
+private:
+  bool outstanding() const {
+    for (const auto &slot : slots_) {
+      if (slot.pending.issued && !slot.pending.done && !slot.pending.abandoned) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // After a command during the stopping window, shuts the controller down again once nothing has
+  // been asked of it for kRenotifyDelay. One is scheduled at a time.
+  void renotifyWhenIdle() {
+    if (renotifying_ || (now() >= stoppingUntil_)) {
+      return;
+    }
+
+    renotifying_ = true;
+    executor_.spawn(renotify());
+  }
+
+  base::Task renotify() {
+    auto timer = base::Timer::create();
+    for (;;) {
+      auto seen = commands_;
+      timer.set(kSystemCallTimerRelative, kRenotifyDelay);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+
+      if (shutDown_ || stopped_ || (now() >= stoppingUntil_)) {
+        break;
+      }
+
+      if ((seen == commands_) && !outstanding()) {
+        (void)co_await shutdown();
+        break;
+      }
+    }
+
+    renotifying_ = false;
+  }
+
+  // Sends the normal shutdown notification (3.6.2) once the commands already issued have finished,
+  // and waits for the controller to report it complete. Commands arriving meanwhile wait, and bring
+  // the controller back afterwards; see ready(). Returns whether the controller reported it.
+  base::Async<bool> shutdown() {
+    auto held = co_await stateLock_.lock();
+    if (!registers_ || !completion_.entries || stopped_ || shutDown_) {
+      co_return shutDown_;
+    }
+
+    quiescing_ = true;
+    auto timer = base::Timer::create();
+    auto started = now();
+
+    while (outstanding() && !stopped_ && (now() - started < kCommandTimeout)) {
+      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+
+    auto configuration = read32(registers_, kConfiguration);
+    write32(registers_, kConfiguration,
+            (configuration & ~kConfigurationShutdownMask) | kConfigurationShutdownNormal);
+
+    auto notified = now();
+    auto complete = false;
+    while (!(complete = ((read32(registers_, kStatus) & kStatusShutdownMask) ==
+                         kStatusShutdownComplete)) &&
+           (now() - notified < shutdownTimeout_)) {
+      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+
+    // Either way the controller now needs a reset before its next command.
+    shutDown_ = true;
+    quiescing_ = false;
+    if (complete) {
+      base::logInfo("%s is shut down (%llu ms).", name_.c_str(),
+                    static_cast<unsigned long long>((now() - notified) / 1000));
+    } else {
+      base::logWarning("%s did not finish shutting down in %llu ms.", name_.c_str(),
+                       static_cast<unsigned long long>(shutdownTimeout_ / 1000));
+    }
+
+    co_return complete;
+  }
+
+  // Called before each command. After a shutdown notification the controller runs nothing until it
+  // is reset, and the machine may not stop after all, or a program may still fault a page in from
+  // the disk before it does, so the next command brings the controller back. Commands arriving
+  // while the notification is under way wait for it to finish first.
+  base::Async<bool> ready() {
+    if (!quiescing_ && !shutDown_) {
+      co_return true;
+    }
+
+    auto held = co_await stateLock_.lock();
+    if (!shutDown_) {
+      co_return !stopped_;
+    }
+
+    // The pump must not read the I/O queue while it is being reset: its head and phase are stale.
+    completion_.entries = nullptr;
+    const char *reason = nullptr;
+    if (!co_await enable(reason) || !co_await createQueues(reason)) {
+      base::logError("Could not bring %s back after its shutdown: %s.", name_.c_str(), reason);
+      stop();
+      co_return false;
+    }
+
+    // A command abandoned before the reset will never complete now, so its slot is free.
+    for (size_t index = 0; index < slots_.size(); ++index) {
+      if (slots_[index].pending.abandoned) {
+        releaseSlot(index);
+      }
+    }
+
+    shutDown_ = false;
+    base::logInfo("%s was asked for more after its shutdown, and is running again.", name_.c_str());
+    co_return true;
+  }
 
   void setUp(SubmissionQueue &queue, size_t offset, uint16_t size, size_t stride, uint16_t id) {
     queue.entries = pool_ + offset;
@@ -740,6 +903,11 @@ private:
   // Issues a slot's command and waits for it. On success the caller still holds the slot; on any
   // failure the slot has been released, or kept back while the controller still owns it.
   base::Async<SystemCallError> issueTransfer(size_t index, Command command) {
+    if (!co_await ready()) {
+      releaseSlot(index);
+      co_return SystemCallError::kCanceled;
+    }
+
     auto &slot = slots_[index];
     auto &pending = slot.pending;
     pending.issued = true;
@@ -747,9 +915,13 @@ private:
     pending.timedOut = false;
     pending.deadline = now() + kCommandTimeout;
     command.dword0 |= static_cast<uint32_t>(index) << 16;
+    ++commands_;
     submit(submission_, command);
 
     co_await PendingAwaiter(pending, stopped_);
+    if (stoppingUntil_) {
+      renotifyWhenIdle();
+    }
 
     if (stopped_) {
       releaseSlot(index);
@@ -1027,6 +1199,23 @@ private:
 
   uint32_t version_ = 0;
   uint64_t readyTimeout_ = 0;
+  uint64_t shutdownTimeout_ = kShutdownMinimum;
+  size_t stride_ = 4;
+  uint16_t queueSize_ = 0;
+
+  // Held by a shutdown notification and by bringing the controller back after one, so the two never
+  // overlap and a command waits for whichever is under way.
+  base::AsyncMutex stateLock_;
+
+  // Set while a shutdown notification waits for outstanding commands, and once it has been sent.
+  bool quiescing_ = false;
+  bool shutDown_ = false;
+
+  // When the stopping window ends, zero until the machine starts stopping; and whether a renotify
+  // task is waiting for the controller to go idle, which counts commands to know.
+  uint64_t stoppingUntil_ = 0;
+  bool renotifying_ = false;
+  uint64_t commands_ = 0;
   std::string model_;
   uint32_t namespaceId_ = 0;
   uint64_t capacity_ = 0;
@@ -1051,6 +1240,12 @@ private:
   base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
 };
+
+base::rpc::Handled DeviceServer::prepareToStop(PrepareToStopContext context) {
+  (void)co_await controller_.prepareToStop();
+  context.reply();
+  co_return;
+}
 
 base::rpc::Handled BlockService::info(InfoContext context) {
   return controller_.info(std::move(context));

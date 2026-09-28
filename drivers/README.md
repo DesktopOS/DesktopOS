@@ -387,8 +387,16 @@ timed out stays reserved until the controller completes it, since the controller
 may still be writing to its buffer. Nothing aborts or resets a controller that
 stops answering.
 
-Further namespaces, more queues, interrupt coalescing, shutdown notification and
-power states are unsupported. The Power service flushes volumes before stopping
-the machine, so data reaches the drive, but no driver is told the machine is
-stopping and the drive records each power-off as an unsafe shutdown.
+When the [Power service](../services/power.md) prepares devices for the machine
+stopping, the driver waits for outstanding commands and sends the normal shutdown
+notification (`CC.SHN`). It waits for `CSTS.SHST` for the controller's declared
+entry latency, at least 5 s and at most 60 s. A controller that has shut down
+runs nothing until it is reset, but services still page code in from its volumes
+until the power goes, and the stop may fail. So the next command resets and
+re-enables the controller. For 30 s after being prepared, a controller brought
+back this way is shut down again once idle for 50 ms, and at once if the Power
+service asks again, which it does before each power action.
+
+Further namespaces, more queues, interrupt coalescing and power states are
+unsupported.
 
