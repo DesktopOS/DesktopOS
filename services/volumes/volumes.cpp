@@ -385,6 +385,20 @@ public:
     co_return;
   }
 
+  base::rpc::Handled describe(DescribeContext context) override {
+    std::string wanted = context.params().getName().cStr();
+    for (const auto &volume : volumes_) {
+      if (volume.active && (volume.name == wanted)) {
+        context.results().setMedium(volume.disk->medium);
+        context.reply();
+        co_return;
+      }
+    }
+
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
   base::rpc::Handled watch(WatchContext context) override {
     auto generation = context.params().getGeneration();
     if (generation == generation_) {

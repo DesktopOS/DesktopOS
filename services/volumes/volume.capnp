@@ -1,6 +1,7 @@
 @0x81e22b68442b555e;
 
 using Rpc = import "/base/rpc/desktop.capnp";
+using Block = import "/block.capnp";
 
 # What the partitions of every disk on this machine are called, and how to reach one.
 #
@@ -23,4 +24,8 @@ interface VolumeRegistry {
   # Generation zero returns immediately. A current generation waits until disk membership changes,
   # then returns the complete current set so additions and removals cannot be missed.
   watch @2 (generation :UInt64) -> (generation :UInt64, volumes :List(Text));
+
+  # What kind of device the named partition is on, its disk's Block medium. kNotFound if no
+  # partition has the name.
+  describe @3 (name :Text) -> (medium :Block.Medium);
 }

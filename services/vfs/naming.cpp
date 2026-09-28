@@ -23,7 +23,7 @@ bool isTaken(const std::vector<std::string> &taken, std::string_view name) {
 }
 } // namespace
 
-std::string mountPointName(std::string_view label, const std::vector<std::string> &taken) {
+std::string baseName(std::string_view label) {
   // Trimmed because a label is eleven bytes of a fixed field and what is in it is whatever was
   // written there; a name made of spaces is not a name.
   while (!label.empty() && (label.front() == ' ')) {
@@ -45,12 +45,32 @@ std::string mountPointName(std::string_view label, const std::vector<std::string
     wanted = kUntitled;
   }
 
-  if (!isTaken(taken, wanted)) {
+  return wanted;
+}
+
+std::string mountPointName(std::string_view label, std::string_view qualifier, bool shared,
+                           const std::vector<std::string> &taken) {
+  auto wanted = baseName(label);
+  if ((!shared || qualifier.empty()) && !isTaken(taken, wanted)) {
     return wanted;
   }
 
-  // From two, because the first of them is the name without a number. There is no ceiling worth
-  // having: the loop ends when a name is free, and one always is.
+  // From two, because the first of them has no number. There is no ceiling worth having: the loop
+  // ends when a name is free, and one always is.
+  if (!qualifier.empty()) {
+    auto qualified = wanted + " (" + std::string(qualifier) + ")";
+    if (!isTaken(taken, qualified)) {
+      return qualified;
+    }
+
+    for (unsigned suffix = 2;; ++suffix) {
+      auto candidate = wanted + " (" + std::string(qualifier) + " " + std::to_string(suffix) + ")";
+      if (!isTaken(taken, candidate)) {
+        return candidate;
+      }
+    }
+  }
+
   for (unsigned suffix = 2;; ++suffix) {
     auto candidate = wanted + " (" + std::to_string(suffix) + ")";
     if (!isTaken(taken, candidate)) {

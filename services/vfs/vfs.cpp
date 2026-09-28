@@ -21,7 +21,6 @@
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
-#include <block.rpc.h>
 #include <cctype>
 #include <desktop/boot_archive.h>
 #include <exception>
@@ -382,6 +381,20 @@ public:
     std::string homeSource;
     size_t homeFormat = 0;
     size_t homeMatches = 0;
+
+    // Whether another volume named here has the same label, which decides whether each says what
+    // it is on. Asked only of those that share one, since answering costs a message each.
+    auto shares = [&](size_t index) {
+      auto base = baseName(recognised[index].second.label);
+      for (size_t other = 0; other < recognised.size(); ++other) {
+        if ((other != index) && (other != chosen) &&
+            filesystem::sameName(baseName(recognised[other].second.label), base)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     for (size_t index = 0; index < recognised.size(); ++index) {
       if (index == chosen) {
         continue;
@@ -394,7 +407,9 @@ public:
         taken.push_back(point.name);
       }
 
-      auto point = mountPointName(found.label, taken);
+      auto shared = shares(index);
+      auto qualifier = shared ? mediumName(co_await mediumOf(name)) : "";
+      auto point = mountPointName(found.label, qualifier, shared, taken);
       desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str());
 
@@ -647,7 +662,15 @@ private:
       desktop::base::logInfo("%s is another copy of the system volume.", source.c_str());
     }
 
-    auto pointName = mountPointName(found.label, volumes_->usedNames());
+    // Qualified when a mounted volume has the same label. That volume keeps its name, qualified or
+    // not, since paths through it may be in use.
+    auto shared = false;
+    for (const auto &point : volumes_->points()) {
+      shared = shared || (point.active && !point.source.empty() &&
+                          filesystem::sameName(baseName(point.label), baseName(found.label)));
+    }
+    auto qualifier = shared ? mediumName(co_await mediumOf(source)) : "";
+    auto pointName = mountPointName(found.label, qualifier, shared, volumes_->usedNames());
     Mounts::Point point{pointName, source, found.format, nextDevice_++, false};
     point.inode = nextInode_++;
     point.formatName = found.formatName;
@@ -1029,22 +1052,31 @@ private:
 
   // What kind of device a volume is on, asked of the volume itself.
   base::Async<::Medium> mediumOf(const std::string &name) {
-    auto request = volumeRegistry_->openRequest();
+    auto request = volumeRegistry_->describeRequest();
     request.setName(name.c_str());
 
-    auto opened = co_await request.send();
-    if (!opened.ok()) {
-      co_return ::Medium::UNKNOWN;
-    }
-
-    base::Channel channel{base::ChannelRef(opened.handles.volume)};
-    base::rpc::Client transport(executor_, channel.handle(), rpc::Block::kInterfaceId);
-    rpc::Block::Client block(transport);
-    transport.start();
-
-    auto described = co_await block.infoRequest().send();
-    transport.stop();
+    auto described = co_await request.send();
     co_return described.ok() ? described.results().getMedium() : ::Medium::UNKNOWN;
+  }
+
+  // What a mount point name says a volume is on, when volumes share a label. An NVMe device is
+  // solid state by definition; a SATA one may not be, so it is named for its bus. Empty for a kind
+  // of device the name cannot say, which falls back to numbers.
+  static const char *mediumName(::Medium medium) {
+    switch (medium) {
+    case ::Medium::MEMORY:
+      return "RAM disk";
+    case ::Medium::VIRTIO:
+      return "Virtual";
+    case ::Medium::ATA:
+      return "SATA";
+    case ::Medium::USB:
+      return "USB";
+    case ::Medium::NVME:
+      return "SSD";
+    default:
+      return "";
+    }
   }
 
   base::Executor &executor_;

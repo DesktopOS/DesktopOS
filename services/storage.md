@@ -239,6 +239,23 @@ A network boot names either with `tools/netboot.py serve production
 this build's desktopfs version, and a later version refuses it until it is
 formatted again.
 
+## Mount point names
+
+A volume under `/Volumes` is named by its label, or `Untitled` without one. Labels
+are matched ignoring case. When volumes share a label, each is named for the kind
+of device it is on, which `VolumeRegistry.describe` reports from the disk's Block
+medium: `Data (SSD)` for NVMe, `Data (SATA)`, `Data (USB)`, `Data (RAM disk)`
+and `Data (Virtual)` for virtio. Two of one kind are numbered, as in
+`Data (USB 2)`. A device of unknown kind falls back to `Data`, `Data (2)`.
+
+At boot every volume sharing a label is qualified. A volume that arrives later is
+qualified if a mounted volume has its label, and the mounted one keeps its name,
+since paths through it may be in use. So a stick labelled `Data` plugged into a
+machine with one other `Data` volume becomes `Data (USB)` beside a plain `Data`.
+Numbers depend on the order volumes are found; `/Home` and the system volume are
+chosen by identity and seal, never by these names. The rule is
+[naming.cpp](vfs/naming.cpp), tested on the build machine.
+
 ## Block cache and removable media
 
 `library/filesystem` caches small `Reader::read` requests for repeated metadata
@@ -248,8 +265,8 @@ writes are not cached. All writes to a mounted volume must pass through its Read
 for this invalidation to remain correct.
 
 Volumes watches complete block-device membership snapshots. VFS watches volume
-snapshots, probes arrivals and gives duplicate labels unique mount names. Device,
-volume and namespace identities are monotonic within a boot.
+snapshots, probes arrivals and names each one's mount point. Device, volume and
+namespace identities are monotonic within a boot.
 
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes
