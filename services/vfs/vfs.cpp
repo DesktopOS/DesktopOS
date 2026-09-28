@@ -93,11 +93,10 @@ public:
 
     // Whether this is mounted read-only.
     //
-    // True for the system volume, and for the boot partition when the configuration names one.
-    // /Desktop is the running install (its programs, libraries and manifests), and a system that
-    // can overwrite the binaries it is executing is one bad program away from not booting. The boot
-    // partition holds the kernel and archive the firmware started, so the same applies. Other
-    // volumes are mounted as writable as their device allows.
+    // True for the system volume: /Desktop is the running install (its programs, libraries and
+    // manifests), and a system that can overwrite the binaries it is executing is one bad program
+    // away from not booting. Other volumes are mounted as writable as their device and format
+    // allow.
     bool readOnly = false;
 
     // The link target, or empty if this is not a link. A point with a target is not mounted and has
@@ -351,10 +350,8 @@ public:
       }
 
       auto point = mountPointName(found.label, taken);
-      auto readOnly = !bootVolume_.empty() && (found.identifier == bootVolume_);
-      desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, point.c_str(),
-                             name.c_str(), formats_[found.format]->service.c_str(),
-                             readOnly ? ", mounted read only" : "");
+      desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
+                             name.c_str(), formats_[found.format]->service.c_str());
 
       if (!homeVolume_.empty() && (found.identifier == homeVolume_)) {
         homeName = point;
@@ -362,7 +359,7 @@ public:
         homeFormat = found.format;
       }
 
-      volumes.push_back({std::move(point), name, found.format, nextDevice_++, readOnly});
+      volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
       volumes.back().formatName = found.formatName;
       volumes.back().label = found.label;
       volumes.back().identifier = found.identifier;
@@ -607,17 +604,15 @@ private:
     }
 
     auto pointName = mountPointName(found.label, volumes_->usedNames());
-    auto readOnly = !bootVolume_.empty() && (found.identifier == bootVolume_);
-    Mounts::Point point{pointName, source, found.format, nextDevice_++, readOnly};
+    Mounts::Point point{pointName, source, found.format, nextDevice_++, false};
     point.inode = nextInode_++;
     point.formatName = found.formatName;
     point.label = found.label;
     point.identifier = found.identifier;
     volumes_->add(std::move(point));
 
-    desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, pointName.c_str(),
-                           source.c_str(), formats_[found.format]->service.c_str(),
-                           readOnly ? ", mounted read only" : "");
+    desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
+                           source.c_str(), formats_[found.format]->service.c_str());
 
     if (!homeVolume_.empty() && homeSource_.empty() && (found.identifier == homeVolume_) &&
         co_await ensureHome(source, found.format)) {
@@ -843,13 +838,6 @@ private:
       }
       systemVolume_ = configured->get_string().c_str();
 
-      // Optional, and named like the system volume, since whether a mount is read-only is decided
-      // by the machine's configuration, not by the disk.
-      auto boot = settings.if_contains("bootVolume");
-      if (boot && boot->is_string()) {
-        bootVolume_ = boot->get_string().c_str();
-      }
-
       // Where user state goes, also a configuration decision: which of several writable volumes is
       // this machine's home is not something a disk can say. A configuration naming none has no
       // /Home.
@@ -931,10 +919,6 @@ private:
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::string> names_;
   std::string systemVolume_;
-
-  // The volume firmware booted from, if the configuration names one. It holds the running kernel
-  // and its archive, so it is mounted read-only like /Desktop; see Point::readOnly.
-  std::string bootVolume_;
 
   // The volume /Home links into, if the configuration names one. It also appears under /Volumes;
   // the link is a second name, not a second mount.

@@ -13,12 +13,6 @@
       "minLength": 1,
       "default": "@SYSTEM_VOLUME_IDENTIFIER@"
     },
-    "bootVolume": {
-      "type": "string",
-      "title": "Boot volume",
-      "description": "The identity of the volume the boot medium is on.",
-      "default": "@BOOT_VOLUME_IDENTIFIER@"
-    },
     "homeVolume": {
       "type": "string",
       "title": "Home volume",

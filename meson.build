@@ -163,11 +163,9 @@ write_qemu_command_tool = find_program(
 system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 system_volume_identifier = 'desktopfs:' + system_volume_uuid
 
-# The boot partition's identity, named and mounted read-only for the same reason: it holds the
-# running kernel and the archive it booted from, and a system able to overwrite those is one bad
-# program away from not booting.
+# The FAT serial of the EFI system partition the build writes. Nothing selects the partition by it:
+# it is mounted under /Volumes like any other volume.
 boot_volume_serial = '424f4f54'
-boot_volume_identifier = 'fat:' + boot_volume_serial
 
 # The data volume's identity, which must differ: the namespace refuses to start when two volumes
 # claim the system identity.
@@ -210,7 +208,6 @@ endforeach
 
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
-boot_configuration_data.set('BOOT_VOLUME_IDENTIFIER', boot_volume_identifier)
 boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
 boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
 boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')

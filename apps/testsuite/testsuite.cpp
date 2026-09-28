@@ -10529,8 +10529,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 // The writable volume. The namespace names its mount point after its label.
 constexpr const char *kDataVolume = "Data";
 
-// The boot volume: FAT because firmware reads it, and read-only because it holds the running
-// kernel. Named by the boot configuration, as the system volume is.
+// The EFI system partition the build writes, FAT because firmware reads it. Mounted under /Volumes
+// like any other volume.
 constexpr const char *kBootVolume = "BOOT";
 constexpr const char *kDataRoot = "/Volumes/Data";
 
@@ -12166,37 +12166,6 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       (boot != bootVolume)) {
     debugf("  /Volumes does not hold the permanently attached volumes.\n");
     ++failures;
-  }
-
-  // The boot volume refuses writes. This is the configuration's choice rather than the device's:
-  // its disk is as writable as the data volume's.
-  if (bootVolume) {
-    auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
-    if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
-      debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
-      ++failures;
-    } else {
-      desktop::base::rpc::Client bootTransport(executor, bootOpened.directory,
-                                               desktop::rpc::Directory::kInterfaceId);
-      desktop::rpc::Directory::Client bootRoot(bootTransport);
-      bootTransport.start();
-
-      auto made = bootRoot.createRequest();
-      made.setName("Written.txt");
-      made.setDirectory(false);
-
-      auto refused = co_await made.send();
-      debugf("  creating a file on the boot volume said %ld.\n",
-             static_cast<long>(refused.status()));
-      if (refused.ok()) {
-        debugf("  the boot volume holds the running kernel and may not be written to.\n");
-        ++failures;
-        desktop::base::handleClose(refused.handles.file);
-      }
-
-      bootTransport.stop();
-      desktop::base::handleClose(bootOpened.directory);
-    }
   }
 
   volumesTransport.stop();
