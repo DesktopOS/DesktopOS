@@ -16,6 +16,7 @@
 #include <base/rpc/server.h>
 #include <base/system/debug.h>
 #include <base/vmar.h>
+#include <cstring>
 #include <desktop/boot_archive.h>
 #include <exception>
 #include <logger.capnp.h>
@@ -41,6 +42,7 @@
 namespace {
 
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
+constexpr size_t kReadChunk = 16 * 1024;
 
 // Logger output target: the kernel debug port. The kernel keeps a copy of what reaches it, which
 // the Keeper stores on a boot that asks; see services/output.md.
@@ -118,6 +120,27 @@ public:
     }
 
     context.reply();
+  }
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    char buffer[kReadChunk];
+    uint64_t start = 0;
+    size_t copied = 0;
+    auto error =
+        desktop::base::debugLogRead(desktop::base::systemHandle(), context.params().getPosition(),
+                                    buffer, sizeof(buffer), &start, &copied);
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.results().setStart(start);
+    auto data = context.results().initData(static_cast<unsigned>(copied));
+    if (copied) {
+      std::memcpy(data.begin(), buffer, copied);
+    }
+    context.reply();
+    co_return;
   }
 
   desktop::logger::Filter &filter() { return filter_; }

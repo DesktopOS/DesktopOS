@@ -46,4 +46,11 @@ interface Logger {
   # when the log is not being kept. The lines of one channel are handled in order, so this also
   # covers the caller's own earlier writes. Programs call it through logSync in <base/log.h>.
   sync @4 () -> ();
+
+  # Reads up to 16 KiB of the kernel's current log ring. `position` is a byte offset since boot;
+  # start is later when older bytes were overwritten. Continue at start + data.size. An empty
+  # result means there are no newer bytes yet. This includes kernel diagnostics and direct debug
+  # port writes as well as lines accepted by the Logger; it is independent of keeplog=1.
+  # Only the Logger holds the read-log right, so clients read through this method.
+  read @5 (position :UInt64) -> (start :UInt64, data :Data);
 }

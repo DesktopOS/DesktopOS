@@ -4598,9 +4598,14 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
                                               const char *name, desktop::ChannelHandle stream,
                                               desktop::ChannelHandle errors, long &code,
-                                              int &failures) {
+                                              int &failures, const char *option = nullptr) {
   auto request = loader.launchRequest();
   request.setName(name);
+  if (option) {
+    auto arguments = request.initArguments(2);
+    arguments.set(0, name);
+    arguments.set(1, option);
+  }
 
   // Moved, not shared: the far end goes into the child's table as the process is created, and this
   // end is served above.
@@ -4780,6 +4785,57 @@ static int useRedirection() {
     start = end + 1;
   }
 
+  return failures;
+}
+
+// The utility reads the ring through Logger and writes its bytes to the stream supplied by its
+// caller. A direct debug-port line is included even when the Logger's level drops info messages.
+static int useLogview() {
+  constexpr char marker[] = "Logview delivery check.\n";
+  size_t written = 0;
+  if (desktop::base::debugWrite(marker, sizeof(marker) - 1, &written) !=
+          desktop::SystemCallError::kSuccess ||
+      written != sizeof(marker) - 1) {
+    debugf("  writing the logview marker failed.\n");
+    return 1;
+  }
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening loader for logview failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::handleClose(channel);
+    return 1;
+  }
+
+  auto pair = desktop::base::Channel::create();
+  CapturedStream captured;
+  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  server.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  long code = -1;
+  int failures = 0;
+  executor.spawn(redirectedLauncher(executor, loader, "logview", pair.second.release(),
+                                    desktop::ChannelHandle{}, code, failures, "--once"));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  if (code != 0) {
+    debugf("  logview --once exited with %ld.\n", code);
+    ++failures;
+  }
+  if (captured.captured().find(marker) == std::string::npos) {
+    debugf("  logview output did not contain the log marker.\n");
+    ++failures;
+  }
   return failures;
 }
 
@@ -16224,6 +16280,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useLogging", useLogging)) {
+    return result;
+  }
+
+  if (auto result = runTest("logview", useLogview)) {
     return result;
   }
 

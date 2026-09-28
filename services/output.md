@@ -7,6 +7,7 @@ cycles while the display and terminal services start.
 
 ```text
 kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=1)
+                                                                                \--> logview stdout
 service/driver logs --> Logger -------------> debug port
 application stdout --> descriptor --> Stream --> Console window --> Compositor --> Display
 ```
@@ -55,6 +56,14 @@ The kernel keeps the most recent 1 MiB written to the debug port: its own
 diagnostics, every line the Logger kept, and what programs wrote there directly.
 `debugLogRead` in [debug.h](../common-include/base/system/debug.h) reads it by
 position, and requires the `read-log` right, which only the Logger holds.
+`Logger.read` exposes bounded chunks from that ring to clients, with a byte position
+that advances across reads and reports when older bytes were overwritten.
+`logview` prints the retained bytes and then polls for new ones about every 100 ms.
+Run `logview --once` to print the currently available bytes and exit. It reads the
+live ring regardless of `keeplog=1`. The ring includes kernel diagnostics and
+direct debug-port writes; Logger-filtered lines do not enter it. `logview` writes
+those bytes without a second formatting or filtering pass. A slow reader can
+lose bytes when the ring wraps; `logview` reports the gap on standard error.
 
 On a boot whose command line says `keeplog=1`, the Logger copies that text to
 `Logs/System.log` on the home volume, which on a USB stick is the data partition,

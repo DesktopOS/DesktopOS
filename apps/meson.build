@@ -281,6 +281,11 @@ program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['shutdown']
 
+# Reads the live kernel log ring through Logger, which holds the read-log right.
+program_sources += {'logview': files('logview/logview.cpp')}
+program_schemas += {'logview': ['logger', 'service_registry', 'console']}
+app_programs += ['logview']
+
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
 # links nothing Vulkan and runs, and says so, on a machine with no ICD.
 program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
