@@ -1136,6 +1136,14 @@ private:
         co_return;
       }
 
+      // The kernel object before the queues. Acknowledging discards every arrival counted so far
+      // and a message interrupt is not raised again for an entry already posted, so a completion
+      // posted between a drain and a later acknowledgement would wait for some other command's
+      // interrupt. Acknowledged first, an entry posted during the drains raises one more wake,
+      // which finds it or finds it already taken. The controller holds no level to lower, so
+      // nothing re-enters.
+      interrupt_.acknowledge();
+
       drain(adminCompletion_, [this](uint16_t, uint16_t result, uint32_t value) {
         if (adminPending_.issued && !adminPending_.done) {
           adminPending_.status = result;
@@ -1147,7 +1155,6 @@ private:
       // The I/O queue exists only once start() has created it, and the admin commands before that
       // raise the same vector.
       if (!completion_.entries) {
-        interrupt_.acknowledge();
         continue;
       }
 
@@ -1169,8 +1176,6 @@ private:
           complete(pending);
         }
       });
-
-      interrupt_.acknowledge();
     }
   }
 
