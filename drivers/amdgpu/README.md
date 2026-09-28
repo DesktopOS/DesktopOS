@@ -136,24 +136,22 @@ in a translated address space. On binding it:
     whole 48-bit range. Its buffers are frame buffer memory from the heap, zeroed, or
     system memory as a scatter pageset, which the kernel zeroes and keeps resident, each
     within a fixed per-context quota. It maps a second compute queue's ring, writeback
-    page and end-of-pipe buffer from the heap at GPU `100000000`, and a page of system
+    page and end-of-pipe buffer from the heap at GPU `100000000`, and two pages of system
     memory after them. Frame buffer pages are mapped uncached. System pages are mapped
-    system and snooped, and the driver reads them through a write-back mapping. The queue, on the same pipe with the next doorbell,
-    runs in the context's VMID; its MQD stays in VMID 0. Before the context is set up,
-    the driver starts a kernel
-    interface queue where amdgpu puts it: on the second MEC's second pipe, with doorbell
+    system and snooped, and the driver reads them through a write-back mapping. The
+    queue, on the same pipe with the next doorbell, runs in the context's VMID; its MQD
+    stays in VMID 0. Before the context is set up, the driver starts a kernel interface
+    queue where amdgpu puts it: on the second MEC's second pipe, with doorbell
     0, named to the RLC in `RLC_CP_SCHEDULERS`. The queue is checked with one polled
     fence, written with `WRITE_DATA`, as amdgpu fences its kernel interface queue; nothing
     else uses the queue yet. The VMID 1 queue writes three fences through translation,
-    then one to each of three pages of system memory, then one to an unmapped page in
-    the same page table. The system pages differ in how they are mapped and cached:
-    MTYPE NC and snooped, as amdgpu maps clients' cached GTT memory, first with the
-    processor's cache as the kernel left the zeroed page and then with its lines flushed
-    first, and MTYPE UC and snooped, as amdgpu's GART maps its own GTT memory, flushed
-    first. For each, the driver logs what it read before and after flushing the line,
-    where on the page the fence was found if anywhere, and the page's physical address
-    and PTE. The kernel's cache maintenance calls do nothing on x86-64, so the driver
-    flushes lines with `CLFLUSH`, which needs no privilege. VMID 1 allows retry faults, as
+    then one to each page of system memory, then one to an unmapped page in the same
+    page table. One system page is mapped MTYPE NC, as amdgpu maps clients' cached GTT
+    memory, and the other MTYPE UC, as amdgpu's GART maps its own GTT memory and so its
+    fences. The driver reads each page when the fence's interrupt arrives and again after
+    an ordinary fence that follows it, and expects the UC fence at the interrupt and the
+    NC fence only after the next fence's release has written the GPU's L2 back (see
+    [Reference data](#reference-data)). VMID 1 allows retry faults, as
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
     no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
     driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
@@ -345,8 +343,10 @@ and snooped, as amdgpu's GART maps its own memory, received its fence at offset 
 a `RELEASE_MEM` value written to NC system memory stays in the GPU's L2: the release's
 own writeback of the L2 happens before it writes the value. amdgpu's fences are in UC
 memory for this reason, and clients' NC memory reaches the processor at the writeback
-of the fence that follows their work. The next build rereads each page after a later
-fence to confirm that.
+of the fence that follows their work. With commit `ebabafc4`, both NC fences read back
+once the queue had written a following fence to heap memory, and the UC fence read back
+at its interrupt; each interrupt arrived 38 us after submission, and no fault was
+latched.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -393,11 +393,11 @@ against the trace:
    later step. The second half is the interface for them, which
    [gpu-proposal.md](../gpu-proposal.md) proposes: the existing `Gpu` interface as a
    device-neutral core, with this driver speaking Mesa's amdgpu native-context
-   protocol through it. Its phase 2 ran on the laptop with commit `9b75e127`: the frame
-   buffer heap and a context with its own VMID and page tables worked, and a fence into
-   system memory raised its interrupt but was not read back (see
-   [Reference data](#reference-data)); a check telling the likely causes apart is written
-   but has not yet run.
+   protocol through it. Its phase 2 is done: the frame buffer heap, a context with its
+   own VMID and page tables, and fences into its system memory worked on the laptop with
+   commits `9b75e127` and `ebabafc4`. A fence value must go to UC memory; one written
+   to NC memory stays in the GPU's L2 until a later release (see
+   [Reference data](#reference-data)).
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

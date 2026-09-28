@@ -241,10 +241,10 @@ otherwise.
    GPU by protocol, and AmdGpu answers `Gpu` with `kNoCall`. The Venus suite passed on
    UTM 5.0.6 for both architectures (`tools/run.py test <arch> --headless --graphics
    vulkan`, 2026-09-28).
-2. **Driver memory and VMs.** Written, not yet run on the laptop: a carve-out heap,
-   per-context page tables and VMIDs, and GTT scatter buffers under a fixed quota. The
-   VMID check runs through a context, and adds a fence into GTT memory through the
-   context's page tables.
+2. **Driver memory and VMs.** Done: a carve-out heap, per-context page tables and
+   VMIDs, and GTT scatter buffers under a fixed quota. The VMID check runs through a
+   context and writes fences into its GTT memory, mapped NC and UC, through the
+   context's page tables. Confirmed on the laptop with commit `ebabafc4`.
 3. **Kernel rings run client work.** VM flush and `INDIRECT_BUFFER` in a VMID on the
    graphics ring and compute queue, with fences to a progress page. Tested on the
    laptop: an indirect buffer the driver builds in a context's VM writes a fence.

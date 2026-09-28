@@ -151,18 +151,19 @@ constexpr uint64_t kProcessEopOffset = 0x11000;
 constexpr uint64_t kProcessSystemOffset = 0x20000;
 constexpr uint64_t kUnmappedOffset = 0x100000;
 
-// The ways the translation check maps a page of system memory for the queue to write a fence to,
-// one page each: as clients' memory is mapped, with the processor's cache as the kernel left it and
-// then with its lines flushed first, and as amdgpu maps its own GTT memory.
-struct SystemVariant {
+// The two ways the translation check maps a page of system memory for the queue to write a fence
+// to, one page each: MTYPE NC and snooped, as amdgpu maps clients' cached GTT memory, and MTYPE UC
+// and snooped, as its GART maps its own GTT memory and so its fences.
+struct SystemPage {
   const char *name;
   uint64_t flags;
-  bool cleanFirst;
+  // Whether a RELEASE_MEM's value is in memory when its interrupt arrives. A value written to NC
+  // memory stays in the GPU's L2 until the next release writes the L2 back.
+  bool immediate;
 };
-constexpr SystemVariant kSystemVariants[] = {
-    {"snooped NC, cache untouched", PageTables::kSystemReadWrite, false},
-    {"snooped NC, cache flushed first", PageTables::kSystemReadWrite, true},
-    {"snooped UC, cache flushed first", PageTables::kSystemUncachedReadWrite, true},
+constexpr SystemPage kSystemPages[] = {
+    {"NC", PageTables::kSystemReadWrite, false},
+    {"UC", PageTables::kSystemUncachedReadWrite, true},
 };
 
 // What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
@@ -975,63 +976,49 @@ private:
       co_return;
     }
 
-    // Fences into system memory through the context's page tables, one page per kSystemVariants
-    // entry. Each is read as it arrives, then again after the line is flushed, and if neither
-    // read finds it the page is searched. Then the queue writes an ordinary fence, whose
-    // RELEASE_MEM writes back the GPU's L2 before writing its own value, and the page is read once
-    // more: a fence written to MTYPE NC memory stays in the L2 until such a writeback (commit
-    // 79c1b5c0), which is why amdgpu's fences are in uncached memory.
-    for (size_t index = 0; index < std::size(kSystemVariants); ++index) {
-      const auto &variant = kSystemVariants[index];
+    // A fence into each page of kSystemPages through the context's page tables, read when its
+    // interrupt arrives, and again after the queue writes an ordinary fence, whose RELEASE_MEM
+    // writes the GPU's L2 back before writing its own value. The pages are snooped, so the
+    // processor's cache needs no maintenance.
+    for (size_t index = 0; index < std::size(kSystemPages); ++index) {
+      const auto &kind = kSystemPages[index];
       auto offset = index * kPspPage;
-      auto *page = const_cast<uint8_t *>(systemBuffer_->cpu() + offset);
+      auto *page = systemBuffer_->cpu() + offset;
       auto address = kProcessBase + kProcessSystemOffset + offset;
-      if (variant.cleanFirst) {
-        flushCpuCache(page, kPspPage);
-      }
 
       auto endsBefore = translatedEndOfPipes_.count;
-      base::logInfo("Having the VMID 1 queue write a fence to system memory at GPU %llx (%s).",
-                    static_cast<unsigned long long>(address), variant.name);
+      base::logInfo("Having the VMID 1 queue write a fence to %s system memory at GPU %llx.",
+                    kind.name, static_cast<unsigned long long>(address));
       base::logSync();
       auto submitted = std::chrono::steady_clock::now();
       auto value = queue.signalAt(address);
       auto arrived = co_await waitForMore(translatedEndOfPipes_, endsBefore);
-      auto first = read32(page);
-      flushCpuCache(page, 64);
-      auto second = read32(page);
-      long found = -1;
-      for (size_t at = 0; (found < 0) && (at < kPspPage); at += 4) {
-        if (read32(page + at) == value) {
-          found = static_cast<long>(at);
-        }
-      }
-
-      auto landed = (first == value);
-      (landed ? base::logInfo
-              : base::logError)("  %s: interrupt %s; read %x, then %x after flushing the line, for "
-                                "fence %x; %s at offset "
-                                "%ld. Physical %llx, PTE %016llx.",
-                                variant.name, arrived ? "arrived" : "missing", first, second, value,
-                                (found >= 0) ? "found" : "not found", found,
-                                static_cast<unsigned long long>(systemBuffer_->physical(offset)),
-                                static_cast<unsigned long long>(context_->entry(address)));
-      if (arrived) {
-        base::logInfo("  The interrupt arrived %lld us after submission.",
-                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                 translatedEndOfPipes_.last - submitted)
-                                                 .count()));
-      }
+      auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                         translatedEndOfPipes_.last - submitted)
+                         .count();
+      auto atInterrupt = read32(page);
 
       auto writebackBefore = translatedEndOfPipes_.count;
       auto writebackValue = queue.signal();
       auto wroteBack = (co_await waitForMore(translatedEndOfPipes_, writebackBefore)) &&
                        queue.signalled(writebackValue);
-      flushCpuCache(page, 64);
-      auto third = read32(page);
-      ((third == value) ? base::logInfo : base::logError)(
-          "  After a later fence's L2 writeback (%s), the page reads %x.",
-          wroteBack ? "written" : "not written", third);
+      auto afterWriteback = read32(page);
+
+      auto expected = arrived && wroteBack && (afterWriteback == value) &&
+                      ((atInterrupt == value) == kind.immediate);
+      if (expected) {
+        base::logInfo("  Its interrupt arrived %lld us after submission; the fence was in memory "
+                      "%s.",
+                      static_cast<long long>(elapsed),
+                      kind.immediate ? "then" : "after the next fence's L2 writeback");
+      } else {
+        base::logError("  Fence %x to %s memory: interrupt %s, read %x; the next fence %s, then "
+                       "read %x. Physical %llx, PTE %016llx.",
+                       value, kind.name, arrived ? "arrived" : "missing", atInterrupt,
+                       wroteBack ? "was written" : "was not written", afterWriteback,
+                       static_cast<unsigned long long>(systemBuffer_->physical(offset)),
+                       static_cast<unsigned long long>(context_->entry(address)));
+      }
     }
     for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
       dump(*reg);
@@ -1127,11 +1114,11 @@ private:
     co_return counted.count != before;
   }
 
-  // Maps each page of the system memory buffer after kProcessSystemOffset with its variant's bits.
-  bool mapSystemVariants(Context &context) {
-    for (size_t index = 0; index < std::size(kSystemVariants); ++index) {
+  // Maps each page of the system memory buffer after kProcessSystemOffset as kSystemPages says.
+  bool mapSystemPages(Context &context) {
+    for (size_t index = 0; index < std::size(kSystemPages); ++index) {
       if (!context.map(kProcessBase + kProcessSystemOffset + index * kPspPage, *systemBuffer_,
-                       index * kPspPage, kPspPage, kSystemVariants[index].flags)) {
+                       index * kPspPage, kPspPage, kSystemPages[index].flags)) {
         return false;
       }
     }
@@ -1191,7 +1178,7 @@ private:
     auto *ring = context.allocate(Heap::kVram, kComputeRingSize);
     auto *writeback = context.allocate(Heap::kVram, kPspPage);
     auto *eop = context.allocate(Heap::kVram, ComputeQueue::kEopSize);
-    systemBuffer_ = context.allocate(Heap::kGtt, std::size(kSystemVariants) * kPspPage);
+    systemBuffer_ = context.allocate(Heap::kGtt, std::size(kSystemPages) * kPspPage);
     if (!ring || !writeback || !eop || !systemBuffer_) {
       base::logError("Not starting the VMID 1 queue: its buffers were not allocated.");
       return false;
@@ -1199,7 +1186,7 @@ private:
     if (!context.map(kProcessBase + kProcessRingOffset, *ring, 0, ring->size()) ||
         !context.map(kProcessBase + kProcessWritebackOffset, *writeback, 0, writeback->size()) ||
         !context.map(kProcessBase + kProcessEopOffset, *eop, 0, eop->size()) ||
-        !mapSystemVariants(context)) {
+        !mapSystemPages(context)) {
       base::logError("Not starting the VMID 1 queue: its page tables do not fit.");
       return false;
     }

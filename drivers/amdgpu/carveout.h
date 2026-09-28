@@ -24,18 +24,6 @@ struct CarveOutRange {
 // Stores through the write-combining mapping reach memory before the GPU is told to read it.
 inline void publish() { asm volatile("sfence" ::: "memory"); }
 
-// Writes back and invalidates the processor's cache lines over `size` bytes from `at`, for memory
-// the GPU reaches without snooping. The kernel's cacheWriteback and cacheInvalidate do nothing on
-// x86-64, where devices snoop; CLFLUSH needs no privilege.
-inline void flushCpuCache(const volatile uint8_t *at, size_t size) {
-  constexpr size_t kLine = 64;
-  auto start = reinterpret_cast<uintptr_t>(at) & ~(kLine - 1);
-  for (auto line = start; line < reinterpret_cast<uintptr_t>(at) + size; line += kLine) {
-    asm volatile("clflush (%0)" ::"r"(line) : "memory");
-  }
-  asm volatile("mfence" ::: "memory");
-}
-
 inline void write32(volatile uint8_t *at, uint32_t value) {
   *reinterpret_cast<volatile uint32_t *>(at) = value;
 }
