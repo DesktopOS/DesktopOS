@@ -58,3 +58,6 @@
 [submodule "external/vulkanmemoryallocator"]
 	path = external/vulkanmemoryallocator
 	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+[submodule "external/libdrm"]
+	path = external/libdrm
+	url = https://gitlab.freedesktop.org/mesa/libdrm.git
