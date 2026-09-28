@@ -161,7 +161,9 @@ archive, and the system and data volumes as RAM disks, about 55 MB in all.
 - `tools/netboot.py serve test` (or `production`) serves that build's directory to a physical PC
   with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy DHCP names
   the boot file without assigning addresses, so it works beside the network's
-  existing DHCP server. dnsmasq needs root for DHCP, so run it with `sudo`. It
+  existing DHCP server. dnsmasq needs root for DHCP, so run it with `sudo`; the
+  script builds as the user who ran `sudo`, and dnsmasq gives up root for that user
+  rather than `nobody`, which cannot enter a checkout only its owner can. It
   serves on the interface of the default route unless `--interface` names
   another, and `--command-line` sets the kernel command line. It keeps serving
   across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC.

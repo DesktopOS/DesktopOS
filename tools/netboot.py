@@ -3,7 +3,8 @@
 `serve test` or `serve production` builds that build's network boot files and
 answers the PC's firmware with dnsmasq: proxy DHCP, which names the boot file
 without assigning an address, so it works beside an existing DHCP server such as a
-home router, and TFTP, which serves the files. It keeps serving across rebuilds:
+home router, and TFTP, which serves the files. Run it with sudo, which DHCP needs;
+it builds and serves as the user who ran sudo. It keeps serving across rebuilds:
 run `ninja -C <build directory> netboot` and restart the PC.
 stage is what the build runs to fill <build directory>/Netboot.
 See kernel/boot.md."""
@@ -11,8 +12,10 @@ See kernel/boot.md."""
 from __future__ import annotations
 
 import argparse
+import grp
 import ipaddress
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -49,7 +52,7 @@ def stage(arguments) -> int:
         # Replaced rather than rewritten, so a transfer already reading the old file finishes with it.
         with tempfile.NamedTemporaryFile(dir=arguments.directory, delete=False) as writing:
             writing.write(contents)
-        # Readable by everyone, since dnsmasq serves files as the unprivileged user it switches to.
+        # Readable by everyone, so the file can be served whichever user the TFTP server runs as.
         os.chmod(writing.name, 0o644)
         os.replace(writing.name, target)
 
@@ -91,19 +94,28 @@ def serve(arguments) -> int:
     if not dnsmasq:
         raise SystemExit("dnsmasq was not found. Install it with:  brew install dnsmasq")
 
+    # dnsmasq needs root for DHCP. Everything else runs as the person who ran sudo: a build run as root leaves files in
+    # the build directory that the next ordinary build cannot replace.
+    if os.geteuid() != 0 or "SUDO_USER" not in os.environ:
+        raise SystemExit("dnsmasq needs root to answer DHCP; run this with sudo.")
+    user = pwd.getpwnam(os.environ["SUDO_USER"])
+    group = grp.getgrgid(user.pw_gid).gr_name
+
     directory = os.path.join(ROOT, f"build-x86_64{'-production' if arguments.mode == 'production' else ''}")
     if not os.path.exists(os.path.join(directory, "build.ninja")):
         raise SystemExit(
             f"{directory} is not configured; build it once with tools/run.py {arguments.mode} --build-only."
         )
 
-    subprocess.run(["ninja", "-C", directory, "netboot"], check=True)
+    subprocess.run(["sudo", "-u", user.pw_name, "ninja", "-C", directory, "netboot"], check=True)
     files = os.path.join(directory, "Netboot")
 
     # Written once per session rather than per build, since the build does not know about it. Empty is the build's
     # configured log level and trace mask, as with the file on an EFI system partition.
-    with open(os.path.join(files, COMMAND_LINE), "w", encoding="utf-8") as line:
+    command_line = os.path.join(files, COMMAND_LINE)
+    with open(command_line, "w", encoding="utf-8") as line:
         line.write(arguments.command_line + "\n")
+    os.chown(command_line, user.pw_uid, user.pw_gid)
 
     interface = arguments.interface or default_interface()
     network = interface_network(interface)
@@ -121,6 +133,10 @@ def serve(arguments) -> int:
             f'pxe-service=x86-64_EFI,"DesktopOS",{LOADER}',
             "enable-tftp",
             f"tftp-root={files}",
+            # Once its sockets are open, dnsmasq gives up root for this user rather than `nobody`, which cannot reach
+            # a build directory inside a checkout only its owner can enter.
+            f"user={user.pw_name}",
+            f"group={group}",
             # Says which clients were answered, which is most of what there is to debug.
             "log-dhcp",
             "",
