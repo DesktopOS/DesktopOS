@@ -540,8 +540,9 @@ private:
     base::logInfo("Memory hubs as firmware left them:");
     for (const auto *reg :
          {&kGcSystemApertureLow, &kGcSystemApertureHigh, &kGcMxL1TlbCntl, &kGcVmL2Cntl,
-          &kGcVmContext0Cntl, &kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
-          &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
+          &kGcVmContext0Cntl, &kGcInvalidateEng0RangeLo, &kGcInvalidateEng0RangeHi,
+          &kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl, &kMmVmL2Cntl,
+          &kMmVmContext0Cntl, &kMmInvalidateEng0RangeLo, &kMmInvalidateEng0RangeHi}) {
       dump(*reg);
     }
 

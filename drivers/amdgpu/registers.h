@@ -470,6 +470,10 @@ inline constexpr Register kGcInvalidateEng17Req{Block::kGc, 0, 0x08b4,
                                                 "GC VM_INVALIDATE_ENG17_REQ"};
 inline constexpr Register kGcInvalidateEng17Ack{Block::kGc, 0, 0x08c6,
                                                 "GC VM_INVALIDATE_ENG17_ACK"};
+inline constexpr Register kGcInvalidateEng0RangeLo{Block::kGc, 0, 0x08c7,
+                                                   "GC VM_INVALIDATE_ENG0_ADDR_RANGE_LO32"};
+inline constexpr Register kGcInvalidateEng0RangeHi{Block::kGc, 0, 0x08c8,
+                                                   "GC VM_INVALIDATE_ENG0_ADDR_RANGE_HI32"};
 
 // MMHUB 9.1 (mmhub_9_1_offset.h). Location fields are in 16 MiB units, 24 bits wide.
 inline constexpr Register kMcVmFbLocationBase{Block::kMmhub, 0, 0x082c, "MC_VM_FB_LOCATION_BASE"};
@@ -538,6 +542,10 @@ inline constexpr Register kMmInvalidateEng17Req{Block::kMmhub, 0, 0x06f4,
                                                 "MM VM_INVALIDATE_ENG17_REQ"};
 inline constexpr Register kMmInvalidateEng17Ack{Block::kMmhub, 0, 0x0706,
                                                 "MM VM_INVALIDATE_ENG17_ACK"};
+inline constexpr Register kMmInvalidateEng0RangeLo{Block::kMmhub, 0, 0x0707,
+                                                   "MM VM_INVALIDATE_ENG0_ADDR_RANGE_LO32"};
+inline constexpr Register kMmInvalidateEng0RangeHi{Block::kMmhub, 0, 0x0708,
+                                                   "MM VM_INVALIDATE_ENG0_ADDR_RANGE_HI32"};
 
 inline constexpr uint32_t kL1TlbEnable = 0x00000001;
 inline constexpr uint32_t kL1TlbSystemAccessModeMask = 0x00000018;

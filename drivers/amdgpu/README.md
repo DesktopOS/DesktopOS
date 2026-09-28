@@ -384,7 +384,12 @@ enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead. With it
 round's value lands in the wrong page, the check now logs the target's page table entry,
 both pages' physical addresses and invalidation engines 0, 1 and 17's registers, reruns
 the buffer after another flush from the ring and then after the driver's own register
-flush, and goes on to the remaining rounds.
+flush, and goes on to the remaining rounds. With commit `3e9d5849`, the target's entry
+pointed at the new page and every engine acknowledged, yet the value still went to the
+old page after both the ring's flush and the driver's. Each invalidation engine
+invalidates only within an address range, which amdgpu sets to everything for all
+eighteen engines on both hubs (`gfxhub_v1_0_program_invalidation`) and this driver had
+not set. The hubs now set it, and log engine 0's range as firmware left it.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with

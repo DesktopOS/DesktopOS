@@ -26,6 +26,8 @@ struct HubRegisters {
   const Register &context0Cntl, &tableBaseLo, &tableBaseHi, &tableStartLo, &tableStartHi,
       &tableEndLo, &tableEndHi;
   const Register &invalidateReq, &invalidateAck;
+  // Engine 0's; each later engine's are two registers on.
+  const Register &invalidateRangeLo, &invalidateRangeHi;
   // VMID 1's; a later VMID's are one register on for the control and two for each address.
   const Register &context1Cntl, &context1BaseLo, &context1BaseHi, &context1StartLo,
       &context1StartHi, &context1EndLo, &context1EndHi;
@@ -60,6 +62,8 @@ inline constexpr HubRegisters kGfxhub{"GFXHUB",
                                       kGcContext0TableEndHi,
                                       kGcInvalidateEng17Req,
                                       kGcInvalidateEng17Ack,
+                                      kGcInvalidateEng0RangeLo,
+                                      kGcInvalidateEng0RangeHi,
                                       kGcContext1Cntl,
                                       kGcContext1TableBaseLo,
                                       kGcContext1TableBaseHi,
@@ -97,6 +101,8 @@ inline constexpr HubRegisters kMmhub{"MMHUB",
                                      kMmContext0TableEndHi,
                                      kMmInvalidateEng17Req,
                                      kMmInvalidateEng17Ack,
+                                     kMmInvalidateEng0RangeLo,
+                                     kMmInvalidateEng0RangeHi,
                                      kMmContext1Cntl,
                                      kMmContext1TableBaseLo,
                                      kMmContext1TableBaseHi,

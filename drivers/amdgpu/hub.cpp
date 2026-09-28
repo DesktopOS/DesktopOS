@@ -39,6 +39,14 @@ constexpr uint64_t kPdeValid = 1;
 constexpr uint32_t kInvalidateAllLevels = 0x007c0000;
 constexpr int32_t kDriverEngine = 17;
 
+// gfxhub_v1_0_program_invalidation and mmhub_v1_0_program_invalidation: each of the eighteen
+// engines invalidates every page, from page 0 to the last of 49-bit addresses. An engine
+// invalidates only within its range, and firmware leaves ranges that miss process addresses: on
+// Picasso a flush left VMID 1's translation of GPU 100040000 in place.
+constexpr uint32_t kInvalidationEngines = 18;
+constexpr uint32_t kInvalidateRangeLo = 0xffffffff;
+constexpr uint32_t kInvalidateRangeHi = 0x1f;
+
 // amdgpu_vm_adjust_size(256 TiB, 9, 3, 48) on Raven and Picasso: three levels of directory above
 // the page tables, 512 entries each, over 48 bits.
 constexpr uint32_t kProcessDepth = 3;
@@ -89,6 +97,14 @@ void MemoryHub::enableSystemDomain(uint64_t frameBufferStart, uint64_t frameBuff
   mmio_.modify(r.l2Cntl2, 0, kL2InvalidateAllL1Tlbs | kL2InvalidateL2Cache);
   mmio_.write(r.l2Cntl3, kL2Cntl3);
   mmio_.write(r.l2Cntl4, kL2Cntl4);
+
+  for (uint32_t engine = 0; engine < kInvalidationEngines; ++engine) {
+    auto at = [engine](const Register &reg) {
+      return Register{reg.block, reg.segment, reg.offset + 2 * engine, reg.name};
+    };
+    mmio_.write(at(r.invalidateRangeLo), kInvalidateRangeLo);
+    mmio_.write(at(r.invalidateRangeHi), kInvalidateRangeHi);
+  }
 
   // enable_system_domain: a one-level table, and no retry on faults.
   mmio_.modify(r.context0Cntl, kContextPageTableDepthMask | kContextRetryFault, kContextEnable);
