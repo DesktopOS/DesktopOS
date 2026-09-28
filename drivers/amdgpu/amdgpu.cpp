@@ -16,6 +16,7 @@
 #include "registers.h"
 #include "sdma.h"
 #include "smu.h"
+#include "submitter.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -149,6 +150,8 @@ constexpr uint64_t kProcessRingOffset = 0;
 constexpr uint64_t kProcessWritebackOffset = 0x10000;
 constexpr uint64_t kProcessEopOffset = 0x11000;
 constexpr uint64_t kProcessSystemOffset = 0x20000;
+constexpr uint64_t kProcessIndirectOffset = 0x30000;
+constexpr uint64_t kProcessTargetOffset = 0x40000;
 constexpr uint64_t kUnmappedOffset = 0x100000;
 
 // The two ways the translation check maps a page of system memory for the queue to write a fence
@@ -165,6 +168,32 @@ constexpr SystemPage kSystemPages[] = {
     {"NC", PageTables::kSystemReadWrite, false},
     {"UC", PageTables::kSystemUncachedReadWrite, true},
 };
+
+// The invalidation engines amdgpu's allocation gives the graphics ring and the first compute ring
+// on the GFXHUB.
+constexpr uint32_t kGfxInvalidationEngine = 0;
+constexpr uint32_t kComputeInvalidationEngine = 1;
+
+// The submission check's rounds: which kernel ring runs each, which of its two pages the context's
+// target address is mapped to when it does, and whether the ring should flush the VMID first. Each
+// ring flushes on its first round and after the page changes, where a stale translation would put
+// the value in the other page. In the fifth round nothing has changed since the compute queue's
+// last flush, so it skips one; in the sixth the graphics ring flushes, since it has not flushed
+// since the page changed.
+struct SubmissionRound {
+  bool graphics;
+  unsigned page;
+  bool flush;
+};
+constexpr SubmissionRound kSubmissionRounds[] = {
+    {true, 0, true},  {false, 0, true},  {true, 1, true},
+    {false, 0, true}, {false, 0, false}, {true, 0, true},
+};
+// Where each round's indirect buffer starts in its page.
+constexpr uint64_t kIndirectStride = 256;
+// The timelines the check reports each ring's rounds on.
+constexpr uint32_t kGfxTimeline = 1;
+constexpr uint32_t kComputeTimeline = 2;
 
 // What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
@@ -817,8 +846,14 @@ private:
         } else if ((entry.client == kClientGrbmCp) && (entry.source == kSourceCpEndOfPipe)) {
           if (entry.ring == 0) {
             counted = &endOfPipes_;
+            if (gfxSubmitter_) {
+              gfxSubmitter_->retire();
+            }
           } else if (compute_ && (entry.ring == compute_->ringId())) {
             counted = &computeEndOfPipes_;
+            if (computeSubmitter_) {
+              computeSubmitter_->retire();
+            }
           } else if (translated_ && (entry.ring == translated_->ringId())) {
             counted = &translatedEndOfPipes_;
           }
@@ -959,8 +994,9 @@ private:
   }
 
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
-  // reaches only through page tables this driver writes: three fences through translation, then
-  // one to an unmapped page, which should fault.
+  // reaches only through page tables this driver writes: three fences through translation, one to
+  // each page of system memory, then, after the kernel rings have run the context's indirect
+  // buffers, one to an unmapped page, which should fault.
   base::Task checkTranslation() {
     if (!(co_await startInterfaceQueue()) || !startTranslated()) {
       co_return;
@@ -1027,6 +1063,11 @@ private:
     base::logInfo("  GFXHUB fault status %08x at GPU %llx after the system memory fences.",
                   systemFault.status, static_cast<unsigned long long>(systemFault.address));
 
+    if (!(co_await checkSubmissions())) {
+      base::logError("Not having the VMID 1 queue fault, since a kernel ring may be stopped.");
+      co_return;
+    }
+
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
     // no-retry fault and stalls the first MEC's firmware on the packet. Neither a dequeue request,
     // a pipe reset, nor the kernel interface queue's RESET_QUEUES removes the queue, and the
@@ -1059,6 +1100,101 @@ private:
       dump(*reg);
     }
     gfxHub_->clearFault();
+  }
+
+  // The kernel rings running the context's indirect buffers, as a client's submissions will run:
+  // each round's buffer is a WRITE_DATA of a value to the context's target address, run by the
+  // graphics ring or the VMID 0 compute queue in VMID 1, and the round passes once the context's
+  // progress page reports it and the value is in the page the address maps to now and not the
+  // other. False, after a report, if a round does not.
+  base::Async<bool> checkSubmissions() {
+    auto &context = *context_;
+    using Heap = Buffer::Heap;
+    auto *indirect = context.allocate(Heap::kVram, kPspPage);
+    Buffer *pages[] = {context.allocate(Heap::kVram, kPspPage),
+                       context.allocate(Heap::kVram, kPspPage)};
+    auto indirectAddress = kProcessBase + kProcessIndirectOffset;
+    auto target = kProcessBase + kProcessTargetOffset;
+    if (!indirect || !pages[0] || !pages[1] ||
+        !context.map(indirectAddress, *indirect, 0, kPspPage)) {
+      base::logError("Not checking submissions: the context's buffers were not there.");
+      co_return false;
+    }
+    gfxSubmitter_.emplace(*gfx_, kGfxInvalidationEngine);
+    computeSubmitter_.emplace(*compute_, kComputeInvalidationEngine);
+
+    uint32_t expected[2] = {0, 0};
+    std::optional<unsigned> mappedPage;
+    for (size_t index = 0; index < std::size(kSubmissionRounds); ++index) {
+      const auto &round = kSubmissionRounds[index];
+      if (mappedPage != round.page) {
+        if (mappedPage) {
+          context.unmap(target, kPspPage);
+        }
+        if (!context.map(target, *pages[round.page], 0, kPspPage)) {
+          base::logError("Could not map the target address for submission round %zu.", index + 1);
+          co_return false;
+        }
+        mappedPage = round.page;
+      }
+
+      auto value = 0x5b000000u | static_cast<uint32_t>(index + 1);
+      auto offset = index * kIndirectStride;
+      auto *at = indirect->cpu() + offset;
+      uint32_t dwords = 0;
+      pm4::writeData([&](uint32_t dword) { write32(at + 4 * dwords++, dword); }, target, value);
+      publish();
+
+      auto *name = round.graphics ? "the graphics ring" : "the compute queue";
+      auto &submitter = round.graphics ? *gfxSubmitter_ : *computeSubmitter_;
+      auto &counted = round.graphics ? endOfPipes_ : computeEndOfPipes_;
+      auto timeline = round.graphics ? kGfxTimeline : kComputeTimeline;
+      auto before = counted.count;
+      base::logInfo("Submission %zu: %s runs an indirect buffer in VMID %u writing %x to GPU %llx, "
+                    "mapped to page %u.",
+                    index + 1, name, context.vmid(), value, static_cast<unsigned long long>(target),
+                    round.page);
+      base::logSync();
+      auto submitted = std::chrono::steady_clock::now();
+      auto result = submitter.submit(context, timeline, indirectAddress + offset, dwords);
+      if (result.refused != Submitter::Refused::kNone) {
+        base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+        co_return false;
+      }
+      auto arrived = co_await waitForMore(counted, before);
+      auto reported = context.progress().completed[timeline];
+      uint32_t found[2] = {read32(pages[0]->cpu()), read32(pages[1]->cpu())};
+      expected[round.page] = value;
+
+      auto passed = arrived && (reported == result.sequence) && (found[0] == expected[0]) &&
+                    (found[1] == expected[1]) && (result.flushed == round.flush);
+      auto micros =
+          std::chrono::duration_cast<std::chrono::microseconds>(counted.last - submitted).count();
+      if (passed) {
+        base::logInfo("  Sequence %u on timeline %u completed %lld us after submission, %s a VM "
+                      "flush; the pages read %x and %x.",
+                      result.sequence, timeline, static_cast<long long>(micros),
+                      result.flushed ? "with" : "without", found[0], found[1]);
+        continue;
+      }
+
+      base::logError("  Sequence %u on timeline %u (%s a VM flush): interrupt %s, progress page "
+                     "reports %u; the pages read %x and %x, expected %x and %x.",
+                     result.sequence, timeline, result.flushed ? "with" : "without",
+                     arrived ? "arrived" : "missing", reported, found[0], found[1], expected[0],
+                     expected[1]);
+      if (round.graphics) {
+        reportGraphics(*gfx_);
+      } else {
+        reportCompute(*compute_);
+      }
+      co_return false;
+    }
+
+    base::logInfo("The kernel rings ran %zu indirect buffers in VMID %u and reported each on the "
+                  "context's progress page.",
+                  std::size(kSubmissionRounds), context.vmid());
+    co_return true;
   }
 
   // Sets up the kernel interface queue as gfx_v9_0_kiq_init_queue does, and has it write one
@@ -1545,9 +1681,12 @@ private:
   std::optional<CarveOutHeap> heap_;
   VmidPool gfxVmids_;
   std::unique_ptr<Context> context_;
-  // The context's page of system memory, which the translation check writes a fence to.
+  // The context's pages of system memory, which the translation check writes fences to.
   Buffer *systemBuffer_ = nullptr;
   std::optional<ComputeQueue> translated_;
+  // Run the context's indirect buffers on the graphics ring and the VMID 0 compute queue.
+  std::optional<Submitter> gfxSubmitter_;
+  std::optional<Submitter> computeSubmitter_;
   std::optional<ComputeQueue> kiq_;
   volatile uint8_t *doorbells_ = nullptr;
   base::Pageset doorbellPages_;

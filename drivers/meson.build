@@ -92,6 +92,7 @@ if arch == 'x86_64'
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
       'amdgpu/smu.cpp',
+      'amdgpu/submitter.cpp',
       'amdgpu/vm.cpp',
     ),
   }

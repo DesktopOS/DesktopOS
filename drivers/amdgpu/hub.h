@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include "carveout.h"
+#include "pm4.h"
 #include "registers.h"
 
 #include <cstdint>
@@ -133,7 +134,14 @@ public:
   void disableContext(uint32_t vmid);
 
   // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.
+  // The driver's own flushes use invalidation engine 17, as amdgpu's do.
   bool flush(uint32_t vmid = 0);
+
+  // What a ring writes to reload process VMID `vmid`'s table base `root` and invalidate its
+  // translations with invalidation `engine`, as gmc_v9_0_emit_flush_gpu_tlb does. amdgpu gives each
+  // ring on a hub its own engine, the first free of 0, 1 and 4-16, in the order the rings were
+  // created.
+  pm4::VmFlush ringFlush(uint32_t vmid, uint64_t root, uint32_t engine) const;
 
   struct Fault {
     uint32_t status = 0;

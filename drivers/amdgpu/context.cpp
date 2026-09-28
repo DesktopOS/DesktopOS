@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <base/process.h>
+#include <base/system/futex.h>
 #include <cstring>
 #include <exception>
+#include <limits>
 
 namespace desktop::amdgpu {
 namespace {
@@ -20,6 +22,9 @@ constexpr uint32_t kProcessVmids = 16;
 uint64_t alignUp(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
+
+// Every context's table generations come from here, so none repeats.
+uint64_t lastGeneration = 0;
 } // namespace
 
 std::optional<uint32_t> VmidPool::take() {
@@ -35,7 +40,11 @@ std::optional<uint32_t> VmidPool::take() {
 void VmidPool::give(uint32_t vmid) { used_ &= ~(1u << vmid); }
 
 Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits)
-    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), tables_(heap) {}
+    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), tables_(heap) {
+  changed();
+}
+
+void Context::changed() { generation_ = ++lastGeneration; }
 
 std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
                                          const Limits &limits, const char *&reason) {
@@ -44,6 +53,20 @@ std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, Vmi
     reason = "the frame buffer heap has no page for its root table";
     return nullptr;
   }
+  try {
+    constexpr size_t kPage = PageTables::kPageSize;
+    context->progressPages_ = base::PagesetRef::create(kPage);
+    context->progressPages_.alloc(0, kPage);
+    context->progressMapping_ = base::Vmar::reserve(kCurrentAddressSpace, kPage);
+    context->progress_ = reinterpret_cast<desktop_gpu_progress *>(context->progressMapping_.map(
+        context->progressPages_, kPage, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+        context->progressMapping_.start()));
+    memset(context->progress_, 0, kPage);
+  } catch (const std::exception &) {
+    reason = "there is no memory for its progress page";
+    return nullptr;
+  }
+
   auto vmid = vmids.take();
   if (!vmid) {
     reason = "every VMID is in use";
@@ -167,15 +190,41 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
   if (mapped) {
     mappings_.push_back({address, size, &buffer});
   }
+  changed();
   return mapped;
 }
 
 void Context::unmap(uint64_t address, uint64_t size) {
   tables_.unmap(address, size);
+  changed();
   std::erase_if(mappings_, [&](const Mapping &mapping) {
     return (mapping.address >= address) && (mapping.address + mapping.size <= address + size);
   });
 }
 
 bool Context::flush() { return hub_.flush(vmid_); }
+
+bool Context::mapped(uint64_t address, uint64_t size) const {
+  return std::any_of(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {
+    return (address >= mapping.address) && (size <= mapping.size) &&
+           (address - mapping.address <= mapping.size - size);
+  });
+}
+
+void Context::complete(uint32_t timeline, uint32_t sequence) {
+  auto *completed = &progress_->completed[timeline];
+  if (static_cast<int32_t>(sequence - __atomic_load_n(completed, __ATOMIC_RELAXED)) > 0) {
+    __atomic_store_n(completed, sequence, __ATOMIC_RELEASE);
+  }
+  __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
+  base::futexWake(reinterpret_cast<int *>(&progress_->generation),
+                  std::numeric_limits<size_t>::max());
+}
+
+void Context::lose() {
+  __atomic_store_n(&progress_->lost, 1u, __ATOMIC_RELEASE);
+  __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
+  base::futexWake(reinterpret_cast<int *>(&progress_->generation),
+                  std::numeric_limits<size_t>::max());
+}
 } // namespace desktop::amdgpu

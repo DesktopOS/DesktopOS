@@ -395,6 +395,23 @@ bool Graphics::signalled(uint32_t value) const {
   return read32(memory_.writeback.cpu + kFenceOffset) == value;
 }
 
+uint32_t Graphics::submit(const Submission &submission) {
+  auto emitter = [&](uint32_t dword) { emit(dword); };
+  auto fence = memory_.writeback.gpu + kFenceOffset;
+  if (submission.flush) {
+    if (fenceValue_) {
+      waitFence(emitter, true, fence, fenceValue_);
+    }
+    vmFlush(emitter, true, *submission.flush);
+  }
+  indirectBuffer(emitter, true, submission.address, submission.dwords, submission.vmid);
+  releaseMem(emitter, fence, ++fenceValue_);
+  commit();
+  return fenceValue_;
+}
+
+uint32_t Graphics::completed() const { return read32(memory_.writeback.cpu + kFenceOffset); }
+
 uint64_t Graphics::readPointer() const { return mmio_.read(kGcCpRb0Rptr); }
 
 uint64_t Graphics::writtenBackReadPointer() const {

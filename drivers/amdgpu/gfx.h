@@ -8,6 +8,7 @@
 #pragma once
 #include "carveout.h"
 #include "registers.h"
+#include "ring.h"
 
 #include <cstdint>
 #include <span>
@@ -21,7 +22,7 @@ namespace desktop::amdgpu {
 // have nothing to do. There is no doorbell: the driver moves the write pointer register, and every
 // address given to the CP is a GPU address in the carve-out, which the CP reaches through the
 // GFXHUB's system aperture.
-class Graphics {
+class Graphics final : public CommandRing {
 public:
   struct Memory {
     // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
@@ -67,6 +68,11 @@ public:
   // end-of-pipe interrupt. Returns the fence's value.
   uint32_t signal();
   bool signalled(uint32_t value) const;
+
+  // gfx_v9_0_ring_emit_ib_gfx with what amdgpu_ib_schedule puts around it for a job with no CE
+  // packets.
+  uint32_t submit(const Submission &submission) override;
+  uint32_t completed() const override;
 
   uint64_t readPointer() const;
   uint64_t writtenBackReadPointer() const;

@@ -230,6 +230,23 @@ bool ComputeQueue::signalled(uint32_t value) const {
   return read32(memory_.writeback.cpu + kFenceOffset) == value;
 }
 
+uint32_t ComputeQueue::submit(const Submission &submission) {
+  auto emitter = [&](uint32_t dword) { emit(dword); };
+  auto fence = memory_.writeback.gpu + kFenceOffset;
+  if (submission.flush) {
+    if (fenceValue_) {
+      waitFence(emitter, false, fence, fenceValue_);
+    }
+    vmFlush(emitter, false, *submission.flush);
+  }
+  indirectBuffer(emitter, false, submission.address, submission.dwords, submission.vmid);
+  releaseMem(emitter, fence, ++fenceValue_);
+  commit();
+  return fenceValue_;
+}
+
+uint32_t ComputeQueue::completed() const { return read32(memory_.writeback.cpu + kFenceOffset); }
+
 ComputeQueue::State ComputeQueue::state() const {
   State found;
   select();

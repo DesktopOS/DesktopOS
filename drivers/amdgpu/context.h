@@ -11,10 +11,12 @@
 #include "hub.h"
 #include "vm.h"
 
+#include <array>
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
+#include <gpu/progress.h>
 #include <list>
 #include <memory>
 #include <optional>
@@ -65,7 +67,8 @@ private:
 };
 
 // One client's GPU address space: its page tables, the VMID it runs in, and the buffers it has
-// allocated, each heap within a quota. The proposal it implements is drivers/gpu-proposal.md.
+// allocated, each heap within a quota; and its progress page, where the driver reports its
+// submissions' completion by timeline. The proposal it implements is drivers/gpu-proposal.md.
 //
 // Nothing here waits for the GPU. Unmapping, releasing a buffer or destroying the context while
 // the GPU may still use the memory is the caller's to prevent.
@@ -76,9 +79,9 @@ public:
     uint64_t gtt = 0;
   };
 
-  // A context with a VMID from `vmids` and its root table from `heap`, enabled on `hub` over the
-  // whole 48-bit range. Null, with `reason` set, if either is exhausted or the hub does not
-  // acknowledge its flush.
+  // A context with a VMID from `vmids`, its root table from `heap` and a zeroed progress page,
+  // enabled on `hub` over the whole 48-bit range. Null, with `reason` set, if any is exhausted or
+  // the hub does not acknowledge its flush.
   static std::unique_ptr<Context> create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
                                          const Limits &limits, const char *&reason);
 
@@ -89,7 +92,15 @@ public:
   Context &operator=(const Context &) = delete;
 
   uint32_t vmid() const { return vmid_; }
+  MemoryHub &hub() const { return hub_; }
+  // The root directory's physical address.
+  uint64_t root() const { return tables_.root(); }
   size_t tablePages() const { return tables_.pagesUsed(); }
+
+  // Changes whenever the page tables do, to a value no context has had before, so a ring can tell
+  // whether a VMID's translations have changed since it last flushed them, whichever context held
+  // the VMID then.
+  uint64_t generation() const { return generation_; }
   uint64_t used(Buffer::Heap heap) const {
     return (heap == Buffer::Heap::kVram) ? vramUsed_ : gttUsed_;
   }
@@ -118,7 +129,26 @@ public:
   // Invalidates the VMID's translations. False if the hub does not acknowledge.
   bool flush();
 
+  // Whether `size` bytes from `address` lie in one mapping, as amdgpu_cs_find_mapping requires of
+  // an indirect buffer.
+  bool mapped(uint64_t address, uint64_t size) const;
+
+  // The next sequence on `timeline`, below DESKTOP_GPU_MAX_TIMELINES. Sequences start at 1.
+  uint32_t nextSequence(uint32_t timeline) { return ++issued_[timeline]; }
+
+  // Records that `sequence` has completed on `timeline` and wakes waiters, as <gpu/progress.h>
+  // describes. An earlier sequence than the page holds is ignored.
+  void complete(uint32_t timeline, uint32_t sequence);
+
+  // Marks the context lost, as <gpu/progress.h> describes.
+  void lose();
+
+  // The progress page as the driver reads it.
+  const desktop_gpu_progress &progress() const { return *progress_; }
+
 private:
+  void changed();
+
   struct Mapping {
     uint64_t address;
     uint64_t size;
@@ -137,5 +167,10 @@ private:
   std::vector<Mapping> mappings_;
   uint64_t vramUsed_ = 0;
   uint64_t gttUsed_ = 0;
+  uint64_t generation_ = 0;
+  std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued_{};
+  base::Pageset progressPages_;
+  base::Vmar progressMapping_;
+  desktop_gpu_progress *progress_ = nullptr;
 };
 } // namespace desktop::amdgpu

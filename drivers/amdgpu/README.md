@@ -151,7 +151,27 @@ in a translated address space. On binding it:
     fences. The driver reads each page when the fence's interrupt arrives and again after
     an ordinary fence that follows it, and expects the UC fence at the interrupt and the
     NC fence only after the next fence's release has written the GPU's L2 back (see
-    [Reference data](#reference-data)). VMID 1 allows retry faults, as
+    [Reference data](#reference-data)). Then the kernel rings run the context's work as
+    they will run a client's ([submitter.cpp](submitter.cpp)): the graphics ring and the
+    first compute queue, both in VMID 0, each run indirect buffers in VMID 1 that write a
+    value to one address in the context, over six rounds. A submission is
+    refused unless its buffer lies within one of the context's mappings. Before a
+    submission, a ring whose last flush of the VMID predates a change to the context's
+    page tables waits for its own earlier work and flushes the VMID itself, as
+    `gfx_v9_0_ring_emit_vm_flush` does, with the invalidation engine amdgpu gives that
+    ring (0 for the graphics ring, 1 for the compute queue; the driver's own flushes use
+    17). The address is remapped to a second frame buffer page before the third round
+    and back before the fourth, with no flush from the driver, so a stale translation
+    would put the value in the wrong page. The fifth round, on the compute queue again,
+    has nothing to flush; in the sixth the graphics ring flushes, since the compute
+    queue's flush does not count for it. Each ring's fence goes to its writeback page
+    in the carve-out, and when its end-of-pipe interrupt arrives the driver reports each
+    finished submission as a sequence on a timeline of the context's progress page
+    ([gpu/progress.h](../../user-include/gpu/progress.h)). A round passes once the page
+    reports it, the value is in the page the address maps to and nowhere else, and the
+    ring flushed exactly when expected.
+    Only if every round passes does the VMID 1 queue write to an unmapped page, since a
+    stopped kernel ring would confuse what the fault stops. VMID 1 allows retry faults, as
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
     no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
     driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
@@ -397,7 +417,9 @@ against the trace:
    own VMID and page tables, and fences into its system memory worked on the laptop with
    commits `9b75e127` and `ebabafc4`. A fence value must go to UC memory; one written
    to NC memory stays in the GPU's L2 until a later release (see
-   [Reference data](#reference-data)).
+   [Reference data](#reference-data)). Phase 3, the kernel rings running a context's
+   indirect buffers with their own VM flushes and completions on its progress page, is
+   written but has not yet run on hardware.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

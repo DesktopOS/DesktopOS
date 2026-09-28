@@ -37,6 +37,7 @@ constexpr uint64_t kPdeValid = 1;
 // low 16 bits. Engine 17 is the one amdgpu keeps for the driver's own flushes, and acknowledges
 // each VMID by its bit.
 constexpr uint32_t kInvalidateAllLevels = 0x007c0000;
+constexpr int32_t kDriverEngine = 17;
 
 // amdgpu_vm_adjust_size(256 TiB, 9, 3, 48) on Raven and Picasso: three levels of directory above
 // the page tables, 512 entries each, over 48 bits.
@@ -128,6 +129,25 @@ bool MemoryHub::flush(uint32_t vmid) {
     }
   } while (std::chrono::steady_clock::now() < deadline);
   return false;
+}
+
+pm4::VmFlush MemoryHub::ringFlush(uint32_t vmid, uint64_t root, uint32_t engine) const {
+  // The engines' registers are consecutive, and engine 17's are the ones the hub names.
+  const auto &r = registers_;
+  auto two = 2 * (vmid - 1);
+  auto at = [this](const Register &reg, int32_t by) {
+    return mmio_.index(Register{reg.block, reg.segment, reg.offset + by, reg.name});
+  };
+  auto fromLast = static_cast<int32_t>(engine) - kDriverEngine;
+  return pm4::VmFlush{
+      .vmid = vmid,
+      .tableBaseLo = at(r.context1BaseLo, static_cast<int32_t>(two)),
+      .tableBaseHi = at(r.context1BaseHi, static_cast<int32_t>(two)),
+      .tableBase = root | kPdeValid,
+      .request = at(r.invalidateReq, fromLast),
+      .acknowledge = at(r.invalidateAck, fromLast),
+      .requestValue = kInvalidateAllLevels | (1u << vmid),
+  };
 }
 
 MemoryHub::Fault MemoryHub::lastFault() const {

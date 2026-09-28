@@ -8,6 +8,7 @@
 #pragma once
 #include "carveout.h"
 #include "registers.h"
+#include "ring.h"
 
 #include <cstdint>
 
@@ -19,7 +20,7 @@ namespace desktop::amdgpu {
 // end-of-pipe buffer and fences are addressed in the queue's own VMID, 0 or a process's. The CP
 // learns of new packets from a doorbell, as amdgpu requires for compute queues, or, once
 // enablePolling is called, by polling the write pointer in memory.
-class ComputeQueue {
+class ComputeQueue final : public CommandRing {
 public:
   struct Memory {
     // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
@@ -65,6 +66,11 @@ public:
 
   // The same, writing the fence to `address` in the queue's VMID instead.
   uint32_t signalAt(uint64_t address);
+
+  // gfx_v9_0_ring_emit_ib_compute with what amdgpu_ib_schedule puts around it. Only for a queue in
+  // VMID 0 that is not the kernel interface queue.
+  uint32_t submit(const Submission &submission) override;
+  uint32_t completed() const override;
 
   // Tells the RLC this queue is the kernel interface queue, as gfx_v9_0_kiq_setting does before
   // the queue is started. Its fences are then written with WRITE_DATA and raise no interrupt, as

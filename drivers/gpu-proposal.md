@@ -133,11 +133,14 @@ Each `GpuContext` becomes an `AmdGpuContext` in the driver, holding:
 fence. The driver checks each indirect buffer lies in a range mapped in the
 context's VM, as `amdgpu_cs_find_mapping` does. It then appends to the matching kernel
 ring:
-1. The VM flush for the context's VMID, if its page table changed. This is
-   `gfx_v9_0_ring_emit_vm_flush`: the table base written through the ring, then an
+1. The VM flush for the context's VMID, if its page table changed since this ring last
+   flushed the VMID. Each ring tracks that itself, since another ring's flush may not
+   have run yet. This is amdgpu's pipeline sync, a wait for the ring's earlier work,
+   then `gfx_v9_0_ring_emit_vm_flush`: the table base written through the ring, then an
    invalidate request and wait.
 2. An `INDIRECT_BUFFER` naming the VMID.
-3. A `RELEASE_MEM` whose interrupt raises the context's completed sequence for that
+3. A `RELEASE_MEM` of the ring's own fence to its writeback page in the carve-out,
+   whose interrupt has the driver raise the context's completed sequence for that
    ring's timeline on its progress page. Its cache actions write back the GPU's L2
    before it writes its value, which is what makes the client's work in NC system
    memory visible to the processor. The value itself must go to uncached memory: one
@@ -245,9 +248,12 @@ otherwise.
    VMIDs, and GTT scatter buffers under a fixed quota. The VMID check runs through a
    context and writes fences into its GTT memory, mapped NC and UC, through the
    context's page tables. Confirmed on the laptop with commit `ebabafc4`.
-3. **Kernel rings run client work.** VM flush and `INDIRECT_BUFFER` in a VMID on the
-   graphics ring and compute queue, with fences to a progress page. Tested on the
-   laptop: an indirect buffer the driver builds in a context's VM writes a fence.
+3. **Kernel rings run client work.** Written, not yet run on the laptop: VM flush and
+   `INDIRECT_BUFFER` in a VMID on the graphics ring and compute queue, with completions
+   on the context's progress page ([submitter.cpp](amdgpu/submitter.cpp)). The check has
+   indirect buffers the driver builds in a context's VM write values through both rings,
+   remapping the target between rounds so that only the ring's own flush puts each
+   value in the right page.
 4. **Native-context server.** Implement `QUERY_INFO` against Linux's answers, then
    `GEM_NEW`, `BO_VA_OP`, `CREATE_CTX`, `CS_SUBMIT`, `SET_METADATA` and
    `BO_QUERY_INFO`, with the shared response buffer. The fault check moves behind a
