@@ -310,7 +310,8 @@ struct GraphicsOutputProtocol {
 };
 // The network boot protocol. A loader the firmware fetched over PXE finds this on its device
 // handle in place of a file system, already started and configured by the DHCP exchange that
-// found it. Only the TFTP client and the record of that exchange are used.
+// found it. Its UDP calls carry the loader's own TFTP client, its TFTP client is the fallback, and
+// its record of that exchange names the server.
 constexpr Guid kPxeBaseCodeProtocol{
     0x03c4e603, 0xac28, 0x11d3, {0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
@@ -372,6 +373,10 @@ struct PxeBaseCodeMode {
   // More follows, none of it used.
 };
 
+// UdpRead accepts a datagram from any source port, which is how a TFTP server's reply names the
+// port the rest of the transfer uses.
+constexpr uint16_t kUdpAnySourcePort = 0x0002;
+
 enum class TftpOperation : uint32_t {
   kGetFileSize = 1,
   kReadFile = 2,
@@ -387,8 +392,13 @@ struct PxeBaseCodeProtocol {
                   uint8_t overwrite, uint64_t *bufferSize, uint64_t *blockSize,
                   const IpAddress *server, const uint8_t *fileName, void *info,
                   uint8_t dontUseBuffer);
-  void *unusedUdpWrite;
-  void *unusedUdpRead;
+  Status (*udpWrite)(PxeBaseCodeProtocol *self, uint16_t flags, const IpAddress *destination,
+                     uint16_t *destinationPort, const IpAddress *gateway, IpAddress *source,
+                     uint16_t *sourcePort, uint64_t *headerSize, void *header, uint64_t *bufferSize,
+                     const void *buffer);
+  Status (*udpRead)(PxeBaseCodeProtocol *self, uint16_t flags, IpAddress *destination,
+                    uint16_t *destinationPort, IpAddress *source, uint16_t *sourcePort,
+                    uint64_t *headerSize, void *header, uint64_t *bufferSize, void *buffer);
   void *unusedSetIpFilter;
   void *unusedArp;
   void *unusedSetParameters;

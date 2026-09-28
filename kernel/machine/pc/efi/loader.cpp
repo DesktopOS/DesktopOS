@@ -7,6 +7,7 @@
  **********************************************************/
 #include "efi.h"
 #include "random.h"
+#include "tftp.h"
 #include <machine/boot_info.h>
 #include <stddef.h>
 
@@ -162,6 +163,18 @@ void recordHex(const char *label, uint64_t value) {
   record("\r\n");
 }
 
+void recordNumber(uint64_t value) {
+  char digits[24];
+  unsigned count = 0;
+  do {
+    digits[count++] = static_cast<char>('0' + value % 10);
+    value /= 10;
+  } while (value);
+  while (count && BootLogUsed < sizeof(BootLog) - 1) {
+    BootLog[BootLogUsed++] = digits[--count];
+  }
+}
+
 // Writes the log to the boot volume. Called last so everything has been recorded, and before
 // ExitBootServices, after which there is no file system.
 void writeBootLog(FileProtocol *root) {
@@ -258,10 +271,73 @@ void *readVolumeFile(FileProtocol *root, const char16_t *path, uint64_t &size) {
   return contents;
 }
 
-// The largest TFTP block a 1500-byte Ethernet frame carries. Transfers wait for each block's
-// acknowledgement, so this is most of what a transfer's speed depends on; a server that cannot
-// send blocks this large negotiates smaller ones.
-constexpr uint64_t kTftpBlockSize = 1468;
+// The loader's TFTP client's view of the network: datagrams to and from the boot server through
+// the firmware's UDP calls, from one local port per transfer. See tftp.h.
+struct PxeTransport {
+  Medium &medium;
+  uint16_t localPort;
+
+  bool send(uint16_t port, const void *data, size_t size) {
+    uint16_t destination = port;
+    uint16_t source = localPort;
+    uint64_t length = size;
+    return medium.pxe->udpWrite(medium.pxe, 0, &medium.server, &destination, nullptr, nullptr,
+                                &source, nullptr, nullptr, &length, data) == kSuccess;
+  }
+
+  // The firmware's own timeout decides how long this waits, a few seconds in edk2.
+  bool receive(uint16_t &port, void *data, size_t &size) {
+    IpAddress station = medium.pxe->mode->stationIp;
+    IpAddress server = medium.server;
+    uint16_t destination = localPort;
+    uint16_t source = 0;
+    uint64_t length = size;
+    if (medium.pxe->udpRead(medium.pxe, kUdpAnySourcePort, &station, &destination, &server, &source,
+                            nullptr, nullptr, &length, data) != kSuccess) {
+      return false;
+    }
+
+    port = source;
+    size = static_cast<size_t>(length);
+    return true;
+  }
+};
+
+// Local ports for the loader's transfers, one each. Above the range firmware picks its own from.
+uint16_t NextTftpPort = 50000;
+
+// The firmware's TFTP client, for a server that declines what the loader's own client asks for.
+// It sends one block per round trip and first transfers each file in part to learn its size.
+void *readFirmwareTftp(Medium &medium, const uint8_t *name, uint64_t &size) {
+  uint64_t blockSize = tftp::kBlockSize;
+  size = 0;
+  auto status = medium.pxe->mtftp(medium.pxe, TftpOperation::kGetFileSize, nullptr, 0, &size,
+                                  &blockSize, &medium.server, name, nullptr, 0);
+  // A server that answers with an error has no such file. Anything else, such as a timeout, is a
+  // network that stopped working, and saying a file is absent would send the search elsewhere.
+  if (status == kTftpError) {
+    return nullptr;
+  }
+
+  if (status != kSuccess) {
+    debug(reinterpret_cast<const char *>(name));
+    debugHex("boot: TFTP size status", status);
+    fail(u"the network boot server did not answer", "boot: TFTP size request failed");
+  }
+
+  auto *contents = allocateFor(size);
+  auto read = size;
+  blockSize = tftp::kBlockSize;
+  status = medium.pxe->mtftp(medium.pxe, TftpOperation::kReadFile, contents, 0, &read, &blockSize,
+                             &medium.server, name, nullptr, 0);
+  if (status != kSuccess || read != size) {
+    debug(reinterpret_cast<const char *>(name));
+    debugHex("boot: TFTP read status", status);
+    fail(u"cannot read a file from the network boot server", "boot: TFTP read failed");
+  }
+
+  return contents;
+}
 
 // Over the network, files are named by their leaf alone, in the directory the loader came from:
 // \Desktop\System\Kernel is Kernel. tools/netboot.py stages them that way.
@@ -282,37 +358,64 @@ void *readNetworkFile(Medium &medium, const char16_t *path, uint64_t &size) {
     name[used++] = static_cast<uint8_t>(*leaf);
   }
   name[used] = 0;
+  const auto *text = reinterpret_cast<const char *>(name);
 
-  uint64_t blockSize = kTftpBlockSize;
-  size = 0;
-  auto status = medium.pxe->mtftp(medium.pxe, TftpOperation::kGetFileSize, nullptr, 0, &size,
-                                  &blockSize, &medium.server, name, nullptr, 0);
-  // A server that answers with an error has no such file. Anything else, such as a timeout, is a
-  // network that stopped working, and saying a file is absent would send the search elsewhere.
-  if (status == kTftpError) {
+  PxeTransport transport{medium, NextTftpPort++};
+  void *contents = nullptr;
+  tftp::Statistics statistics;
+  auto result = tftp::read(transport, text, allocateFor, contents, size, statistics);
+
+  record("tftp ");
+  record(text);
+  if (result == tftp::Result::kSuccess) {
+    record(": ");
+    recordNumber(size);
+    record(" bytes, block ");
+    recordNumber(statistics.blockSize);
+    record(", window ");
+    recordNumber(statistics.windowSize);
+    record(", ");
+    recordNumber(statistics.timeouts);
+    record(" timeouts, ");
+    recordNumber(statistics.gaps);
+    record(" gaps\r\n");
+    debug(text);
+    debugHex("boot: TFTP bytes", size);
+    return contents;
+  }
+
+  if (contents) {
+    Boot->freePool(contents);
+  }
+
+  if (result == tftp::Result::kNotFound) {
+    record(": absent\r\n");
     return nullptr;
   }
 
-  if (status != kSuccess) {
-    debug(reinterpret_cast<const char *>(name));
-    debugHex("boot: TFTP size status", status);
-    fail(u"the network boot server did not answer", "boot: TFTP size request failed");
+  // Declined or failed: the firmware's client is slower, but it is what fetched this loader.
+  record(result == tftp::Result::kUnsupported ? ": options declined" : ": failed");
+  record(", reading it with the firmware's client\r\n");
+  debug(text);
+  debug("boot: falling back to the firmware's TFTP client");
+  contents = readFirmwareTftp(medium, name, size);
+  if (contents) {
+    debugHex("boot: TFTP bytes", size);
   }
-
-  auto *contents = allocateFor(size);
-  auto read = size;
-  blockSize = kTftpBlockSize;
-  status = medium.pxe->mtftp(medium.pxe, TftpOperation::kReadFile, contents, 0, &read, &blockSize,
-                             &medium.server, name, nullptr, 0);
-  if (status != kSuccess || read != size) {
-    debug(reinterpret_cast<const char *>(name));
-    debugHex("boot: TFTP read status", status);
-    fail(u"cannot read a file from the network boot server", "boot: TFTP read failed");
-  }
-
-  debug(reinterpret_cast<const char *>(name));
-  debugHex("boot: TFTP bytes", size);
   return contents;
+}
+
+// Where a network-booted loader sends its log, having nowhere to write it. tools/netboot.py and
+// tools/run.py --network listen on this port on the boot server.
+constexpr uint16_t kBootLogPort = 6970;
+
+void sendBootLog(Medium &medium) {
+  PxeTransport transport{medium, kBootLogPort};
+  for (uint64_t at = 0; at < BootLogUsed;) {
+    auto size = BootLogUsed - at < 1024 ? BootLogUsed - at : 1024;
+    transport.send(kBootLogPort, BootLog + at, size);
+    at += size;
+  }
 }
 
 // Reads a file whole, or returns null if the medium has none by that name.
@@ -1015,11 +1118,13 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   recordHex("acpi.rsdp", info->acpiRsdp);
   recordHex("bootinfo.at", infoAddress);
 
-  // Written last so everything has been recorded, and here because there is no file system after
-  // ExitBootServices. A network boot has nowhere to write it.
+  // Written last so everything has been recorded, and here because there is no file system or
+  // network after ExitBootServices. A network boot sends it to the server instead.
   if (medium.root) {
     writeBootLog(medium.root);
     medium.root->close(medium.root);
+  } else {
+    sendBootLog(medium);
   }
 
   exitBootServices(image, info);

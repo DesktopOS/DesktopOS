@@ -3,9 +3,10 @@
 `serve test` or `serve production` builds that build's network boot files and
 answers the PC's firmware with dnsmasq: proxy DHCP, which names the boot file
 without assigning an address, so it works beside an existing DHCP server such as a
-home router, and TFTP, which serves the files. Run it with sudo, which DHCP needs;
-it builds and serves as the user who ran sudo. It keeps serving across rebuilds:
-run `ninja -C <build directory> netboot` and restart the PC.
+home router, and TFTP, which serves the files. It also prints the log the loader
+sends back, including how each file was transferred. Run it with sudo, which DHCP
+needs; it builds and serves as the user who ran sudo. It keeps serving across
+rebuilds: run `ninja -C <build directory> netboot` and restart the PC.
 stage is what the build runs to fill <build directory>/Netboot.
 See kernel/boot.md."""
 
@@ -19,9 +20,11 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +33,34 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # an EFI system partition otherwise. See kernel/machine/pc/efi/loader.cpp.
 LOADER = "BOOTX64.EFI"
 COMMAND_LINE = "CommandLine.txt"
+
+
+# Where the loader sends its log after a network boot, having no EFI system partition to write it to.
+# See sendBootLog in kernel/machine/pc/efi/loader.cpp.
+LOADER_LOG_PORT = 6970
+
+
+def listen_for_loader(address: str, prefix: str = "") -> None:
+    """Prints what the loader sends to LOADER_LOG_PORT on `address`, from a thread that lasts as long as the process.
+
+    A port already taken, by another run listening for its own loader, only costs this one its log."""
+    try:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        listener.bind((address, LOADER_LOG_PORT))
+    except OSError as error:
+        print(f"Not listening for the loader's log on port {LOADER_LOG_PORT}: {error}", flush=True)
+        return
+
+    def run() -> None:
+        pending = ""
+        while True:
+            data, _ = listener.recvfrom(2048)
+            pending += data.decode("ascii", errors="replace").replace("\r", "")
+            *lines, pending = pending.split("\n")
+            for line in lines:
+                print(f"{prefix}loader: {line}", flush=True)
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def stage(arguments) -> int:
@@ -149,6 +180,7 @@ def serve(arguments) -> int:
         written.write(configuration)
     try:
         print(f"Serving {files} to PXE clients on {interface} ({network}). Ctrl-C stops.", flush=True)
+        listen_for_loader(str(network.ip), prefix=" " * 10)
         server = subprocess.Popen(
             [dnsmasq, "--keep-in-foreground", "--log-facility=-", f"--conf-file={written.name}"],
             stdout=subprocess.PIPE,
@@ -165,37 +197,40 @@ def serve(arguments) -> int:
 def report(lines) -> None:
     """Echoes dnsmasq's log with the time since it started, and says how long each file took.
 
-    dnsmasq logs a transfer only when it ends. The loader learns each file's size first by starting a transfer and
-    abandoning it once the server has said how large the file is, which dnsmasq logs as "error 8 User aborted" and
-    "failed sending"; the real transfer starts there, so that line is what the time is measured from.
+    dnsmasq logs a transfer only when it ends, and the loader reads one file at a time, so a transfer is timed from the
+    line before it. When the firmware's own TFTP client reads a file, it first starts a transfer and abandons it once
+    the server has said how large the file is, which dnsmasq logs as "error 8 User aborted" and "failed sending"; the
+    real transfer starts there. The loader's own client learns the size and reads the file in one transfer.
     """
     started = time.monotonic()
+    previous = started
     first = None
-    began: dict[str, float] = {}
     total = 0
     for line in lines:
         now = time.monotonic()
         print(f"[{now - started:7.2f}] {line.rstrip()}", flush=True)
 
-        probed = re.search(r"failed sending (\S+) to", line)
-        if probed:
-            began[probed.group(1)] = now
-            first = first if first is not None else now
-            print("          (a size query, which the loader abandons once answered; the transfer follows)", flush=True)
-            continue
+        if re.search(r"failed sending (\S+) to", line):
+            first = first if first is not None else previous
+            print(
+                "          (a size query, which the firmware abandons once answered; the transfer follows)", flush=True
+            )
+        else:
+            sent = re.search(r"\bsent (\S+) to", line)
+            if sent:
+                first = first if first is not None else previous
+                path = sent.group(1)
+                size = os.path.getsize(path) if os.path.exists(path) else 0
+                seconds = now - previous
+                total += size
+                rate = f"{size / seconds / 1e6:.1f} MB/s" if seconds > 0 else "instant"
+                print(f"          {os.path.basename(path)}: {size / 1e6:.1f} MB in {seconds:.1f} s, {rate}", flush=True)
+                if os.path.basename(path) == COMMAND_LINE:
+                    print(f"          everything: {total / 1e6:.1f} MB in {now - first:.1f} s", flush=True)
+                    first = None
+                    total = 0
 
-        sent = re.search(r"\bsent (\S+) to", line)
-        if sent and sent.group(1) in began:
-            path = sent.group(1)
-            size = os.path.getsize(path) if os.path.exists(path) else 0
-            seconds = now - began.pop(path)
-            total += size
-            rate = f"{size / seconds / 1e6:.1f} MB/s" if seconds > 0 else "instant"
-            print(f"          {os.path.basename(path)}: {size / 1e6:.1f} MB in {seconds:.1f} s, {rate}", flush=True)
-            if os.path.basename(path) == COMMAND_LINE and first is not None:
-                print(f"          everything: {total / 1e6:.1f} MB in {now - first:.1f} s", flush=True)
-                first = None
-                total = 0
+        previous = now
 
 
 def main() -> int:

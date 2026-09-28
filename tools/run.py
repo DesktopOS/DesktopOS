@@ -30,6 +30,7 @@ import tempfile
 import time
 from contextlib import nullcontext
 
+import netboot
 from utm_runtime import Runtime, Unavailable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -806,6 +807,9 @@ def main() -> int:
 
     lock = claim(directory)
     try:
+        # QEMU delivers what the guest sends to its host address on this machine's loopback.
+        if medium == "Netboot.stamp":
+            netboot.listen_for_loader("127.0.0.1")
         set_command_line(directory, arguments.architecture, command, line, medium)
         runtime = select_runtime(directory, arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)

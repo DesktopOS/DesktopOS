@@ -142,37 +142,52 @@ to put them.
 A PC whose firmware can boot over PXE runs the same loader fetched over the
 network, and the loader fetches everything else from the same place. When its
 device handle has no file system, it looks for the firmware's
-`EFI_PXE_BASE_CODE_PROTOCOL` there instead, takes the server's address and the boot
-file's directory from the DHCP reply that named it (a PXE boot server's reply, else
-a proxy DHCP offer, else the address server's acknowledgement), and reads each file
-with that protocol's TFTP client. Files are named by their leaf alone in that
-directory: `Kernel`, `Boot.img`, `RamDisk0.img` to `RamDisk3.img` and
-`CommandLine.txt`. It asks for 1468-byte blocks, the most a 1500-byte Ethernet frame
-carries, since TFTP waits for each block's acknowledgement. There is nowhere to
-write the boot log. IPv6 and firmware HTTP boot are not supported.
+`EFI_PXE_BASE_CODE_PROTOCOL` there instead, and takes the server's address and the
+boot file's directory from the DHCP reply that named it (a PXE boot server's reply,
+else a proxy DHCP offer, else the address server's acknowledgement). Files are named
+by their leaf alone in that directory: `Kernel`, `Boot.img`, `RamDisk0.img` to
+`RamDisk3.img` and `CommandLine.txt`. IPv6 and firmware HTTP boot are not
+supported.
+
+The loader reads them with its own TFTP client, [`tftp.h`](machine/pc/efi/tftp.h),
+over the protocol's UDP calls. The firmware's TFTP client sends one block per round
+trip, and on the Ryzen laptop on 2026-09-28 it read the 40.7 MB system volume at
+1.0 MB/s, as `tools/netboot.py` timed it. The loader's client asks in one request
+for the file's size, 1468-byte blocks (the most a 1500-byte Ethernet frame carries)
+and a window of 16 blocks per acknowledgement, and takes whatever the server
+grants. When a block goes missing it acknowledges what arrived, and the server
+resends from there; when the missing block is the first of a window, dnsmasq
+ignores that and waits out its own timer, a second or two. A server that will not
+say a file's size is left to the firmware's client, as is a transfer that fails.
+`tftp_test.cpp` checks the client on the build machine against a simulated server
+that behaves as dnsmasq does and loses datagrams.
+
+With no partition to write the boot log to, the loader sends it to UDP port 6970 on
+the server, including each file's block size, window, timeouts and gaps. Both tools
+below print it.
 
 `ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,
 archive, and the system and data volumes as RAM disks, about 55 MB in all.
 
 - `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
   DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
-  device. The test suite, told by `bootvolume=none` on the command line, then
-  expects no boot volume.
-- `tools/netboot.py serve test` (or `production`) serves that build's directory to a physical PC
-  with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy DHCP names
-  the boot file without assigning addresses, so it works beside the network's
-  existing DHCP server. dnsmasq needs root for DHCP, so run it with `sudo`; the
-  script builds as the user who ran `sudo`, and dnsmasq gives up root for that user
-  rather than `nobody`, which cannot enter a checkout only its owner can. It
-  serves on the interface of the default route unless `--interface` names
+  device. That server grants 1428-byte blocks and no window, so this does not
+  exercise windows or loss. The test suite, told by `bootvolume=none` on the
+  command line, expects no boot volume.
+- `tools/netboot.py serve test` (or `production`) serves that build's directory to
+  a physical PC with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy
+  DHCP names the boot file without assigning addresses, so it works beside the
+  network's existing DHCP server. dnsmasq needs root for DHCP, so run it with
+  `sudo`; the script builds as the user who ran `sudo`, and dnsmasq gives up root
+  for that user rather than `nobody`, which cannot enter a checkout only its owner
+  can. It serves on the interface of the default route unless `--interface` names
   another, and `--command-line` sets the kernel command line. It keeps serving
-  across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC.
-  It timestamps dnsmasq's log and reports each file's transfer time and rate.
+  across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC. It
+  timestamps dnsmasq's log and reports each file's transfer time and rate. dnsmasq
+  grants windows of up to 32 blocks.
 
 The PC needs network boot enabled in its firmware settings, with Secure Boot off,
-and a wired interface its firmware can boot from. The network path has passed the
-test suite under QEMU only; `tools/netboot.py` has not yet booted a physical
-machine.
+and a wired interface its firmware can boot from.
 
 Nothing a network-booted machine writes survives it: the data volume is a RAM
 disk too.

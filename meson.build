@@ -468,6 +468,17 @@ lz4_native_test = executable(
 )
 test('block compression in C++', lz4_native_test)
 
+# The EFI loader's TFTP client against a simulated server that loses datagrams. The client is
+# independent of UEFI for this reason; QEMU's own TFTP server grants no windows and loses nothing,
+# so a network boot under QEMU exercises only part of it.
+tftp_native_test = executable(
+  'tftp-test',
+  files('kernel/machine/pc/efi/tftp_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('network boot TFTP client', tftp_native_test)
+
 test(
   'toybox port generator',
   libc_python,
