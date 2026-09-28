@@ -45,7 +45,9 @@ command path when its name would otherwise resolve to a builtin.
 
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
 and Vi mode. `zsh/complete` and `zsh/compctl` provide basic command, path and shell-name
-completion. The full `compinit` tree and supporting modules are not installed.
+completion. The console's Delete sequence removes the character at the cursor in the
+default Emacs and Vi keymaps. The full `compinit` tree and supporting modules are not
+installed.
 
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)

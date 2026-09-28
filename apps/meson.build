@@ -77,7 +77,9 @@ endforeach
 # shell reads a line; see tools/zsh-port.py for the four lists and the module header upstream's
 # makefiles would generate with sed.
 foreach source : zsh_zle_names
-  zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
+  if source != 'zle_keymap'
+    zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
+  endif
 endforeach
 foreach source : zsh_complete_names + zsh_compctl_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
@@ -117,7 +119,13 @@ zsh_epro_names = [
   'openssh_bsd_setres_id',
   'main',
 ]
-zsh_generated_outputs = ['desktop-exec.c', 'desktop-init.c', 'desktop-hashtable.c', 'desktop-hashnameddir.c']
+zsh_generated_outputs = [
+  'desktop-exec.c',
+  'desktop-init.c',
+  'desktop-hashtable.c',
+  'desktop-hashnameddir.c',
+  'desktop-zle_keymap.c',
+]
 foreach source : zsh_epro_names + zsh_zle_names + zsh_complete_names + zsh_compctl_names
   zsh_generated_outputs += source + '.epro'
 endforeach
@@ -152,6 +160,7 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'init.c',
     zsh_source_root / 'Src' / 'hashtable.c',
     zsh_source_root / 'Src' / 'hashnameddir.c',
+    zsh_source_root / 'Src' / 'Zle' / 'zle_keymap.c',
     zsh_source_root / 'Src' / 'Zle' / 'iwidgets.list',
     zsh_port_root / 'signames.c',
     src_root / 'tools' / 'zsh-port.py',
@@ -167,8 +176,8 @@ zsh_generated = custom_target(
 )
 
 # The port's own sources, compiled with its warnings enabled. Upstream sources go below, along with
-# the four generated .c files, each of which is upstream code with the module hooks makepro.awk
-# would add.
+# the generated .c files, each of which is upstream code with the module hooks makepro.awk
+# would add or the console's Delete binding.
 zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
@@ -181,6 +190,7 @@ program_upstream_sources += {
     zsh_generated[1],
     zsh_generated[2],
     zsh_generated[3],
+    zsh_generated[4],
   ],
 }
 

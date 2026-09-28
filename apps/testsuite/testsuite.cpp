@@ -5592,7 +5592,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// The line editor end to end: completion, a command, the up arrow, and Enter.
+// The line editor end to end: completion, a command, navigation, Delete and Enter.
 static int useZle() {
   debugf("Running zsh's line editor against a terminal of this program's own:\n");
 
@@ -5633,6 +5633,9 @@ static int useZle() {
                           // Ctrl-C is a terminal read event, not a byte. It abandons this line and
                           // the command after it proves the editor remains usable.
                           "echo should-not-run\3echo after-interrupt\r"
+                          // Delete is CSI 3 ~ from the console. It removes the character at the
+                          // cursor rather than inserting the trailing tilde into the command.
+                          "echo delete:ab\33[D\33[3~\r"
                           // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
                           "echo xy\33[D\4\r"
                           // On an empty line the same raw byte tells ZLE to exit.
@@ -5728,6 +5731,10 @@ static int useZle() {
   }
   if (!hasOutputLine("x")) {
     debugf("  Ctrl-D did not retain ZLE's nonempty-line delete behavior.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("delete:a")) {
+    debugf("  Delete did not remove the character at ZLE's cursor.\n");
     ++failures;
   }
 

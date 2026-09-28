@@ -43,9 +43,10 @@ CORE = [
     "main",
 ]
 
-# The line editor, a separate module (zsh/zle) loaded by name the first time the shell reads a line. Its sources are
-# unmodified upstream; this generates the four lists Src/Zle/zle.mdd builds with sed and the module header mkmakemod.sh
-# writes.
+# The line editor, a separate module (zsh/zle) loaded by name the first time the shell reads a line.
+# Its keymap receives the console's Delete binding; the other sources are unmodified upstream.
+# This also generates the four lists Src/Zle/zle.mdd builds with sed and the module header
+# mkmakemod.sh writes.
 ZLE = [
     "zle_bindings",
     "zle_hist",
@@ -595,6 +596,19 @@ def patched_init(source: str) -> str:
     )
 
 
+def patched_zle_keymap(source: str) -> str:
+    marker = "    /* emacs mode: ^X sequences */"
+    if marker not in source:
+        raise RuntimeError("zsh zle_keymap.c no longer has the Delete binding insertion point")
+    binding = (
+        "    /* The console sends CSI 3 ~ for Delete in raw mode. */\n"
+        r'    bindkey(emap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
+        r'    bindkey(vmap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
+        r'    bindkey(amap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n\n"
+    )
+    return source.replace(marker, binding + marker, 1)
+
+
 def internal_widgets(source_root: pathlib.Path) -> list[tuple[str, str, str]]:
     """The name, function and flags of every widget built into the editor."""
     entries = []
@@ -899,6 +913,7 @@ def main() -> None:
         )
     patched["exec"] = patched_exec((source_root / "Src/exec.c").read_text())
     patched["init"] = patched_init((source_root / "Src/init.c").read_text())
+    patched["zle_keymap"] = patched_zle_keymap((source_root / "Src/Zle/zle_keymap.c").read_text())
 
     for name, contents in patched.items():
         outputs[f"desktop-{name}.c"].write_text(contents)
@@ -915,7 +930,8 @@ def main() -> None:
         outputs[f"{name}.pro"].write_text(local)
 
     for name in ZLE:
-        exported, local = generate_prototypes(source_root, source_root / f"Src/Zle/{name}.c", name)
+        source = outputs["desktop-zle_keymap.c"] if name == "zle_keymap" else source_root / f"Src/Zle/{name}.c"
+        exported, local = generate_prototypes(source_root, source, name)
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
