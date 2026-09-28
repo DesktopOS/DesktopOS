@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import stat
 import string
 import sys
 import uuid as uuidlib
@@ -160,6 +161,49 @@ def place(root: Entry, path: str, entry: Entry) -> str | None:
     return None
 
 
+class SparseImage:
+    """A volume's blocks, keeping only those written.
+
+    A volume made for a disk partition is mostly free space that nothing reads, so it costs what it holds rather than
+    what it spans. Reading a range gives unwritten blocks as zeros, which is what the seal and --seal-output read.
+    """
+
+    def __init__(self, blocks: int) -> None:
+        self.blocks = blocks
+        self.written: dict[int, bytes] = {}
+
+    def __len__(self) -> int:
+        return self.blocks * BLOCK_SIZE
+
+    def put(self, block: int, data: bytes) -> None:
+        assert len(data) == BLOCK_SIZE and block < self.blocks
+        self.written[block] = bytes(data)
+
+    def __bytes__(self) -> bytes:
+        """The whole volume, for a caller that reads it as a small image, such as --check's reader."""
+        return self[:]
+
+    def __getitem__(self, key: slice) -> bytes:
+        start, stop, _ = key.indices(len(self))
+        first = start // BLOCK_SIZE
+        last = (stop + BLOCK_SIZE - 1) // BLOCK_SIZE
+        zero = bytes(BLOCK_SIZE)
+        joined = b"".join(self.written.get(block, zero) for block in range(first, last))
+        return joined[start - first * BLOCK_SIZE : stop - first * BLOCK_SIZE]
+
+    def write_to(self, handle, base: int) -> None:
+        """Writes every written block, and the superblock and checkpoint slots whether written or not, at `base`.
+
+        The slots are written as zeros when empty because a device may hold an earlier volume, and a stale checkpoint
+        with a higher generation would be the one a mount chose. Every other stale block is unreachable: the free map
+        says it is free, and nothing is read that no pointer names.
+        """
+        zero = bytes(BLOCK_SIZE)
+        for block in sorted(set(self.written) | set(range(FIRST_FREE_BLOCK))):
+            handle.seek(base + block * BLOCK_SIZE)
+            handle.write(self.written.get(block, zero))
+
+
 class Builder:
     """Lays a tree out in blocks.
 
@@ -171,7 +215,7 @@ class Builder:
 
     def __init__(self, blocks: int, occupancy: bytearray | None) -> None:
         self.blocks = blocks
-        self.image = bytearray(blocks * BLOCK_SIZE)
+        self.image = SparseImage(blocks)
         self.used = bytearray(blocks)
         self.cursor = FIRST_FREE_BLOCK
 
@@ -196,7 +240,7 @@ class Builder:
     def write(self, block: int, data: bytes) -> tuple[int, int]:
         assert len(data) <= BLOCK_SIZE
         padded = data + bytes(BLOCK_SIZE - len(data))
-        self.image[block * BLOCK_SIZE : (block + 1) * BLOCK_SIZE] = padded
+        self.image.put(block, padded)
         return block, checksum(padded)
 
     def put(self, data: bytes) -> tuple[int, int]:
@@ -236,8 +280,10 @@ class Builder:
         return bytes((self.blocks + 7) // 8)
 
     def occupancy_now(self) -> bytearray:
+        # Allocation is sequential from the cursor, so nothing past it is used. A volume the size of a disk partition
+        # has millions of blocks past it.
         data = bytearray((self.blocks + 7) // 8)
-        for block in range(self.blocks):
+        for block in range(max(self.cursor, FIRST_FREE_BLOCK)):
             if self.used[block]:
                 data[block // 8] |= 1 << (block % 8)
         return data
@@ -326,7 +372,7 @@ def build(
     occupancy: bytearray | None,
     sealed: bool = False,
     compress: bool = False,
-) -> tuple[bytearray, bytearray]:
+) -> tuple[SparseImage, bytearray]:
     builder = Builder(blocks, occupancy)
     objects = number_objects(root)
 
@@ -412,7 +458,7 @@ def build(
     )
     digest = checksum(bytes(superblock))
     superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
-    builder.image[0:BLOCK_SIZE] = superblock
+    builder.image.put(0, superblock)
 
     checkpoint = bytearray(BLOCK_SIZE)
     CHECKPOINT.pack_into(checkpoint, 0, 1, 0, highest + 1, sum(builder.used))
@@ -424,19 +470,19 @@ def build(
     # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`). The other three stay zero, meaning never
     # written.
     slot = CHECKPOINT_FIRST + (1 % CHECKPOINT_COUNT)
-    builder.image[slot * BLOCK_SIZE : (slot + 1) * BLOCK_SIZE] = checkpoint
+    builder.image.put(slot, checkpoint)
 
     # The seal, last, since it covers everything above. Written into the superblock, whose checksum is then recomputed;
     # the digest treats both fields as zero, so neither must be final before it is computed.
     if sealed:
         bits = builder.occupancy_now()
-        digest = seal(bytes(builder.image), blocks, lambda block: bits[block // 8] & (1 << (block % 8)))
+        digest = seal(builder.image, blocks, lambda block: bits[block // 8] & (1 << (block % 8)))
 
         superblock[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = digest
         superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
         again = checksum(bytes(superblock))
         superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = again.to_bytes(8, "little")
-        builder.image[0:BLOCK_SIZE] = superblock
+        builder.image.put(0, superblock)
 
     return builder.image, builder.occupancy_now()
 
@@ -775,6 +821,28 @@ def fixture(sectors: int) -> bytes:
     return b"".join(sector(number) for number in range(sectors))
 
 
+def device_size(path: str) -> int:
+    """How many bytes a disk or partition holds.
+
+    Seeking to the end says on Linux. A macOS disk seeks to zero, so there the disk is asked for its block size and
+    count, DKIOCGETBLOCKSIZE and DKIOCGETBLOCKCOUNT in <sys/disk.h>.
+    """
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        size = os.lseek(descriptor, 0, os.SEEK_END)
+        if size or sys.platform != "darwin":
+            return size
+
+        import fcntl
+        import struct
+
+        block = struct.unpack("<I", fcntl.ioctl(descriptor, 0x40046418, bytes(4)))[0]
+        count = struct.unpack("<Q", fcntl.ioctl(descriptor, 0x40086419, bytes(8)))[0]
+        return block * count
+    finally:
+        os.close(descriptor)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", help="image to produce")
@@ -794,7 +862,12 @@ def main() -> int:
         help="where the volume begins in what --check, --list or --read was given, for looking inside a"
         " disk rather than at a volume of its own",
     )
-    parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
+    parser.add_argument(
+        "--size",
+        type=int,
+        default=None,
+        help=f"volume size in bytes (default: the whole device when --output is one, else {DEFAULT_SIZE})",
+    )
     parser.add_argument(
         "--seal",
         action="store_true",
@@ -824,7 +897,8 @@ def main() -> int:
     parser.add_argument(
         "--uuid",
         default="00000000-0000-0000-0000-000000000000",
-        help="the volume's stable identity, which is what Boot.json names (default: %(default)s)",
+        help="the volume's stable identity, which is what Boot.json or home= names, or `random` for a new one, which"
+        " is printed (default: %(default)s)",
     )
     parser.add_argument(
         "--entry",
@@ -907,10 +981,21 @@ def main() -> int:
         return 1
 
     try:
-        identity = uuidlib.UUID(options.uuid)
+        identity = uuidlib.uuid4() if options.uuid == "random" else uuidlib.UUID(options.uuid)
     except ValueError:
         sys.stderr.write(f"mkdesktopfs: {options.uuid} is not a UUID\n")
         return 1
+
+    # A device, such as a Linux partition, is written in place: only the blocks the volume uses, and sized to fit it.
+    device = os.path.exists(options.output) and not stat.S_ISREG(os.stat(options.output).st_mode)
+    if device and options.partition_offset is not None:
+        sys.stderr.write("mkdesktopfs: --partition-offset writes a disk image, not a device\n")
+        return 1
+
+    if options.size is None:
+        options.size = DEFAULT_SIZE
+        if device:
+            options.size = device_size(options.output) // BLOCK_SIZE * BLOCK_SIZE
 
     if options.size % BLOCK_SIZE or options.size < BLOCK_SIZE * (FIRST_FREE_BLOCK + 4):
         sys.stderr.write(
@@ -962,27 +1047,36 @@ def main() -> int:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1
 
-    directory = os.path.dirname(options.output)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
+    if device:
+        with open(options.output, "r+b", buffering=0) as handle:
+            image.write_to(handle, 0)
+            os.fsync(handle.fileno())
+    else:
+        directory = os.path.dirname(options.output)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
 
-    with open(options.output, "wb") as handle:
-        # A bare volume, or a disk with the volume as its only partition. Block numbers are relative to the volume start
-        # either way, as the partition layer ensures, so a file system reads the same from a volume or a whole disk
-        # apart from where block zero is.
-        if options.partition_offset is not None:
-            handle.write(
-                master_boot_record(
-                    options.partition_offset // SECTOR,
-                    options.size // SECTOR,
-                    PARTITION_TYPE_DESKTOPFS,
-                    bootable=False,
+        with open(options.output, "wb") as handle:
+            # A bare volume, or a disk with the volume as its only partition. Block numbers are relative to the volume
+            # start either way, as the partition layer ensures, so a file system reads the same from a volume or a whole
+            # disk apart from where block zero is.
+            base = 0
+            if options.partition_offset is not None:
+                handle.write(
+                    master_boot_record(
+                        options.partition_offset // SECTOR,
+                        options.size // SECTOR,
+                        PARTITION_TYPE_DESKTOPFS,
+                        bootable=False,
+                    )
                 )
-            )
-            handle.truncate(options.partition_offset)
-            handle.seek(options.partition_offset)
+                base = options.partition_offset
 
-        handle.write(image)
+            image.write_to(handle, base)
+            handle.truncate(base + options.size)
+
+    if options.uuid == "random":
+        print(f"desktopfs:{identity}")
 
     if options.seal_output:
         with open(options.seal_output, "w") as handle:
