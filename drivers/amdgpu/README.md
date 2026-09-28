@@ -135,11 +135,14 @@ in a translated address space. On binding it:
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
     no-retry fault and the queue stalls on it. The pump decodes the fault as
     `gmc_v9_0_process_interrupt` does. The driver logs it with the GFXHUB's fault
-    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`, then removes the
-    queue as `kgd_gfx_v9_hqd_destroy` does, with a `RESET_WAVES` dequeue. If the queue
-    stays active, it resets the pipe as `gfx_v9_4_3_reset_hw_pipe` does and restarts
-    the first compute queue, which shares that pipe. The first queue then writes three
-    fences, and the VMID 1 queue, started again, three more.
+    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`. It then resets the
+    queue as `gfx_v9_0_reset_kcq` does, with an `UNMAP_QUEUES` packet (`RESET_QUEUES`)
+    on a kernel interface queue. It set that queue up before VMID 1, where amdgpu puts
+    it: on the second MEC's second pipe, with doorbell 0, named to the RLC in
+    `RLC_CP_SCHEDULERS`, and checked with one polled fence. The first compute queue,
+    which shares the faulted queue's pipe, then writes three fences, whether or not the
+    reset worked. If it worked, the VMID 1 queue is started again and writes three
+    more.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
@@ -296,6 +299,11 @@ fault, still marked no-retry, so the CPC does not ask the hub to retry. The queu
 the same way, and neither mapping a page there nor flushing VMID 1 brought it back. Nothing
 in amdgpu recovers a compute queue in place: a queue that stops is reset, through the
 kernel interface queue's `UNMAP_QUEUES` with `RESET_QUEUES` in `gfx_v9_0_reset_kcq`.
+Its pipe reset through `CP_MEC_CNTL` is enabled only on GC 9.4.3 and later with newer MEC
+firmware. Neither register path worked here (commit `183e8254`): after a `RESET_WAVES`
+dequeue request and then a pipe reset, the HQD was still active. `CPC_UTCL1_STATUS` read
+`00000f01`, a fault latched by the CPC's translation cache (`FAULT_DETECTED`, UTCL1 ID
+`f`), which amdgpu only ever reads for a register dump.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -338,8 +346,9 @@ against the trace:
    tables. The first half is a VMID with page tables the driver writes and a queue that
    runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
    Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
-   A faulting queue does not recover whether retry is allowed or not, so the driver now
-   removes it and restarts it; that is written but has not yet run on hardware. The
+   A faulting queue does not recover whether retry is allowed or not, and neither a
+   dequeue request nor a pipe reset removes it, so the driver now resets it through a
+   kernel interface queue; that is written but has not yet run on hardware. The
    second is the interface for them: a
    device-neutral GPU interface and pinned system memory, below, which want a proposal
    first.

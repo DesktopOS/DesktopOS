@@ -66,14 +66,13 @@ public:
   // The same, writing the fence to `address` in the queue's VMID instead.
   uint32_t signalAt(uint64_t address);
 
-  // Removes the HQD as kgd_gfx_v9_hqd_destroy does for a process's queue, discarding its waves
-  // (RESET_WAVES), and clears its pointers so start() can reuse it. False if it stays active,
-  // which a queue stalled on its own memory access may.
-  bool reset();
+  // Tells the RLC this queue is the kernel interface queue, as gfx_v9_0_kiq_setting does before
+  // the queue is started.
+  void makeInterfaceQueue();
 
-  // Resets the queue's whole pipe, as gfx_v9_4_3_reset_hw_pipe does, and clears this queue's
-  // pointers; every queue on the pipe has to be started again. False if the HQD stays active.
-  bool resetPipe();
+  // On the kernel interface queue: has the MEC reset the queue whose doorbell offset is
+  // `doorbellIndex`, as gfx_v9_0_reset_kcq does, followed by a fence. Returns the fence's value.
+  uint32_t resetQueue(uint32_t doorbellIndex);
 
   // The ring's IH ring ID: the queue, micro engine and pipe, as gfx_v9_0_eop_irq decodes it.
   uint8_t ringId() const { return static_cast<uint8_t>((queue_ << 4) | (me_ << 2) | pipe_); }
@@ -96,9 +95,6 @@ public:
 private:
   void select() const;
   void deselect() const;
-  // Waits for the selected HQD to go inactive, then clears its request and pointers. False if it
-  // stays active.
-  bool finishDequeue();
   void emit(uint32_t dword);
   // Pads with NOPs to amdgpu's 256-dword alignment, then publishes the write pointer to memory and
   // rings the doorbell, as gfx_v9_0_ring_set_wptr_compute does.

@@ -152,6 +152,18 @@ constexpr uint64_t kProcessRingOffset = 0;
 constexpr uint64_t kProcessWritebackOffset = 0x10000;
 constexpr uint64_t kProcessEopOffset = 0x11000;
 constexpr uint64_t kUnmappedOffset = 0x100000;
+
+// The kernel interface queue, where amdgpu puts it on this chip (the second MEC's second pipe) with
+// the doorbell amdgpu gives it (AMDGPU_DOORBELL64_KIQ), and its memory.
+constexpr uint32_t kKiqMe = 2;
+constexpr uint32_t kKiqPipe = 1;
+constexpr uint32_t kKiqQueue = 0;
+constexpr uint32_t kKiqDoorbellIndex = 0;
+constexpr uint64_t kKiqRingOffset = 0xa0000;
+constexpr uint64_t kKiqMqdOffset = 0xa4000;
+constexpr uint64_t kKiqWritebackOffset = 0xa5000;
+constexpr uint64_t kKiqEopOffset = 0xa6000;
+constexpr auto kDequeueTimeout = std::chrono::milliseconds(100);
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -906,10 +918,10 @@ private:
 
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
   // reaches only through page tables this driver writes: three fences through translation, then
-  // one to an unmapped page, which should fault; then the queue is removed, and the pipe's other
-  // queue and the restarted one each write three more.
+  // one to an unmapped page, which should fault; then the kernel interface queue resets it, and
+  // the pipe's other queue and the restarted one each write three more.
   base::Task checkTranslation() {
-    if (!startTranslated()) {
+    if (!(co_await startInterfaceQueue()) || !startTranslated()) {
       co_return;
     }
 
@@ -924,9 +936,10 @@ private:
     }
 
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
-    // no-retry fault and the queue stalls on the packet for good. As for a process whose queue
-    // faults, the driver removes the queue, then shows the pipe's other queue still runs and that
-    // the faulted one can be started again.
+    // no-retry fault and the queue stalls on the packet for good, and neither a dequeue request
+    // nor a pipe reset through CP_MEC_CNTL removes it. As amdgpu does for a stuck compute queue,
+    // the driver has the kernel interface queue reset it, then shows the pipe's other queue still
+    // runs and that the faulted one can be started again.
     auto unmapped = kProcessBase + kUnmappedOffset;
     auto faultsBefore = faults_.count;
     auto endsBefore = translatedEndOfPipes_.count;
@@ -960,41 +973,39 @@ private:
     }
     gfxHub_->clearFault();
 
-    // kgd_gfx_v9_hqd_destroy's dequeue, and if the queue stays active, its whole pipe reset, which
-    // takes the VMID 0 queue with it.
-    base::logInfo("Removing the VMID 1 queue.");
+    // gfx_v9_0_reset_kcq: UNMAP_QUEUES with RESET_QUEUES through the KIQ, then a wait for the
+    // HQD to go inactive.
+    auto &kiq = *kiq_;
+    base::logInfo("Having the KIQ reset the VMID 1 queue (doorbell %u).", kTranslatedDoorbellIndex);
     base::logSync();
-    auto &kernelQueue = *compute_;
-    auto pipeReset = false;
-    if (!queue.reset()) {
-      base::logWarning("The VMID 1 queue stayed active after its dequeue; resetting pipe %u.",
-                       kComputePipe);
-      reportComputeState(queue, true);
-      base::logSync();
-      pipeReset = true;
-      if (!queue.resetPipe()) {
-        base::logError("The VMID 1 queue stayed active after its pipe was reset.");
-        reportCompute(queue);
-        co_return;
-      }
+    auto fence = kiq.resetQueue(kTranslatedDoorbellIndex);
+    auto kiqDone = co_await waitForSignal(kiq, fence);
+    auto deadline = std::chrono::steady_clock::now() + kDequeueTimeout;
+    auto timer = base::Timer::create();
+    while ((queue.state().active & 1) && (std::chrono::steady_clock::now() < deadline)) {
+      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      (void)co_await base::Awaitable(executor_, timer.handle());
     }
-    reportComputeState(queue, false);
+    auto removed = !(queue.state().active & 1);
+    (removed ? base::logInfo : base::logError)("The KIQ %s its fence; the VMID 1 queue is %s.",
+                                               kiqDone ? "wrote" : "did not write",
+                                               removed ? "inactive" : "still active");
+    reportComputeState(queue, !removed);
+    if (!kiqDone) {
+      reportComputeState(kiq, true);
+    }
     for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
       dump(*reg);
     }
 
-    if (pipeReset) {
-      base::logInfo("Starting the VMID 0 queue again after the pipe reset.");
-      base::logSync();
-      kernelQueue.start();
-      kernelQueue.enableInterrupts();
-      reportComputeState(kernelQueue, false);
-    }
+    // Whether or not the reset worked, whether the pipe's other queue still runs.
+    auto &kernelQueue = *compute_;
     auto kernelSubmit = [&kernelQueue] { return kernelQueue.signal(); };
     auto kernelSignalled = [&kernelQueue](uint32_t value) { return kernelQueue.signalled(value); };
     auto kernelReport = [this, &kernelQueue] { reportCompute(kernelQueue); };
     if (!(co_await checkRounds("the VMID 0 queue after VMID 1's fault", "end-of-pipe interrupt",
-                               computeEndOfPipes_, kernelSubmit, kernelSignalled, kernelReport))) {
+                               computeEndOfPipes_, kernelSubmit, kernelSignalled, kernelReport)) ||
+        !removed) {
       co_return;
     }
 
@@ -1004,6 +1015,47 @@ private:
     reportComputeState(queue, false);
     co_await checkRounds("the restarted VMID 1 queue", "end-of-pipe interrupt",
                          translatedEndOfPipes_, submit, signalled, report);
+  }
+
+  // Sets up the kernel interface queue as gfx_v9_0_kiq_init_queue does, and has it write one
+  // fence, polled, since its pipe's interrupts are off. False if the fence does not come.
+  base::Async<bool> startInterfaceQueue() {
+    ComputeQueue::Memory memory{
+        .ring = carveOut(work_ + kKiqRingOffset, kComputeRingSize),
+        .writeback = carveOut(work_ + kKiqWritebackOffset, kPspPage),
+        .mqd = carveOut(work_ + kKiqMqdOffset, kPspPage),
+        .eop = carveOut(work_ + kKiqEopOffset, ComputeQueue::kEopSize),
+    };
+    kiq_.emplace(mmio_, memory, kKiqMe, kKiqPipe, kKiqQueue, 0,
+                 doorbells_ + size_t{kKiqDoorbellIndex} * 4, kKiqDoorbellIndex);
+    base::logInfo("Starting the kernel interface queue (MEC %u, pipe %u, queue %u) at GPU %llx, "
+                  "doorbell %u.",
+                  kKiqMe, kKiqPipe, kKiqQueue, static_cast<unsigned long long>(memory.ring.gpu),
+                  kKiqDoorbellIndex);
+    base::logSync();
+    kiq_->makeInterfaceQueue();
+    kiq_->start();
+    dump(kRlcCpSchedulers);
+    reportComputeState(*kiq_, false);
+    auto value = kiq_->signal();
+    if (!(co_await waitForSignal(*kiq_, value))) {
+      base::logError("The kernel interface queue did not write its fence.");
+      reportCompute(*kiq_);
+      co_return false;
+    }
+    base::logInfo("The kernel interface queue wrote its fence.");
+    co_return true;
+  }
+
+  // Polls up to kInterruptTimeout for `queue`'s fence to reach `value`. True if it did.
+  base::Async<bool> waitForSignal(const ComputeQueue &queue, uint32_t value) {
+    auto timer = base::Timer::create();
+    auto deadline = std::chrono::steady_clock::now() + kInterruptTimeout;
+    while (!queue.signalled(value) && (std::chrono::steady_clock::now() < deadline)) {
+      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+    co_return queue.signalled(value);
   }
 
   // Waits up to kInterruptTimeout for the pump to count more than `before` of `counted`. True if
@@ -1389,6 +1441,7 @@ private:
   std::optional<ComputeQueue> compute_;
   std::optional<PageTables> tables_;
   std::optional<ComputeQueue> translated_;
+  std::optional<ComputeQueue> kiq_;
   volatile uint8_t *doorbells_ = nullptr;
   base::Pageset doorbellPages_;
   base::Vmar doorbellMapping_;

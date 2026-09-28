@@ -154,6 +154,11 @@ inline constexpr Register kCpMecCntl{Block::kGc, 0, 0x008d, "CP_MEC_CNTL"};
 inline constexpr Register kGbAddrConfig{Block::kGc, 0, 0x063e, "GB_ADDR_CONFIG"};
 inline constexpr Register kGcMcVmFbOffset{Block::kGc, 0, 0x096b, "MC_VM_FB_OFFSET"};
 inline constexpr Register kRlcCntl{Block::kGc, 1, 0x4c00, "RLC_CNTL"};
+// Which MEC queue is the kernel interface queue: its queue, pipe and micro engine in the low
+// bits, and bit 7 to say one is set.
+inline constexpr Register kRlcCpSchedulers{Block::kGc, 1, 0x4caa, "RLC_CP_SCHEDULERS"};
+inline constexpr uint32_t kRlcScheduler0Mask = 0x000000ff;
+inline constexpr uint32_t kRlcScheduler0Valid = 0x00000080;
 
 // More of GC 9.1 (gc_9_1_offset.h, gc_9_1_sh_mask.h), for the graphics engines; CP_DEBUG is from
 // gc_9_0_offset.h, which gc_9_1_offset.h leaves out.
