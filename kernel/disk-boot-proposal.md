@@ -4,7 +4,7 @@ This is a plan, not a description of the tree. What exists today is described in
 [services/storage.md](../services/storage.md#the-system-and-home-volumes) and
 [boot.md](boot.md):
 
-- The system volume is chosen by identity and seal, preferring a RAM disk among
+- The system volume is chosen by its seal, preferring a RAM disk among
   identical copies, and another build's is an ordinary volume.
 - `home=` names the home volume. Removing it withdraws `/Home` without stopping
   the system.

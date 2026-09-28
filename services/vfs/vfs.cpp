@@ -65,7 +65,7 @@ constexpr uint64_t kNamespaceDevice = 1;
 // Where the package manifests are, which declare what programs may do.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
-// The private archive names the stable file system identity of the system install. Labels are
+// The archived system.boot settings, which name the build's home volume by its identity. Labels are
 // display names and enumeration order depends on hardware, so neither identifies a volume.
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
@@ -346,15 +346,20 @@ public:
         continue;
       }
 
-      if (isSystem(name, found)) {
+      if (isSystem(found)) {
         systems.push_back(recognised.size());
       }
       recognised.emplace_back(name, std::move(found));
     }
 
+    // What was found instead, since a sealed volume from another build is the usual reason.
     if (systems.empty()) {
-      desktop::base::logError("No volume is the system volume %s sealed as %s.",
-                              systemVolume_.c_str(), systemSeal_.c_str());
+      desktop::base::logError("No volume is the system volume sealed as %s.", systemSeal_.c_str());
+      for (const auto &[name, found] : recognised) {
+        if (!found.seal.empty()) {
+          desktop::base::logError("%s is sealed as %s.", name.c_str(), found.seal.c_str());
+        }
+      }
       executor_.stop();
       co_return;
     }
@@ -407,9 +412,8 @@ public:
     }
 
     std::vector<Mounts::Point> roots;
-    desktop::base::logInfo("/%s is %s, identified as %s and sealed as %s, mounted read only.",
-                           kSystemMount, system.source.c_str(), systemVolume_.c_str(),
-                           systemSeal_.c_str());
+    desktop::base::logInfo("/%s is %s, sealed as %s, mounted read only.", kSystemMount,
+                           system.source.c_str(), systemSeal_.c_str());
     roots.push_back(std::move(system));
 
     // The link is published only once its target exists, so /Home is either writable or absent. A
@@ -639,7 +643,7 @@ private:
 
     // Another copy of the system, or another build's, is an ordinary volume once /Desktop is
     // chosen.
-    if (isSystem(source, found)) {
+    if (isSystem(found)) {
       desktop::base::logInfo("%s is another copy of the system volume.", source.c_str());
     }
 
@@ -895,15 +899,6 @@ private:
         co_return false;
       }
 
-      auto configured = settings.if_contains("systemVolume");
-      if (!configured || !configured->is_string() || configured->get_string().empty()) {
-        desktop::base::logError("%.*s does not name a systemVolume.",
-                                static_cast<int>(kBootConfiguration.size()),
-                                kBootConfiguration.data());
-        co_return false;
-      }
-      systemVolume_ = configured->get_string().c_str();
-
       BootArchive::File seal;
       if (!archive.find(kSystemSeal, seal) || !seal.size) {
         desktop::base::logError("The boot archive has no %.*s.",
@@ -1002,23 +997,10 @@ private:
     co_return found;
   }
 
-  // Whether a volume is this build's system volume: its identity, and the seal the build recorded
-  // in the boot archive. Every build's system volume has the same identity, so the identity alone
-  // cannot tell this build's from one left on another disk; the seal can. A volume with the
-  // identity and another seal is said so, and is otherwise an ordinary volume.
-  bool isSystem(const std::string &name, const Recognised &found) const {
-    if (found.identifier != systemVolume_) {
-      return false;
-    }
-
-    if (found.seal != systemSeal_) {
-      desktop::base::logInfo("%s is a system volume sealed as %s, not this build's.", name.c_str(),
-                             found.seal.empty() ? "nothing" : found.seal.c_str());
-      return false;
-    }
-
-    return true;
-  }
+  // Whether a volume is this build's system volume: whether it claims the seal the build recorded
+  // in the boot archive. The seal is a digest of the whole volume as built, so it identifies the
+  // volume by itself; another build's system volume has another seal and is an ordinary volume.
+  bool isSystem(const Recognised &found) const { return found.seal == systemSeal_; }
 
   // Which of several identical copies of the system volume to use, as an index into `recognised`.
   // Their contents are the same, so this decides only where the system is read from: a RAM disk the
@@ -1069,7 +1051,6 @@ private:
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::string> names_;
-  std::string systemVolume_;
 
   // The seal of the system volume this build made, which the boot archive carries.
   std::string systemSeal_;

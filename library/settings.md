@@ -62,7 +62,7 @@ and CLI can still describe and repair it.
 ## Read-only domains
 
 `system.boot` and `system.log` are read by services that run before any volume is mounted: the
-Loader and the VFS read `system.boot` to find the system and home volumes and the first program, and
+Loader and the VFS read `system.boot` for the first program and the home volume, and
 the Logger reads `system.log` for its thresholds. They cannot reach `/Desktop/Settings` or `/Home`,
 so the build puts both schemas in the boot archive at the same paths as on the system volume, and
 [`settings/archived.h`](../user-include/settings/archived.h) reads each schema's top-level

@@ -153,15 +153,10 @@ write_qemu_command_tool = find_program(
   meson.project_source_root() / 'tools' / 'write-qemu-command.py',
 )
 
-# One identity written into both the volume's metadata and the boot archive's configuration. The
-# namespace uses the archive to learn which volume is the system volume; defining the value once
-# keeps the two build products consistent.
-#
-# A UUID rather than a serial, since the system volume is desktopfs, which records a UUID. The
-# namespace compares the whole qualified string, including the format, so the two formats cannot
-# collide however they spell identities.
+# The system volume's UUID. Nothing selects the volume by it: the namespace takes the volume whose
+# seal the boot archive records (Desktop.seal below). Fixed rather than random so the image is the
+# same for the same inputs.
 system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
-system_volume_identifier = 'desktopfs:' + system_volume_uuid
 
 # The FAT serial of the EFI system partition the build writes. Nothing selects the partition by it:
 # it is mounted under /Volumes like any other volume.
@@ -207,7 +202,6 @@ foreach entry : initial_environment
 endforeach
 
 boot_configuration_data = configuration_data()
-boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
 boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
 boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
 boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')

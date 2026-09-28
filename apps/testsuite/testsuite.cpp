@@ -6367,8 +6367,8 @@ static int useSettingsCommand() {
 
   // One key from each other installed domain, and an interior one, rather than the whole list,
   // which grows with every setting.
-  for (const char *key : {"system.boot.systemVolume", "system.display.scale", "system.log.level",
-                          "system.log.tags"}) {
+  for (const char *key :
+       {"system.boot.homeVolume", "system.display.scale", "system.log.level", "system.log.tags"}) {
     if (std::find(listed.begin(), listed.end(), key) == listed.end()) {
       desktop::base::logError("  Settings list printed no %s: %s", key, keys.c_str());
       ++failures;
@@ -10252,6 +10252,33 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
   co_return mapped;
 }
 
+// The seal of the system volume the build made, as the boot archive records it, or empty if it
+// cannot be read.
+static std::string systemSeal() {
+  try {
+    auto pages = desktop::base::PagesetRef::bootArchive();
+    auto extent = pages.size();
+    auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    auto at = reinterpret_cast<const void *>(
+        reservation.map(pages, extent, desktop::MemoryPermissions::kRead,
+                        desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+
+    desktop::BootArchive archive(at, extent);
+    desktop::BootArchive::File seal;
+    if (!archive.find("/Desktop/System/System.seal", seal)) {
+      return {};
+    }
+
+    std::string text(static_cast<const char *>(seal.data), seal.size);
+    while (!text.empty() && isspace(static_cast<unsigned char>(text.back()))) {
+      text.pop_back();
+    }
+    return text;
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
 // Walks the volume the build made and reads a file from it.
 //
 // Everything here is a capability rather than a path: mounting yields a directory and a directory
@@ -10261,8 +10288,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
                                             int &failures) {
   // Find the system disk by asking. Volumes are named by the order the partition layer found them,
   // which follows the order this machine's transports report devices and differs between machines.
-  // The volume serial is what the boot configuration names and does not change.
-  constexpr const char *kSystemIdentifier = "desktopfs:9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31";
+  // The seal the boot archive records is what the namespace chooses it by.
+  auto wanted = systemSeal();
   constexpr unsigned kVolumesLookedAt = 8;
 
   std::string source;
@@ -10274,15 +10301,15 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     probeRequest.setSource(name);
 
     auto probed = co_await probeRequest.send();
-    if (probed.ok() && probed.results().getRecognised() &&
-        !strcmp(probed.results().getIdentifier().cStr(), kSystemIdentifier)) {
+    if (probed.ok() && probed.results().getRecognised() && !wanted.empty() &&
+        (wanted == probed.results().getSeal().cStr())) {
       source = name;
       break;
     }
   }
 
   if (source.empty()) {
-    debugf("  no volume answers to the system identity %s.\n", kSystemIdentifier);
+    debugf("  no volume is sealed as %s.\n", wanted.c_str());
     ++failures;
     executor.stop();
     co_return;

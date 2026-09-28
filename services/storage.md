@@ -173,18 +173,17 @@ support is incomplete, and there is no combined installation image builder. See
 ## The system and home volumes
 
 The VFS mounts every recognized volume under `/Volumes`, writable as far as its
-device and format allow, and chooses two of them for particular roles. Both are
-named by identity (a volume's format-qualified UUID or serial) in the read-only
-`system.boot` settings the build writes into the boot archive; see
-[library/settings.md](../library/settings.md#read-only-domains).
+device and format allow, and chooses two of them for particular roles.
 
-The **system volume** is mounted read-only at `/Desktop`. Every build's system
-volume has the same identity, so the build also records the seal of the one it
-made, `/Desktop/System/System.seal` in the boot archive, and only a volume with
-both is this build's. A volume with the identity and another seal is another
-build's install, logged as such and otherwise an ordinary volume.
+The **system volume** is mounted read-only at `/Desktop`. The build records the
+seal of the system volume it made in the boot archive, as
+`/Desktop/System/System.seal`, and the volume claiming that seal is the one. The
+seal is a digest of the whole volume, so it identifies this build's volume by
+itself. Another build's system volume, having another seal, is an ordinary
+volume.
 
-- No match stops the namespace, and the boot with it.
+- No match stops the namespace, and the boot with it, after logging the seal of
+  every sealed volume that was found.
 - Several matches are identical copies, such as a network boot's RAM disk beside
   the same build on a stick. The namespace uses a RAM disk if one is among them
   (the `memory` medium in Block `info`), else the first found, and the others
@@ -194,7 +193,10 @@ build's install, logged as such and otherwise an ordinary volume.
 Only the chosen copy is mounted at boot, so only its seal is verified then.
 
 The **home volume** is where `/Home` links, to the `Home` directory on it, which
-the VFS creates if absent. The build names its own data volume; `home=` on the
+the VFS creates if absent. It is named by identity, a volume's format-qualified
+UUID or serial. The build names its own data volume as `homeVolume` in the
+read-only `system.boot` settings it writes into the boot archive (see
+[library/settings.md](../library/settings.md#read-only-domains)); `home=` on the
 boot command line names another, or none (see
 [library/commandline.md](../library/commandline.md)).
 

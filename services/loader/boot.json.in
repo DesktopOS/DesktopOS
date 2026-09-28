@@ -6,13 +6,6 @@
   "additionalProperties": false,
   "readOnly": true,
   "properties": {
-    "systemVolume": {
-      "type": "string",
-      "title": "System volume",
-      "description": "The identity of the volume mounted at /Desktop.",
-      "minLength": 1,
-      "default": "@SYSTEM_VOLUME_IDENTIFIER@"
-    },
     "homeVolume": {
       "type": "string",
       "title": "Home volume",
