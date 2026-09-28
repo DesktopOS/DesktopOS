@@ -93,7 +93,7 @@ if arch == 'x86_64'
       'amdgpu/vm.cpp',
     ),
   }
-  program_schemas += {'AmdGpu': ['device', 'service_registry', 'logger']}
+  program_schemas += {'AmdGpu': ['device', 'gpu', 'service_registry', 'logger']}
   program_libraries += {'AmdGpu': ['pci']}
   service_programs += ['AmdGpu']
   service_manifests += files('amdgpu/amdgpu.json')

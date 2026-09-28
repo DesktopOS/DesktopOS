@@ -153,7 +153,8 @@ share the 4 MiB below the PSP's region with the PSP's structures.
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
 It is listed in `tools/format.py`'s `VENDORED_FILES`.
 
-It presents the device class `gpu` and serves no interface yet. It is not a `display`
+It presents the device class `gpu`, whose interface is [`Gpu`](../gpu.capnp); every call
+answers `kNoCall` until the driver serves contexts. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
 
 Every address comes from the hardware at run time: BARs from PCI enumeration, and the

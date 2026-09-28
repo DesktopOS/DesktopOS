@@ -1,6 +1,7 @@
 #include <gpu/native.h>
 #include <gpu/progress.h>
 
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -63,6 +64,7 @@ struct desktop_gpu {
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Gpu::Client> client;
   std::string device;
+  uint32_t protocol = 0;
   std::vector<uint8_t> capset;
   uint32_t capsetVersion = 0;
   uint32_t blobAlignment = 0;
@@ -123,7 +125,40 @@ struct Completion {
   int done = 0;
 };
 
-desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay, Completion &done) {
+// Takes `channel` as the GPU if it speaks `protocol`, reading its capabilities into `gpu`.
+// Otherwise closes it, leaving `gpu` without a channel.
+desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channel,
+                                 uint32_t protocol) {
+  gpu.channel = std::make_unique<desktop::base::Channel>(std::move(channel));
+  gpu.transport = std::make_unique<desktop::base::rpc::Client>(gpu.executor, gpu.channel->handle(),
+                                                               desktop::rpc::Gpu::kInterfaceId);
+  gpu.client = std::make_unique<desktop::rpc::Gpu::Client>(*gpu.transport);
+  gpu.transport->start();
+
+  auto capabilities = co_await gpu.client->capabilitiesRequest().send();
+  if (capabilities.ok() &&
+      (static_cast<uint32_t>(capabilities.results().getProtocol()) == protocol)) {
+    auto capset = capabilities.results().getCapset();
+    gpu.device = capabilities.results().getDevice().cStr();
+    gpu.protocol = protocol;
+    gpu.capset.assign(capset.begin(), capset.end());
+    gpu.capsetVersion = capabilities.results().getCapsetVersion();
+    gpu.blobAlignment = capabilities.results().getBlobAlignment();
+    gpu.maxTimelines = capabilities.results().getMaxTimelines();
+    gpu.apertureSize = capabilities.results().getApertureSize();
+    co_return true;
+  }
+
+  gpu.transport->stop();
+  gpu.client.reset();
+  gpu.transport.reset();
+  gpu.channel.reset();
+  co_return false;
+}
+
+// The first GPU speaking `protocol`: each `gpu/*` device in the order the registry lists them, then
+// the accelerator of `display/0`.
+desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool &okay, Completion &done) {
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
     done.signal();
@@ -152,56 +187,48 @@ desktop::base::Task openGpu(desktop_gpu &gpu, bool &okay, Completion &done) {
   desktop::rpc::DeviceRegistry::Client deviceRegistry(devicesTransport);
   devicesTransport.start();
 
-  auto openDisplay = deviceRegistry.openRequest();
-  openDisplay.setName("display/0");
-  auto display = co_await openDisplay.send();
-  if (!display.ok()) {
-    desktop::base::logWarning("Opening display/0 for GPU access failed with %ld.",
-                              static_cast<long>(display.status()));
-    devicesTransport.stop();
-    registryTransport.stop();
-    done.signal();
-    co_return;
+  auto listGpus = deviceRegistry.listRequest();
+  listGpus.setClass("gpu");
+  auto gpus = co_await listGpus.send();
+  if (gpus.ok()) {
+    std::vector<std::string> names;
+    for (auto name : gpus.results().getDevices()) {
+      names.emplace_back(name.cStr());
+    }
+    for (const auto &name : names) {
+      auto openGpuDevice = deviceRegistry.openRequest();
+      openGpuDevice.setName(name.c_str());
+      auto device = co_await openGpuDevice.send();
+      if (device.ok() &&
+          (co_await adopt(gpu,
+                          desktop::base::Channel(desktop::base::ChannelRef(device.handles.device)),
+                          protocol))) {
+        okay = true;
+        break;
+      }
+    }
   }
 
-  desktop::base::Channel displayChannel{desktop::base::ChannelRef(display.handles.device)};
-  desktop::base::rpc::Client displayTransport(gpu.executor, displayChannel.handle(),
-                                              desktop::rpc::Display::kInterfaceId);
-  desktop::rpc::Display::Client displayClient(displayTransport);
-  displayTransport.start();
-
-  auto accelerated = co_await displayClient.acceleratorRequest().send();
-  if (!accelerated.ok()) {
-    displayTransport.stop();
-    devicesTransport.stop();
-    registryTransport.stop();
-    done.signal();
-    co_return;
+  if (!okay) {
+    auto openDisplay = deviceRegistry.openRequest();
+    openDisplay.setName("display/0");
+    auto display = co_await openDisplay.send();
+    if (display.ok()) {
+      desktop::base::Channel displayChannel{desktop::base::ChannelRef(display.handles.device)};
+      desktop::base::rpc::Client displayTransport(gpu.executor, displayChannel.handle(),
+                                                  desktop::rpc::Display::kInterfaceId);
+      desktop::rpc::Display::Client displayClient(displayTransport);
+      displayTransport.start();
+      auto accelerated = co_await displayClient.acceleratorRequest().send();
+      displayTransport.stop();
+      if (accelerated.ok()) {
+        okay = co_await adopt(
+            gpu, desktop::base::Channel(desktop::base::ChannelRef(accelerated.handles.gpu)),
+            protocol);
+      }
+    }
   }
 
-  gpu.channel =
-      std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(accelerated.handles.gpu));
-  gpu.transport = std::make_unique<desktop::base::rpc::Client>(gpu.executor, gpu.channel->handle(),
-                                                               desktop::rpc::Gpu::kInterfaceId);
-  gpu.client = std::make_unique<desktop::rpc::Gpu::Client>(*gpu.transport);
-  gpu.transport->start();
-
-  auto capabilities = co_await gpu.client->capabilitiesRequest().send();
-  if (capabilities.ok()) {
-    auto capset = capabilities.results().getCapset();
-    gpu.device = capabilities.results().getDevice().cStr();
-    gpu.capset.assign(capset.begin(), capset.end());
-    gpu.capsetVersion = capabilities.results().getCapsetVersion();
-    gpu.blobAlignment = capabilities.results().getBlobAlignment();
-    gpu.maxTimelines = capabilities.results().getMaxTimelines();
-    gpu.apertureSize = capabilities.results().getApertureSize();
-    okay = true;
-  } else {
-    desktop::base::logWarning("Reading GPU capabilities failed with %ld.",
-                              static_cast<long>(capabilities.status()));
-  }
-
-  displayTransport.stop();
   devicesTransport.stop();
   registryTransport.stop();
   done.signal();
@@ -497,14 +524,14 @@ void stopCalls(desktop_gpu &gpu) {
 
 } // namespace
 
-desktop_gpu *desktop_gpu_open() {
+desktop_gpu *desktop_gpu_open(uint32_t protocol) {
   auto gpu = std::unique_ptr<desktop_gpu>(new (std::nothrow) desktop_gpu());
   if (!gpu || !gpu->executor.valid()) {
     return nullptr;
   }
 
   bool okay = false;
-  call(*gpu, [&](Completion &done) { return openGpu(*gpu, okay, done); });
+  call(*gpu, [&](Completion &done) { return openGpu(*gpu, protocol, okay, done); });
   if (!okay) {
     stopCalls(*gpu);
     return nullptr;
@@ -525,6 +552,7 @@ int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *cap
     return -1;
   }
   capabilities->device = gpu->device.c_str();
+  capabilities->protocol = gpu->protocol;
   capabilities->capset = gpu->capset.data();
   capabilities->capset_size = gpu->capset.size();
   capabilities->capset_version = gpu->capsetVersion;

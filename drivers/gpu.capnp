@@ -2,19 +2,32 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
+# What a GPU's capset describes and what its contexts' submissions carry. The interface is the
+# same for each; see drivers/gpu.md.
+enum GpuProtocol {
+  # The Venus capset, and Venus command streams.
+  venus @0;
+  # virgl_renderer_capset_drm for the AMDGPU context type, and Mesa's amdgpu native-context
+  # commands (amdgpu_virtio_proto.h).
+  amdgpuNative @1;
+}
+
 # Native GPU resources. Protocol values describe memory and synchronization; Vulkan objects and
 # device resource identifiers stay in the rendering library and driver that own them.
 interface Gpu {
-  # The negotiated Venus protocol and the host-visible aperture available for blob mappings.
+  # The protocol the device speaks, its capset, and the host-visible aperture available for blob
+  # mappings.
   capabilities @0 () -> (device :Text,
                          capsetVersion :UInt32,
                          capset :Data,
                          apertureSize :UInt64,
                          blobAlignment :UInt32,
-                         maxTimelines :UInt32);
+                         maxTimelines :UInt32,
+                         protocol :GpuProtocol);
 
-  # One host rendering context. `timelines` includes timeline zero, which Venus reserves for host
-  # command processing. Context and resource channels are capabilities, not numeric device ids.
+  # One rendering context. `timelines` includes timeline zero, which both protocols reserve for
+  # work done off the GPU's rings. Context and resource channels are capabilities, not numeric
+  # device ids.
   #
   # `progress` is one read-only page laid out as <gpu/progress.h>'s desktop_gpu_progress, which
   # the driver updates as this context's submissions complete.

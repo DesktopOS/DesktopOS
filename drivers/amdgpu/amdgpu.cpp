@@ -34,6 +34,8 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <functional>
+#include <gpu.capnp.h>
+#include <gpu.rpc.h>
 #include <memory>
 #include <optional>
 #include <pci/pci.h>
@@ -235,18 +237,41 @@ size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
-// A GPU has nothing to open yet but must accept callers, since every bound device is reachable by
-// its manager-assigned name.
+// The GPU class interface, before the driver serves contexts: every call answers kNoCall, so a
+// client looking for a GPU moves on to the next. See drivers/gpu-proposal.md.
+class Unserved : public rpc::Gpu::Service {
+public:
+  base::rpc::Handled capabilities(CapabilitiesContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled createContext(CreateContextContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+};
+
+// Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
+// answers them as a GPU.
 class Callers : public rpc::DeviceProvider::Service {
 public:
+  explicit Callers(base::Executor &executor) : executor_(executor) {}
+
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(base::ChannelRef(context.paramHandles.client));
+    std::erase_if(servers_, [](const auto &server) { return server->finished(); });
+    auto server =
+        std::make_unique<rpc::Gpu::Server>(executor_, context.paramHandles.client, service_);
+    server->start();
+    servers_.push_back(std::move(server));
     context.reply();
     co_return;
   }
 
 private:
-  std::vector<base::Channel> held_;
+  base::Executor &executor_;
+  Unserved service_;
+  std::vector<std::unique_ptr<rpc::Gpu::Server>> servers_;
 };
 
 class Driver : public rpc::DriverProvider::Service {
@@ -1422,7 +1447,7 @@ private:
   base::Channel told_;
   base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
-  Callers callers_;
+  Callers callers_{executor_};
 };
 
 // Called by the Loader when the Device Manager opens the name this process declares.

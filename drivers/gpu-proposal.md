@@ -103,12 +103,12 @@ blob fields, which both protocols use. For amdgpu, `blobId` names the buffer an 
 
 **Finding a GPU.** AmdGpu already presents the device class `gpu`. Its class interface
 becomes `Gpu`, so `gpu/0` opens it. `libgpu` looks for `gpu/*` first and then falls
-back to `Display.accelerator` on `display/0`, which VirtioGpu keeps serving. A machine
-with both uses the first `gpu/*`.
+back to `Display.accelerator` on `display/0`, which VirtioGpu keeps serving. It takes the
+first of these speaking the protocol the caller asks for, so the Venus ICD and RADV each
+find their own device on a machine that has both.
 
-**libgpu.** `desktop_gpu_capabilities` gains `protocol`. Nothing else changes, and the
-Venus path keeps working. Testing that this phase broke nothing needs only the UTM
-machine.
+**libgpu.** `desktop_gpu_open` takes the wanted protocol, and `desktop_gpu_capabilities`
+reports it. Nothing else changes.
 
 ## AmdGpu as a native-context server
 
@@ -233,8 +233,10 @@ machine on an AMD host. This is not a goal, but nothing here prevents it.
 Each phase is testable on its own, in QEMU or UTM where possible and on the laptop
 otherwise.
 
-1. **Core interface.** Add `protocol`, look up `gpu/*` in `libgpu`, and reword
-   [gpu.md](gpu.md). Tested: the Venus suite on UTM.
+1. **Core interface.** Done: `protocol` is in [gpu.capnp](gpu.capnp), `libgpu` opens a
+   GPU by protocol, and AmdGpu answers `Gpu` with `kNoCall`. The Venus suite passed on
+   UTM 5.0.6 for both architectures (`tools/run.py test <arch> --headless --graphics
+   vulkan`, 2026-09-28).
 2. **Driver memory and VMs.** Add a carve-out heap, per-context page tables and VMIDs,
    and GTT scatter buffers. Tested on the laptop: the existing VMID check runs through a
    context object instead of fixed offsets.

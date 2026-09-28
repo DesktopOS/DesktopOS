@@ -12,8 +12,13 @@ typedef struct desktop_gpu desktop_gpu;
 typedef struct desktop_gpu_context desktop_gpu_context;
 typedef struct desktop_gpu_resource desktop_gpu_resource;
 
+// The protocols a GPU may speak, as drivers/gpu.capnp's GpuProtocol numbers them.
+#define DESKTOP_GPU_PROTOCOL_VENUS 0
+#define DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE 1
+
 typedef struct desktop_gpu_capabilities {
   const char *device;
+  uint32_t protocol;
   const void *capset;
   size_t capset_size;
   uint32_t capset_version;
@@ -22,7 +27,9 @@ typedef struct desktop_gpu_capabilities {
   uint64_t aperture_size;
 } desktop_gpu_capabilities;
 
-Export desktop_gpu *desktop_gpu_open(void);
+// The first GPU speaking `protocol`, a DESKTOP_GPU_PROTOCOL_* value: each `gpu/*` device, then the
+// accelerator of `display/0`. Null if none does.
+Export desktop_gpu *desktop_gpu_open(uint32_t protocol);
 Export void desktop_gpu_close(desktop_gpu *gpu);
 Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities);
 

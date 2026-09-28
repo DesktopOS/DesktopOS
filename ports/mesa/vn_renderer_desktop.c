@@ -421,7 +421,7 @@ VkResult vn_renderer_create_desktop(struct vn_instance *instance,
   simple_mtx_init(&desktop->pending_lock, mtx_plain);
   list_inithead(&desktop->pending);
   vn_renderer_shmem_cache_init(&desktop->shmem_cache, &desktop->base, desktop_shmem_destroy_now);
-  desktop->gpu = desktop_gpu_open();
+  desktop->gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
   if (!desktop->gpu || desktop_gpu_get_capabilities(desktop->gpu, &desktop->capabilities) ||
       desktop->capabilities.capset_size < sizeof(struct virgl_renderer_capset_venus)) {
     desktop_destroy(&desktop->base, alloc);

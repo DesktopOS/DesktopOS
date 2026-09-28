@@ -1,12 +1,19 @@
 # Native GPU service
 
-[`Display.accelerator`](display.capnp) returns a channel speaking [`Gpu`](gpu.capnp)
-only when virtio-gpu negotiated VIRGL, blob resources and context initialization,
-published a valid host-visible shared-memory aperture, and supplied a Venus capset.
-Firmware displays and incomplete virtio devices answer `kNoCall`. `Display.frame` and
-`Display.flush` remain available independently. No other driver serves `Gpu`; the
-[AMD GPU driver](amdgpu/README.md) brings up its chip, and
-[gpu-proposal.md](gpu-proposal.md) proposes how this interface would serve it.
+[`Gpu`](gpu.capnp) is the same interface whatever the device: `capabilities` names the
+`GpuProtocol` its capset describes and its contexts' submissions carry. Two places offer
+it. The class interface of a `gpu` device is `Gpu`. The [AMD GPU driver](amdgpu/README.md)
+presents one, though for now every call answers `kNoCall`;
+[gpu-proposal.md](gpu-proposal.md) proposes how it will speak the `amdgpuNative`
+protocol. And [`Display.accelerator`](display.capnp) returns a channel speaking `Gpu`,
+with the `venus` protocol, when virtio-gpu negotiated VIRGL, blob resources and context
+initialization, published a valid host-visible shared-memory aperture, and supplied a
+Venus capset. Firmware displays and incomplete virtio devices answer `kNoCall` there.
+`Display.frame` and `Display.flush` remain available independently.
+
+[libgpu](../library/gpu/README.md) opens the first GPU speaking the protocol its caller
+asks for, trying each `gpu/*` device in the order the registry lists them and then the
+accelerator of `display/0`. The rest of this page describes VirtioGpu's service.
 
 The service exposes context and resource capabilities. Virtio context and resource
 identifiers stay inside `VirtioGpu`; clients transfer channels, metadata and completion

@@ -20,7 +20,7 @@ constexpr int kRounds = 16;
 // Only with graphics=vulkan: elsewhere there is no GPU service to open, which must be what
 // desktop_gpu_open says.
 int testGpuThreads(bool accelerated) {
-  auto *gpu = desktop_gpu_open();
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
   if (!gpu) {
     if (accelerated) {
       base::logError("GPU threads: the machine has a Venus device, but it could not be opened.");

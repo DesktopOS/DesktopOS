@@ -1440,6 +1440,7 @@ public:
       co_return;
     }
     context.results().setDevice(device_.name);
+    context.results().setProtocol(::GpuProtocol::VENUS);
     context.results().setCapsetVersion(device_.capsetVersion);
     context.results().setCapset(
         capnp::Data::Reader(device_.venusCapset.data(), device_.venusCapset.size()));

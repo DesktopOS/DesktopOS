@@ -1162,7 +1162,7 @@ desktop::base::Task attachDevice(desktop::base::Executor &executor,
 }
 
 desktop::base::Task probeGpu(desktop::base::Executor &executor) {
-  auto *gpu = desktop_gpu_open();
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
   desktop_gpu_capabilities capabilities{};
   auto *context = static_cast<desktop_gpu_context *>(nullptr);
   auto *resource = static_cast<desktop_gpu_resource *>(nullptr);

@@ -1,7 +1,8 @@
 # Native GPU client
 
 `libgpu.so` is the C boundary between rendering ports and the DesktopOS GPU
-service. It opens `display/0` and obtains its accelerator capability. Calls may be
+service. `desktop_gpu_open` takes the protocol its caller speaks and opens the first
+GPU speaking it; see the [GPU service](../../drivers/gpu.md) for where it looks. Calls may be
 made from any thread. Each `desktop_gpu` has one executor for its RPCs, driven by
 whichever thread is making a call while no other thread is, so a call nothing else
 contends with runs on its own thread with no hand-off. A call made while another
