@@ -285,6 +285,71 @@ inline constexpr Register kGcRlcStat{Block::kGc, 1, 0x4c04, "RLC_STAT"};
 inline constexpr Register kGcRlcSafeMode{Block::kGc, 1, 0x4c05, "RLC_SAFE_MODE"};
 inline constexpr Register kGcRlcGpmThreadEnable{Block::kGc, 1, 0x4c45, "RLC_GPM_THREAD_ENABLE"};
 
+// A compute queue's registers (the HQD), which GRBM_GFX_CNTL selects by micro engine, pipe and
+// queue, laid out in the order its MQD mirrors from CP_MQD_BASE_ADDR on; the MECs' doorbell range,
+// write pointer polling and interrupt controls; and the MECs' status.
+inline constexpr Register kGcCpMqdBaseAddr{Block::kGc, 0, 0x1245, "CP_MQD_BASE_ADDR"};
+inline constexpr Register kGcCpMqdBaseAddrHi{Block::kGc, 0, 0x1246, "CP_MQD_BASE_ADDR_HI"};
+inline constexpr Register kGcCpHqdActive{Block::kGc, 0, 0x1247, "CP_HQD_ACTIVE"};
+inline constexpr Register kGcCpHqdVmid{Block::kGc, 0, 0x1248, "CP_HQD_VMID"};
+inline constexpr Register kGcCpHqdPersistentState{Block::kGc, 0, 0x1249, "CP_HQD_PERSISTENT_STATE"};
+inline constexpr Register kGcCpHqdQuantum{Block::kGc, 0, 0x124c, "CP_HQD_QUANTUM"};
+inline constexpr Register kGcCpHqdPqBase{Block::kGc, 0, 0x124d, "CP_HQD_PQ_BASE"};
+inline constexpr Register kGcCpHqdPqBaseHi{Block::kGc, 0, 0x124e, "CP_HQD_PQ_BASE_HI"};
+inline constexpr Register kGcCpHqdPqRptr{Block::kGc, 0, 0x124f, "CP_HQD_PQ_RPTR"};
+inline constexpr Register kGcCpHqdPqRptrReportAddr{Block::kGc, 0, 0x1250,
+                                                   "CP_HQD_PQ_RPTR_REPORT_ADDR"};
+inline constexpr Register kGcCpHqdPqRptrReportAddrHi{Block::kGc, 0, 0x1251,
+                                                     "CP_HQD_PQ_RPTR_REPORT_ADDR_HI"};
+inline constexpr Register kGcCpHqdPqWptrPollAddr{Block::kGc, 0, 0x1252, "CP_HQD_PQ_WPTR_POLL_ADDR"};
+inline constexpr Register kGcCpHqdPqWptrPollAddrHi{Block::kGc, 0, 0x1253,
+                                                   "CP_HQD_PQ_WPTR_POLL_ADDR_HI"};
+inline constexpr Register kGcCpHqdPqDoorbellControl{Block::kGc, 0, 0x1254,
+                                                    "CP_HQD_PQ_DOORBELL_CONTROL"};
+inline constexpr Register kGcCpHqdPqControl{Block::kGc, 0, 0x1256, "CP_HQD_PQ_CONTROL"};
+inline constexpr Register kGcCpHqdIbControl{Block::kGc, 0, 0x125a, "CP_HQD_IB_CONTROL"};
+inline constexpr Register kGcCpHqdDequeueRequest{Block::kGc, 0, 0x125d, "CP_HQD_DEQUEUE_REQUEST"};
+inline constexpr Register kGcCpMqdControl{Block::kGc, 0, 0x1267, "CP_MQD_CONTROL"};
+inline constexpr Register kGcCpHqdEopBaseAddr{Block::kGc, 0, 0x126a, "CP_HQD_EOP_BASE_ADDR"};
+inline constexpr Register kGcCpHqdEopBaseAddrHi{Block::kGc, 0, 0x126b, "CP_HQD_EOP_BASE_ADDR_HI"};
+inline constexpr Register kGcCpHqdEopControl{Block::kGc, 0, 0x126c, "CP_HQD_EOP_CONTROL"};
+inline constexpr Register kGcCpHqdPqWptrLo{Block::kGc, 0, 0x127b, "CP_HQD_PQ_WPTR_LO"};
+inline constexpr Register kGcCpHqdPqWptrHi{Block::kGc, 0, 0x127c, "CP_HQD_PQ_WPTR_HI"};
+inline constexpr Register kGcCpMecDoorbellRangeLower{Block::kGc, 0, 0x105c,
+                                                     "CP_MEC_DOORBELL_RANGE_LOWER"};
+inline constexpr Register kGcCpMecDoorbellRangeUpper{Block::kGc, 0, 0x105d,
+                                                     "CP_MEC_DOORBELL_RANGE_UPPER"};
+inline constexpr Register kGcCpPqWptrPollCntl{Block::kGc, 0, 0x1083, "CP_PQ_WPTR_POLL_CNTL"};
+inline constexpr Register kGcCpMe1Pipe0IntCntl{Block::kGc, 0, 0x1085, "CP_ME1_PIPE0_INT_CNTL"};
+inline constexpr Register kGcCpPqStatus{Block::kGc, 0, 0x10b8, "CP_PQ_STATUS"};
+inline constexpr Register kGcCpCpcStatus{Block::kGc, 0, 0x0084, "CP_CPC_STATUS"};
+inline constexpr Register kGcCpCpcBusyStat{Block::kGc, 0, 0x0085, "CP_CPC_BUSY_STAT"};
+inline constexpr Register kGcCpCpcStalledStat1{Block::kGc, 0, 0x0086, "CP_CPC_STALLED_STAT1"};
+inline constexpr Register kGcCpMecMe1HeaderDump{Block::kGc, 0, 0x008e, "CP_MEC_ME1_HEADER_DUMP"};
+inline constexpr Register kGcCpMec1InstrPntr{Block::kGc, 0, 0x01a8, "CP_MEC1_INSTR_PNTR"};
+
+inline constexpr uint32_t kCpHqdQueueSizeMask = 0x0000003f;
+inline constexpr uint32_t kCpHqdRptrBlockSizeMask = 0x00003f00;
+inline constexpr uint32_t kCpHqdRptrBlockSizeShift = 8;
+inline constexpr uint32_t kCpHqdUnorderedDispatch = 0x10000000;
+inline constexpr uint32_t kCpHqdRoqPqIbFlip = 0x20000000;
+inline constexpr uint32_t kCpHqdPrivState = 0x40000000;
+inline constexpr uint32_t kCpHqdKmdQueue = 0x80000000;
+inline constexpr uint32_t kCpHqdDoorbellOffsetShift = 2;
+inline constexpr uint32_t kCpHqdDoorbellOffsetMask = 0x0ffffffc;
+inline constexpr uint32_t kCpHqdDoorbellEnable = 0x40000000;
+inline constexpr uint32_t kCpHqdDoorbellSourceAndHit = 0x90000000;
+inline constexpr uint32_t kCpHqdEopSizeMask = 0x0000003f;
+inline constexpr uint32_t kCpHqdPreloadSizeMask = 0x0003ff00;
+inline constexpr uint32_t kCpHqdPreloadSizeShift = 8;
+inline constexpr uint32_t kCpMqdVmidMask = 0x0000000f;
+inline constexpr uint32_t kCpPqWptrPollEnable = 0x80000000;
+inline constexpr uint32_t kCpPqWptrPollPeriodMask = 0x000000ff;
+inline constexpr uint32_t kCpPqStatusDoorbellEnable = 0x00000002;
+inline constexpr uint32_t kCpMecIntTimeStamp = 0x04000000;
+inline constexpr uint32_t kCpMecIntPrivReg = 0x00800000;
+inline constexpr uint32_t kCpMecIntOpcodeError = 0x01000000;
+
 inline constexpr uint32_t kGrbmReadTimeoutMask = 0x000000ff;
 inline constexpr uint32_t kGrbmIndexBroadcast = 0xe0000000;
 inline constexpr uint32_t kGrbmIndexFirstShaderArray = 0x40000000;
@@ -312,6 +377,10 @@ inline constexpr uint32_t kCpRbDoorbellRangeUpperMask = 0x0ffffffc;
 // caches; and CP_MEC_CNTL's equivalent for both compute micro engines.
 inline constexpr uint32_t kCpMeHaltAll = 0x153f0150;
 inline constexpr uint32_t kCpMecHaltAll = 0x503f0010;
+
+// NBIO 7.0's doorbell aperture: whether writes to the doorbell BAR reach the engines.
+inline constexpr Register kRccDoorbellAperEn{Block::kNbio, 2, 0x00c0, "RCC_DOORBELL_APER_EN"};
+inline constexpr uint32_t kDoorbellApertureEnable = 0x00000001;
 
 // PWR 10.0 (pwr_10_0_offset.h): whether the RLC controls graphics power gating.
 inline constexpr Register kPwrMiscCntlStatus{Block::kPwr, 0, 0x0183, "PWR_MISC_CNTL_STATUS"};

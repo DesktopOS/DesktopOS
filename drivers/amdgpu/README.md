@@ -10,8 +10,8 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
 what it is running, reads the firmware the PSP will load, maps the carve-out, starts
 the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
-memory, takes SDMA's interrupts through the IH, then starts the CP's graphics ring and
-takes its end-of-pipe interrupts. On binding it:
+memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
+compute queue, and takes their end-of-pipe interrupts. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -110,10 +110,23 @@ takes its end-of-pipe interrupts. On binding it:
     instruction-pointer registers twice, 10 ms apart, then the RLC's status and the
     GFXHUB's last fault. Raven2 is refused, since its RLC also needs a save/restore
     list the driver does not build.
+14. Once the graphics ring's interrupts have arrived, maps the doorbell BAR (BAR 2) and
+    sets up one compute queue, on the first MEC's first pipe, as amdgpu sets up its
+    kernel interface queue ([compute.cpp](compute.cpp)): the doorbell aperture turned
+    on (`RCC_DOORBELL_APER_EN`), an MQD built as `gfx_v9_0_mqd_init` builds one, and
+    the queue's registers programmed and the queue activated as
+    `gfx_v9_0_kiq_init_register` does, with the doorbell amdgpu gives its first compute
+    ring. No other queue maps it, and the MECs run without a scheduler. The queue then
+    writes three `RELEASE_MEM` fences, each rung through the doorbell and raising an
+    end-of-pipe interrupt from its pipe, checked as before. If none arrives, the queue
+    has not run, which hangs nothing, so the driver turns on the MECs' write pointer
+    polling and runs the check again. A failure logs the queue's registers, the MEC's
+    status and the GFXHUB's last fault.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
-fill buffer, the IH's ring and writeback, and the RLC's and CP's buffers share the 4 MiB
-below the PSP's region with the PSP's structures.
+fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, and the
+compute queue's ring, writeback, MQD and end-of-pipe buffer share the 4 MiB below the
+PSP's region with the PSP's structures.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
@@ -234,6 +247,13 @@ ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8 KiB, `CP_RB0_CNTL
 `0000080a`), and unhalted both. Its first graphics ring test, writing `SCRATCH_REG0`,
 took about 60 polls.
 
+amdgpu's kernel interface queue is on the second MEC's second pipe (`GRBM_GFX_CNTL`
+`00000009`). It enabled the doorbell aperture first thing (`RCC_DOORBELL_APER_EN` 0 to
+1), gave that queue doorbell 0 (`CP_HQD_PQ_DOORBELL_CONTROL` `40000000`) and the MECs
+the doorbell range 0 to `450`, and activated it by programming its registers directly;
+its compute rings were then mapped through it with packets, which the register trace
+does not show.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -269,9 +289,9 @@ against the trace:
    with the IH's ring in the carve-out rather than system memory.
 5. **The graphics engines.** The graphics ring is done; see
    [Current behavior](#current-behavior). Its ring test and three end-of-pipe
-   interrupts were confirmed on the laptop with commit `898fc6d9`. One compute queue
-   completing an end-of-pipe fence is next, which needs a queue's registers
-   programmed; the MECs already run.
+   interrupts were confirmed on the laptop with commit `898fc6d9`. One compute queue is
+   written, not yet run on hardware. If its doorbell does not reach the MEC, the driver
+   falls back to write pointer polling in the same boot, and the log says which ran.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS

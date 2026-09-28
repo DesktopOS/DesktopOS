@@ -1,0 +1,101 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   AMD GPU compute queue
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "carveout.h"
+#include "registers.h"
+
+#include <cstdint>
+
+namespace desktop::amdgpu {
+
+// One MEC queue, set up as gfx_v9_0.c sets up its kernel interface queue: the MQD built by
+// gfx_v9_0_mqd_init and the HQD's registers programmed directly by gfx_v9_0_kiq_init_register, so
+// no other queue has to map it. The CP reads the ring through the GFXHUB's VMID 0, and learns of
+// new packets from a doorbell, as amdgpu requires for compute queues, or, once enablePolling is
+// called, by polling the write pointer in memory.
+class ComputeQueue {
+public:
+  struct Memory {
+    // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
+    CarveOutRange ring;
+    // Where the CP reports the read pointer and polls the write pointer, and fences land.
+    CarveOutRange writeback;
+    // The MQD, at least kMqdSize bytes.
+    CarveOutRange mqd;
+    // The queue's end-of-pipe buffer, kEopSize bytes.
+    CarveOutRange eop;
+  };
+
+  // v9_mqd_allocation: the 512-dword MQD, then the write pointer poll and read pointer report
+  // words amdgpu keeps beside it, and the dynamic CU and RB masks.
+  static constexpr size_t kMqdSize = 0x810;
+  // GFX9_MEC_HPD_SIZE.
+  static constexpr size_t kEopSize = 4096;
+
+  // `me` is 1 for the first MEC; `doorbell` is the queue's doorbell in the mapped doorbell BAR, and
+  // `doorbellIndex` its offset there in dwords.
+  ComputeQueue(const Mmio &mmio, const Memory &memory, uint32_t me, uint32_t pipe, uint32_t queue,
+               volatile uint8_t *doorbell, uint32_t doorbellIndex)
+      : mmio_(mmio), memory_(memory), me_(me), pipe_(pipe), queue_(queue), doorbell_(doorbell),
+        doorbellIndex_(doorbellIndex) {}
+
+  // Turns the doorbell aperture on, as nbio_v7_0_enable_doorbell_aperture does, builds the MQD and
+  // programs and activates the HQD.
+  void start();
+
+  // Lets the queue's pipe raise end-of-pipe interrupts, and its privileged-register and bad-opcode
+  // interrupts, as gfx_v9_0_set_compute_eop_interrupt_state does for its pipe.
+  void enableInterrupts();
+
+  // Has the MECs poll every queue's write pointer in memory, in case the doorbell does not reach
+  // them.
+  void enablePolling();
+
+  // A RELEASE_MEM that writes a fence and raises an end-of-pipe interrupt, as for the graphics
+  // ring.
+  uint32_t signal();
+  bool signalled(uint32_t value) const;
+
+  // The ring's IH ring ID: the queue, micro engine and pipe, as gfx_v9_0_eop_irq decodes it.
+  uint8_t ringId() const { return static_cast<uint8_t>((queue_ << 4) | (me_ << 2) | pipe_); }
+
+  // The HQD's registers, the MQD's and the writeback's view of the pointers, and the MECs' status.
+  struct State {
+    uint32_t active = 0;
+    uint32_t rptr = 0;
+    uint32_t wptr = 0;
+    uint32_t doorbellControl = 0;
+    uint32_t pqControl = 0;
+    uint32_t pqStatus = 0;
+    uint32_t pollControl = 0;
+    uint32_t writtenBackRptr = 0;
+  };
+  State state() const;
+
+  uint64_t writePointer() const { return wptr_; }
+
+private:
+  void select() const;
+  void deselect() const;
+  void emit(uint32_t dword);
+  // Pads with NOPs to amdgpu's 256-dword alignment, then publishes the write pointer to memory and
+  // rings the doorbell, as gfx_v9_0_ring_set_wptr_compute does.
+  void commit();
+
+  const Mmio &mmio_;
+  Memory memory_;
+  uint32_t me_;
+  uint32_t pipe_;
+  uint32_t queue_;
+  volatile uint8_t *doorbell_;
+  uint32_t doorbellIndex_;
+  // In dwords, from the ring's start; it only grows, and wraps when used as an index.
+  uint64_t wptr_ = 0;
+  uint32_t fenceValue_ = 0;
+};
+} // namespace desktop::amdgpu

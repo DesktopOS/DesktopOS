@@ -82,6 +82,7 @@ if arch == 'x86_64'
   program_sources += {
     'AmdGpu': files(
       'amdgpu/amdgpu.cpp',
+      'amdgpu/compute.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
       'amdgpu/hub.cpp',

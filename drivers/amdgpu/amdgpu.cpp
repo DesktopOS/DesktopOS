@@ -5,6 +5,7 @@
  *   AMD GPU driver
  *   Desktop Drivers
  **********************************************************/
+#include "compute.h"
 #include "firmware.h"
 #include "gfx.h"
 #include "hub.h"
@@ -44,9 +45,8 @@
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
-// firmware left it in, has the PSP load the engines' firmware, checks that SDMA runs, takes its
-// interrupts through the IH, and starts the CP's graphics ring; see README.md for the bring-up
-// plan.
+// firmware left it in, has the PSP load the engines' firmware, and brings up SDMA, the IH, the CP's
+// graphics ring and one compute queue, checking each; see README.md for the bring-up plan.
 namespace desktop::amdgpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -99,8 +99,9 @@ constexpr size_t kProbeBytes = 64;
 // amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MiB
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
 // page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the RLC's
-// clear-state buffer and jump tables; the CP's graphics ring and writeback page; the buffer SDMA
-// fills; and the firmware staging area.
+// clear-state buffer and jump tables; the CP's graphics ring and writeback page; the compute
+// queue's ring, writeback page, MQD and end-of-pipe buffer; the buffer SDMA fills; and the firmware
+// staging area.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
 constexpr uint64_t kRingOffset = 0;
@@ -118,6 +119,20 @@ constexpr uint64_t kGfxWritebackOffset = 0x9000;
 constexpr uint64_t kGfxRingOffset = 0x50000;
 constexpr size_t kGfxRingSize = 0x4000;
 constexpr uint64_t kJumpTableOffset = 0x60000;
+constexpr uint64_t kMqdOffset = 0xa000;
+constexpr uint64_t kEopOffset = 0xb000;
+constexpr uint64_t kComputeWritebackOffset = 0xc000;
+constexpr uint64_t kComputeRingOffset = 0x74000;
+constexpr size_t kComputeRingSize = 0x4000;
+
+// The BAR holding the doorbells, and the compute queue's: the first MEC's first pipe and queue, as
+// amdgpu's first compute ring, with the doorbell amdgpu gives that ring on Vega
+// (AMDGPU_DOORBELL64_MEC_RING0, a 64-bit doorbell, so twice that in dwords).
+constexpr unsigned kDoorbellBar = 2;
+constexpr uint32_t kComputeMe = 1;
+constexpr uint32_t kComputePipe = 0;
+constexpr uint32_t kComputeQueue = 0;
+constexpr uint32_t kComputeDoorbellIndex = 3 * 2;
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -702,9 +717,9 @@ private:
     co_return true;
   }
 
-  // Takes every IH entry after each interrupt. SDMA traps and CP end-of-pipe interrupts are counted
-  // for the checks; anything else is logged, up to kLoggedEntries entries in all, since nothing
-  // else is expected yet.
+  // Takes every IH entry after each interrupt. SDMA traps and the graphics ring's and compute
+  // queue's end-of-pipe interrupts are counted for the checks; anything else is logged, up to
+  // kLoggedEntries entries in all, since nothing else is expected yet.
   base::Task pump() {
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_.handle());
@@ -718,11 +733,16 @@ private:
       InterruptRing::Entry entry;
       while (ih_->take(entry)) {
         ++entries_;
-        auto *counted = ((entry.client == kClientSdma0) && (entry.source == kSourceSdmaTrap))
-                            ? &sdmaTraps_
-                        : ((entry.client == kClientGrbmCp) && (entry.source == kSourceCpEndOfPipe))
-                            ? &endOfPipes_
-                            : nullptr;
+        Counted *counted = nullptr;
+        if ((entry.client == kClientSdma0) && (entry.source == kSourceSdmaTrap)) {
+          counted = &sdmaTraps_;
+        } else if ((entry.client == kClientGrbmCp) && (entry.source == kSourceCpEndOfPipe)) {
+          if (entry.ring == 0) {
+            counted = &endOfPipes_;
+          } else if (compute_ && (entry.ring == compute_->ringId())) {
+            counted = &computeEndOfPipes_;
+          }
+        }
         if (counted) {
           ++counted->count;
           counted->last = std::chrono::steady_clock::now();
@@ -820,10 +840,100 @@ private:
 
     auto &gfx = *gfx_;
     gfx.enableInterrupts();
-    co_await checkRounds(
+    auto gfxWorks = co_await checkRounds(
         "the CP", "end-of-pipe interrupt", endOfPipes_, [&gfx] { return gfx.signal(); },
         [&gfx](uint32_t value) { return gfx.signalled(value); },
         [this, &gfx] { reportGraphics(gfx); });
+    if (!gfxWorks || !(co_await startCompute())) {
+      co_return;
+    }
+
+    // The doorbell first, as amdgpu uses it. If no interrupt comes, the queue has not run, which
+    // hangs nothing, so the MECs are then told to poll the write pointer and the check repeats.
+    auto &compute = *compute_;
+    compute.enableInterrupts();
+    auto submit = [&compute] { return compute.signal(); };
+    auto signalled = [&compute](uint32_t value) { return compute.signalled(value); };
+    auto report = [this, &compute] { reportCompute(compute); };
+    if (co_await checkRounds("the compute queue", "end-of-pipe interrupt", computeEndOfPipes_,
+                             submit, signalled, report)) {
+      co_return;
+    }
+
+    base::logWarning("Turning on write pointer polling for the compute queue.");
+    compute.enablePolling();
+    co_await checkRounds("the polled compute queue", "end-of-pipe interrupt", computeEndOfPipes_,
+                         submit, signalled, report);
+  }
+
+  // Maps the doorbell BAR, then sets up the compute queue as amdgpu sets up its kernel interface
+  // queue. False if the BAR is missing.
+  base::Async<bool> startCompute() {
+    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(transport);
+    transport.start();
+    auto request = manager.regionRequest();
+    request.setIndex(1 + kDoorbellBar);
+    auto response = co_await request.send();
+    transport.stop();
+    if (!response.ok() || !response.results().getSize()) {
+      base::logError("Not starting a compute queue: the doorbell BAR was not published.");
+      co_return false;
+    }
+
+    auto offset = static_cast<size_t>(response.results().getOffset());
+    auto size = static_cast<size_t>(response.results().getSize());
+    auto rounded = alignUp(offset + size, kPageSize);
+    doorbellPages_ = base::Pageset(base::PagesetRef(response.handles.pages, rounded));
+    doorbellMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+    auto *doorbells = reinterpret_cast<volatile uint8_t *>(doorbellMapping_.map(
+                          doorbellPages_, rounded, MemoryPermissions::kReadWrite,
+                          MemoryCache::kStrongUncacheable, 0, doorbellMapping_.start())) +
+                      offset;
+
+    ComputeQueue::Memory memory{
+        .ring = carveOut(work_ + kComputeRingOffset, kComputeRingSize),
+        .writeback = carveOut(work_ + kComputeWritebackOffset, kPspPage),
+        .mqd = carveOut(work_ + kMqdOffset, kPspPage),
+        .eop = carveOut(work_ + kEopOffset, ComputeQueue::kEopSize),
+    };
+    compute_.emplace(mmio_, memory, kComputeMe, kComputePipe, kComputeQueue,
+                     doorbells + size_t{kComputeDoorbellIndex} * 4, kComputeDoorbellIndex);
+    base::logInfo("Starting a compute queue (MEC %u, pipe %u, queue %u) at GPU %llx, doorbell %u "
+                  "of %zu KiB.",
+                  kComputeMe, kComputePipe, kComputeQueue,
+                  static_cast<unsigned long long>(memory.ring.gpu), kComputeDoorbellIndex,
+                  size >> 10);
+    for (const auto *reg : {&kRccDoorbellAperEn, &kCpMecCntl, &kGcCpPqStatus}) {
+      dump(*reg);
+    }
+    base::logSync();
+    compute_->start();
+    reportComputeState(*compute_, false);
+    co_return true;
+  }
+
+  void reportComputeState(const ComputeQueue &compute, bool error) const {
+    auto state = compute.state();
+    auto log = error ? base::logError : base::logInfo;
+    log("  HQD active %x, read pointer %x (written back %x), write pointer %x (ours %llx); "
+        "doorbell "
+        "control %08x, PQ control %08x, PQ status %08x, poll control %08x",
+        state.active, state.rptr, state.writtenBackRptr, state.wptr,
+        static_cast<unsigned long long>(compute.writePointer()), state.doorbellControl,
+        state.pqControl, state.pqStatus, state.pollControl);
+  }
+
+  void reportCompute(const ComputeQueue &compute) const {
+    reportComputeState(compute, true);
+    for (const auto *reg : {&kCpMecCntl, &kRccDoorbellAperEn, &kGcCpCpcStatus, &kGcCpCpcBusyStat,
+                            &kGcCpCpcStalledStat1, &kGcCpMecMe1HeaderDump, &kGcCpMec1InstrPntr,
+                            &kGcCpMe1Pipe0IntCntl, &kGrbmStatus}) {
+      dump(*reg);
+    }
+    auto fault = gfxHub_->lastFault();
+    base::logError("  GFXHUB fault status %08x at GPU %llx", fault.status,
+                   static_cast<unsigned long long>(fault.address));
   }
 
   // gfx_v9_0_hw_init's order, less the compute queues: the GFXHUB set up as the MMHUB was, the
@@ -1072,6 +1182,9 @@ private:
   std::optional<MemoryHub> hub_;
   std::optional<MemoryHub> gfxHub_;
   std::optional<Graphics> gfx_;
+  std::optional<ComputeQueue> compute_;
+  base::Pageset doorbellPages_;
+  base::Vmar doorbellMapping_;
   // Where the driver's structures start in the carve-out; see kTmrSize.
   uint64_t work_ = 0;
   std::optional<Sdma> sdma_;
@@ -1082,6 +1195,7 @@ private:
   uint64_t entries_ = 0;
   Counted sdmaTraps_;
   Counted endOfPipes_;
+  Counted computeEndOfPipes_;
   unsigned logged_ = 0;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;

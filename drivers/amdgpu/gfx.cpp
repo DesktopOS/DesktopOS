@@ -7,6 +7,8 @@
  **********************************************************/
 #include "gfx.h"
 
+#include "pm4.h"
+
 #include <bit>
 #include <chrono>
 #include <cstring>
@@ -14,6 +16,7 @@
 
 namespace desktop::amdgpu {
 namespace {
+using namespace pm4;
 
 // clearstate_defs.h's types, which clearstate_gfx9.h's table uses.
 enum section_id { SECT_NONE, SECT_CONTEXT, SECT_CLEAR, SECT_CTRLCONST };
@@ -31,22 +34,6 @@ struct cs_section_def {
 // first submission both load.
 #include "clearstate_gfx9.h"
 
-// PM4 type-3 packets (soc15d.h): the opcode in bits 8-15 and one less than the body's dwords in
-// bits 16-29.
-constexpr uint32_t packet3(uint32_t op, uint32_t count) {
-  return (3u << 30) | ((op & 0xff) << 8) | ((count & 0x3fff) << 16);
-}
-constexpr uint32_t kOpNop = 0x10;
-constexpr uint32_t kOpSetBase = 0x11;
-constexpr uint32_t kOpClearState = 0x12;
-constexpr uint32_t kOpContextControl = 0x28;
-constexpr uint32_t kOpReleaseMem = 0x49;
-constexpr uint32_t kOpPreambleCntl = 0x4a;
-constexpr uint32_t kOpSetContextReg = 0x69;
-constexpr uint32_t kOpSetUconfigReg = 0x79;
-
-// A NOP of one dword, the count the CP treats as a header alone.
-constexpr uint32_t kNop = packet3(kOpNop, 0x3fff);
 constexpr uint32_t kPreambleBeginClearState = 2u << 28;
 constexpr uint32_t kPreambleEndClearState = 3u << 28;
 constexpr uint32_t kContextControlLoad = 0x80000000;
@@ -55,22 +42,6 @@ constexpr uint32_t kSetUconfigRegStart = 0xc000;
 constexpr uint32_t kSetUconfigIndexType = 2u << 28;
 constexpr uint32_t kCePartitionBase = 3;
 constexpr uint32_t kCePartitionSize = 0x8000;
-
-// RELEASE_MEM's cache actions, event and selections as gfx_v9_0_ring_emit_fence writes them: flush
-// and invalidate the L1 and L2 and their metadata, write back the L2, on
-// CACHE_FLUSH_AND_INV_TS_EVENT; write the low 32 bits of the fence, and interrupt once the write is
-// confirmed.
-constexpr uint32_t kEopTcWriteback = 1u << 15;
-constexpr uint32_t kEopTcl1Action = 1u << 16;
-constexpr uint32_t kEopTcAction = 1u << 17;
-constexpr uint32_t kEopTcMetadataAction = 1u << 21;
-constexpr uint32_t kEventCacheFlushAndInvalidateTs = 0x14;
-constexpr uint32_t kEventIndexEop = 5u << 8;
-constexpr uint32_t kDataSelLow32 = 1u << 29;
-constexpr uint32_t kIntSelAfterWrite = 2u << 24;
-
-// amdgpu pads every commit to this many dwords.
-constexpr uint64_t kRingAlignment = 256;
 
 // Where in the writeback page the CP writes its read pointer (64 bits) and fences land; the write
 // pointer poll address is set, as amdgpu sets it, though polling is off.
@@ -414,16 +385,8 @@ void Graphics::enableInterrupts() {
 }
 
 uint32_t Graphics::signal() {
-  auto fence = memory_.writeback.gpu + kFenceOffset;
-  emit(packet3(kOpReleaseMem, 6));
-  emit(kEopTcl1Action | kEopTcAction | kEopTcMetadataAction | kEopTcWriteback |
-       kEventCacheFlushAndInvalidateTs | kEventIndexEop);
-  emit(kDataSelLow32 | kIntSelAfterWrite);
-  emit(static_cast<uint32_t>(fence));
-  emit(static_cast<uint32_t>(fence >> 32));
-  emit(++fenceValue_);
-  emit(0);
-  emit(0);
+  releaseMem([&](uint32_t dword) { emit(dword); }, memory_.writeback.gpu + kFenceOffset,
+             ++fenceValue_);
   commit();
   return fenceValue_;
 }
