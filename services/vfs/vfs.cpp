@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -230,6 +231,18 @@ public:
     return nullptr;
   }
 
+  // Withdraws a point by name, which is how a link is found: it has no source.
+  bool withdrawName(const char *name) {
+    for (auto &point : points_) {
+      if (point.active && filesystem::sameName(point.name, name)) {
+        point.active = false;
+        changes_.record(point.name, ::ChangeKind::REMOVED);
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool withdraw(const std::string &source) {
     for (auto &point : points_) {
       if (point.active && (point.source == source)) {
@@ -324,6 +337,7 @@ public:
     std::string homeName;
     std::string homeSource;
     size_t homeFormat = 0;
+    size_t homeMatches = 0;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
@@ -357,6 +371,7 @@ public:
         homeName = point;
         homeSource = name;
         homeFormat = found.format;
+        ++homeMatches;
       }
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
@@ -380,12 +395,20 @@ public:
 
     // The link is published only once its target exists, so /Home is either writable or absent. A
     // link to a missing directory would fail one component later and report the wrong name.
-    if (!homeSource.empty() && co_await ensureHome(homeSource, homeFormat)) {
+    // Two volumes claiming the home identity are two copies of one person's files that have gone
+    // their own ways, and writing to either makes them differ further. Neither is chosen; both stay
+    // under /Volumes for the person to sort out.
+    if (homeMatches > 1) {
+      desktop::base::logError("%llu volumes claim the configured home %s; /%s is unavailable.",
+                              static_cast<unsigned long long>(homeMatches), homeVolume_.c_str(),
+                              kHomeMount);
+      homeRefused_ = true;
+    } else if (!homeSource.empty() && co_await ensureHome(homeSource, homeFormat)) {
       auto target = std::string("/") + kVolumesMount + "/" + homeName + "/" + kHomeDirectory;
       desktop::base::logInfo("/%s is %s.", kHomeMount, target.c_str());
       roots.push_back({kHomeMount, std::string(), 0, 0, false, std::move(target)});
       homeSource_ = homeSource;
-    } else if (!homeVolume_.empty()) {
+    } else if (!homeVolume_.empty() && !homeMatches) {
       desktop::base::logWarning("No volume matches the configured home %s; /%s is unavailable.",
                                 homeVolume_.c_str(), kHomeMount);
     }
@@ -614,8 +637,19 @@ private:
     desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
                            source.c_str(), formats_[found.format]->service.c_str());
 
-    if (!homeVolume_.empty() && homeSource_.empty() && (found.identifier == homeVolume_) &&
-        co_await ensureHome(source, found.format)) {
+    // A second volume with the home identity arriving while the first is in use is left under
+    // /Volumes: withdrawing /Home from under the running session would be worse than ignoring the
+    // newcomer.
+    auto isHome = !homeVolume_.empty() && (found.identifier == homeVolume_);
+    if (isHome && homeRefused_) {
+      desktop::base::logWarning("%s claims the configured home %s, which others also claimed; /%s "
+                                "stays unavailable.",
+                                source.c_str(), homeVolume_.c_str(), kHomeMount);
+    } else if (isHome && !homeSource_.empty()) {
+      desktop::base::logWarning("%s also claims the configured home %s; /%s stays on %s.",
+                                source.c_str(), homeVolume_.c_str(), kHomeMount,
+                                homeSource_.c_str());
+    } else if (isHome && co_await ensureHome(source, found.format)) {
       auto target = std::string("/") + kVolumesMount + "/" + pointName + "/" + kHomeDirectory;
       Mounts::Point home{kHomeMount, std::string(), 0, 0, false, std::move(target)};
       home.inode = nextInode_++;
@@ -629,11 +663,23 @@ private:
   }
 
   base::Async<bool> removeVolume(const std::string &source) {
-    if ((source == systemSource_) || (!homeSource_.empty() && (source == homeSource_))) {
-      desktop::base::logError("Essential volume %s disappeared; terminating the namespace.",
+    if (source == systemSource_) {
+      desktop::base::logError("The system volume %s disappeared; terminating the namespace.",
                               source.c_str());
       executor_.stop();
       co_return false;
+    }
+
+    // The link goes before the volume, so nothing walks /Home into a mount that is being withdrawn.
+    // Open files on the volume fail with kCanceled as on any removed volume, and watchers of paths
+    // under /Home see the link go and wait for it to return, which addVolume does when a volume
+    // with the home identity next appears.
+    if (!homeSource_.empty() && (source == homeSource_)) {
+      root_->withdrawName(kHomeMount);
+      homeSource_.clear();
+      desktop::base::logWarning("The home volume %s was removed; /%s is unavailable until it "
+                                "returns.",
+                                source.c_str(), kHomeMount);
     }
 
     const auto *point = volumes_->bySource(source);
@@ -846,6 +892,15 @@ private:
         homeVolume_ = home->get_string().c_str();
       }
 
+      // The build names its own data volume, but a machine's persistent home belongs to the
+      // machine, not to any build, so the boot command line can name another: home=<identity>, or
+      // home=none for no /Home. See library/commandline.md.
+      if (auto named = base::commandLineOption("home")) {
+        homeVolume_ = (*named == "none") ? std::string() : *named;
+        desktop::base::logInfo("The command line names the home volume: %s.",
+                               homeVolume_.empty() ? "none" : homeVolume_.c_str());
+      }
+
       for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
@@ -938,6 +993,10 @@ private:
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
   std::string homeSource_;
+
+  // Set when several volumes claimed the home identity at assembly. /Home is then not established
+  // for the rest of the boot, whichever of them comes or goes.
+  bool homeRefused_ = false;
   uint64_t volumeGeneration_ = 0;
   uint64_t nextDevice_ = kNamespaceDevice + 1;
   uint64_t nextInode_ = kNamespaceInode + 2;

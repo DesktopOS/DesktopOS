@@ -73,7 +73,7 @@ system volume is mounted, before the drivers the volume adds and before the
 initial program, and the Logger answers once the file is chosen and holds
 everything so far, so the file starts with the kernel's first line. New text is
 stored every second, at most 16 MiB per boot. A machine with no `/Home` keeps
-nothing.
+nothing, and removing the home volume stops keeping for the rest of the boot.
 
 The file is written on a thread of its own in the Logger,
 [keeper.cpp](logger/keeper.cpp), never on the executor's. Every program's first

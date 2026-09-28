@@ -124,7 +124,7 @@ Watcher watcher(executor, *display, {}, "system.display");
 Only the user file is followed. The schema and the system TOML are on the sealed `/Desktop`, so on a
 running system `/Home/Settings` is the only place a domain's values change. The file is followed from
 before it exists, through a `/Home/Settings` that has no directory for the domain yet and a `/Home`
-whose volume has not attached. A file appearing overrides the system values, a file removed falls
+whose volume has not attached or was removed. A file appearing overrides the system values, a file removed falls
 back to them, and a file replaced or rewritten is read again.
 
 The watcher is a [`vfs::PathWatch`](../services/files.md#following-a-path) with a settle delay of

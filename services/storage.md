@@ -166,10 +166,31 @@ receives its kernel and archive directly rather than off a disk. Raspberry Pi bo
 support is incomplete, and there is no combined installation image builder. See
 [kernel/boot.md](../kernel/boot.md).
 
-The read-only `system.boot` settings select the system and home volumes by
-identity; see [library/settings.md](../library/settings.md#read-only-domains). `/Home` is a VFS link
-to the configured volume's `Home` directory, also reachable under `/Volumes`.
-A missing home volume can establish the link when it later appears.
+## The system and home volumes
+
+The VFS mounts every recognized volume under `/Volumes`, writable as far as its
+device and format allow, and chooses two of them for particular roles. Both are
+named by identity (a volume's format-qualified UUID or serial) in the read-only
+`system.boot` settings the build writes into the boot archive; see
+[library/settings.md](../library/settings.md#read-only-domains).
+
+The **system volume** is mounted read-only at `/Desktop`. Exactly one volume must
+match its identity when the namespace is assembled, or the namespace stops. It
+cannot be removed or replaced while the system runs: losing it, or a second
+volume with its identity appearing, stops the namespace.
+
+The **home volume** is where `/Home` links, to the `Home` directory on it, which
+the VFS creates if absent. The build names its own data volume; `home=` on the
+boot command line names another, or none (see
+[library/commandline.md](../library/commandline.md)).
+
+- No match leaves `/Home` absent until a matching volume appears.
+- Several matches at assembly leave `/Home` absent for the rest of the boot, since
+  they are copies of one person's files that have diverged. A match appearing
+  while `/Home` is in use is left under `/Volumes`.
+- Removing the home volume withdraws `/Home` and the system carries on. Files open
+  on it fail with `kCanceled`, and a later volume with the home identity
+  establishes `/Home` again.
 
 ## Block cache and removable media
 
@@ -185,5 +206,5 @@ volume and namespace identities are monotonic within a boot.
 
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes
-are not sent to absent media. Removing the configured system or home source is
-unsupported: VFS logs the loss and exits. Non-USB buses are not rescanned.
+are not sent to absent media. What removing the system or home volume does is
+described [above](#the-system-and-home-volumes). Non-USB buses are not rescanned.
