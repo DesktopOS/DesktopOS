@@ -1147,6 +1147,7 @@ private:
 
     uint32_t expected[2] = {0, 0};
     std::optional<unsigned> mappedPage;
+    bool allPassed = true;
     for (size_t index = 0; index < std::size(kSubmissionRounds); ++index) {
       const auto &round = kSubmissionRounds[index];
       if (mappedPage != round.page) {
@@ -1160,59 +1161,121 @@ private:
         mappedPage = round.page;
       }
 
-      auto value = 0x5b000000u | static_cast<uint32_t>(index + 1);
-      auto offset = index * kIndirectStride;
-      auto *at = indirect->cpu() + offset;
-      uint32_t dwords = 0;
-      pm4::writeData([&](uint32_t dword) { write32(at + 4 * dwords++, dword); }, target, value);
-      publish();
-
       auto *name = round.graphics ? "the graphics ring" : "the compute queue";
       auto &submitter = round.graphics ? *gfxSubmitter_ : *computeSubmitter_;
       auto &counted = round.graphics ? endOfPipes_ : computeEndOfPipes_;
       auto timeline = round.graphics ? kGfxTimeline : kComputeTimeline;
-      auto before = counted.count;
+      // Writes an indirect buffer in slot `slot` that stores `value` at the target, submits it,
+      // waits for it and reads both pages. Not completed if it was refused or never reported.
+      struct Outcome {
+        bool completed = false;
+        bool flushed = false;
+        uint32_t found[2] = {0, 0};
+        long long micros = 0;
+      };
+      auto run = [&](size_t slot, uint32_t value) -> base::Async<Outcome> {
+        auto offset = slot * kIndirectStride;
+        auto *at = indirect->cpu() + offset;
+        uint32_t dwords = 0;
+        pm4::writeData([&](uint32_t dword) { write32(at + 4 * dwords++, dword); }, target, value);
+        publish();
+
+        Outcome outcome;
+        auto before = counted.count;
+        base::logSync();
+        auto submitted = std::chrono::steady_clock::now();
+        auto result = submitter.submit(context, timeline, indirectAddress + offset, dwords);
+        if (result.refused != Submitter::Refused::kNone) {
+          base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+          co_return outcome;
+        }
+        auto arrived = co_await waitForMore(counted, before);
+        auto reported = context.progress().completed[timeline];
+        outcome.completed = arrived && (reported == result.sequence);
+        outcome.flushed = result.flushed;
+        outcome.found[0] = read32(pages[0]->cpu());
+        outcome.found[1] = read32(pages[1]->cpu());
+        outcome.micros =
+            std::chrono::duration_cast<std::chrono::microseconds>(counted.last - submitted).count();
+        if (!outcome.completed) {
+          base::logError("  Sequence %u on timeline %u: interrupt %s, progress page reports %u.",
+                         result.sequence, timeline, arrived ? "arrived" : "missing", reported);
+        }
+        co_return outcome;
+      };
+
+      auto value = 0x5b000000u | static_cast<uint32_t>(index + 1);
       base::logInfo("Submission %zu: %s runs an indirect buffer in VMID %u writing %x to GPU %llx, "
                     "mapped to page %u.",
                     index + 1, name, context.vmid(), value, static_cast<unsigned long long>(target),
                     round.page);
-      base::logSync();
-      auto submitted = std::chrono::steady_clock::now();
-      auto result = submitter.submit(context, timeline, indirectAddress + offset, dwords);
-      if (result.refused != Submitter::Refused::kNone) {
-        base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+      auto outcome = co_await run(index, value);
+      expected[round.page] = value;
+      if (!outcome.completed) {
+        if (round.graphics) {
+          reportGraphics(*gfx_);
+        } else {
+          reportCompute(*compute_);
+        }
         co_return false;
       }
-      auto arrived = co_await waitForMore(counted, before);
-      auto reported = context.progress().completed[timeline];
-      uint32_t found[2] = {read32(pages[0]->cpu()), read32(pages[1]->cpu())};
-      expected[round.page] = value;
 
-      auto passed = arrived && (reported == result.sequence) && (found[0] == expected[0]) &&
-                    (found[1] == expected[1]) && (result.flushed == round.flush);
-      auto micros =
-          std::chrono::duration_cast<std::chrono::microseconds>(counted.last - submitted).count();
-      if (passed) {
-        base::logInfo("  Sequence %u on timeline %u completed %lld us after submission, %s a VM "
-                      "flush; the pages read %x and %x.",
-                      result.sequence, timeline, static_cast<long long>(micros),
-                      result.flushed ? "with" : "without", found[0], found[1]);
+      auto landed = (outcome.found[0] == expected[0]) && (outcome.found[1] == expected[1]);
+      if (landed && (outcome.flushed == round.flush)) {
+        base::logInfo("  Completed %lld us after submission, %s a VM flush; the pages read %x and "
+                      "%x.",
+                      outcome.micros, outcome.flushed ? "with" : "without", outcome.found[0],
+                      outcome.found[1]);
+        continue;
+      }
+      allPassed = false;
+      base::logError("  Completed %s a VM flush (expected %s); the pages read %x and %x, expected "
+                     "%x and %x.",
+                     outcome.flushed ? "with" : "without", round.flush ? "with" : "without",
+                     outcome.found[0], outcome.found[1], expected[0], expected[1]);
+      if (landed) {
         continue;
       }
 
-      base::logError("  Sequence %u on timeline %u (%s a VM flush): interrupt %s, progress page "
-                     "reports %u; the pages read %x and %x, expected %x and %x.",
-                     result.sequence, timeline, result.flushed ? "with" : "without",
-                     arrived ? "arrived" : "missing", reported, found[0], found[1], expected[0],
-                     expected[1]);
-      if (round.graphics) {
-        reportGraphics(*gfx_);
-      } else {
-        reportCompute(*compute_);
+      // Which translation the value went through, and whether another flush fixes it: the ring's
+      // own again, then the driver's through its registers with none from the ring.
+      auto registers = [this](const Register &reg, uint32_t engine) {
+        return read(Register{reg.block, reg.segment, reg.offset - 17 + engine, reg.name});
+      };
+      base::logError("  Target PTE %016llx; page 0 at physical %llx, page 1 at %llx. Invalidation "
+                     "engines' request/acknowledge: 0 %08x/%08x, 1 %08x/%08x, 17 %08x/%08x.",
+                     static_cast<unsigned long long>(context.entry(target)),
+                     static_cast<unsigned long long>(pages[0]->physical(0)),
+                     static_cast<unsigned long long>(pages[1]->physical(0)),
+                     registers(kGcInvalidateEng17Req, 0), registers(kGcInvalidateEng17Ack, 0),
+                     registers(kGcInvalidateEng17Req, 1), registers(kGcInvalidateEng17Ack, 1),
+                     registers(kGcInvalidateEng17Req, 17), registers(kGcInvalidateEng17Ack, 17));
+      memcpy(expected, outcome.found, sizeof(expected));
+
+      submitter.forget(context.vmid());
+      auto retry = co_await run(std::size(kSubmissionRounds), value | 0x100);
+      base::logError("  Again with another flush from the ring (%s): the pages read %x and %x.",
+                     retry.flushed ? "flushed" : "not flushed", retry.found[0], retry.found[1]);
+      if (!retry.completed) {
+        co_return false;
       }
-      co_return false;
+      memcpy(expected, retry.found, sizeof(expected));
+
+      auto flushed = context.flush();
+      auto direct = co_await run(std::size(kSubmissionRounds) + 1, value | 0x200);
+      base::logError("  Again after the driver's own flush (%s), with %s from the ring: the pages "
+                     "read %x and %x.",
+                     flushed ? "acknowledged" : "not acknowledged", direct.flushed ? "one" : "none",
+                     direct.found[0], direct.found[1]);
+      if (!direct.completed) {
+        co_return false;
+      }
+      memcpy(expected, direct.found, sizeof(expected));
     }
 
+    if (!allPassed) {
+      co_return false;
+    }
     base::logInfo("The kernel rings ran %zu indirect buffers in VMID %u and reported each on the "
                   "context's progress page.",
                   std::size(kSubmissionRounds), context.vmid());

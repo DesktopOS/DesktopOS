@@ -45,6 +45,9 @@ public:
   // must outlive it.
   void retire();
 
+  // Has the next submission in `vmid` flush it whether or not its tables changed.
+  void forget(uint32_t vmid) { flushed_[vmid] = 0; }
+
   // Submissions not yet retired.
   size_t pending() const { return pending_.size(); }
 

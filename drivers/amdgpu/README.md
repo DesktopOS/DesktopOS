@@ -379,8 +379,12 @@ flush requested the invalidation with one `WRITE_DATA` and awaited it with a sep
 acknowledgement read just after a request can still be the previous invalidation's,
 which is why amdgpu's own register flush reads the request back before polling. The
 laptop's CP firmware (ME `a7`, PFP `c3`, MEC `1d8`, each feature version 54) is new
-enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead, which the next
-build uses.
+enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead. With it
+(commit `c932ed91`) the result was the same: round 3's value went to the old page. When a
+round's value lands in the wrong page, the check now logs the target's page table entry,
+both pages' physical addresses and invalidation engines 0, 1 and 17's registers, reruns
+the buffer after another flush from the ring and then after the driver's own register
+flush, and goes on to the remaining rounds.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
