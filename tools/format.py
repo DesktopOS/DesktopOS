@@ -40,8 +40,11 @@ VENDORED = (
 )
 
 # Individual vendored files inside otherwise first-party directories, where a
-# directory entry above would also exclude first-party neighbours. None at present.
-VENDORED_FILES: tuple[str, ...] = ()
+# directory entry above would also exclude first-party neighbors.
+VENDORED_FILES: tuple[str, ...] = (
+    # Linux's amdgpu clear-state table, MIT licensed; see drivers/amdgpu/README.md.
+    "drivers/amdgpu/clearstate_gfx9.h",
+)
 
 C_FAMILY = (".c", ".cc", ".cpp", ".h", ".hpp", ".ipp", ".inl")
 C_SOURCES = (".c", ".cc", ".cpp")

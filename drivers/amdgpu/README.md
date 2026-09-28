@@ -10,7 +10,8 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
 what it is running, reads the firmware the PSP will load, maps the carve-out, starts
 the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
-memory, then takes SDMA's interrupts through the IH. On binding it:
+memory, takes SDMA's interrupts through the IH, then starts the CP's graphics ring and
+takes its end-of-pipe interrupts. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -59,7 +60,7 @@ memory, then takes SDMA's interrupts through the IH. On binding it:
    address reaches memory untranslated; the L1 TLB and L2 cache on; and context 0 over a
    2 MiB GART range at GPU address zero whose one-page table maps nothing, so a stray
    access faults to a default page in the carve-out. It then flushes VMID 0's
-   translations. The GFXHUB is not programmed. See [hub.cpp](hub.cpp).
+   translations. See [hub.cpp](hub.cpp), which serves both hubs.
 10. Sends the SMU `PowerUpSdma`, writes amdgpu's golden SDMA settings, unhalts the
     engine and starts its graphics queue on a 4 KiB ring with read pointer writeback,
     as `sdma_v4_0_start` does. There is no doorbell: the driver moves the
@@ -80,11 +81,39 @@ memory, then takes SDMA's interrupts through the IH. On binding it:
     followed by a `TRAP` packet, waiting up to a second for each trap's entry before the
     next. It logs how long each took from submission to the pump taking the entry, which
     the pump timestamps, and on a timeout whether the fence was written and the IH's
-    pointers and status. Entries other than SDMA's trap are logged, the first sixteen
-    only.
+    pointers and status. Entries other than those the checks wait for are logged, the
+    first sixteen only.
+13. Once SDMA's traps have arrived, starts the graphics engines in `gfx_v9_0_hw_init`'s
+    order ([gfx.cpp](gfx.cpp)), calling `logSync` before each step:
+    - the GFXHUB's VMID 0, set up as the MMHUB's was;
+    - amdgpu's golden graphics settings, the GRBM read timeout and VMID 0's shader
+      memory configuration;
+    - the RLC restarted as `gfx_v9_0_rlc_resume` does: stopped, then given its
+      clear-state buffer (amdgpu's `gfx9_cs_data`, 3616 bytes), its save/restore
+      machine, the CE, PFP, ME, MEC and MEC2 jump tables, the power-gating delays and
+      the load balancing amdgpu enables on Raven, and started. Firmware leaves
+      graphics power gating on (`RLC_PG_CNTL` 1), so the RLC may need all of it once
+      running; the driver leaves gating as firmware set it;
+    - the CP halted, a 16 KiB `CP_RB0` ring started without a doorbell, the CE, PFP
+      and ME unhalted, and the clear state submitted as `gfx_v9_0_cp_gfx_start` does.
+      The compute micro engines stay halted, so amdgpu's kernel interface queue and
+      compute queues are not set up.
 
-SDMA's ring and writeback page, the page table, default page, fill buffer and the IH's
-ring and writeback share the 4 MiB below the PSP's region with the PSP's structures.
+    It then runs amdgpu's ring test, a `SET_UCONFIG_REG` packet writing
+    `SCRATCH_REG0`, enables the CP's end-of-pipe interrupt and its privileged-register,
+    privileged-instruction and bad-opcode interrupts, and has the ring write three
+    `RELEASE_MEM` fences, each raising an end-of-pipe interrupt, checked as SDMA's
+    traps are. A failure logs the ring's pointers, the CP's and RLC's status and the
+    GFXHUB's last fault. Raven2 is refused, since its RLC also needs a save/restore
+    list the driver does not build.
+
+SDMA's ring and writeback page, the page table and default page both hubs share, the
+fill buffer, the IH's ring and writeback, and the RLC's and CP's buffers share the 4 MiB
+below the PSP's region with the PSP's structures.
+
+[clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
+changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
+It is listed in `tools/format.py`'s `VENDORED_FILES`.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -180,6 +209,15 @@ amdgpu set up the IH's ring 0 before its first PSP command: 256 KiB at bus addre
 snooped, read pointer re-arm, write pointer writeback and overflow detection), with its
 read pointer doorbell on, and `INTERRUPT_CNTL` left `00000000`.
 
+amdgpu started the graphics engines before SDMA, the reverse of this driver. It found
+the RLC running (`RLC_CNTL` 1) once the PSP had loaded it, with graphics power gating
+enabled (`RLC_PG_CNTL` 1) and the RLC controlling it (`PWR_MISC_CNTL_STATUS` 5). It
+stopped the RLC, gave it a 904-dword clear-state buffer at GPU `f4009fa000` and jump
+tables at `f4009c0000`, and restarted it. It then set up its kernel interface queue on
+the second MEC before the graphics ring, which it placed in the GART (`CP_RB0_BASE`
+`000024b0`, 8 KiB, `CP_RB0_CNTL` `0000080a`), and unhalted both. Its first graphics ring
+test, writing `SCRATCH_REG0`, took about 60 polls.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -213,8 +251,11 @@ against the trace:
 4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
    each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,
    with the IH's ring in the carve-out rather than system memory.
-5. **The graphics engines.** The GFXHUB set up like the MMHUB, the RLC started, and
-   the graphics ring and one compute queue each completing an end-of-pipe fence.
+5. **The graphics engines.** The graphics ring is written, not yet run on hardware;
+   see [Current behavior](#current-behavior). If the ring test times out, the RLC
+   restart is the first suspect, since it is the largest part and the CP depends on
+   it. One compute queue completing an end-of-pipe fence is next, which needs the
+   MEC unhalted and a queue's registers programmed.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS

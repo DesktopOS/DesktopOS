@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "firmware.h"
+#include "gfx.h"
 #include "hub.h"
 #include "ih.h"
 #include "psp.h"
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <pci/pci.h>
@@ -41,8 +43,9 @@
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
-// firmware left it in, has the PSP load the engines' firmware, checks that SDMA runs, and takes its
-// interrupts through the IH; see README.md for the bring-up plan.
+// firmware left it in, has the PSP load the engines' firmware, checks that SDMA runs, takes its
+// interrupts through the IH, and starts the CP's graphics ring; see README.md for the bring-up
+// plan.
 namespace desktop::amdgpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -94,7 +97,8 @@ constexpr size_t kProbeBytes = 64;
 // sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MiB, where
 // amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MiB
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
-// page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the buffer SDMA
+// page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the RLC's
+// clear-state buffer and jump tables; the CP's graphics ring and writeback page; the buffer SDMA
 // fills; and the firmware staging area.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
@@ -108,6 +112,11 @@ constexpr uint64_t kSdmaWritebackOffset = 0x6000;
 constexpr uint64_t kIhWritebackOffset = 0x7000;
 constexpr uint64_t kIhRingOffset = 0x40000;
 constexpr size_t kIhRingSize = 0x10000;
+constexpr uint64_t kClearStateOffset = 0x8000;
+constexpr uint64_t kGfxWritebackOffset = 0x9000;
+constexpr uint64_t kGfxRingOffset = 0x50000;
+constexpr size_t kGfxRingSize = 0x4000;
+constexpr uint64_t kJumpTableOffset = 0x60000;
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -116,19 +125,22 @@ constexpr size_t kFillSize = 0x10000;
 constexpr uint32_t kFillPattern = 0xa5c3e1f0;
 constexpr uint32_t kFillGuard = 0x5a5a5a5a;
 
-// soc15_ih_clientid.h's SDMA0 client and irqsrcs_sdma0_4_0.h's trap, the IH entry an SDMA TRAP
-// packet produces.
+// The IH entries the checks wait for (soc15_ih_clientid.h, irqsrcs_sdma0_4_0.h, irqsrcs_gfx_9_0.h):
+// SDMA's trap, and the CP's end-of-pipe interrupt.
 constexpr uint8_t kClientSdma0 = 0x08;
 constexpr uint8_t kSourceSdmaTrap = 224;
+constexpr uint8_t kClientGrbmCp = 0x14;
+constexpr uint8_t kSourceCpEndOfPipe = 181;
 
-// The interrupt check: how many fences with traps SDMA writes one after another, each waited for
-// before the next so that every one needs the vector re-armed, and how long each may take. The wait
-// polls the count the pump keeps, so its granularity is the poll's.
-constexpr unsigned kTrapRounds = 3;
-constexpr auto kTrapTimeout = std::chrono::seconds(1);
-constexpr uint64_t kTrapPollMicroseconds = 1000;
+// The interrupt checks: how many fences with interrupts an engine writes one after another, each
+// waited for before the next so that every one needs the vector re-armed, and how long each may
+// take. The wait polls the count the pump keeps, so its granularity is the poll's; the reported
+// latency is the pump's timestamp and does not depend on it.
+constexpr unsigned kInterruptRounds = 3;
+constexpr auto kInterruptTimeout = std::chrono::seconds(1);
+constexpr uint64_t kInterruptPollMicroseconds = 1000;
 
-// How many IH entries the pump logs whole, in case something other than SDMA floods the ring.
+// How many IH entries the pump logs whole, in case something unexpected floods the ring.
 constexpr unsigned kLoggedEntries = 16;
 
 // Where firmware is copied for the PSP to read, in the same 4 MiB, and how much room it has. The
@@ -565,9 +577,10 @@ private:
                   static_cast<unsigned long long>(memory.gpu),
                   static_cast<unsigned long long>(memory.gpu + memory.size - 1));
     base::logSync();
-    hub_.emplace(mmio_);
+    hub_.emplace(mmio_, kMmhub);
     auto &hub = *hub_;
-    hub.enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage);
+    hub.enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage,
+                           &variant() == &kRaven2);
     if (!hub.flush()) {
       base::logError("The MMHUB did not acknowledge a TLB flush.");
       return false;
@@ -682,13 +695,15 @@ private:
       dump(*reg);
     }
 
+    work_ = work;
     executor_.spawn(pump());
     executor_.spawn(checkInterrupts());
     co_return true;
   }
 
-  // Takes every IH entry after each interrupt. SDMA traps are counted for the check; anything else
-  // is logged, up to kLoggedEntries entries in all, since nothing else is expected yet.
+  // Takes every IH entry after each interrupt. SDMA traps and CP end-of-pipe interrupts are counted
+  // for the checks; anything else is logged, up to kLoggedEntries entries in all, since nothing
+  // else is expected yet.
   base::Task pump() {
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_.handle());
@@ -702,12 +717,16 @@ private:
       InterruptRing::Entry entry;
       while (ih_->take(entry)) {
         ++entries_;
-        auto trap = (entry.client == kClientSdma0) && (entry.source == kSourceSdmaTrap);
-        if (trap) {
-          ++traps_;
-          lastTrap_ = std::chrono::steady_clock::now();
+        auto *counted = ((entry.client == kClientSdma0) && (entry.source == kSourceSdmaTrap))
+                            ? &sdmaTraps_
+                        : ((entry.client == kClientGrbmCp) && (entry.source == kSourceCpEndOfPipe))
+                            ? &endOfPipes_
+                            : nullptr;
+        if (counted) {
+          ++counted->count;
+          counted->last = std::chrono::steady_clock::now();
         }
-        if (!trap && (logged_ < kLoggedEntries)) {
+        if (!counted && (logged_ < kLoggedEntries)) {
           ++logged_;
           base::logInfo("IH entry: client %u, source %u, ring %u, VMID %u, PASID %u, data %08x "
                         "%08x %08x %08x.",
@@ -725,49 +744,185 @@ private:
     }
   }
 
-  // Has SDMA write kTrapRounds fences with traps, waiting for each trap's interrupt before the
-  // next, and reports how long each took from submission to the pump seeing it.
-  base::Task checkInterrupts() {
-    auto &sdma = *sdma_;
-    sdma.enableTrap();
-    auto timer = base::Timer::create();
+  // How many of one kind of IH entry the pump has taken, and when it took the last.
+  struct Counted {
+    uint64_t count = 0;
+    std::chrono::steady_clock::time_point last;
+  };
 
-    for (unsigned round = 1; round <= kTrapRounds; ++round) {
-      auto before = traps_;
-      base::logInfo("Having SDMA raise trap %u of %u.", round, kTrapRounds);
+  // Has an engine write kInterruptRounds fences, each followed by an interrupt, waiting for each
+  // interrupt's entry before the next, and reports how long each took from submission to the pump
+  // taking it. On a timeout, reports whether the fence was written, the IH's state and `report`'s.
+  base::Async<bool> checkRounds(const char *engine, const char *interrupt, Counted &counted,
+                                std::function<uint32_t()> submit,
+                                std::function<bool(uint32_t)> signalled,
+                                std::function<void()> report) {
+    auto timer = base::Timer::create();
+    for (unsigned round = 1; round <= kInterruptRounds; ++round) {
+      auto before = counted.count;
+      base::logInfo("Having %s raise %s %u of %u.", engine, interrupt, round, kInterruptRounds);
       base::logSync();
       auto submitted = std::chrono::steady_clock::now();
-      auto value = sdma.signal();
+      auto value = submit();
 
-      auto deadline = submitted + kTrapTimeout;
-      while ((traps_ == before) && (std::chrono::steady_clock::now() < deadline)) {
-        timer.set(kSystemCallTimerRelative, kTrapPollMicroseconds);
+      auto deadline = submitted + kInterruptTimeout;
+      while ((counted.count == before) && (std::chrono::steady_clock::now() < deadline)) {
+        timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
         (void)co_await base::Awaitable(executor_, timer.handle());
       }
 
-      if (traps_ == before) {
-        base::logError("No trap arrived: the fence %s written; %llu interrupts and %llu entries so "
-                       "far.",
-                       sdma.signalled(value) ? "was" : "was not",
+      if (counted.count == before) {
+        base::logError("No %s arrived from %s: the fence %s written; %llu interrupts and %llu "
+                       "entries so far.",
+                       interrupt, engine, signalled(value) ? "was" : "was not",
                        static_cast<unsigned long long>(interrupts_),
                        static_cast<unsigned long long>(entries_));
         base::logError("  IH write pointer %x written back, %08x in its register; read pointer %x",
                        ih_->writtenBackWritePointer(), read(kIhRbWptr), ih_->readPointer());
-        for (const auto *reg : {&kIhRbCntl, &kIhRbRptr, &kIhStatus, &kSdmaCntl, &kSdmaStatus}) {
+        for (const auto *reg : {&kIhRbCntl, &kIhRbRptr, &kIhStatus}) {
           dump(*reg);
         }
-        co_return;
+        report();
+        co_return false;
       }
 
       auto micros =
-          std::chrono::duration_cast<std::chrono::microseconds>(lastTrap_ - submitted).count();
-      base::logInfo("Trap %u arrived %lld us after submission; the fence %s written.", round,
-                    static_cast<long long>(micros), sdma.signalled(value) ? "was" : "was not");
+          std::chrono::duration_cast<std::chrono::microseconds>(counted.last - submitted).count();
+      base::logInfo("%s %u from %s arrived %lld us after submission; the fence %s written.",
+                    interrupt, round, engine, static_cast<long long>(micros),
+                    signalled(value) ? "was" : "was not");
     }
 
-    base::logInfo("SDMA raised %u traps through the IH and MSI-X; %llu interrupts, %llu entries.",
-                  kTrapRounds, static_cast<unsigned long long>(interrupts_),
+    base::logInfo("%s raised %u of %s through the IH and MSI-X; %llu interrupts, %llu entries "
+                  "so far.",
+                  engine, kInterruptRounds, interrupt, static_cast<unsigned long long>(interrupts_),
                   static_cast<unsigned long long>(entries_));
+    co_return true;
+  }
+
+  // SDMA's traps first, since they need only what is already running; then the graphics engines,
+  // started now, and their end-of-pipe interrupts.
+  base::Task checkInterrupts() {
+    auto &sdma = *sdma_;
+    sdma.enableTrap();
+    auto sdmaWorks = co_await checkRounds(
+        "SDMA", "trap", sdmaTraps_, [&sdma] { return sdma.signal(); },
+        [&sdma](uint32_t value) { return sdma.signalled(value); },
+        [this] {
+          for (const auto *reg : {&kSdmaCntl, &kSdmaStatus}) {
+            dump(*reg);
+          }
+        });
+    if (!sdmaWorks || !startGraphics()) {
+      co_return;
+    }
+
+    auto &gfx = *gfx_;
+    gfx.enableInterrupts();
+    co_await checkRounds(
+        "the CP", "end-of-pipe interrupt", endOfPipes_, [&gfx] { return gfx.signal(); },
+        [&gfx](uint32_t value) { return gfx.signalled(value); },
+        [this, &gfx] { reportGraphics(gfx); });
+  }
+
+  // gfx_v9_0_hw_init's order, less the compute queues: the GFXHUB set up as the MMHUB was, the
+  // golden settings and constants, the RLC restarted, and the graphics ring started and tested.
+  // Each step that can hang is synced first. Raven2 is refused, since its RLC also needs a
+  // save/restore list this driver does not build. True if the ring test passed.
+  bool startGraphics() {
+    if (&variant() == &kRaven2) {
+      base::logWarning("Not starting the graphics engines: Raven2's RLC save/restore list is not "
+                       "supported.");
+      return false;
+    }
+
+    auto memory = frameBuffer();
+    base::logInfo("Enabling the GFXHUB's system aperture.");
+    base::logSync();
+    gfxHub_.emplace(mmio_, kGfxhub);
+    gfxHub_->enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1,
+                                carveOut(work_ + kPageTableOffset, kPspPage),
+                                carveOut(work_ + kDefaultPageOffset, kPspPage), false);
+    if (!gfxHub_->flush()) {
+      base::logError("The GFXHUB did not acknowledge a TLB flush.");
+      return false;
+    }
+
+    Graphics::Memory gfxMemory{
+        .ring = carveOut(work_ + kGfxRingOffset, kGfxRingSize),
+        .writeback = carveOut(work_ + kGfxWritebackOffset, kPspPage),
+        .clearState = carveOut(work_ + kClearStateOffset, kPspPage),
+        .jumpTable = carveOut(work_ + kJumpTableOffset, Graphics::kJumpTableSize),
+    };
+    gfx_.emplace(mmio_, gfxMemory);
+    auto &gfx = *gfx_;
+    base::logInfo("Writing the graphics golden settings.");
+    base::logSync();
+    gfx.configure(false);
+
+    std::vector<std::span<const uint8_t>> tables;
+    for (const auto *name : {"ce", "pfp", "me", "mec", "mec2"}) {
+      const auto *file = findFirmware(name);
+      if (!file) {
+        base::logError("Not starting the RLC: %s's firmware was not read.", name);
+        return false;
+      }
+      auto offset = size_t{file->word(kCpJumpTableOffset)} * 4;
+      auto size = size_t{file->word(kCpJumpTableSize)} * 4;
+      auto table = file->slice(file->ucodeOffset() + offset, size);
+      if (table.empty()) {
+        base::logError("Not starting the RLC: %s's jump table is outside its file.", name);
+        return false;
+      }
+      tables.push_back(table);
+    }
+
+    base::logInfo("Restarting the RLC with a %zu-byte clear state at GPU %llx.",
+                  Graphics::clearStateSize(),
+                  static_cast<unsigned long long>(gfxMemory.clearState.gpu));
+    for (const auto *reg : {&kRlcCntl, &kGcRlcPgCntl, &kGcRlcGpmStat, &kPwrMiscCntlStatus}) {
+      dump(*reg);
+    }
+    base::logSync();
+    if (!gfx.startRlc(tables)) {
+      base::logError("Not starting the RLC: the jump tables or clear state do not fit.");
+      return false;
+    }
+
+    base::logInfo("RLC started. Starting the graphics ring at GPU %llx.",
+                  static_cast<unsigned long long>(gfxMemory.ring.gpu));
+    for (const auto *reg :
+         {&kRlcCntl, &kGcRlcPgCntl, &kGcRlcGpmStat, &kCpMeCntl, &kCpMecCntl, &kGrbmStatus}) {
+      dump(*reg);
+    }
+    base::logSync();
+    gfx.startRing();
+
+    base::logInfo("Graphics ring started. Writing SCRATCH_REG0 through it.");
+    base::logSync();
+    if (!gfx.testRing()) {
+      base::logError("The CP did not write SCRATCH_REG0.");
+      reportGraphics(gfx);
+      return false;
+    }
+
+    base::logInfo("The CP wrote SCRATCH_REG0.");
+    return true;
+  }
+
+  void reportGraphics(const Graphics &gfx) const {
+    base::logError("  read pointer %llx (written back %llx), write pointer %llx",
+                   static_cast<unsigned long long>(gfx.readPointer()),
+                   static_cast<unsigned long long>(gfx.writtenBackReadPointer()),
+                   static_cast<unsigned long long>(gfx.writePointer()));
+    for (const auto *reg :
+         {&kGrbmStatus, &kGrbmStatus2, &kGcCpStat, &kGcCpBusyStat, &kGcCpCpfStatus, &kCpMeCntl,
+          &kRlcCntl, &kGcRlcGpmStat, &kGcRlcPgCntl, &kGcScratchReg0}) {
+      dump(*reg);
+    }
+    auto fault = gfxHub_->lastFault();
+    base::logError("  GFXHUB fault status %08x at GPU %llx", fault.status,
+                   static_cast<unsigned long long>(fault.address));
   }
 
   void reportSdma(const Sdma &sdma, const MemoryHub &hub) const {
@@ -882,15 +1037,19 @@ private:
   base::Vmar carveOutMapping_;
   volatile uint8_t *carveOut_ = nullptr;
   std::optional<MemoryHub> hub_;
+  std::optional<MemoryHub> gfxHub_;
+  std::optional<Graphics> gfx_;
+  // Where the driver's structures start in the carve-out; see kTmrSize.
+  uint64_t work_ = 0;
   std::optional<Sdma> sdma_;
   std::optional<InterruptRing> ih_;
   base::Interrupt interrupt_;
   // Counted by the pump for the check.
   uint64_t interrupts_ = 0;
   uint64_t entries_ = 0;
-  uint64_t traps_ = 0;
+  Counted sdmaTraps_;
+  Counted endOfPipes_;
   unsigned logged_ = 0;
-  std::chrono::steady_clock::time_point lastTrap_;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;

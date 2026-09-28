@@ -14,7 +14,7 @@
 // byte offset in the register BAR is four times the sum. Only registers this driver uses are here.
 namespace desktop::amdgpu {
 
-enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys };
+enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr };
 
 struct Register {
   Block block;
@@ -33,6 +33,7 @@ struct IpBases {
   uint32_t mp1[1];
   uint32_t sdma0[1];
   uint32_t osssys[1];
+  uint32_t pwr[1];
 };
 
 inline constexpr IpBases kVega10Bases{
@@ -43,6 +44,7 @@ inline constexpr IpBases kVega10Bases{
     .mp1 = {0x00016000},
     .sdma0 = {0x00001260},
     .osssys = {0x000010A0},
+    .pwr = {0x00016A00},
 };
 
 inline size_t byteOffset(const IpBases &bases, const Register &reg) {
@@ -68,6 +70,9 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kOsssys:
     base = bases.osssys[reg.segment];
+    break;
+  case Block::kPwr:
+    base = bases.pwr[reg.segment];
     break;
   }
   return (size_t{base} + reg.offset) * 4;
@@ -96,11 +101,37 @@ public:
 
   size_t size() const { return size_; }
 
+  // A register's index in dwords from the start of the BAR, as packets that write registers name
+  // it.
+  uint32_t index(const Register &reg) const {
+    return static_cast<uint32_t>(byteOffset(*bases_, reg) / 4);
+  }
+
+  // Replaces the bits in `clear` with `set`, reading only when some bits are kept.
+  void modify(const Register &reg, uint32_t clear, uint32_t set) const {
+    write(reg, ((clear == 0xffffffff) ? 0 : (read(reg) & ~clear)) | set);
+  }
+
 private:
   volatile uint8_t *base_ = nullptr;
   size_t size_ = 0;
   const IpBases *bases_ = nullptr;
 };
+
+// One of amdgpu's golden settings: the bits of a register to replace, and their values.
+struct Golden {
+  const Register *reg;
+  uint32_t mask;
+  uint32_t value;
+};
+
+// soc15_program_register_sequence: a full mask writes the value whole; otherwise only the masked
+// bits of the value are merged in.
+template <size_t count> void programGolden(const Mmio &mmio, const Golden (&settings)[count]) {
+  for (const auto &golden : settings) {
+    mmio.modify(*golden.reg, golden.mask, golden.value & golden.mask);
+  }
+}
 
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
@@ -124,6 +155,152 @@ inline constexpr Register kGbAddrConfig{Block::kGc, 0, 0x063e, "GB_ADDR_CONFIG"}
 inline constexpr Register kGcMcVmFbOffset{Block::kGc, 0, 0x096b, "MC_VM_FB_OFFSET"};
 inline constexpr Register kRlcCntl{Block::kGc, 1, 0x4c00, "RLC_CNTL"};
 
+// More of GC 9.1 (gc_9_1_offset.h, gc_9_1_sh_mask.h), for the graphics engines; CP_DEBUG is from
+// gc_9_0_offset.h, which gc_9_1_offset.h leaves out.
+// Golden settings (golden_settings_gc_9_1, _rv1, _rv2 and _9_x_common in gfx_v9_0.c).
+inline constexpr Register kGcCbHwControl{Block::kGc, 0, 0x0680, "CB_HW_CONTROL"};
+inline constexpr Register kGcCbHwControl2{Block::kGc, 0, 0x0682, "CB_HW_CONTROL_2"};
+inline constexpr Register kGcCbHwControl3{Block::kGc, 0, 0x0683, "CB_HW_CONTROL_3"};
+inline constexpr Register kGcCbDccConfig{Block::kGc, 0, 0x0688, "CB_DCC_CONFIG"};
+inline constexpr Register kGcCpcUtcl1Cntl{Block::kGc, 0, 0x103d, "CPC_UTCL1_CNTL"};
+inline constexpr Register kGcCpfUtcl1Cntl{Block::kGc, 0, 0x103e, "CPF_UTCL1_CNTL"};
+inline constexpr Register kGcCpgUtcl1Cntl{Block::kGc, 0, 0x103c, "CPG_UTCL1_CNTL"};
+inline constexpr Register kGcDbDebug2{Block::kGc, 0, 0x060d, "DB_DEBUG2"};
+inline constexpr Register kGcGbGpuId{Block::kGc, 0, 0x0640, "GB_GPU_ID"};
+inline constexpr Register kGcGbAddrConfigRead{Block::kGc, 0, 0x0642, "GB_ADDR_CONFIG_READ"};
+inline constexpr Register kGcIaUtcl1Cntl{Block::kGc, 0, 0x0246, "IA_UTCL1_CNTL"};
+inline constexpr Register kGcPaScBinnerEventCntl3{Block::kGc, 0, 0x02cf,
+                                                  "PA_SC_BINNER_EVENT_CNTL_3"};
+inline constexpr Register kGcPaScEnhance{Block::kGc, 0, 0x02fc, "PA_SC_ENHANCE"};
+inline constexpr Register kGcPaScEnhance1{Block::kGc, 0, 0x02fd, "PA_SC_ENHANCE_1"};
+inline constexpr Register kGcPaScLineStippleState{Block::kGc, 1, 0x2281,
+                                                  "PA_SC_LINE_STIPPLE_STATE"};
+inline constexpr Register kGcPaScModeCntl1{Block::kGc, 1, 0x0293, "PA_SC_MODE_CNTL_1"};
+inline constexpr Register kGcRlcGpmUtcl1Cntl0{Block::kGc, 1, 0x4cb2, "RLC_GPM_UTCL1_CNTL_0"};
+inline constexpr Register kGcRlcGpmUtcl1Cntl1{Block::kGc, 1, 0x4cb3, "RLC_GPM_UTCL1_CNTL_1"};
+inline constexpr Register kGcRlcGpmUtcl1Cntl2{Block::kGc, 1, 0x4cb4, "RLC_GPM_UTCL1_CNTL_2"};
+inline constexpr Register kGcRlcPrewalkerUtcl1Cntl{Block::kGc, 1, 0x4ccd,
+                                                   "RLC_PREWALKER_UTCL1_CNTL"};
+inline constexpr Register kGcRlcSpmUtcl1Cntl{Block::kGc, 1, 0x4cb5, "RLC_SPM_UTCL1_CNTL"};
+inline constexpr Register kGcRmiUtcl1Cntl2{Block::kGc, 0, 0x078c, "RMI_UTCL1_CNTL2"};
+inline constexpr Register kGcTaCntlAux{Block::kGc, 0, 0x0542, "TA_CNTL_AUX"};
+inline constexpr Register kGcTcpChanSteerHi{Block::kGc, 0, 0x0b04, "TCP_CHAN_STEER_HI"};
+inline constexpr Register kGcTcpChanSteerLo{Block::kGc, 0, 0x0b03, "TCP_CHAN_STEER_LO"};
+inline constexpr Register kGcTdCntl{Block::kGc, 0, 0x0525, "TD_CNTL"};
+inline constexpr Register kGcVgtCacheInvalidation{Block::kGc, 0, 0x0231, "VGT_CACHE_INVALIDATION"};
+inline constexpr Register kGcVgtGsMaxWaveId{Block::kGc, 0, 0x0269, "VGT_GS_MAX_WAVE_ID"};
+inline constexpr Register kGcWdUtcl1Cntl{Block::kGc, 0, 0x0243, "WD_UTCL1_CNTL"};
+inline constexpr Register kGcCpMec1F32IntDis{Block::kGc, 0, 0x10bd, "CP_MEC1_F32_INT_DIS"};
+inline constexpr Register kGcCpMec2F32IntDis{Block::kGc, 0, 0x10be, "CP_MEC2_F32_INT_DIS"};
+inline constexpr Register kGcCpDebug{Block::kGc, 0, 0x107f, "CP_DEBUG"};
+inline constexpr Register kGcCpSdCntl{Block::kGc, 0, 0x11b7, "CP_SD_CNTL"};
+inline constexpr Register kGcGrbmCamIndex{Block::kGc, 1, 0x5a04, "GRBM_CAM_INDEX"};
+inline constexpr Register kGcGrbmCamData{Block::kGc, 1, 0x5a05, "GRBM_CAM_DATA"};
+
+// Constants, selection of the queue or VMID and of the shader engine a register access reaches, and
+// the shader array's disabled CUs.
+inline constexpr Register kGcGrbmCntl{Block::kGc, 0, 0x0000, "GRBM_CNTL"};
+inline constexpr Register kGcGrbmGfxCntl{Block::kGc, 0, 0x0022, "GRBM_GFX_CNTL"};
+inline constexpr Register kGcGrbmGfxIndex{Block::kGc, 1, 0x2200, "GRBM_GFX_INDEX"};
+inline constexpr Register kGcShMemConfig{Block::kGc, 0, 0x030d, "SH_MEM_CONFIG"};
+inline constexpr Register kGcShMemBases{Block::kGc, 0, 0x030a, "SH_MEM_BASES"};
+inline constexpr Register kGcCcGcShaderArrayConfig{Block::kGc, 0, 0x026f,
+                                                   "CC_GC_SHADER_ARRAY_CONFIG"};
+inline constexpr Register kGcGcUserShaderArrayConfig{Block::kGc, 0, 0x0270,
+                                                     "GC_USER_SHADER_ARRAY_CONFIG"};
+
+// The RLC.
+inline constexpr Register kGcRlcSerdesCuMasterBusy{Block::kGc, 1, 0x4c61,
+                                                   "RLC_SERDES_CU_MASTER_BUSY"};
+inline constexpr Register kGcRlcSerdesNoncuMasterBusy{Block::kGc, 1, 0x4c62,
+                                                      "RLC_SERDES_NONCU_MASTER_BUSY"};
+inline constexpr Register kGcRlcCgcgCglsCtrl{Block::kGc, 1, 0x4c49, "RLC_CGCG_CGLS_CTRL"};
+inline constexpr Register kGcRlcCsibAddrHi{Block::kGc, 1, 0x4ca3, "RLC_CSIB_ADDR_HI"};
+inline constexpr Register kGcRlcCsibAddrLo{Block::kGc, 1, 0x4ca2, "RLC_CSIB_ADDR_LO"};
+inline constexpr Register kGcRlcCsibLength{Block::kGc, 1, 0x4ca4, "RLC_CSIB_LENGTH"};
+inline constexpr Register kGcRlcSrmCntl{Block::kGc, 1, 0x4c80, "RLC_SRM_CNTL"};
+inline constexpr Register kGcRlcJumpTableRestore{Block::kGc, 1, 0x4c1e, "RLC_JUMP_TABLE_RESTORE"};
+inline constexpr Register kGcRlcPgCntl{Block::kGc, 1, 0x4c43, "RLC_PG_CNTL"};
+inline constexpr Register kGcRlcPgDelay{Block::kGc, 1, 0x4c4d, "RLC_PG_DELAY"};
+inline constexpr Register kGcRlcPgDelay2{Block::kGc, 1, 0x4c1f, "RLC_PG_DELAY_2"};
+inline constexpr Register kGcRlcPgDelay3{Block::kGc, 1, 0x4c78, "RLC_PG_DELAY_3"};
+inline constexpr Register kGcRlcAutoPgCtrl{Block::kGc, 1, 0x4c55, "RLC_AUTO_PG_CTRL"};
+inline constexpr Register kGcRlcLbThrConfig1{Block::kGc, 1, 0x4cbf, "RLC_LB_THR_CONFIG_1"};
+inline constexpr Register kGcRlcLbThrConfig2{Block::kGc, 1, 0x4cb8, "RLC_LB_THR_CONFIG_2"};
+inline constexpr Register kGcRlcLbThrConfig3{Block::kGc, 1, 0x4cb9, "RLC_LB_THR_CONFIG_3"};
+inline constexpr Register kGcRlcLbThrConfig4{Block::kGc, 1, 0x4cba, "RLC_LB_THR_CONFIG_4"};
+inline constexpr Register kGcRlcLbCntrInit{Block::kGc, 1, 0x4c1b, "RLC_LB_CNTR_INIT"};
+inline constexpr Register kGcRlcLbCntrMax{Block::kGc, 1, 0x4c12, "RLC_LB_CNTR_MAX"};
+inline constexpr Register kGcRlcLbInitCuMask{Block::kGc, 1, 0x4c4f, "RLC_LB_INIT_CU_MASK"};
+inline constexpr Register kGcRlcLbParams{Block::kGc, 1, 0x4c51, "RLC_LB_PARAMS"};
+inline constexpr Register kGcRlcLbCntl{Block::kGc, 1, 0x4c19, "RLC_LB_CNTL"};
+inline constexpr Register kGcRlcGpmGeneral7{Block::kGc, 1, 0x4c6a, "RLC_GPM_GENERAL_7"};
+inline constexpr Register kGcRlcPgAlwaysOnCuMask{Block::kGc, 1, 0x4c53, "RLC_PG_ALWAYS_ON_CU_MASK"};
+inline constexpr Register kGcRlcLbAlwaysActiveCuMask{Block::kGc, 1, 0x4c50,
+                                                     "RLC_LB_ALWAYS_ACTIVE_CU_MASK"};
+inline constexpr Register kGcRlcSpmMcCntl{Block::kGc, 1, 0x4c71, "RLC_SPM_MC_CNTL"};
+inline constexpr Register kGcRlcGpmStat{Block::kGc, 1, 0x4c40, "RLC_GPM_STAT"};
+
+// The CP's graphics ring and its state.
+inline constexpr Register kGcCpIntCntlRing0{Block::kGc, 0, 0x106a, "CP_INT_CNTL_RING0"};
+inline constexpr Register kGcCpRbWptrPollCntl{Block::kGc, 0, 0x01c2, "CP_RB_WPTR_POLL_CNTL"};
+inline constexpr Register kGcCpRbWptrDelay{Block::kGc, 0, 0x01c1, "CP_RB_WPTR_DELAY"};
+inline constexpr Register kGcCpRbVmid{Block::kGc, 0, 0x1051, "CP_RB_VMID"};
+inline constexpr Register kGcCpRb0Cntl{Block::kGc, 0, 0x1041, "CP_RB0_CNTL"};
+inline constexpr Register kGcCpRb0Base{Block::kGc, 0, 0x1040, "CP_RB0_BASE"};
+inline constexpr Register kGcCpRb0BaseHi{Block::kGc, 0, 0x10b1, "CP_RB0_BASE_HI"};
+inline constexpr Register kGcCpRb0Rptr{Block::kGc, 0, 0x01c0, "CP_RB0_RPTR"};
+inline constexpr Register kGcCpRb0RptrAddr{Block::kGc, 0, 0x1043, "CP_RB0_RPTR_ADDR"};
+inline constexpr Register kGcCpRb0RptrAddrHi{Block::kGc, 0, 0x1044, "CP_RB0_RPTR_ADDR_HI"};
+inline constexpr Register kGcCpRb0Wptr{Block::kGc, 0, 0x1054, "CP_RB0_WPTR"};
+inline constexpr Register kGcCpRb0WptrHi{Block::kGc, 0, 0x1055, "CP_RB0_WPTR_HI"};
+inline constexpr Register kGcCpRbWptrPollAddrLo{Block::kGc, 0, 0x1046, "CP_RB_WPTR_POLL_ADDR_LO"};
+inline constexpr Register kGcCpRbWptrPollAddrHi{Block::kGc, 0, 0x1047, "CP_RB_WPTR_POLL_ADDR_HI"};
+inline constexpr Register kGcCpRbDoorbellControl{Block::kGc, 0, 0x1059, "CP_RB_DOORBELL_CONTROL"};
+inline constexpr Register kGcCpRbDoorbellRangeLower{Block::kGc, 0, 0x105a,
+                                                    "CP_RB_DOORBELL_RANGE_LOWER"};
+inline constexpr Register kGcCpRbDoorbellRangeUpper{Block::kGc, 0, 0x105b,
+                                                    "CP_RB_DOORBELL_RANGE_UPPER"};
+inline constexpr Register kGcCpMaxContext{Block::kGc, 0, 0x10ae, "CP_MAX_CONTEXT"};
+inline constexpr Register kGcCpDeviceId{Block::kGc, 0, 0x104b, "CP_DEVICE_ID"};
+inline constexpr Register kGcCpStat{Block::kGc, 0, 0x01a0, "CP_STAT"};
+inline constexpr Register kGcCpBusyStat{Block::kGc, 0, 0x019f, "CP_BUSY_STAT"};
+inline constexpr Register kGcCpCpfStatus{Block::kGc, 0, 0x0087, "CP_CPF_STATUS"};
+inline constexpr Register kGcScratchReg0{Block::kGc, 1, 0x2040, "SCRATCH_REG0"};
+inline constexpr Register kGcVgtIndexType{Block::kGc, 1, 0x2243, "VGT_INDEX_TYPE"};
+
+inline constexpr uint32_t kGrbmReadTimeoutMask = 0x000000ff;
+inline constexpr uint32_t kGrbmIndexBroadcast = 0xe0000000;
+inline constexpr uint32_t kGrbmIndexFirstShaderArray = 0x40000000;
+inline constexpr uint32_t kShMemAlignmentUnaligned = 0x00000018;
+inline constexpr uint32_t kInactiveCuShift = 16;
+inline constexpr uint32_t kRlcEnable = 0x00000001;
+inline constexpr uint32_t kRlcSrmEnable = 0x00000001;
+inline constexpr uint32_t kRlcNonCuBusyMask = 0x000dffff;
+inline constexpr uint32_t kRlcLoadBalanceEnable = 0x00000001;
+inline constexpr uint32_t kRlcSpmVmidMask = 0x0000000f;
+inline constexpr uint32_t kRlcPgDelay2SerdesMask = 0x0000ff00;
+inline constexpr uint32_t kRlcPgDelay3CgcgMask = 0x000000ff;
+inline constexpr uint32_t kRlcAutoPgThresholdMask = 0x0007fff8;
+inline constexpr uint32_t kCpWptrIdlePollCountMask = 0xffff0000;
+inline constexpr uint32_t kCpIntGuiIdleMask = 0x003c0000;
+inline constexpr uint32_t kCpIntPrivInstr = 0x00400000;
+inline constexpr uint32_t kCpIntPrivReg = 0x00800000;
+inline constexpr uint32_t kCpIntOpcodeError = 0x01000000;
+inline constexpr uint32_t kCpIntTimeStamp = 0x04000000;
+inline constexpr uint32_t kCpRbBufSizeMask = 0x0000003f;
+inline constexpr uint32_t kCpRbBlockSizeShift = 8;
+inline constexpr uint32_t kCpRbDoorbellEnable = 0x40000000;
+inline constexpr uint32_t kCpRbDoorbellRangeUpperMask = 0x0ffffffc;
+// CP_ME_CNTL: halting the CE, PFP and ME, resetting their pipes and invalidating their instruction
+// caches; and CP_MEC_CNTL's equivalent for both compute micro engines.
+inline constexpr uint32_t kCpMeHaltAll = 0x153f0150;
+inline constexpr uint32_t kCpMecHaltAll = 0x503f0010;
+
+// PWR 10.0 (pwr_10_0_offset.h): whether the RLC controls graphics power gating.
+inline constexpr Register kPwrMiscCntlStatus{Block::kPwr, 0, 0x0183, "PWR_MISC_CNTL_STATUS"};
+inline constexpr uint32_t kPwrGfxRlcCgpgEnable = 0x00000001;
+
 // The graphics hub's side of the memory controller, reported to show what firmware left it set to.
 // Aperture addresses are in 256 KiB units.
 inline constexpr Register kGcSystemApertureLow{Block::kGc, 0, 0x0985,
@@ -133,6 +310,43 @@ inline constexpr Register kGcSystemApertureHigh{Block::kGc, 0, 0x0986,
 inline constexpr Register kGcMxL1TlbCntl{Block::kGc, 0, 0x0987, "GC MC_VM_MX_L1_TLB_CNTL"};
 inline constexpr Register kGcVmL2Cntl{Block::kGc, 0, 0x0840, "GC VM_L2_CNTL"};
 inline constexpr Register kGcVmContext0Cntl{Block::kGc, 0, 0x0880, "GC VM_CONTEXT0_CNTL"};
+// The rest of the GFXHUB's VMID 0 setup (gc_9_1_offset.h), the same registers as the MMHUB's below.
+inline constexpr Register kGcAgpTop{Block::kGc, 0, 0x0982, "GC MC_VM_AGP_TOP"};
+inline constexpr Register kGcAgpBot{Block::kGc, 0, 0x0983, "GC MC_VM_AGP_BOT"};
+inline constexpr Register kGcAgpBase{Block::kGc, 0, 0x0984, "GC MC_VM_AGP_BASE"};
+inline constexpr Register kGcSystemApertureDefaultLsb{Block::kGc, 0, 0x096c,
+                                                      "GC MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB"};
+inline constexpr Register kGcSystemApertureDefaultMsb{Block::kGc, 0, 0x096d,
+                                                      "GC MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB"};
+inline constexpr Register kGcVmL2Cntl2{Block::kGc, 0, 0x0841, "GC VM_L2_CNTL2"};
+inline constexpr Register kGcVmL2Cntl3{Block::kGc, 0, 0x0842, "GC VM_L2_CNTL3"};
+inline constexpr Register kGcVmL2Cntl4{Block::kGc, 0, 0x0857, "GC VM_L2_CNTL4"};
+inline constexpr Register kGcFaultCntl2{Block::kGc, 0, 0x0848, "GC VM_L2_PROTECTION_FAULT_CNTL2"};
+inline constexpr Register kGcFaultStatus{Block::kGc, 0, 0x084b, "GC VM_L2_PROTECTION_FAULT_STATUS"};
+inline constexpr Register kGcFaultAddrLo{Block::kGc, 0, 0x084c,
+                                         "GC VM_L2_PROTECTION_FAULT_ADDR_LO32"};
+inline constexpr Register kGcFaultAddrHi{Block::kGc, 0, 0x084d,
+                                         "GC VM_L2_PROTECTION_FAULT_ADDR_HI32"};
+inline constexpr Register kGcFaultDefaultLo{Block::kGc, 0, 0x084e,
+                                            "GC VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32"};
+inline constexpr Register kGcFaultDefaultHi{Block::kGc, 0, 0x084f,
+                                            "GC VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32"};
+inline constexpr Register kGcContext0TableBaseLo{Block::kGc, 0, 0x08eb,
+                                                 "GC VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32"};
+inline constexpr Register kGcContext0TableBaseHi{Block::kGc, 0, 0x08ec,
+                                                 "GC VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32"};
+inline constexpr Register kGcContext0TableStartLo{Block::kGc, 0, 0x090b,
+                                                  "GC VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32"};
+inline constexpr Register kGcContext0TableStartHi{Block::kGc, 0, 0x090c,
+                                                  "GC VM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32"};
+inline constexpr Register kGcContext0TableEndLo{Block::kGc, 0, 0x092b,
+                                                "GC VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32"};
+inline constexpr Register kGcContext0TableEndHi{Block::kGc, 0, 0x092c,
+                                                "GC VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32"};
+inline constexpr Register kGcInvalidateEng17Req{Block::kGc, 0, 0x08b4,
+                                                "GC VM_INVALIDATE_ENG17_REQ"};
+inline constexpr Register kGcInvalidateEng17Ack{Block::kGc, 0, 0x08c6,
+                                                "GC VM_INVALIDATE_ENG17_ACK"};
 
 // MMHUB 9.1 (mmhub_9_1_offset.h). Location fields are in 16 MiB units, 24 bits wide.
 inline constexpr Register kMcVmFbLocationBase{Block::kMmhub, 0, 0x082c, "MC_VM_FB_LOCATION_BASE"};

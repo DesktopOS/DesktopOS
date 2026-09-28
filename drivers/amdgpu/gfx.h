@@ -1,0 +1,87 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   AMD GPU graphics engines
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "carveout.h"
+#include "registers.h"
+
+#include <cstdint>
+#include <span>
+
+namespace desktop::amdgpu {
+
+// GFX 9.1's graphics engines as gfx_v9_0.c's hw_init starts them after the PSP has loaded their
+// firmware: golden settings and constants, then the RLC restarted with its clear-state buffer, CP
+// jump table and power-gating parameters, then the CP's graphics ring (CP_RB0) started. The compute
+// micro engines stay halted, so amdgpu's kernel interface queue and compute queues are not set up.
+// There is no doorbell: the driver moves the write pointer register, and every address given to
+// the CP is a GPU address in the carve-out, which the CP reaches through the GFXHUB's system
+// aperture.
+class Graphics {
+public:
+  struct Memory {
+    // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
+    CarveOutRange ring;
+    // Where the CP writes its read pointer, and where this class's fences land.
+    CarveOutRange writeback;
+    // The RLC's clear-state buffer, at least clearStateSize bytes.
+    CarveOutRange clearState;
+    // The CP jump tables the RLC restores after power gating, at least kJumpTableSize bytes.
+    CarveOutRange jumpTable;
+  };
+
+  // gfx_v9_0_get_csb_size in bytes, and amdgpu's cp_table_size for an APU.
+  static size_t clearStateSize();
+  static constexpr size_t kJumpTableSize = 2048 + 64 * 1024;
+
+  Graphics(const Mmio &mmio, const Memory &memory) : mmio_(mmio), memory_(memory) {}
+
+  // gfx_v9_0_init_golden_registers and the parts of gfx_v9_0_constants_init the CP needs: the GRBM
+  // read timeout and VMID 0's shader memory configuration. Raven2 takes different settings.
+  void configure(bool raven2);
+
+  // gfx_v9_0_rlc_resume under PSP loading: stops the RLC, builds and programs the clear-state
+  // buffer, turns on its save/restore machine, copies the CE, PFP, ME, MEC and MEC2 jump tables for
+  // it, sets the power-gating delays and load balancing amdgpu sets on Raven, and starts it again.
+  // Firmware leaves graphics power gating on, so the RLC may need all of it once running. False if
+  // the jump tables do not fit.
+  bool startRlc(std::span<const std::span<const uint8_t>> jumpTables);
+
+  // gfx_v9_0_cp_resume less the compute queues: halts the CP, sets up CP_RB0, unhalts the CE, PFP
+  // and ME, and submits the clear state as gfx_v9_0_cp_gfx_start does.
+  void startRing();
+
+  // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands
+  // in time.
+  bool testRing();
+
+  // Lets the CP raise end-of-pipe interrupts, and its privileged-register, privileged-instruction
+  // and bad-opcode interrupts, so a packet the CP rejects shows up in the IH.
+  void enableInterrupts();
+
+  // gfx_v9_0_ring_emit_fence: a RELEASE_MEM that flushes caches, writes a fence and then raises an
+  // end-of-pipe interrupt. Returns the fence's value.
+  uint32_t signal();
+  bool signalled(uint32_t value) const;
+
+  uint64_t readPointer() const;
+  uint64_t writtenBackReadPointer() const;
+  uint64_t writePointer() const { return wptr_; }
+
+private:
+  void emit(uint32_t dword);
+  // Pads with NOPs to amdgpu's 256-dword alignment and moves the write pointer.
+  void commit();
+  void select(uint32_t index) const;
+
+  const Mmio &mmio_;
+  Memory memory_;
+  // In dwords, from the ring's start; it only grows, and wraps when used as an index.
+  uint64_t wptr_ = 0;
+  uint32_t fenceValue_ = 0;
+};
+} // namespace desktop::amdgpu

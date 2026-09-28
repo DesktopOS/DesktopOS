@@ -41,12 +41,7 @@ constexpr size_t kFenceOffset = 0x60;
 constexpr uint32_t kTestSeed = 0xcafedead;
 constexpr uint32_t kTestValue = 0xdeadbeef;
 
-// golden_settings_sdma_4_1, in amdgpu's order: the bits to replace and their values.
-struct Golden {
-  const Register *reg;
-  uint32_t mask;
-  uint32_t value;
-};
+// golden_settings_sdma_4_1, in amdgpu's order.
 constexpr Golden kGolden[] = {
     {&kSdmaChickenBits, 0xfe931f07, 0x02831d07},
     {&kSdmaClkCtrl, 0xffffffff, 0x3f000100},
@@ -76,16 +71,10 @@ constexpr auto kTimeout = std::chrono::milliseconds(100);
 } // namespace
 
 void Sdma::start(bool raven2) {
-  // soc15_program_register_sequence: a full mask writes the value whole.
-  auto program = [&](const Register &reg, uint32_t mask, uint32_t value) {
-    mmio_.write(reg, (mask == 0xffffffff) ? value : ((mmio_.read(reg) & ~mask) | value));
-  };
-  for (const auto &golden : kGolden) {
-    program(*golden.reg, golden.mask, golden.value);
-  }
+  programGolden(mmio_, kGolden);
   auto addressConfig = raven2 ? kGbAddrConfigRaven2 : kGbAddrConfigRaven;
-  program(kSdmaGbAddrConfig, kGbAddrConfigMask, addressConfig);
-  program(kSdmaGbAddrConfigRead, kGbAddrConfigMask, addressConfig);
+  mmio_.modify(kSdmaGbAddrConfig, kGbAddrConfigMask, addressConfig);
+  mmio_.modify(kSdmaGbAddrConfigRead, kGbAddrConfigMask, addressConfig);
 
   // sdma_v4_0_enable and sdma_v4_0_ctx_switch_enable.
   mmio_.write(kSdmaF32Cntl, mmio_.read(kSdmaF32Cntl) & ~kSdmaF32Halt);

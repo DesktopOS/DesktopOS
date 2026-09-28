@@ -40,60 +40,59 @@ constexpr uint32_t kAckVmid0 = 0x00000001;
 constexpr auto kFlushTimeout = std::chrono::milliseconds(100);
 } // namespace
 
-void MemoryHub::modify(const Register &reg, uint32_t clear, uint32_t set) {
-  mmio_.write(reg, (mmio_.read(reg) & ~clear) | set);
-}
-
 void MemoryHub::enableSystemDomain(uint64_t frameBufferStart, uint64_t frameBufferEnd,
-                                   const CarveOutRange &pageTable,
-                                   const CarveOutRange &defaultPage) {
-  // mmhub_v1_0_init_gart_aperture_regs: context 0's page table and the GART range it covers, one
+                                   const CarveOutRange &pageTable, const CarveOutRange &defaultPage,
+                                   bool raven2) {
+  const auto &r = registers_;
+  // gart_enable's init_gart_aperture_regs: context 0's page table and the GART range it covers, one
   // entry per page, from GPU address zero.
   auto base = pageTable.physical | kPdeValid;
   auto lastPage = pageTable.size / sizeof(uint64_t) - 1;
-  mmio_.write(kMmContext0TableBaseLo, static_cast<uint32_t>(base));
-  mmio_.write(kMmContext0TableBaseHi, static_cast<uint32_t>(base >> 32));
-  mmio_.write(kMmContext0TableStartLo, 0);
-  mmio_.write(kMmContext0TableStartHi, 0);
-  mmio_.write(kMmContext0TableEndLo, static_cast<uint32_t>(lastPage));
-  mmio_.write(kMmContext0TableEndHi, static_cast<uint32_t>(lastPage >> 32));
+  mmio_.write(r.tableBaseLo, static_cast<uint32_t>(base));
+  mmio_.write(r.tableBaseHi, static_cast<uint32_t>(base >> 32));
+  mmio_.write(r.tableStartLo, 0);
+  mmio_.write(r.tableStartHi, 0);
+  mmio_.write(r.tableEndLo, static_cast<uint32_t>(lastPage));
+  mmio_.write(r.tableEndHi, static_cast<uint32_t>(lastPage >> 32));
 
-  // mmhub_v1_0_init_system_aperture_regs.
-  mmio_.write(kMmAgpBase, 0);
-  mmio_.write(kMmAgpBot, kAgpDisabledBottom);
-  mmio_.write(kMmAgpTop, 0);
-  mmio_.write(kMmSystemApertureLow, static_cast<uint32_t>(frameBufferStart >> kApertureShift));
-  mmio_.write(kMmSystemApertureHigh, static_cast<uint32_t>(frameBufferEnd >> kApertureShift));
+  // init_system_aperture_regs.
+  mmio_.write(r.agpBase, 0);
+  mmio_.write(r.agpBot, kAgpDisabledBottom);
+  mmio_.write(r.agpTop, 0);
+  mmio_.write(r.apertureLow, static_cast<uint32_t>(frameBufferStart >> kApertureShift));
+  mmio_.write(r.apertureHigh,
+              static_cast<uint32_t>(frameBufferEnd >> kApertureShift) + (raven2 ? 1 : 0));
   auto defaultFrame = defaultPage.physical >> kPageShift;
-  mmio_.write(kMmSystemApertureDefaultLsb, static_cast<uint32_t>(defaultFrame));
-  mmio_.write(kMmSystemApertureDefaultMsb, static_cast<uint32_t>(defaultFrame >> 32));
-  mmio_.write(kMmFaultDefaultLo, static_cast<uint32_t>(defaultFrame));
-  mmio_.write(kMmFaultDefaultHi, static_cast<uint32_t>(defaultFrame >> 32));
-  modify(kMmFaultCntl2, 0, kFaultPteReadRetry);
+  mmio_.write(r.apertureDefaultLsb, static_cast<uint32_t>(defaultFrame));
+  mmio_.write(r.apertureDefaultMsb, static_cast<uint32_t>(defaultFrame >> 32));
+  mmio_.write(r.faultDefaultLo, static_cast<uint32_t>(defaultFrame));
+  mmio_.write(r.faultDefaultHi, static_cast<uint32_t>(defaultFrame >> 32));
+  mmio_.modify(r.faultCntl2, 0, kFaultPteReadRetry);
 
-  // mmhub_v1_0_init_tlb_regs.
-  modify(kMmMxL1TlbCntl, kL1TlbSystemAccessModeMask | kL1TlbUnmappedAccess | kL1TlbMtypeMask,
-         kL1TlbEnable | (kSystemAccessBoth << kL1TlbSystemAccessModeShift) |
-             kL1TlbAdvancedDriverModel | (kMtypeUncached << kL1TlbMtypeShift) | kL1TlbAtcEnable);
+  // init_tlb_regs.
+  mmio_.modify(r.l1TlbCntl, kL1TlbSystemAccessModeMask | kL1TlbUnmappedAccess | kL1TlbMtypeMask,
+               kL1TlbEnable | (kSystemAccessBoth << kL1TlbSystemAccessModeShift) |
+                   kL1TlbAdvancedDriverModel | (kMtypeUncached << kL1TlbMtypeShift) |
+                   kL1TlbAtcEnable);
 
-  // mmhub_v1_0_init_cache_regs.
-  modify(kMmVmL2Cntl,
-         kL2Pde0CacheTagGeneration | kL2PdeFaultClassification | kL2Context1IdentityAccessModeMask |
-             kL2IdentityModeFragmentSizeMask,
-         kL2CacheEnable | kL2FragmentProcessing | (1u << kL2Context1IdentityAccessModeShift));
-  modify(kMmVmL2Cntl2, 0, kL2InvalidateAllL1Tlbs | kL2InvalidateL2Cache);
-  mmio_.write(kMmVmL2Cntl3, kL2Cntl3);
-  mmio_.write(kMmVmL2Cntl4, kL2Cntl4);
+  // init_cache_regs.
+  mmio_.modify(r.l2Cntl,
+               kL2Pde0CacheTagGeneration | kL2PdeFaultClassification |
+                   kL2Context1IdentityAccessModeMask | kL2IdentityModeFragmentSizeMask,
+               kL2CacheEnable | kL2FragmentProcessing | (1u << kL2Context1IdentityAccessModeShift));
+  mmio_.modify(r.l2Cntl2, 0, kL2InvalidateAllL1Tlbs | kL2InvalidateL2Cache);
+  mmio_.write(r.l2Cntl3, kL2Cntl3);
+  mmio_.write(r.l2Cntl4, kL2Cntl4);
 
-  // mmhub_v1_0_enable_system_domain: a one-level table, and no retry on faults.
-  modify(kMmVmContext0Cntl, kContextPageTableDepthMask | kContextRetryFault, kContextEnable);
+  // enable_system_domain: a one-level table, and no retry on faults.
+  mmio_.modify(r.context0Cntl, kContextPageTableDepthMask | kContextRetryFault, kContextEnable);
 }
 
 bool MemoryHub::flush() {
-  mmio_.write(kMmInvalidateEng17Req, kInvalidateVmid0);
+  mmio_.write(registers_.invalidateReq, kInvalidateVmid0);
   auto deadline = std::chrono::steady_clock::now() + kFlushTimeout;
   do {
-    if (mmio_.read(kMmInvalidateEng17Ack) & kAckVmid0) {
+    if (mmio_.read(registers_.invalidateAck) & kAckVmid0) {
       return true;
     }
   } while (std::chrono::steady_clock::now() < deadline);
@@ -102,9 +101,10 @@ bool MemoryHub::flush() {
 
 MemoryHub::Fault MemoryHub::lastFault() const {
   Fault fault;
-  fault.status = mmio_.read(kMmFaultStatus);
-  fault.address = ((uint64_t{mmio_.read(kMmFaultAddrHi)} << 32) | mmio_.read(kMmFaultAddrLo))
-                  << kPageShift;
+  fault.status = mmio_.read(registers_.faultStatus);
+  fault.address =
+      ((uint64_t{mmio_.read(registers_.faultAddrHi)} << 32) | mmio_.read(registers_.faultAddrLo))
+      << kPageShift;
   return fault;
 }
 } // namespace desktop::amdgpu
