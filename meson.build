@@ -1606,6 +1606,47 @@ if machine == 'pc'
     )
   endforeach
 
+  # The boot partition a network boot came from, as a third RAM disk: the files the loader fetched,
+  # so the running system can see them and tools install them. A master boot record rather than
+  # Boot.disk's GPT, whose backup table at the end of the disk would keep the trailing zeros from
+  # being trimmed. See kernel/boot.md.
+  boot_partition_image = custom_target(
+    'BootPartition.img',
+    output: 'BootPartition.img',
+    input: [efi_loader, kernel_image, boot_archive],
+    depend_files: mkdisk_source,
+    command: [
+      mkfatimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--size',
+      '50331648',
+      '--label',
+      'BOOT',
+      '--serial',
+      boot_volume_serial,
+      '--esp',
+      '--entry',
+      '/EFI/BOOT/BOOTX64.EFI',
+      '@INPUT0@',
+      '--entry',
+      '/EFI/BOOT/Kernel',
+      '@INPUT1@',
+      '--entry',
+      '/EFI/BOOT/Boot.img',
+      '@INPUT2@',
+    ],
+    build_by_default: false,
+  )
+
+  boot_partition_ram_disk = custom_target(
+    'Boot.ramdisk',
+    output: 'Boot.ramdisk',
+    input: boot_partition_image,
+    command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
+    build_by_default: false,
+  )
+
   # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
   # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
   # Boot.disk holds. Not built by default; tools/run.py --ram-disk builds it.
@@ -1657,7 +1698,7 @@ if machine == 'pc'
   netboot_stamp = custom_target(
     'Netboot.stamp',
     output: 'Netboot.stamp',
-    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
+    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk],
     command: [
       netboot_tool,
       'stage',
@@ -1670,6 +1711,7 @@ if machine == 'pc'
       'Boot.img=@INPUT2@',
       'RamDisk0.img=@INPUT3@',
       'RamDisk1.img=@INPUT4@',
+      'RamDisk2.img=@INPUT5@',
     ],
     build_by_default: false,
   )

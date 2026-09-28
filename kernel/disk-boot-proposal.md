@@ -56,26 +56,13 @@ is the same command, run from a network boot of the newer build.
   the running command line over, so a network boot with a persistent home
   installs a system that uses the same home.
 
-## How the running system reaches the boot files
+## Where the boot files come from
 
-A network boot reads `BOOTX64.EFI`, `Kernel` and `Boot.img` over TFTP and keeps
-none of them as files. `Boot.img` cannot live on the system volume, since it
-names that volume's seal, and the kernel's ELF file is not retained once its
-segments are placed.
-
-`ninja netboot` will serve a third RAM disk, `RamDisk2.img`: the build's boot
-partition, a FAT volume holding exactly the files the loader fetched. It costs
-about 9.4 MB more transfer (half a second at the laptop's measured 20 MB/s) and
-as much memory, and needs no change to the loader, kernel or any service. The
-running system mounts it under `/Volumes` like any other volume.
-
-The installer finds the boot files by the seal, not by a label: the FAT volume
-whose `Boot.img` names the seal of the running `/Desktop`. The same rule finds a
-stick's ESP when booted from a stick, so installing from a stick works too.
-
-Handing the files from the loader to the kernel was the alternative. It needs
-new `BootInfo` fields, a kernel device and a service to serve them, and the loader
-would have to keep the kernel's file as well as placing it.
+A network boot serves its boot partition as a RAM disk mounted at `/Volumes/BOOT`
+(see [boot.md](boot.md#network-boot)). The installer finds the boot files by the
+seal rather than by a label: the FAT volume whose `\EFI\BOOT\Boot.img` names the
+seal of the running `/Desktop`. The same rule finds a stick's ESP when booted
+from a stick, so installing from a stick works too.
 
 ## The installer
 
@@ -167,7 +154,6 @@ the RAM disk already wins.
 
 Each is tested and committed on its own.
 
-1. `ninja netboot` serves the boot partition as `RamDisk2.img`.
-2. `install --list`, then the write path, and the two-boot QEMU test.
-3. The laptop: `efibootmgr`, an install, and a boot from the SSD.
-4. Where the boot came from.
+1. `install --list`, then the write path, and the two-boot QEMU test.
+2. The laptop: `efibootmgr`, an install, and a boot from the SSD.
+3. Where the boot came from.

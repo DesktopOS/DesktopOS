@@ -179,7 +179,12 @@ restarts. Both tools
 below print it.
 
 `ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,
-archive, and the system and data volumes as RAM disks, about 55 MB in all.
+archive, and three RAM disks, about 66 MB in all: the system and data volumes,
+and the boot partition. The boot partition is a FAT volume labeled `BOOT` holding
+the loader, kernel and archive in `\EFI\BOOT\`, on a master boot record so that
+nothing follows the files and the trailing zeros can be trimmed. It is how the
+running system sees the files it booted from, which the loader fetched but kept
+none of as files; it adds about 11 MB to the transfer.
 
 - `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
   DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
