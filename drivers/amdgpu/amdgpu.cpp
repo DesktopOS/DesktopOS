@@ -6,15 +6,16 @@
  *   Desktop Drivers
  **********************************************************/
 #include "compute.h"
+#include "context.h"
 #include "firmware.h"
 #include "gfx.h"
+#include "heap.h"
 #include "hub.h"
 #include "ih.h"
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
 #include "smu.h"
-#include "vm.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -140,20 +141,22 @@ constexpr uint32_t kComputeDoorbellIndex = 3 * 2;
 // The translation check: a second queue on the same pipe, in VMID 1, with the next doorbell
 // (AMDGPU_DOORBELL64_MEC_RING1), its page tables from a pool of their own, and its memory mapped at
 // an ordinary address in VMID 1, with an unmapped page in the same page table to fault on.
-constexpr uint32_t kProcessVmid = 1;
 constexpr uint32_t kTranslatedQueue = 1;
 constexpr uint32_t kTranslatedDoorbellIndex = 4 * 2;
-constexpr uint64_t kPageTablePoolOffset = 0x80000;
-constexpr size_t kPageTablePoolSize = 0x10000;
-constexpr uint64_t kTranslatedRingOffset = 0x90000;
 constexpr uint64_t kTranslatedMqdOffset = 0x94000;
-constexpr uint64_t kTranslatedWritebackOffset = 0x95000;
-constexpr uint64_t kTranslatedEopOffset = 0x96000;
 constexpr uint64_t kProcessBase = 0x100000000;
 constexpr uint64_t kProcessRingOffset = 0;
 constexpr uint64_t kProcessWritebackOffset = 0x10000;
 constexpr uint64_t kProcessEopOffset = 0x11000;
+constexpr uint64_t kProcessSystemOffset = 0x20000;
 constexpr uint64_t kUnmappedOffset = 0x100000;
+
+// What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
+constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
+
+// The frame buffer memory amdgpu keeps for firmware on this chip, whatever the scanout needs
+// (AMDGPU_VBIOS_VGA_ALLOCATION, kept on Raven by amdgpu_gmc_get_vbios_allocations).
+constexpr uint64_t kVgaAllocation = 9ull << 20;
 
 // The kernel interface queue, where amdgpu puts it on this chip (the second MEC's second pipe) with
 // the doorbell amdgpu gives it (AMDGPU_DOORBELL64_KIQ), and its memory.
@@ -958,6 +961,31 @@ private:
       co_return;
     }
 
+    // A fence into system memory through the context's page tables: GTT pages mapped system and
+    // snooped, which the driver reads through a write-back mapping.
+    auto *system = systemBuffer_;
+    auto systemAddress = kProcessBase + kProcessSystemOffset;
+    auto endsBefore = translatedEndOfPipes_.count;
+    base::logInfo("Having the VMID 1 queue write a fence to system memory at GPU %llx.",
+                  static_cast<unsigned long long>(systemAddress));
+    base::logSync();
+    auto submitted = std::chrono::steady_clock::now();
+    auto systemValue = queue.signalAt(systemAddress);
+    auto arrived = co_await waitForMore(translatedEndOfPipes_, endsBefore);
+    auto landed = read32(system->cpu()) == systemValue;
+    if (!arrived || !landed) {
+      base::logError("The fence to system memory %s its interrupt, and %s.",
+                     arrived ? "raised" : "did not raise",
+                     landed ? "was written" : "was not written");
+      reportCompute(queue);
+      co_return;
+    }
+    base::logInfo("The fence to system memory was written; its interrupt arrived %lld us after "
+                  "submission.",
+                  static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                             translatedEndOfPipes_.last - submitted)
+                                             .count()));
+
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
     // no-retry fault and stalls the first MEC's firmware on the packet. Neither a dequeue request,
     // a pipe reset, nor the kernel interface queue's RESET_QUEUES removes the queue, and the
@@ -1045,52 +1073,101 @@ private:
     co_return counted.count != before;
   }
 
-  // Page tables for VMID 1 mapping the queue's ring, writeback page and end-of-pipe buffer at
-  // kProcessBase, the GFXHUB's VMID 1 pointed at them, and the queue started. False if the pool
-  // runs out or the hub does not acknowledge the flush.
+  // The frame buffer memory to leave to firmware, as gmc_v9_0_get_vbios_fb_size and
+  // amdgpu_gmc_get_vbios_allocations size it on Raven: the scanout's viewport at 4 bytes a pixel,
+  // or all of kVgaAllocation if the display is in VGA mode, and never less than that.
+  uint64_t firmwareFrameBufferSize() const {
+    if (read(kD1VgaControl) & kD1VgaModeEnable) {
+      return kVgaAllocation;
+    }
+    auto viewport = read(kHubp0PriViewportDimension);
+    auto width = uint64_t{viewport & kViewportWidthMask};
+    auto height = uint64_t{(viewport & kViewportHeightMask) >> kViewportHeightShift};
+    return std::max(width * height * 4, kVgaAllocation);
+  }
+
+  // The frame buffer heap, between the memory firmware keeps and the driver's own structures.
+  // False if nothing is left between them.
+  bool startHeap() {
+    auto memory = frameBuffer();
+    auto first = alignUp(firmwareFrameBufferSize(), CarveOutHeap::kPageSize);
+    auto end = memory.size - kTmrSize - kWorkSize;
+    if (first >= end) {
+      base::logError("No frame buffer heap: firmware keeps %llu MiB of the %llu MiB carve-out.",
+                     static_cast<unsigned long long>(first >> 20),
+                     static_cast<unsigned long long>(memory.size >> 20));
+      return false;
+    }
+    heap_.emplace(carveOut(0, memory.size), first, end - first);
+    base::logInfo("Frame buffer heap: %llu MiB from %llu MiB, leaving firmware %llu KiB.",
+                  static_cast<unsigned long long>((end - first) >> 20),
+                  static_cast<unsigned long long>(first >> 20),
+                  static_cast<unsigned long long>(first >> 10));
+    return true;
+  }
+
+  // A context on the GFXHUB whose buffers hold a compute queue's ring, writeback page and
+  // end-of-pipe buffer at kProcessBase, and a page of system memory, then the queue started in its
+  // VMID. False if the heap, a VMID or the context's memory is not there, or the hub does not
+  // acknowledge a flush.
   bool startTranslated() {
-    tables_.emplace(carveOut(work_ + kPageTablePoolOffset, kPageTablePoolSize));
-    auto &tables = *tables_;
-    auto ring = carveOut(work_ + kTranslatedRingOffset, kComputeRingSize);
-    auto writeback = carveOut(work_ + kTranslatedWritebackOffset, kPspPage);
-    auto eop = carveOut(work_ + kTranslatedEopOffset, ComputeQueue::kEopSize);
-    if (!tables.map(kProcessBase + kProcessRingOffset, ring, PageTables::kReadWrite) ||
-        !tables.map(kProcessBase + kProcessWritebackOffset, writeback, PageTables::kReadWrite) ||
-        !tables.map(kProcessBase + kProcessEopOffset, eop, PageTables::kReadWrite)) {
+    if (!startHeap()) {
+      return false;
+    }
+    const char *reason = nullptr;
+    context_ = Context::create(*gfxHub_, *heap_, gfxVmids_, kContextLimits, reason);
+    if (!context_) {
+      base::logError("Not starting the VMID 1 queue: no context, since %s.", reason);
+      return false;
+    }
+    auto &context = *context_;
+
+    using Heap = Buffer::Heap;
+    auto *ring = context.allocate(Heap::kVram, kComputeRingSize);
+    auto *writeback = context.allocate(Heap::kVram, kPspPage);
+    auto *eop = context.allocate(Heap::kVram, ComputeQueue::kEopSize);
+    systemBuffer_ = context.allocate(Heap::kGtt, kPspPage);
+    if (!ring || !writeback || !eop || !systemBuffer_) {
+      base::logError("Not starting the VMID 1 queue: its buffers were not allocated.");
+      return false;
+    }
+    if (!context.map(kProcessBase + kProcessRingOffset, *ring, 0, ring->size()) ||
+        !context.map(kProcessBase + kProcessWritebackOffset, *writeback, 0, writeback->size()) ||
+        !context.map(kProcessBase + kProcessEopOffset, *eop, 0, eop->size()) ||
+        !context.map(kProcessBase + kProcessSystemOffset, *systemBuffer_, 0,
+                     systemBuffer_->size())) {
       base::logError("Not starting the VMID 1 queue: its page tables do not fit.");
       return false;
     }
 
-    base::logInfo("Enabling VMID 1 on the GFXHUB: %zu pages of tables rooted at physical %llx, "
-                  "mapping GPU %llx-%llx.",
-                  tables.pagesUsed(), static_cast<unsigned long long>(tables.root()),
-                  static_cast<unsigned long long>(kProcessBase),
-                  static_cast<unsigned long long>(kProcessBase + kProcessEopOffset +
-                                                  ComputeQueue::kEopSize - 1));
+    base::logInfo("Context in VMID %u on the GFXHUB: %zu pages of tables, %llu KiB of frame "
+                  "buffer and %llu KiB of system memory mapped from GPU %llx.",
+                  context.vmid(), context.tablePages(),
+                  static_cast<unsigned long long>(context.used(Heap::kVram) >> 10),
+                  static_cast<unsigned long long>(context.used(Heap::kGtt) >> 10),
+                  static_cast<unsigned long long>(kProcessBase));
     base::logSync();
-    gfxHub_->enableContext(kProcessVmid, tables.root());
-    if (!gfxHub_->flush(kProcessVmid)) {
-      base::logError("The GFXHUB did not acknowledge VMID 1's flush.");
+    if (!context.flush()) {
+      base::logError("The GFXHUB did not acknowledge VMID %u's flush.", context.vmid());
       return false;
     }
     dump(kGcContext1Cntl);
 
-    // The CPU writes through the carve-out; the queue sees the same memory at kProcessBase.
-    auto translate = [](CarveOutRange range, uint64_t address) {
-      range.gpu = address;
-      return range;
+    // The driver reaches each buffer through its own mapping; the queue sees them at kProcessBase.
+    auto at = [](const Buffer &buffer, uint64_t address) {
+      return CarveOutRange{buffer.cpu(), address, 0, buffer.size()};
     };
     ComputeQueue::Memory memory{
-        .ring = translate(ring, kProcessBase + kProcessRingOffset),
-        .writeback = translate(writeback, kProcessBase + kProcessWritebackOffset),
+        .ring = at(*ring, kProcessBase + kProcessRingOffset),
+        .writeback = at(*writeback, kProcessBase + kProcessWritebackOffset),
         .mqd = carveOut(work_ + kTranslatedMqdOffset, kPspPage),
-        .eop = translate(eop, kProcessBase + kProcessEopOffset),
+        .eop = at(*eop, kProcessBase + kProcessEopOffset),
     };
-    translated_.emplace(mmio_, memory, kComputeMe, kComputePipe, kTranslatedQueue, kProcessVmid,
+    translated_.emplace(mmio_, memory, kComputeMe, kComputePipe, kTranslatedQueue, context.vmid(),
                         doorbells_ + size_t{kTranslatedDoorbellIndex} * 4,
                         kTranslatedDoorbellIndex);
     base::logInfo("Starting a compute queue (MEC %u, pipe %u, queue %u) in VMID %u.", kComputeMe,
-                  kComputePipe, kTranslatedQueue, kProcessVmid);
+                  kComputePipe, kTranslatedQueue, context.vmid());
     base::logSync();
     translated_->start();
     reportComputeState(*translated_, false);
@@ -1414,7 +1491,11 @@ private:
   std::optional<MemoryHub> gfxHub_;
   std::optional<Graphics> gfx_;
   std::optional<ComputeQueue> compute_;
-  std::optional<PageTables> tables_;
+  std::optional<CarveOutHeap> heap_;
+  VmidPool gfxVmids_;
+  std::unique_ptr<Context> context_;
+  // The context's page of system memory, which the translation check writes a fence to.
+  Buffer *systemBuffer_ = nullptr;
   std::optional<ComputeQueue> translated_;
   std::optional<ComputeQueue> kiq_;
   volatile uint8_t *doorbells_ = nullptr;

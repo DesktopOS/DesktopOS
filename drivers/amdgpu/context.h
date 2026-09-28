@@ -1,0 +1,129 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   AMD GPU contexts
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "carveout.h"
+#include "heap.h"
+#include "hub.h"
+#include "vm.h"
+
+#include <base/pageset.h>
+#include <base/vmar.h>
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace desktop::amdgpu {
+
+// A hub's process VMIDs, 1 to 15. VMID 0 is the driver's own.
+class VmidPool {
+public:
+  std::optional<uint32_t> take();
+  void give(uint32_t vmid);
+
+private:
+  uint32_t used_ = 1;
+};
+
+// Memory a context owns, in one of amdgpu's two heaps: VRAM, from the carve-out, or GTT, system
+// memory the GPU reaches by physical address. Either arrives zeroed. The driver reaches it through
+// cpu(): the carve-out's write-combining mapping, or a write-back mapping of the GTT pages, which
+// the GPU snoops.
+class Buffer {
+public:
+  enum class Heap { kVram, kGtt };
+
+  Heap heap() const { return heap_; }
+  size_t size() const { return size_; }
+  volatile uint8_t *cpu() const { return cpu_; }
+
+private:
+  friend class Context;
+
+  Heap heap_ = Heap::kVram;
+  size_t size_ = 0;
+  volatile uint8_t *cpu_ = nullptr;
+  // kVram: the heap's range.
+  CarveOutRange vram_;
+  // kGtt: the pages, their physical addresses in order, and the driver's mapping of them.
+  base::Pageset pages_;
+  std::vector<uint64_t> frames_;
+  base::Vmar mapping_;
+};
+
+// One client's GPU address space: its page tables, the VMID it runs in, and the buffers it has
+// allocated, each heap within a quota. The proposal it implements is drivers/gpu-proposal.md.
+//
+// Nothing here waits for the GPU. Unmapping, releasing a buffer or destroying the context while
+// the GPU may still use the memory is the caller's to prevent.
+class Context {
+public:
+  struct Limits {
+    uint64_t vram = 0;
+    uint64_t gtt = 0;
+  };
+
+  // A context with a VMID from `vmids` and its root table from `heap`, enabled on `hub` over the
+  // whole 48-bit range. Null, with `reason` set, if either is exhausted or the hub does not
+  // acknowledge its flush.
+  static std::unique_ptr<Context> create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
+                                         const Limits &limits, const char *&reason);
+
+  // Unmaps and frees everything, disables the VMID on the hub and returns it to the pool.
+  ~Context();
+
+  Context(const Context &) = delete;
+  Context &operator=(const Context &) = delete;
+
+  uint32_t vmid() const { return vmid_; }
+  size_t tablePages() const { return tables_.pagesUsed(); }
+  uint64_t used(Buffer::Heap heap) const {
+    return (heap == Buffer::Heap::kVram) ? vramUsed_ : gttUsed_;
+  }
+
+  // `size` bytes, rounded up to pages, of `heap`, zeroed. Null if the context's quota for the heap
+  // would be exceeded or the memory is not there.
+  Buffer *allocate(Buffer::Heap heap, size_t size);
+
+  // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and frees it.
+  void release(Buffer *buffer);
+
+  // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned. False if they are
+  // not, the range lies outside the buffer, or the heap has no room for tables. Takes effect for
+  // the GPU after flush().
+  bool map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size);
+
+  // Clears `size` bytes of mappings from `address`, as mapped by map. Takes effect after flush().
+  void unmap(uint64_t address, uint64_t size);
+
+  // Invalidates the VMID's translations. False if the hub does not acknowledge.
+  bool flush();
+
+private:
+  struct Mapping {
+    uint64_t address;
+    uint64_t size;
+    const Buffer *buffer;
+  };
+
+  Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits);
+
+  MemoryHub &hub_;
+  CarveOutHeap &heap_;
+  VmidPool &vmids_;
+  Limits limits_;
+  uint32_t vmid_ = 0;
+  PageTables tables_;
+  std::list<Buffer> buffers_;
+  std::vector<Mapping> mappings_;
+  uint64_t vramUsed_ = 0;
+  uint64_t gttUsed_ = 0;
+};
+} // namespace desktop::amdgpu

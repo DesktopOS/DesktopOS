@@ -123,19 +123,31 @@ in a translated address space. On binding it:
     has not run, which hangs nothing, so the driver turns on the MECs' write pointer
     polling and runs the check again. A failure logs the queue's registers, the MEC's
     status and the GFXHUB's last fault.
-15. Once the compute queue's interrupts have arrived, gives VMID 1 page tables of its
-    own ([vm.cpp](vm.cpp)): GMC 9's four-level format as amdgpu uses it on Raven and
-    Picasso (`amdgpu_vm_adjust_size(256 TiB, 9, 3, 48)`, no "translate further"), each
-    entry holding a physical address, from a 64 KiB pool in the carve-out. It maps a
-    second compute queue's ring, writeback page and end-of-pipe buffer at GPU
-    `100000000`, enables VMID 1 on the GFXHUB with a depth of 3 over the whole 48-bit
-    range, and flushes it. The queue, on the same pipe with the next doorbell, runs in
-    VMID 1; its MQD stays in VMID 0. Before VMID 1 is set up, the driver starts a kernel
+15. Once the compute queue's interrupts have arrived, starts the frame buffer heap
+    ([heap.cpp](heap.cpp)) and creates a context in it ([context.cpp](context.cpp)), as
+    a client's will be. The heap is the carve-out between what firmware keeps and the
+    driver's top 8 MiB. Firmware keeps its scanout, sized as `gmc_v9_0_get_vbios_fb_size`
+    sizes it (the first display pipe's viewport at 4 bytes a pixel, or 9 MiB in VGA
+    mode), and never less than the 9 MiB amdgpu keeps on Raven. The context takes a VMID
+    from the GFXHUB's fifteen, VMID 1 here, and page tables from the heap
+    ([vm.cpp](vm.cpp)): GMC 9's four-level format as amdgpu uses it on Raven and Picasso
+    (`amdgpu_vm_adjust_size(256 TiB, 9, 3, 48)`, no "translate further"), each entry
+    holding a physical address. The context enables its VMID with a depth of 3 over the
+    whole 48-bit range. Its buffers are frame buffer memory from the heap, zeroed, or
+    system memory as a scatter pageset, which the kernel zeroes and keeps resident, each
+    within a fixed per-context quota. It maps a second compute queue's ring, writeback
+    page and end-of-pipe buffer from the heap at GPU `100000000`, and a page of system
+    memory after them. Frame buffer pages are mapped uncached; system pages are mapped
+    system and snooped, as amdgpu maps cached GTT memory, and the driver reads them
+    through a write-back mapping. The queue, on the same pipe with the next doorbell,
+    runs in the context's VMID; its MQD stays in VMID 0. Before the context is set up,
+    the driver starts a kernel
     interface queue where amdgpu puts it: on the second MEC's second pipe, with doorbell
     0, named to the RLC in `RLC_CP_SCHEDULERS`. The queue is checked with one polled
     fence, written with `WRITE_DATA`, as amdgpu fences its kernel interface queue; nothing
     else uses the queue yet. The VMID 1 queue writes three fences through translation,
-    then one to an unmapped page in the same page table. VMID 1 allows retry faults, as
+    one to the page of system memory, which the driver reads back, and then one to an
+    unmapped page in the same page table. VMID 1 allows retry faults, as
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
     no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
     driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
@@ -145,9 +157,10 @@ in a translated address space. On binding it:
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
-compute queues' rings, writeback pages, MQDs and end-of-pipe buffers, and VMID 1's page
-tables, the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
-share the 4 MiB below the PSP's region with the PSP's structures.
+first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
+MQDs, and the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
+share the 4 MiB below the PSP's region with the PSP's structures. Contexts' page tables
+and frame buffer memory come from the heap.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
@@ -359,7 +372,9 @@ against the trace:
    later step. The second half is the interface for them, which
    [gpu-proposal.md](../gpu-proposal.md) proposes: the existing `Gpu` interface as a
    device-neutral core, with this driver speaking Mesa's amdgpu native-context
-   protocol through it.
+   protocol through it. Its phase 2, the frame buffer heap, contexts with their own
+   VMIDs and page tables, and system memory buffers, is written but has not yet run on
+   hardware.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.

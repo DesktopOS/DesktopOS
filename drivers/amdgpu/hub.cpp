@@ -112,6 +112,13 @@ void MemoryHub::enableContext(uint32_t vmid, uint64_t root) {
                    kContextRetryFault);
 }
 
+void MemoryHub::disableContext(uint32_t vmid) {
+  const auto &r = registers_;
+  mmio_.modify(Register{r.context1Cntl.block, r.context1Cntl.segment,
+                        r.context1Cntl.offset + (vmid - 1), r.context1Cntl.name},
+               kContextEnable, 0);
+}
+
 bool MemoryHub::flush(uint32_t vmid) {
   mmio_.write(registers_.invalidateReq, kInvalidateAllLevels | (1u << vmid));
   auto deadline = std::chrono::steady_clock::now() + kFlushTimeout;

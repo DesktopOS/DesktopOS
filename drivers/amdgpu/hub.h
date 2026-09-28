@@ -128,6 +128,10 @@ public:
   // not, so a compute queue's own access to an unmapped page faults once and stalls the queue.
   void enableContext(uint32_t vmid, uint64_t root);
 
+  // Turns a process VMID's translation off, so any access through it faults to the default page.
+  // The caller flushes it afterwards.
+  void disableContext(uint32_t vmid);
+
   // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.
   bool flush(uint32_t vmid = 0);
 

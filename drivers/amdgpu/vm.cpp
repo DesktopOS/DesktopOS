@@ -29,26 +29,50 @@ void write64(volatile uint8_t *at, uint64_t value) {
 }
 } // namespace
 
-PageTables::PageTables(const CarveOutRange &pool) : pool_(pool) {
-  memset(const_cast<uint8_t *>(pool_.cpu), 0, kPageSize);
-  used_ = kPageSize;
+PageTables::PageTables(CarveOutHeap &heap) : heap_(heap) {
+  auto root = heap_.allocate(kPageSize);
+  if (root) {
+    memset(const_cast<uint8_t *>(root->cpu), 0, kPageSize);
+    tables_.push_back(*root);
+  }
 }
 
-volatile uint8_t *PageTables::next(volatile uint8_t *entry) {
-  auto value = read64(entry);
-  if (value & kValid) {
-    auto physical = value & kAddressMask;
-    return pool_.cpu + (physical - pool_.physical);
+PageTables::~PageTables() {
+  for (const auto &table : tables_) {
+    heap_.free(table);
   }
+}
 
-  if (used_ + kPageSize > pool_.size) {
+volatile uint8_t *PageTables::entry(uint64_t address, bool add) {
+  if (!valid()) {
     return nullptr;
   }
-  auto *table = pool_.cpu + used_;
-  memset(const_cast<uint8_t *>(table), 0, kPageSize);
-  write64(entry, (pool_.physical + used_) | kValid);
-  used_ += kPageSize;
-  return table;
+
+  auto *table = tables_.front().cpu;
+  for (auto shift : kDirectoryShifts) {
+    auto *slot = table + ((address >> shift) & kIndexMask) * 8;
+    auto value = read64(slot);
+    if (value & kValid) {
+      table = heap_.at(value & kAddressMask);
+      if (!table) {
+        return nullptr;
+      }
+      continue;
+    }
+
+    if (!add) {
+      return nullptr;
+    }
+    auto next = heap_.allocate(kPageSize);
+    if (!next) {
+      return nullptr;
+    }
+    memset(const_cast<uint8_t *>(next->cpu), 0, kPageSize);
+    tables_.push_back(*next);
+    write64(slot, next->physical | kValid);
+    table = next->cpu;
+  }
+  return table + ((address >> kTableShift) & kIndexMask) * 8;
 }
 
 bool PageTables::map(uint64_t address, const CarveOutRange &pages, uint64_t flags) {
@@ -57,18 +81,41 @@ bool PageTables::map(uint64_t address, const CarveOutRange &pages, uint64_t flag
   }
 
   for (size_t offset = 0; offset < pages.size; offset += kPageSize) {
-    auto virtualAddress = address + offset;
-    auto *table = pool_.cpu;
-    for (auto shift : kDirectoryShifts) {
-      table = next(table + ((virtualAddress >> shift) & kIndexMask) * 8);
-      if (!table) {
-        return false;
-      }
+    auto *slot = entry(address + offset, true);
+    if (!slot) {
+      return false;
     }
-    write64(table + ((virtualAddress >> kTableShift) & kIndexMask) * 8,
-            ((pages.physical + offset) & kAddressMask) | flags);
+    write64(slot, ((pages.physical + offset) & kAddressMask) | flags);
   }
   publish();
   return true;
+}
+
+bool PageTables::map(uint64_t address, std::span<const uint64_t> frames, uint64_t flags) {
+  if (address % kPageSize) {
+    return false;
+  }
+
+  for (size_t index = 0; index < frames.size(); ++index) {
+    if (frames[index] % kPageSize) {
+      return false;
+    }
+    auto *slot = entry(address + index * kPageSize, true);
+    if (!slot) {
+      return false;
+    }
+    write64(slot, (frames[index] & kAddressMask) | flags);
+  }
+  publish();
+  return true;
+}
+
+void PageTables::unmap(uint64_t address, uint64_t size) {
+  for (uint64_t offset = 0; offset < size; offset += kPageSize) {
+    if (auto *slot = entry(address + offset, false)) {
+      write64(slot, 0);
+    }
+  }
+  publish();
 }
 } // namespace desktop::amdgpu

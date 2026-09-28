@@ -7,9 +7,12 @@
  **********************************************************/
 #pragma once
 #include "carveout.h"
+#include "heap.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace desktop::amdgpu {
 
@@ -18,40 +21,61 @@ namespace desktop::amdgpu {
 // 38-30 (PDB1) and 29-21 (PDB0), and page tables over bits 20-12, each a 4 KiB page of 512 64-bit
 // entries. A directory entry holds the next table's physical address and its valid bit; a page
 // table entry holds a page's physical address and its permissions and memory type (amdgpu_vm.h).
-// Tables come from a pool in the carve-out, as the hub reads them by physical address.
+// Tables are pages of the carve-out heap, as the hub reads them by physical address, and go back
+// to it when the tables are destroyed. Emptied tables are kept until then.
 class PageTables {
 public:
-  // amdgpu_vm.h's page table entry bits: valid, readable, writable and executable, and MTYPE in
-  // bits 57-58, 3 being uncached. A page in the carve-out is local memory, so the system bit is
-  // clear.
+  // amdgpu_vm.h's page table entry bits: valid, system (the page is in system memory, not the
+  // carve-out), snooped (the GPU's accesses are coherent with the processor's caches), executable,
+  // readable and writable, and MTYPE in bits 57-58: 0 is NC, cached without coherence beyond
+  // snooping, and 3 is uncached.
   static constexpr uint64_t kValid = 1ull << 0;
+  static constexpr uint64_t kSystem = 1ull << 1;
+  static constexpr uint64_t kSnooped = 1ull << 2;
   static constexpr uint64_t kExecutable = 1ull << 4;
   static constexpr uint64_t kReadable = 1ull << 5;
   static constexpr uint64_t kWritable = 1ull << 6;
   static constexpr uint64_t kUncached = 3ull << 57;
+  // A carve-out page, as this driver maps its own and its clients' frame buffer memory.
   static constexpr uint64_t kReadWrite = kValid | kExecutable | kReadable | kWritable | kUncached;
+  // A system memory page, snooped as amdgpu maps cached GTT memory.
+  static constexpr uint64_t kSystemReadWrite =
+      kValid | kSystem | kSnooped | kExecutable | kReadable | kWritable;
   static constexpr size_t kPageSize = 4096;
 
-  // Zeroes the pool's first page, which becomes the root.
-  explicit PageTables(const CarveOutRange &pool);
+  // Takes the root from `heap`, zeroed. valid() is false if the heap had no page.
+  explicit PageTables(CarveOutHeap &heap);
+  ~PageTables();
+
+  PageTables(const PageTables &) = delete;
+  PageTables &operator=(const PageTables &) = delete;
+
+  bool valid() const { return !tables_.empty(); }
 
   // The root directory's physical address, for the hub's context registers.
-  uint64_t root() const { return pool_.physical; }
+  uint64_t root() const { return tables_.front().physical; }
 
   // Maps `pages`, physically contiguous and page-aligned, at `address` with `flags`, adding
-  // directories and tables from the pool as needed. False if an address is unaligned or the pool
+  // directories and tables from the heap as needed. False if an address is unaligned or the heap
   // runs out, in which case earlier pages may be mapped.
   bool map(uint64_t address, const CarveOutRange &pages, uint64_t flags);
 
-  // Pages of the pool in use, the root included.
-  size_t pagesUsed() const { return used_ / kPageSize; }
+  // The same for pages anywhere, one physical address per page in address order.
+  bool map(uint64_t address, std::span<const uint64_t> frames, uint64_t flags);
+
+  // Clears the entries for `size` bytes from `address`. Pages never mapped are left alone.
+  void unmap(uint64_t address, uint64_t size);
+
+  // Pages of the heap used for tables, the root included.
+  size_t pagesUsed() const { return tables_.size(); }
 
 private:
-  // The table a directory entry points to, adding one if the entry is not valid. Null if the pool
-  // is exhausted.
-  volatile uint8_t *next(volatile uint8_t *entry);
+  // The page table entry for `address`, adding directories and tables as needed if `add`. Null if
+  // the heap is exhausted, or if a table is missing and `add` is false.
+  volatile uint8_t *entry(uint64_t address, bool add);
 
-  CarveOutRange pool_;
-  size_t used_ = 0;
+  CarveOutHeap &heap_;
+  // Every table taken from the heap, the root first.
+  std::vector<CarveOutRange> tables_;
 };
 } // namespace desktop::amdgpu

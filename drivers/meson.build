@@ -83,8 +83,10 @@ if arch == 'x86_64'
     'AmdGpu': files(
       'amdgpu/amdgpu.cpp',
       'amdgpu/compute.cpp',
+      'amdgpu/context.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
+      'amdgpu/heap.cpp',
       'amdgpu/hub.cpp',
       'amdgpu/ih.cpp',
       'amdgpu/psp.cpp',

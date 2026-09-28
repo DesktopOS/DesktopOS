@@ -14,7 +14,7 @@
 // byte offset in the register BAR is four times the sum. Only registers this driver uses are here.
 namespace desktop::amdgpu {
 
-enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr };
+enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr, kDce };
 
 struct Register {
   Block block;
@@ -34,6 +34,7 @@ struct IpBases {
   uint32_t sdma0[1];
   uint32_t osssys[1];
   uint32_t pwr[1];
+  uint32_t dce[3];
 };
 
 inline constexpr IpBases kVega10Bases{
@@ -45,6 +46,7 @@ inline constexpr IpBases kVega10Bases{
     .sdma0 = {0x00001260},
     .osssys = {0x000010A0},
     .pwr = {0x00016A00},
+    .dce = {0x00000012, 0x000000C0, 0x000034C0},
 };
 
 inline size_t byteOffset(const IpBases &bases, const Register &reg) {
@@ -73,6 +75,9 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kPwr:
     base = bases.pwr[reg.segment];
+    break;
+  case Block::kDce:
+    base = bases.dce[reg.segment];
     break;
   }
   return (size_t{base} + reg.offset) * 4;
@@ -132,6 +137,16 @@ template <size_t count> void programGolden(const Mmio &mmio, const Golden (&sett
     mmio.modify(*golden.reg, golden.mask, golden.value & golden.mask);
   }
 }
+
+// DCN 1.0 (dcn_1_0_offset.h, dcn_1_0_sh_mask.h): whether the display is in VGA mode, and the size
+// of the first pipe's scanout, which say how much frame buffer memory firmware is scanning out.
+inline constexpr Register kD1VgaControl{Block::kDce, 1, 0x000c, "D1VGA_CONTROL"};
+inline constexpr uint32_t kD1VgaModeEnable = 0x00000001;
+inline constexpr Register kHubp0PriViewportDimension{Block::kDce, 2, 0x055d,
+                                                     "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION"};
+inline constexpr uint32_t kViewportWidthMask = 0x00003fff;
+inline constexpr uint32_t kViewportHeightMask = 0x3fff0000;
+inline constexpr unsigned kViewportHeightShift = 16;
 
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
