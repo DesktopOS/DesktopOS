@@ -15205,8 +15205,14 @@ template <typename Reader> static std::vector<std::string> copyNames(Reader name
 
 static bool checkUsbFiles(const std::string &root, bool writeFile) {
   constexpr char kContents[] = "USB storage write and flush\n";
+  constexpr size_t kLargeLength = 192 * 1024;
   auto fixturePath = root + "/UsbFixture.txt";
   auto writtenPath = root + "/Written.txt";
+  auto largePath = root + "/LargeWrite.bin";
+
+  auto expectedByte = [](size_t offset) {
+    return static_cast<unsigned char>((offset * 17 + offset / 4096 + 3) & 0xff);
+  };
 
   char fixture[16] = {};
   auto input = open(fixturePath.c_str(), O_RDONLY);
@@ -15229,6 +15235,36 @@ static bool checkUsbFiles(const std::string &root, bool writeFile) {
       return false;
     }
     close(output);
+
+    output = open(largePath.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0666);
+    if (output < 0) {
+      return false;
+    }
+    if (ftruncate(output, kLargeLength)) {
+      close(output);
+      return false;
+    }
+    std::array<unsigned char, 16384> chunk;
+    for (size_t offset = 0; offset < kLargeLength; offset += chunk.size()) {
+      for (size_t index = 0; index < chunk.size(); ++index) {
+        chunk[index] = expectedByte(offset + index);
+      }
+      if (write(output, chunk.data(), chunk.size()) != static_cast<ssize_t>(chunk.size())) {
+        close(output);
+        return false;
+      }
+      // The first fault grants a run of pages. Flushing after only one part was written must not
+      // forget the still-writable, clean pages in that grant.
+      if (!offset && fsync(output)) {
+        close(output);
+        return false;
+      }
+    }
+    auto synced = fsync(output) == 0;
+    auto closed = close(output) == 0;
+    if (!synced || !closed) {
+      return false;
+    }
   }
 
   char written[sizeof(kContents)] = {};
@@ -15238,7 +15274,33 @@ static bool checkUsbFiles(const std::string &root, bool writeFile) {
   if (saved >= 0) {
     close(saved);
   }
-  return valid;
+  if (!valid) {
+    return false;
+  }
+
+  auto large = open(largePath.c_str(), O_RDONLY);
+  if (large < 0) {
+    return false;
+  }
+  std::array<unsigned char, 16384> chunk;
+  for (size_t offset = 0; offset < kLargeLength; offset += chunk.size()) {
+    if (read(large, chunk.data(), chunk.size()) != static_cast<ssize_t>(chunk.size())) {
+      close(large);
+      return false;
+    }
+    for (size_t index = 0; index < chunk.size(); ++index) {
+      if (chunk[index] != expectedByte(offset + index)) {
+        desktop::base::logError("USB file mismatch at %llu: read %u, expected %u.",
+                                static_cast<unsigned long long>(offset + index), chunk[index],
+                                expectedByte(offset + index));
+        close(large);
+        return false;
+      }
+    }
+  }
+  unsigned char extra;
+  valid = read(large, &extra, 1) == 0;
+  return close(large) == 0 && valid;
 }
 
 struct HeldBlock {

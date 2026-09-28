@@ -180,9 +180,18 @@ request so the format can allocate backing storage or refuse the operation befor
 the mapping becomes writable. Grants and dirty state are tracked per page.
 
 `pagerCollectPages` copies dirty pages into the pager's staging pageset and returns
-a bitmask of collected pages. Collection clears dirty/backing state, write-protects
-mappings and copies contents. A write after protection faults and dirties the page
-again. The pager can then issue block writes without mapping its own paged file.
+a bitmask of collected pages. For dirty pages, collection clears dirty/backing state,
+write-protects mappings and copies contents. A write after protection faults and
+dirties the page again. The pager can then issue block writes without mapping its
+own paged file.
+The filesystem retains grants for clean pages in a collected run: those pages can
+still be written without another pager request, even after their dirty neighbors
+have been flushed.
+Writeback keeps a copy of a collected run if its block write fails, and retries that
+copy before newer writes to the same file. A failed `File.flush` reports the error;
+the next flush or timer pass can retry it. Writeback, write grants and size changes
+on one file are serialized so a size change cannot free blocks under an outstanding
+writeback.
 
 The kernel does not initiate writeback. Dirty pages are skipped during reclamation;
 the filesystem flushes on explicit requests and its timer. Device flushes provide
@@ -199,6 +208,10 @@ what the shutdown sequence in [power.md](power.md) uses.
 `FileSystem.unmount` is not a flush. It is a surprise removal: cached pages are
 revoked rather than written back, because a device that has already gone cannot
 take them. A volume being stopped rather than pulled is flushed first.
+
+Closing the last writable descriptor flushes its pages and reports a writeback
+error from `close()` after releasing the descriptor. An explicit `fsync()` reports
+the same failure while leaving the descriptor open for a later retry.
 
 `File.setSize` controls byte length independently of page-sized write grants.
 `pagesetResize` grows backing capacity but does not enlarge existing mappings.

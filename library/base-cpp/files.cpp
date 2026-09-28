@@ -1869,16 +1869,17 @@ int Files::close(int descriptor) {
     return EBADF;
   }
 
+  int error = 0;
   // Write back before closing the last descriptor on the file. Duplicates share the description, so
   // a close that leaves one leaves the write back to it.
   if (file->file && (file->file.use_count() == 1)) {
-    (void)flush(*file->file);
+    error = flush(*file->file);
   }
 
   detachPipe(file->pipe, file->writer);
 
   *file = Descriptor{};
-  return 0;
+  return error;
 }
 
 int Files::measure(int descriptor, const char *path, bool follow, base::FileInformation *into) {
