@@ -355,8 +355,10 @@ against the trace:
    runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
    Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
    A command processor's own fault stops its MEC until the GPU is reset, which is a
-   later step. The second half is the interface for them: a device-neutral GPU
-   interface and pinned system memory, below, which want a proposal first.
+   later step. The second half is the interface for them, which
+   [gpu-proposal.md](../gpu-proposal.md) proposes: the existing `Gpu` interface as a
+   device-neutral core, with this driver speaking Mesa's amdgpu native-context
+   protocol through it.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
@@ -372,13 +374,9 @@ before the GPU runs untrusted work.
 
 Architectural work this needs:
 
-- **A device-neutral GPU interface.** [gpu.capnp](../gpu.capnp) carries Venus
-  capsets, blob IDs and virtio flags. Contexts, memory objects, mappings, submission
-  and the [progress page](../../user-include/gpu/progress.h) should become a common
-  core, with device-specific parts beside it.
-- **Pinned system memory.** Buffers outside the carve-out need pages that stay
-  resident with known physical addresses for as long as the GPU can reach them.
-  Scattered pagesets are not pinned today.
+- **A device-neutral GPU interface and system memory for buffers.** See
+  [gpu-proposal.md](../gpu-proposal.md). Scattered pagesets already stay resident at
+  known physical addresses; what they lack is accounting to the client they serve.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung
   GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on the stick's data volume on a boot with `keeplog=1`; each step that can
