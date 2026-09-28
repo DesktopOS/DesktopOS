@@ -129,10 +129,14 @@ volume checksums: valid checksums on compressed bytes cannot prove that a decode
 produces the intended file. Integration tests therefore read compressed content
 through the running filesystem.
 
-A sealed volume includes a SHA-256 digest, verified at mount, and is read-only at
-the format level. Digest calculation treats the superblock checksum and seal fields
-as zero. See the writer and reader for the exact covered block range. Mounting a
-sealed install requires reading and hashing that range before use.
+A sealed volume includes a SHA-256 digest and is read-only at the format level.
+Digest calculation treats the superblock checksum and seal fields as zero. See the
+writer and reader for the exact covered block range. Probing a sealed volume reads
+the digest it claims without checking it; the first mount reads and hashes that
+range before serving anything, and fails with `kBadFormat` if it does not match
+(`Format::verify` in [format.h](../user-include/filesystem/format.h)). So a sealed
+volume that is only probed, as every attached volume is at boot, costs a few
+blocks.
 
 With `log=info,DesktopFs=debug`, seal verification logs each read before requesting
 it and each hashing step after the read succeeds. A `Seal read` without a matching

@@ -156,24 +156,6 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     co_return false;
   }
 
-  // The seal, the last check before mounting: a volume that does not match what it was built as is
-  // not mounted.
-  if (superblock_.sealed()) {
-    // Seal verification reads and hashes every allocated block before mounting.
-    desktop::base::logDebug(
-        "Verifying the seal on %s: %llu block(s) of %u bytes.", superblock_.label.c_str(),
-        static_cast<unsigned long long>(superblock_.blockCount), desktopfs::kBlockSize);
-
-    if (!co_await verifySeal(reader)) {
-      desktop::base::logError("%s does not match the digest it was sealed with.",
-                              superblock_.label.c_str());
-      co_return false;
-    }
-
-    desktop::base::logInfo("%s matches the digest it was sealed with, and may not be written to.",
-                           superblock_.label.c_str());
-  }
-
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
   co_return true;
@@ -1415,6 +1397,44 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   }
 
   co_return co_await describe(reader, held[at].object, to, into);
+}
+
+// The seal, the last check before a mount serves anything: a volume that does not match what it
+// was built as is not mounted.
+base::Async<bool> DesktopFormat::verify(Reader &reader) {
+  if (!superblock_.sealed()) {
+    co_return true;
+  }
+
+  // Seal verification reads and hashes every allocated block.
+  desktop::base::logDebug(
+      "Verifying the seal on %s: %llu block(s) of %u bytes.", superblock_.label.c_str(),
+      static_cast<unsigned long long>(superblock_.blockCount), desktopfs::kBlockSize);
+
+  if (!co_await verifySeal(reader)) {
+    desktop::base::logError("%s does not match the digest it was sealed with.",
+                            superblock_.label.c_str());
+    co_return false;
+  }
+
+  desktop::base::logInfo("%s matches the digest it was sealed with, and may not be written to.",
+                         superblock_.label.c_str());
+  co_return true;
+}
+
+std::string DesktopFormat::seal() const {
+  if (!superblock_.sealed()) {
+    return {};
+  }
+
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(desktopfs::kDigestSize * 2);
+  for (auto byte : superblock_.digest) {
+    hex += kDigits[byte >> 4];
+    hex += kDigits[byte & 0xf];
+  }
+  return hex;
 }
 
 base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {

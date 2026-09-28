@@ -31,6 +31,10 @@ public:
   const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return desktopfs::kObjectRoot; }
 
+  // A sealed volume's digest is checked here rather than at probe. See Format::verify.
+  base::Async<bool> verify(Reader &reader) override;
+  std::string seal() const override;
+
   // A sealed volume, which nothing may write. See Format::readOnly.
   bool readOnly() const override { return superblock_.sealed(); }
 

@@ -68,7 +68,12 @@ interface FileSystem {
   # Probes a source and reports its format and volume identity. VFS asks registered
   # filesystem services and mounts through the first match. Successful probing retains
   # volume state for a subsequent mount.
-  probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text);
+  #
+  # seal is the hexadecimal digest a sealed volume claims to have been built with, empty if it is
+  # not sealed. Probing reads only what identifies a volume and does not check the claim; the first
+  # mount does, and fails with kBadFormat if the volume does not match it.
+  probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text,
+                              seal :Text);
 
   # Reports capacity in format blocks. kNotFound means an unknown source; kNoCall
   # means the format cannot report capacity. freeBlocks includes neither COW metadata

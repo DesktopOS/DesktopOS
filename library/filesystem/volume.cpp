@@ -46,6 +46,11 @@ struct Volume::State {
   std::unique_ptr<Format> format;
   std::unique_ptr<Reader> reader;
 
+  // Where Volume::verify has got to, and who is waiting for it to finish.
+  enum class Verified { kNotYet, kRunning, kPassed, kFailed };
+  Verified verified = Verified::kNotYet;
+  std::vector<base::Channel> verifyWaiters;
+
   // The pager's port, bound to the executor's, so requests arrive as work on the loop rather than a
   // separate thread.
   base::Port port;
@@ -1399,6 +1404,27 @@ Volume::~Volume() = default;
 const std::string &Volume::label() const { return state_->format->label(); }
 
 const std::string &Volume::identifier() const { return state_->format->identifier(); }
+
+std::string Volume::seal() const { return state_->format->seal(); }
+
+base::Async<bool> Volume::verify() {
+  while (state_->verified == State::Verified::kRunning) {
+    auto signal = base::Channel::create();
+    state_->verifyWaiters.push_back(std::move(signal.first));
+    (void)co_await base::Awaitable(state_->executor, signal.second.handle());
+  }
+
+  if (state_->verified == State::Verified::kNotYet) {
+    state_->verified = State::Verified::kRunning;
+    auto passed = co_await state_->format->verify(*state_->reader);
+    state_->verified = passed ? State::Verified::kPassed : State::Verified::kFailed;
+
+    // Closing each waiter's other end is what wakes it.
+    state_->verifyWaiters.clear();
+  }
+
+  co_return state_->verified == State::Verified::kPassed;
+}
 
 const char *Volume::format() const { return state_->format->name(); }
 

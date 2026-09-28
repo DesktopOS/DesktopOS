@@ -43,6 +43,11 @@ public:
 
   const std::string &label() const;
   const std::string &identifier() const;
+  std::string seal() const;
+
+  // The format's verify(), run by the first caller; later callers get its answer, and callers
+  // arriving while it runs wait for it. Mounting calls this before serving the volume's root.
+  base::Async<bool> verify();
 
   // The format's name, as `mount` prints it. The format's own claim rather than the service's name;
   // they agree today, but this is the authoritative one.

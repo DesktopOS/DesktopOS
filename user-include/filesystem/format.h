@@ -219,6 +219,22 @@ public:
   // volume, not naming a mount point.
   virtual const std::string &identifier() const = 0;
 
+  // Checks the volume as a whole, once, before the first mount serves anything from it. True by
+  // default; a sealed desktopfs volume compares itself with its digest here.
+  //
+  // Separate from probe(), which the namespace asks of every volume on the machine at boot: a probe
+  // should cost a few blocks, and a check that reads the whole volume is paid only for a volume
+  // that something mounts.
+  virtual base::Async<bool> verify(Reader &reader) {
+    (void)reader;
+    co_return true;
+  }
+
+  // The digest a sealed volume was built with, in hexadecimal, read while probing. Empty for a
+  // volume that is not sealed and a format with no seals. It is the volume's claim; verify() is
+  // what checks the volume against it.
+  virtual std::string seal() const { return {}; }
+
   // Whether the volume itself refuses writes, regardless of the device and mount.
   //
   // Called after probe(), since it is read from the volume. A sealed volume returns true: a digest

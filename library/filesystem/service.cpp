@@ -73,9 +73,9 @@ public:
     executor_.stop();
   }
 
-  // Whether this is the format `source` holds. Probing is mounting: what a probe reads is the whole
-  // of what a mount reads, so what it finds is kept and the mount that follows a successful probe
-  // answers out of it.
+  // Whether this is the format `source` holds. What a probe reads is kept, so the mount that
+  // follows a successful probe answers out of it, and adds only the format's verify(); see
+  // Format::verify.
   base::rpc::Handled probe(ProbeContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);
@@ -83,6 +83,7 @@ public:
     context.results().setRecognised(known != nullptr);
     context.results().setLabel(known ? known->volume->label().c_str() : "");
     context.results().setIdentifier(known ? known->volume->identifier().c_str() : "");
+    context.results().setSeal(known ? known->volume->seal().c_str() : "");
     context.results().setFormat(known ? known->volume->format() : "");
     context.reply();
     co_return;
@@ -157,6 +158,13 @@ public:
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);
     if (!known) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    // Probing read only what identifies the volume. Checking the whole of it waits for a mount, so
+    // a volume nothing mounts is never read end to end.
+    if (!co_await known->volume->verify()) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
     }
