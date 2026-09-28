@@ -1,8 +1,9 @@
 # Proposal: one GPU interface for Venus and AMD hardware
 
-**Status: proposal, not implemented.** Written 2026-09-28 for the second half of step 6
-of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7 (RADV)
-needs from it. [gpu.md](gpu.md) describes the interface as it is today.
+**Status: proposal, accepted 2026-09-28, not implemented.** Written for the second half
+of step 6 of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7
+(RADV) needs from it. [gpu.md](gpu.md) describes the interface as it is today; the
+decisions made in review are [at the end](#decisions).
 
 ## Summary
 
@@ -215,12 +216,10 @@ replaces files. For RADV it would:
 - **Replace RADV's device enumeration** (`drmGetDevices2` and `drmGetVersion` in
   `radv_physical_device.c`) with a lookup of `gpu/*` whose protocol is `amdgpuNative`,
   passing `is_virtio`.
-- **Port libdrm.** RADV requires `libdrm_amdgpu` on anything but Windows. The native-
-  context path uses only its headers and its user-space VA manager, but the rest of
-  `ac_linux_drm.c` links against it. This means adding libdrm as a submodule and
-  building `libdrm` and `libdrm_amdgpu`. Their ioctls fail harmlessly, since nothing on
-  the native-context path calls them. The alternative, shims for the symbols, saves a
-  submodule but has to track Mesa.
+- **Port libdrm** as a submodule. RADV requires `libdrm_amdgpu` on anything but
+  Windows. The native-context path uses only its headers and its user-space VA manager,
+  but the rest of `ac_linux_drm.c` links against it. So the port builds `libdrm` and
+  `libdrm_amdgpu`, whose ioctls fail harmlessly since nothing on that path calls them.
 
 `vkinfo` and the Graphite test then run unchanged against RADV, with
 `VK_ICD_FILENAMES` or loader order deciding between Venus and RADV where both exist.
@@ -249,15 +248,16 @@ otherwise.
 5. **Mesa.** Port libdrm, and add RADV with ACO, the `vdrm` backend, the sync provider
    and enumeration. Tested: vkinfo on the laptop (step 7).
 
-## Questions for review
+## Decisions
 
-1. Is adopting the native-context protocol acceptable, given that it makes Mesa's
-   `amdgpu_virtio` layer, rather than a DesktopOS-designed interface, the contract
-   between RADV and the driver?
-2. GTT accounting: is a driver-side quota enough for now, with the kernel charge as
-   separate later work?
-3. libdrm as a submodule, or shims?
-4. `gpu/*` first with `Display.accelerator` as the fallback, or should VirtioGpu also
-   present `gpu/0`?
-5. Should mode2 GPU reset come before phase 4, so the first RADV clients cannot
-   require a reboot, or after step 7?
+Made in review on 2026-09-28:
+
+1. Mesa's `amdgpu_virtio` layer, and the native-context protocol under it, is the
+   contract between RADV and the driver.
+2. A quota the driver enforces is enough for now. Charging shared pagesets to the
+   client is separate kernel work, for later.
+3. libdrm comes in as a submodule rather than as shims.
+4. `libgpu` looks for `gpu/*` first and falls back to `Display.accelerator`. VirtioGpu
+   does not present `gpu/0`.
+5. Mode2 GPU reset comes after RADV runs. Until then, a command-processor fault needs a
+   reboot.
