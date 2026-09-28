@@ -1234,44 +1234,13 @@ private:
                      "%x and %x.",
                      outcome.flushed ? "with" : "without", round.flush ? "with" : "without",
                      outcome.found[0], outcome.found[1], expected[0], expected[1]);
-      if (landed) {
-        continue;
+      if (!landed) {
+        base::logError("  Target PTE %016llx; page 0 at physical %llx, page 1 at %llx.",
+                       static_cast<unsigned long long>(context.entry(target)),
+                       static_cast<unsigned long long>(pages[0]->physical(0)),
+                       static_cast<unsigned long long>(pages[1]->physical(0)));
+        memcpy(expected, outcome.found, sizeof(expected));
       }
-
-      // Which translation the value went through, and whether another flush fixes it: the ring's
-      // own again, then the driver's through its registers with none from the ring.
-      auto registers = [this](const Register &reg, uint32_t engine) {
-        return read(Register{reg.block, reg.segment, reg.offset - 17 + engine, reg.name});
-      };
-      base::logError("  Target PTE %016llx; page 0 at physical %llx, page 1 at %llx. Invalidation "
-                     "engines' request/acknowledge: 0 %08x/%08x, 1 %08x/%08x, 17 %08x/%08x.",
-                     static_cast<unsigned long long>(context.entry(target)),
-                     static_cast<unsigned long long>(pages[0]->physical(0)),
-                     static_cast<unsigned long long>(pages[1]->physical(0)),
-                     registers(kGcInvalidateEng17Req, 0), registers(kGcInvalidateEng17Ack, 0),
-                     registers(kGcInvalidateEng17Req, 1), registers(kGcInvalidateEng17Ack, 1),
-                     registers(kGcInvalidateEng17Req, 17), registers(kGcInvalidateEng17Ack, 17));
-      memcpy(expected, outcome.found, sizeof(expected));
-
-      submitter.forget(context.vmid());
-      auto retry = co_await run(std::size(kSubmissionRounds), value | 0x100);
-      base::logError("  Again with another flush from the ring (%s): the pages read %x and %x.",
-                     retry.flushed ? "flushed" : "not flushed", retry.found[0], retry.found[1]);
-      if (!retry.completed) {
-        co_return false;
-      }
-      memcpy(expected, retry.found, sizeof(expected));
-
-      auto flushed = context.flush();
-      auto direct = co_await run(std::size(kSubmissionRounds) + 1, value | 0x200);
-      base::logError("  Again after the driver's own flush (%s), with %s from the ring: the pages "
-                     "read %x and %x.",
-                     flushed ? "acknowledged" : "not acknowledged", direct.flushed ? "one" : "none",
-                     direct.found[0], direct.found[1]);
-      if (!direct.completed) {
-        co_return false;
-      }
-      memcpy(expected, direct.found, sizeof(expected));
     }
 
     if (!allPassed) {

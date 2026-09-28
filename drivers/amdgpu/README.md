@@ -379,17 +379,15 @@ flush requested the invalidation with one `WRITE_DATA` and awaited it with a sep
 acknowledgement read just after a request can still be the previous invalidation's,
 which is why amdgpu's own register flush reads the request back before polling. The
 laptop's CP firmware (ME `a7`, PFP `c3`, MEC `1d8`, each feature version 54) is new
-enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead. With it
-(commit `c932ed91`) the result was the same: round 3's value went to the old page. When a
-round's value lands in the wrong page, the check now logs the target's page table entry,
-both pages' physical addresses and invalidation engines 0, 1 and 17's registers, reruns
-the buffer after another flush from the ring and then after the driver's own register
-flush, and goes on to the remaining rounds. With commit `3e9d5849`, the target's entry
-pointed at the new page and every engine acknowledged, yet the value still went to the
-old page after both the ring's flush and the driver's. Each invalidation engine
-invalidates only within an address range, which amdgpu sets to everything for all
-eighteen engines on both hubs (`gfxhub_v1_0_program_invalidation`) and this driver had
-not set. The hubs now set it, and log engine 0's range as firmware left it.
+enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead, but with it
+(commit `c932ed91`) the result was the same. With commit `3e9d5849` the target's entry
+pointed at the new page and every engine acknowledged, yet the value went to the old
+page after both a flush from the ring and the driver's own register flush. Each
+invalidation engine invalidates only within an address range; firmware leaves engine
+0's at zero on both hubs, and amdgpu sets every engine's to all pages
+(`gfxhub_v1_0_program_invalidation`). With the ranges set (commit `e923046c`), all six
+rounds passed: each value landed in the page its address mapped to, the compute queue
+skipped its flush in round 5, and each round completed 46-98 us after submission.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -440,9 +438,9 @@ against the trace:
    own VMID and page tables, and fences into its system memory worked on the laptop with
    commits `9b75e127` and `ebabafc4`. A fence value must go to UC memory; one written
    to NC memory stays in the GPU's L2 until a later release (see
-   [Reference data](#reference-data)). Phase 3, the kernel rings running a context's
-   indirect buffers with their own VM flushes and completions on its progress page, is
-   written but has not yet run on hardware.
+   [Reference data](#reference-data)). Phase 3 is done: the kernel rings ran a context's
+   indirect buffers with their own VM flushes, and reported completions on its progress
+   page, on the laptop with commit `e923046c`.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

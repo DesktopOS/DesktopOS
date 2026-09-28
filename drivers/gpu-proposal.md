@@ -248,12 +248,12 @@ otherwise.
    VMIDs, and GTT scatter buffers under a fixed quota. The VMID check runs through a
    context and writes fences into its GTT memory, mapped NC and UC, through the
    context's page tables. Confirmed on the laptop with commit `ebabafc4`.
-3. **Kernel rings run client work.** Written, not yet run on the laptop: VM flush and
-   `INDIRECT_BUFFER` in a VMID on the graphics ring and compute queue, with completions
-   on the context's progress page ([submitter.cpp](amdgpu/submitter.cpp)). The check has
-   indirect buffers the driver builds in a context's VM write values through both rings,
-   remapping the target between rounds so that only the ring's own flush puts each
-   value in the right page.
+3. **Kernel rings run client work.** Done: VM flush and `INDIRECT_BUFFER` in a VMID on
+   the graphics ring and compute queue, with completions on the context's progress page
+   ([submitter.cpp](amdgpu/submitter.cpp)). The check has indirect buffers the driver
+   builds in a context's VM write values through both rings, remapping the target
+   between rounds so that only the ring's own flush puts each value in the right page.
+   Confirmed on the laptop with commit `e923046c`.
 4. **Native-context server.** Implement `QUERY_INFO` against Linux's answers, then
    `GEM_NEW`, `BO_VA_OP`, `CREATE_CTX`, `CS_SUBMIT`, `SET_METADATA` and
    `BO_QUERY_INFO`, with the shared response buffer. The fault check moves behind a
