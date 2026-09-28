@@ -252,7 +252,14 @@ amdgpu's kernel interface queue is on the second MEC's second pipe (`GRBM_GFX_CN
 1), gave that queue doorbell 0 (`CP_HQD_PQ_DOORBELL_CONTROL` `40000000`) and the MECs
 the doorbell range 0 to `450`, and activated it by programming its registers directly;
 its compute rings were then mapped through it with packets, which the register trace
-does not show.
+does not show. This driver instead programs an ordinary compute queue on the first MEC
+directly, with no queue mapping it, and on that machine (commit `932da044`) the queue
+ran from its first doorbell: before it, `RCC_DOORBELL_APER_EN` read 0 as firmware left
+it; after, the queue was active with doorbell control `40000018` and PQ control
+`c030890b`. Its three end-of-pipe interrupts arrived 159, 57 and 84 us after submission
+(test build, `keeplog=1`, 2026-09-27), the first slower perhaps because the MEC first
+fetched the MQD; nine interrupts carried nine entries, none from another source, and
+write pointer polling was never needed.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -287,11 +294,10 @@ against the trace:
 4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
    each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,
    with the IH's ring in the carve-out rather than system memory.
-5. **The graphics engines.** The graphics ring is done; see
-   [Current behavior](#current-behavior). Its ring test and three end-of-pipe
-   interrupts were confirmed on the laptop with commit `898fc6d9`. One compute queue is
-   written, not yet run on hardware. If its doorbell does not reach the MEC, the driver
-   falls back to write pointer polling in the same boot, and the log says which ran.
+5. **The graphics engines.** Done; see [Current behavior](#current-behavior). The
+   graphics ring's test and three end-of-pipe interrupts were confirmed on the laptop
+   with commit `898fc6d9`, and the compute queue's three, rung through its doorbell,
+   with `932da044`.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
