@@ -532,6 +532,16 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 
     device.interrupt.acknowledge();
 
+    // Read again now the notifications are discarded. A configuration change the device made
+    // between the read above and the acknowledgement set its bit and sent a notification the
+    // acknowledgement discarded, so without this it would wait for the next completion. A queue
+    // needs no second read: it is drained below, after the acknowledgement.
+    auto again = device.transport->interruptStatus();
+    if (again) {
+      device.transport->acknowledgeInterrupt(again);
+      raised |= again;
+    }
+
     // Drain the queue regardless of the status bits. Taking a completion is what frees its
     // descriptors, and reading the ring only when a bit is set would fill it if the status were
     // misread. Fenced commands complete when their fence retires, so completions arrive in any

@@ -195,10 +195,10 @@ Interrupt::~Interrupt() {
 }
 
 void Interrupt::acknowledge() {
-  // A driver handles everything its device has ready before acknowledging, so every arrival
-  // accumulated behind its notification is now handled. Leaving the count would make an
-  // asynchronous observer report the same interrupt again as soon as it is rearmed, keeping the
-  // driver awake forever.
+  // An asynchronous observer does not consume the count, so leaving it would report the same
+  // interrupt again as soon as the observer is rearmed, keeping the driver awake forever. Claiming
+  // it discards arrivals the driver may not have seen yet, which is why a driver reads its device's
+  // work only after acknowledging; see drivers/README.md.
   claimSignals(INT_MAX);
   unmaskInterrupt(static_cast<int>(number_));
 }

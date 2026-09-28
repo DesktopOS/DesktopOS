@@ -917,6 +917,13 @@ private:
       }
 
       ++interrupts_;
+
+      // The kernel object before the ring. Acknowledging discards every arrival counted so far, and
+      // writing the read pointer below re-arms the vector, which sends a message at once if
+      // entries were written after the drain. Acknowledged after that write, the message would be
+      // discarded and the entries would wait for an unrelated interrupt.
+      interrupt_.acknowledge();
+
       bool retired = false;
       InterruptRing::Entry entry;
       while (ih_->take(entry)) {
@@ -985,9 +992,8 @@ private:
         base::logWarning("The IH's ring overflowed; entries were lost.");
       }
 
-      // The ring first, then the kernel: the read pointer re-arms the vector.
+      // Re-arms the vector; see the acknowledgement above.
       ih_->release();
-      interrupt_.acknowledge();
       if (retired && server_) {
         server_->retired();
       }

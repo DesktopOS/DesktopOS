@@ -115,12 +115,39 @@ Preserve these rules when changing interrupt handling:
 - Do not signal an object directly from a device ISR: its locks are at a lower IRQL.
 - Mask a level-triggered line before the architecture stub sends end-of-interrupt.
 - Clear the device's interrupt source before acknowledging the kernel object.
+- Read the device's work after acknowledging the kernel object (below).
 - Remove the handler during teardown and synchronize with dispatch already in flight.
 - Keep ISR/deferred-call state valid independently of an interrupt object's lifetime.
 
 Per-line arrival counts and deferred calls outlive individual objects. Deferred
 work looks up the live object under a registry lock shared with destruction.
 Interrupt counts preserve arrivals while a driver handles earlier work.
+
+### Acknowledging
+
+`interruptAck` discards every arrival counted so far, including any for work the
+driver has not read yet. An observer does not consume the count, so without that the
+driver would be woken again for arrivals it has already handled. It follows that a
+driver's pump has to go in this order:
+
+1. Quiet the device's interrupt source: the status register a level-triggered device
+   keeps asserting until it is cleared. A message-only device has none to clear.
+2. Acknowledge the kernel object.
+3. Read the work: drain completion queues and rings, read latched event status, and
+   re-arm whatever the device needs re-armed before it sends another message.
+
+Work posted after step 2 sends a message or asserts the line, and that arrival is
+counted and wakes the pump again, which finds the work or finds it already taken. Work
+read before step 2 can be lost: a message interrupt is edge-like and is not sent again
+for work the device has already posted, so a completion that lands between the read
+and the acknowledgement waits for an unrelated interrupt. Clearing the source first
+keeps a still-asserted wired line from re-entering the moment it is unmasked.
+
+A device whose status is also its work, and that may or may not send another message
+for a source that sets again before it is cleared, reads that status once more after
+acknowledging. [Ahci](ahci/ahci.cpp) loops until the controller's status reads clear;
+[VirtioGpu](virtiogpu/virtiogpu.cpp) reads its status again for a configuration change.
+[Xhci](xhci/xhci.cpp) keeps its own order around the event handler busy flag, below.
 
 `interruptCreateMessage` allocates a message interrupt and returns the address/data
 pair to program into the device. PCI helpers enable memory decoding and bus mastering

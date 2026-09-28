@@ -18,7 +18,8 @@ using InterruptRef = boost::intrusive_ptr<Interrupt>;
 
 // Exclusive device interrupt object. Arrivals accumulate until acknowledged.
 // For wired interrupts, the ISR masks the line and queues deferred work; that work signals
-// at dispatch level. The driver clears the device source before acknowledging to unmask.
+// at dispatch level. The driver clears the device source before acknowledging to unmask, and
+// reads the device's work after acknowledging; see drivers/README.md.
 // The ISR cannot take the lower-IRQL object/port locks, and masking must precede the
 // architecture stub's end-of-interrupt to prevent immediate level-triggered redelivery.
 class Interrupt : public Object {
@@ -46,10 +47,11 @@ public:
   // Throws NotImplementedException on machines without message interrupts.
   static InterruptRef createMessage(uint32_t requester, uint64_t &address, uint32_t &data);
 
-  // Called by the driver once it has handled everything the device has ready. Consumes the
-  // accumulated arrivals before unmasking, so an asynchronous observer does not report the same
-  // work again. Harmless on an unmasked line, so a driver may acknowledge after being woken by
-  // something else.
+  // Called by the driver after quieting the device's interrupt source and before taking the work it
+  // has ready. Discards the accumulated arrivals before unmasking, so an asynchronous observer does
+  // not report the same work again; an arrival for work the driver has not yet read is discarded
+  // too, so work must be read after this. Harmless on an unmasked line, so a driver may
+  // acknowledge after being woken by something else.
   void acknowledge();
 
   unsigned number() const { return number_; }

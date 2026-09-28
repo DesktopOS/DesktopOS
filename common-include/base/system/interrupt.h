@@ -26,7 +26,9 @@ SystemCall SystemCallError interruptCreateMessage(SystemHandle system, uint32_t 
                                                   InterruptHandle *interrupt, uint64_t *address,
                                                   uint32_t *data);
 
-// Acknowledge after clearing the device source. Requires kAck; unmasks a wired line.
+// Discards the arrivals counted so far and unmasks a wired line. Call after clearing the
+// device source and before reading the device's work: an arrival for work posted before
+// the call is discarded with the rest. See drivers/README.md. Requires kAck.
 // Acknowledging an already unmasked line is harmless.
 SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
 } // namespace desktop::base

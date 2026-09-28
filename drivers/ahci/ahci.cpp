@@ -734,22 +734,33 @@ private:
         co_return;
       }
 
-      auto raised = read32(registers_, kHostInterruptStatus);
-      for (auto &port : ports_) {
-        if (!((raised >> port->index) & 1)) {
-          continue;
+      // The kernel object before the registers. Acknowledging discards every arrival counted so
+      // far, so a message the controller sent for a port that set its status after the reads below
+      // would be lost with it, and the command would wait for some other port's interrupt.
+      // Acknowledged first, such a message raises one more wake. The line is a message, so there
+      // is no level to lower first.
+      interrupt_.acknowledge();
+
+      // Until the controller's status reads clear. It latches while any port's status is set, and
+      // a port that sets its status again before the controller's bit is cleared may or may not
+      // be sent as a new message; reading again rather than relying on one covers both.
+      for (auto raised = read32(registers_, kHostInterruptStatus); raised;
+           raised = read32(registers_, kHostInterruptStatus)) {
+        for (auto &port : ports_) {
+          if (!((raised >> port->index) & 1)) {
+            continue;
+          }
+
+          // The port's status first, then the controller's, in the order the specification gives:
+          // clearing the controller's bit while the port still asserts would leave it set with
+          // nothing to acknowledge it.
+          auto reported = read32(port->registers, kPortInterruptStatus);
+          write32(port->registers, kPortInterruptStatus, reported);
+          finish(*port, reported);
         }
 
-        // The port's status first, then the controller's, in the order the specification gives:
-        // clearing the controller's bit while the port still asserts would leave the line raised
-        // with nothing to acknowledge it.
-        auto reported = read32(port->registers, kPortInterruptStatus);
-        write32(port->registers, kPortInterruptStatus, reported);
-        finish(*port, reported);
+        write32(registers_, kHostInterruptStatus, raised);
       }
-
-      write32(registers_, kHostInterruptStatus, raised);
-      interrupt_.acknowledge();
     }
   }
 

@@ -78,8 +78,9 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
     needs the read pointer written back before the next. Unlike amdgpu's ring, which
     is in system memory at a bus address, this one is addressed in the GPU's space
     (`MC_SPACE` 4) through the MMHUB's system aperture. See [ih.cpp](ih.cpp).
-12. Runs a pump that takes every IH entry after each interrupt, writes the read pointer
-    and acknowledges the interrupt, and a check that has SDMA write three fences each
+12. Runs a pump that, after each interrupt, acknowledges it, takes every IH entry and
+    writes the read pointer, in that order (see [Acknowledging](../README.md#acknowledging)),
+    and a check that has SDMA write three fences each
     followed by a `TRAP` packet, waiting up to a second for each trap's entry before the
     next. It logs how long each took from submission to the pump taking the entry, which
     the pump timestamps, and on a timeout whether the fence was written and the IH's
