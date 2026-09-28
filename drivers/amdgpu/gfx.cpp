@@ -374,6 +374,12 @@ void Graphics::startRing() {
   emit(kSetUconfigIndexType | (mmio_.index(kGcVgtIndexType) - kSetUconfigRegStart));
   emit(0);
   commit();
+
+  // gfx_v9_0_kcq_resume's gfx_v9_0_cp_compute_enable(true), which amdgpu runs next: the MECs out
+  // of reset and running, with no queue active. With them held in reset, the PFP never parsed a
+  // packet: a register read it makes as it starts stayed pending (PFP_RCIU_READ_PENDING).
+  mmio_.write(kCpMecCntl, 0);
+  usleep(50);
 }
 
 void Graphics::emit(uint32_t dword) {

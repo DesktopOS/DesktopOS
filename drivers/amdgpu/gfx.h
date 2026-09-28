@@ -17,10 +17,10 @@ namespace desktop::amdgpu {
 // GFX 9.1's graphics engines as gfx_v9_0.c's hw_init starts them after the PSP has loaded their
 // firmware: golden settings and constants, then the RLC restarted with its clear-state buffer, CP
 // jump table and power-gating parameters, then the CP's graphics ring (CP_RB0) started. The compute
-// micro engines stay halted, so amdgpu's kernel interface queue and compute queues are not set up.
-// There is no doorbell: the driver moves the write pointer register, and every address given to
-// the CP is a GPU address in the carve-out, which the CP reaches through the GFXHUB's system
-// aperture.
+// micro engines run, but amdgpu's kernel interface queue and compute queues are not set up, so they
+// have nothing to do. There is no doorbell: the driver moves the write pointer register, and every
+// address given to the CP is a GPU address in the carve-out, which the CP reaches through the
+// GFXHUB's system aperture.
 class Graphics {
 public:
   struct Memory {
@@ -47,12 +47,12 @@ public:
   // gfx_v9_0_rlc_resume under PSP loading: stops the RLC, builds and programs the clear-state
   // buffer, turns on its save/restore machine, copies the CE, PFP, ME, MEC and MEC2 jump tables for
   // it, sets the power-gating delays and load balancing amdgpu sets on Raven, and starts it again.
-  // Firmware leaves graphics power gating on, so the RLC may need all of it once running. False if
-  // the jump tables do not fit.
+  // Graphics power gating is on once the SMU has handed it to the RLC, so the RLC may need all of
+  // it once running. False if the jump tables do not fit.
   bool startRlc(std::span<const std::span<const uint8_t>> jumpTables);
 
   // gfx_v9_0_cp_resume less the compute queues: halts the CP, sets up CP_RB0, unhalts the CE, PFP
-  // and ME, and submits the clear state as gfx_v9_0_cp_gfx_start does.
+  // and ME, submits the clear state as gfx_v9_0_cp_gfx_start does, then unhalts the MECs.
   void startRing();
 
   // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands

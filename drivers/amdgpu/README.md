@@ -93,13 +93,14 @@ takes its end-of-pipe interrupts. On binding it:
     - the RLC restarted as `gfx_v9_0_rlc_resume` does: stopped, then given its
       clear-state buffer (amdgpu's `gfx9_cs_data`, 3616 bytes), its save/restore
       machine, the CE, PFP, ME, MEC and MEC2 jump tables, the power-gating delays and
-      the load balancing amdgpu enables on Raven, and started. Firmware leaves
-      graphics power gating on (`RLC_PG_CNTL` 1), so the RLC may need all of it once
-      running; the driver leaves gating as the SMU set it;
+      the load balancing amdgpu enables on Raven, and started. Once the SMU has
+      handed it graphics power gating (`RLC_PG_CNTL` 1), the RLC may need all of it;
+      the driver leaves gating as the SMU set it;
     - the CP halted, a 16 KiB `CP_RB0` ring started without a doorbell, the CE, PFP
-      and ME unhalted, and the clear state submitted as `gfx_v9_0_cp_gfx_start` does.
-      The compute micro engines stay halted, so amdgpu's kernel interface queue and
-      compute queues are not set up.
+      and ME unhalted, the clear state submitted as `gfx_v9_0_cp_gfx_start` does, and
+      the MECs unhalted, as `gfx_v9_0_kcq_resume` then does. No compute queue is set
+      up, so the MECs have nothing to do; amdgpu's kernel interface queue and compute
+      queues are step 5b.
 
     It then runs amdgpu's ring test, a `SET_UCONFIG_REG` packet writing
     `SCRATCH_REG0`, enables the CP's end-of-pipe interrupt and its privileged-register,
@@ -218,12 +219,17 @@ running (`RLC_CNTL` 1) once the PSP had loaded it, with graphics power gating en
 (`RLC_PG_CNTL` 1) and the RLC controlling it (`PWR_MISC_CNTL_STATUS` 5). Without that
 message, this driver (commit `4560ac37`) read 0 and 4 there, and after its RLC restart,
 which set the PWR bit itself, the CP stopped 0x98 dwords into the clear state, with its
-CE parsing packets and `GRBM_STATUS` reporting `RSMU_RQ_PENDING`. It stopped the RLC,
-gave it a 904-dword clear-state buffer at GPU `f4009fa000` and jump tables at
-`f4009c0000`, and restarted it. It then set up its kernel interface queue on the second
-MEC before the graphics ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8
-KiB, `CP_RB0_CNTL` `0000080a`), and unhalted both. Its first graphics ring test, writing
-`SCRATCH_REG0`, took about 60 polls.
+CE parsing packets and `GRBM_STATUS` reporting `RSMU_RQ_PENDING`. Sending the message
+(commit `fe8949b4`) brought both registers to amdgpu's values but left the stall: the
+PFP had parsed no packet, its instruction pointer stuck at `38` with a register read
+pending (`CP_STALLED_STAT2` `PFP_RCIU_READ_PENDING`), while the MECs were halted with
+every pipe in reset. amdgpu unhalts the MECs right after the graphics ring's first
+commit (trace line 10601), before its ring test. It stopped the RLC, gave it a 904-dword
+clear-state buffer at GPU `f4009fa000` and jump tables at `f4009c0000`, and restarted
+it. It then set up its kernel interface queue on the second MEC before the graphics
+ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8 KiB, `CP_RB0_CNTL`
+`0000080a`), and unhalted both. Its first graphics ring test, writing `SCRATCH_REG0`,
+took about 60 polls.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
