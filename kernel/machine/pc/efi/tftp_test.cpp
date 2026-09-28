@@ -232,12 +232,16 @@ Result run(Server &server, std::vector<uint8_t> &read, Statistics &statistics) {
   return result;
 }
 
-void expectFile(const char *what, Server server, uint32_t blockSize, uint32_t window) {
+// `waits` bounds the timeouts: each is a wait for the server's retransmit timer, a second or more
+// with dnsmasq, which is what a loss should not cost.
+void expectFile(const char *what, Server server, uint32_t blockSize, uint32_t window,
+                uint32_t waits = 0) {
   std::vector<uint8_t> read;
   Statistics statistics;
   auto result = run(server, read, statistics);
   bool ok = result == Result::kSuccess && read == server.file &&
-            statistics.blockSize == blockSize && statistics.windowSize == window;
+            statistics.blockSize == blockSize && statistics.windowSize == window &&
+            statistics.timeouts <= waits;
   if (!ok) {
     std::printf("  result %d, %zu of %zu bytes, block %u, window %u, %u timeouts, %u gaps\n",
                 static_cast<int>(result), read.size(), server.file.size(), statistics.blockSize,
@@ -294,11 +298,20 @@ int main() {
     expectFile("blocks lost in the middle of windows", server, 1468, 16);
   }
   {
-    // The first data datagram of each window is 1, 17, 33, ...; OACK is datagram zero.
+    // The first data datagram of each window is 1, 17, 33, ...; the option acknowledgement is
+    // datagram zero. Every window after the first starts with a block the client already has.
     Server server;
-    server.file = pattern(200000);
-    server.dropToClient = [](uint64_t sequence) { return sequence % 16 == 1 && sequence < 100; };
-    expectFile("the first block of a window lost", server, 1468, 16);
+    server.file = pattern(400000);
+    server.dropToClient = [](uint64_t sequence) { return sequence % 16 == 1 && sequence > 16; };
+    expectFile("the first block of every later window lost", server, 1468, 16);
+  }
+  {
+    // The laptop's pattern: now and then, the block that arrives while the client is sending an
+    // acknowledgement.
+    Server server;
+    server.file = pattern(2000000);
+    server.dropToClient = [](uint64_t sequence) { return sequence % 16 == 1 && sequence % 7 == 3; };
+    expectFile("the first block of some windows lost, without waiting", server, 1468, 16);
   }
   {
     Server server;
@@ -310,7 +323,8 @@ int main() {
     Server server;
     server.file = pattern(200000);
     server.dropToServer = [](uint64_t sequence) { return sequence % 5 == 2; };
-    expectFile("acknowledgements lost", server, 1468, 16);
+    // A lost acknowledgement leaves both sides waiting, which only a timer ends.
+    expectFile("acknowledgements lost", server, 1468, 16, UINT32_MAX);
   }
   {
     Server server;
@@ -318,7 +332,7 @@ int main() {
     server.dropToClient = [](uint64_t sequence) { return sequence == 0; };
     server.dropToServer = [](uint64_t sequence) { return sequence == 0 || sequence == 2; };
     expectFile("the request, the option acknowledgement and its acknowledgement lost", server, 1468,
-               16);
+               16, 3);
   }
   {
     Server server;
@@ -344,6 +358,16 @@ int main() {
     Statistics statistics;
     check(run(server, read, statistics) == Result::kUnsupported,
           "a server that will not say a file's size is left to another client");
+  }
+  {
+    // Every resend of the first window loses its first block, and the rest keep arriving.
+    Server server;
+    server.file = pattern(100000);
+    server.dropToClient = [](uint64_t sequence) { return sequence % 16 == 1; };
+    std::vector<uint8_t> read;
+    Statistics statistics;
+    check(run(server, read, statistics) == Result::kFailed,
+          "a block that never arrives ends the transfer");
   }
   {
     Server server;

@@ -154,10 +154,13 @@ over the protocol's UDP calls. The firmware's TFTP client sends one block per ro
 trip, and on the Ryzen laptop on 2026-09-28 it read the 40.7 MB system volume at
 1.0 MB/s, as `tools/netboot.py` timed it. The loader's client asks in one request
 for the file's size, 1468-byte blocks (the most a 1500-byte Ethernet frame carries)
-and a window of 16 blocks per acknowledgement, and takes whatever the server
-grants. When a block goes missing it acknowledges what arrived, and the server
-resends from there; when the missing block is the first of a window, dnsmasq
-ignores that and waits out its own timer, a second or two. A server that will not
+and a window of 16 blocks, and takes whatever the server grants. It acknowledges
+one block before each window ends, so every window starts with a block it already
+has. A server resends only for an acknowledgement that moves it forward, so without
+that overlap a lost first block waits out the server's timer: on the laptop on
+2026-09-28 that happened 7 times in about 35,000 blocks and cost 1-1.4 s each, 7 of
+the 10.8 s the files took. With it, a lost block is acknowledged up to and resent at
+once, for one block in 16 sent twice. A server that will not
 say a file's size is left to the firmware's client, as is a transfer that fails.
 `tftp_test.cpp` checks the client on the build machine against a simulated server
 that behaves as dnsmasq does and loses datagrams.

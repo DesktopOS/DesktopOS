@@ -260,6 +260,17 @@ Result read(Transport &transport, const char *name, Allocate &&allocate, void *&
   // the server wraps to zero after 65535.
   uint32_t expected = 1;
   uint32_t sinceAcknowledged = 0;
+
+  // Acknowledged one block before the window ends, so the server's next window starts with the
+  // last block of this one, which is then sent twice. A server resends a window only for an
+  // acknowledgement that moves it forward, so a client that acknowledges whole windows cannot
+  // recover the first block of one: repeating the acknowledgement before it moves nothing, and
+  // the server waits out its own timer instead, a second or more with dnsmasq. On the laptop a
+  // block went missing that way about once in 5000, which cost more than the transfer. Starting
+  // each window with a block already held means the first can be lost harmlessly, and any other
+  // loss is acknowledged up to a block the server has not yet had acknowledged, so it resends
+  // at once. The cost is one block in each window sent twice.
+  const uint64_t acknowledgeEvery = windowSize > 1 ? windowSize - 1 : 1;
   // The block a gap was last reported before, so a gap is reported once however many blocks arrive
   // past it.
   uint32_t gapReported = 0;
@@ -294,13 +305,10 @@ Result read(Transport &transport, const char *name, Allocate &&allocate, void *&
       continue;
     }
 
-    timeouts = 0;
     auto distance = static_cast<uint16_t>(read16(packet + 2) - static_cast<uint16_t>(expected));
     if (distance) {
       // Behind is a block sent again, already placed. Ahead is a gap: one went missing, so say
-      // where, once, and the server resends from there. When the missing block is the first of a
-      // window, this repeats an acknowledgement dnsmasq has already had, which it ignores; it
-      // resends from the gap when its own timer expires instead, a second or two later.
+      // where, once, and the server resends from there.
       if (distance < 0x8000 && gapReported != expected) {
         ++statistics.gaps;
         detail::acknowledge(transport, server, expected - 1);
@@ -320,6 +328,10 @@ Result read(Transport &transport, const char *name, Allocate &&allocate, void *&
       into[offset + at] = packet[4 + at];
     }
 
+    // Only progress resets the count. A server whose every resend loses the same block still sends
+    // the blocks after it, which must not keep the transfer alive forever.
+    timeouts = 0;
+
     // A short block is the last, including an empty one after a file that fills its last block.
     if (bytes < blockSize) {
       detail::acknowledge(transport, server, expected);
@@ -327,7 +339,7 @@ Result read(Transport &transport, const char *name, Allocate &&allocate, void *&
     }
 
     ++expected;
-    if (++sinceAcknowledged == windowSize) {
+    if (++sinceAcknowledged == acknowledgeEvery) {
       detail::acknowledge(transport, server, expected - 1);
       sinceAcknowledged = 0;
     }
