@@ -50,10 +50,11 @@ interface Power {
     closingWindows @1;
     endingPrograms @2;
     flushing @3;
-    stopping @4;
+    preparingDevices @4;
+    stopping @5;
 
     # The machine did not stop.
-    refused @5;
+    refused @6;
   }
 }
 

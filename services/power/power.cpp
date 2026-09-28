@@ -269,11 +269,17 @@ private:
     co_await endPrograms(kProgramGraceMilliseconds, initiator);
     auto flushed = co_await flushVolumes();
 
-    // The machine may stop in the next call, so publish this thread's stage timings now.
-    base::traceFlush();
     if (flushed) {
       base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
     }
+
+    // Reached before the devices are told, so nothing is opened through the Device Manager once
+    // they have been.
+    (void)co_await reachFirmware();
+    co_await prepareDevices(true);
+
+    // The machine may stop in the next call, so publish this thread's stage timings now.
+    base::traceFlush();
 
     enterStage(::Power::Stage::STOPPING);
     failure_ = co_await stopMachine(action);
@@ -366,6 +372,40 @@ private:
         FlushCounts{answered.results().getFlushed(), answered.results().getFailed()}};
   }
 
+  // Tells every device the machine is stopping, after the flush so what reaches a drive before its
+  // notification is everything there is.
+  //
+  // Services keep running and paging code in from volumes until the power goes (the first time this
+  // ran on the hardware device set, a service read libsettings.so between an NVMe controller's
+  // shutdown and the reply), and a drive asked for more is brought back by its driver. So this is
+  // called again, not as a stage, immediately before each power action; a device still prepared
+  // answers at once.
+  base::Async<bool> prepareDevices(bool stage) {
+    if (stage) {
+      enterStage(::Power::Stage::PREPARING_DEVICES);
+    }
+
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.prepareDevices");
+    if (!devicesClient_ && !co_await open("devices", rpc::DeviceRegistry::kInterfaceId,
+                                          devicesTransport_, devicesClient_)) {
+      co_return false;
+    }
+
+    auto answered = co_await devicesClient_->prepareToStopRequest().send();
+    if (!answered.ok()) {
+      base::logError("Preparing the devices failed with %ld.",
+                     static_cast<long>(answered.status()));
+      co_return false;
+    }
+
+    if (stage) {
+      base::logInfo("Prepared %u device(s) for the machine stopping.",
+                    answered.results().getPrepared());
+    }
+
+    co_return true;
+  }
+
   // Powers off or resets. Uses the Acpi service when present, since \_S5_ comes from the DSDT and
   // needs the interpreter. Otherwise falls back to the kernel: PSCI on the virt board, or a reset
   // ladder on a PC without ACPI.
@@ -373,6 +413,7 @@ private:
     auto restarting = action == desktop::SystemPowerAction::kReset;
 
     if (auto *firmware = co_await reachFirmware()) {
+      co_await prepareDevices(false);
       if (restarting) {
         firmware->resetRequest().send();
       } else {
@@ -392,6 +433,7 @@ private:
       co_return SystemCallError::kAccess;
     }
 
+    co_await prepareDevices(false);
     auto error = base::systemPower(system, action);
     co_return (error == SystemCallError::kSuccess) ? SystemCallError::kUnexpected : error;
   }
@@ -493,6 +535,10 @@ private:
   bool namespaceReached_ = false;
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
   std::unique_ptr<rpc::Vfs::Client> namespaceClient_;
+
+  // Kept once opened, since prepareDevices runs again just before each power action.
+  std::unique_ptr<base::rpc::Client> devicesTransport_;
+  std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
 
   bool firmwareReached_ = false;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;

@@ -16,7 +16,8 @@ through `watch` as `stageChanged`.
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` waits for apps to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
-| `stopping` | `Acpi.powerOff` or `Acpi.reset` if there is firmware, then `systemPower` if that did not stop the machine. |
+| `preparingDevices` | `DeviceRegistry.prepareToStop` asks every bound device to get ready for the power going, such as an NVMe controller's shutdown notification. |
+| `stopping` | `Acpi.powerOff` or `Acpi.reset` if there is firmware, then `systemPower` if that did not stop the machine. Each is preceded by another `prepareToStop`. |
 
 **Only apps are ended.** The Loader waits for each app to exit or be terminated
 before the volume flush. Services remain available because they provide the
@@ -34,6 +35,17 @@ the grace wait for that program but still terminates and reaps it before
 flushing. Other apps retain the full grace period. The Loader supplies the
 session identity on its private [provider connection](loader/service_registry.capnp),
 so a caller cannot choose another app to end early.
+
+**Devices are prepared after the flush, and again before each power action.**
+Services keep paging code in from volumes until the power goes, so a drive told
+the machine is stopping can be asked for more. On the hardware device set, a
+service read `libsettings.so` from the NVMe-backed system volume between the
+controller's shutdown and the reply. A driver answers such a request by bringing
+its device back, so the stop never loses a read, and the repeated
+`prepareToStop` right before `Acpi.powerOff`, `Acpi.reset` and `systemPower`
+prepares it again. A read in the moment between that and the power going can still
+leave a drive running. `DeviceProvider.prepareToStop` in
+[device.capnp](devicemanager/device.capnp) is the driver contract.
 
 **`shutdown` and `restart` reply only on failure.** A conflicting stop request
 gets `kNotReady`. A request that reaches the final power action gets its error
@@ -121,8 +133,8 @@ tools/run.py test aarch64 --headless --power restart
 tools/run.py test aarch64 --headless --trace=app
 ```
 
-The `app` trace includes `Power.closeWindows`, `Power.endPrograms` and
-`Power.flushVolumes` through the last completed stage. The Power service
+The `app` trace includes `Power.closeWindows`, `Power.endPrograms`,
+`Power.flushVolumes` and `Power.prepareDevices` through the last completed stage. The Power service
 flushes its trace buffer before requesting the final power action.
 
 A headless test run shuts the machine down by default. The suite prints

@@ -1067,6 +1067,38 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
+    // A snapshot, since a device can be bound or removed while this waits. Bound entries are held
+    // indirectly and never erased, so the pointers survive the awaits.
+    std::vector<Bound *> devices;
+    for (auto &device : bound_) {
+      if (device->active && device->connect) {
+        devices.push_back(device.get());
+      }
+    }
+
+    uint32_t prepared = 0;
+    for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
+      auto &device = **at;
+      if (!device.active || !device.connect) {
+        continue;
+      }
+
+      auto response = co_await device.connect->prepareToStopRequest().send();
+      if (response.ok()) {
+        ++prepared;
+      } else if (response.status() != desktop::SystemCallError::kNotFound) {
+        desktop::base::logWarning("Preparing %s for the machine stopping failed with %ld.",
+                                  device.name.c_str(), static_cast<long>(response.status()));
+      }
+    }
+
+    desktop::base::logDebug("Prepared %u device(s) for the machine stopping.", prepared);
+    context.results().setPrepared(prepared);
+    context.reply();
+    co_return;
+  }
+
 private:
   desktop::base::Task bindPublished() {
     (void)co_await bindPass(false);

@@ -201,6 +201,16 @@ interface DeviceProvider {
   # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
   # still touch it.
   detach @1 () -> ();
+
+  # The machine is about to stop, and everything written has been flushed. Put the device in the
+  # state its specification asks for before power is removed, such as an NVMe controller's shutdown
+  # notification, and reply once it is there.
+  #
+  # The device must go on serving callers afterwards: the stop can fail and the machine keep
+  # running, and programs are demand-paged from volumes until it stops. A driver that had to leave
+  # its device unusable brings it back on the next request. A driver with nothing to do need not
+  # implement this; the default kNotFound means exactly that.
+  prepareToStop @2 () -> ();
 }
 
 # The device directory, which the rest of the system uses.
@@ -235,4 +245,12 @@ interface DeviceRegistry {
   # wants names only, while a user asking what the machine has wants the rest. An empty class lists
   # all devices.
   describe @4 (class :Text) -> (devices :List(DeviceSummary));
+
+  # Sends DeviceProvider.prepareToStop to every bound device, most recently bound first so a bus's
+  # children are prepared before the bus, and replies once all have answered. `prepared` counts the
+  # devices whose drivers did something. The Power service calls this after flushing the volumes.
+  #
+  # Anyone can call it, as anyone can ask Power to stop the machine; a device prepared by mistake
+  # is brought back by its next request.
+  prepareToStop @5 () -> (prepared :UInt32);
 }
