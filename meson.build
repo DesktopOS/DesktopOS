@@ -1167,162 +1167,6 @@ foreach manifest : boot_service_manifests
   ]
 endforeach
 
-boot_archive_command += [
-  '--entry',
-  '/Desktop/Settings/System/Boot.json',
-  boot_configuration,
-  '--entry',
-  '/Desktop/Settings/System/Log.json',
-  log_configuration,
-]
-
-boot_archive = custom_target(
-  'Boot.img',
-  output: 'Boot.img',
-  input: boot_program_bins + boot_service_manifests + [
-    base_shared_library[0],
-    cxx_shared_library[0],
-    base_cpp_shared_library[0],
-    boot_configuration,
-    log_configuration,
-  ],
-  command: boot_archive_command,
-  build_by_default: true,
-)
-
-#############################################################
-# Boot medium
-#
-# One protocol per architecture, each required by the platform: the PC requires
-# UEFI, so it boots the EFI application below from an EFI system partition, and
-# ARM boards (QEMU virt, and the Raspberry Pi once supported) take the
-# architecture's flat image with a devicetree. See kernel/boot.md.
-#############################################################
-
-pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
-
-if machine == 'pc'
-  # The boot loader, a PE32+ EFI application rather than ELF, built by explicit compiler and linker
-  # commands. See tools/link-efi.py for why.
-  efi_loader = custom_target(
-    'BOOTX64.EFI',
-    output: 'BOOTX64.EFI',
-    input: files('kernel/machine/pc/efi/loader.cpp'),
-    depend_files: files(
-      'kernel/machine/pc/efi/efi.h',
-      'common-include/desktop/framebuffer.h',
-      'kernel/machine/pc/include/machine/boot_info.h',
-    ),
-    command: [
-      link_efi_tool,
-      '--clang',
-      meson.get_compiler('cpp').cmd_array()[0],
-      '--link',
-      lld_link.full_path(),
-      '--include',
-      src_root / 'kernel' / 'machine' / 'pc' / 'include',
-      '--include',
-      src_root / 'common-include',
-      '--output',
-      '@OUTPUT@',
-      '@INPUT@',
-    ],
-    build_by_default: true,
-  )
-endif
-
-if machine != 'pc'
-  # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses are
-  # the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MiB above it,
-  # leaving the megabyte between for the header and padding. See the script for why the kernel is
-  # wrapped rather than built in this format.
-  arm64_image = custom_target(
-    'kernel8.img',
-    output: 'kernel8.img',
-    input: kernel_image,
-    build_by_default: true,
-    command: [
-      mkarm64image_tool,
-      '--kernel',
-      '@INPUT@',
-      '--output',
-      '@OUTPUT@',
-      '--ram-base',
-      '0x40000000',
-      '--load-address',
-      '0x40100000',
-    ],
-  )
-endif
-
-# The FAT boot disk: the EFI system partition on the PC, and what the Raspberry Pi firmware reads on
-# ARM. QEMU attaches this and the system and data volumes as separate disks.
-
-boot_disk_command = [
-  mkfatimage_tool,
-  '--output',
-  '@OUTPUT@',
-  # The whole disk: 1 MiB before the partition for the table, then the partition. The size keeps the
-  # volume above the FAT32 minimum; below about 33 MB the same layout is a FAT16 volume, which a
-  # strict reader rightly rejects. See tools/mkfatimage.py.
-  '--size',
-  '50331648',
-  '--label',
-  'BOOT',
-  '--serial',
-  boot_volume_serial,
-]
-
-if machine == 'pc'
-  # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
-  # removable-media path on a partition of that type and runs the loader there, which reads the
-  # other two files. The command line is not included: tools/run.py writes
-  # /Desktop/System/CommandLine.txt into the partition on every run, and the loader treats its
-  # absence as an empty command line.
-  boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
-  boot_disk_command += [
-    '--scheme',
-    'gpt',
-    '--esp',
-    '--entry',
-    '/EFI/BOOT/BOOTX64.EFI',
-    '@INPUT0@',
-    '--entry',
-    '/Desktop/System/Kernel',
-    '@INPUT1@',
-    '--entry',
-    '/Desktop/System/Boot.img',
-    '@INPUT2@',
-  ]
-else
-  # What the Raspberry Pi firmware reads, on the MBR it requires: a configuration file, the kernel
-  # under the name it expects, and the ramdisk. The virt board reads none of it (it has no firmware
-  # that reads a disk, so QEMU passes the same two files directly), so nothing here exercises this
-  # path.
-  boot_disk_inputs = [arm64_image, boot_archive]
-  boot_disk_command += [
-    '--entry',
-    '/config.txt',
-    pi_configuration,
-    '--entry',
-    '/kernel8.img',
-    '@INPUT0@',
-    '--entry',
-    '/Boot.img',
-    '@INPUT1@',
-  ]
-endif
-
-# Boot.disk rather than Boot.img, which is the boot archive inside it.
-boot_disk = custom_target(
-  'Boot.disk',
-  output: 'Boot.disk',
-  input: boot_disk_inputs,
-  command: boot_disk_command,
-  depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
-  build_by_default: true,
-)
-
 # The /Desktop install the image is named for: one MBR partition holding it complete. The boot
 # archive duplicates only bootstrap dependencies. Sectors.txt exercises multi-block reads with
 # self-identifying data. tools/mkdesktopfs.py --check validates the generated image; see
@@ -1331,7 +1175,7 @@ boot_disk = custom_target(
 desktop_command = [
   mkdesktopfs_tool,
   '--output',
-  '@OUTPUT@',
+  '@OUTPUT0@',
   '--label',
   'DESKTOPOS',
   '--uuid',
@@ -1478,14 +1322,181 @@ desktop_command += [
   '/Desktop/Test/Sectors.txt',
 ]
 
-desktop_image = custom_target(
+# The seal's digest is a second output, which the boot archive carries so the namespace can tell
+# this build's system volume from another build's with the same UUID. See services/storage.md.
+desktop_command += ['--seal-output', '@OUTPUT1@']
+
+desktop_image_outputs = custom_target(
   'Desktop.img',
-  output: 'Desktop.img',
+  output: ['Desktop.img', 'Desktop.seal'],
   depend_files: mkdisk_source,
   input: desktop_inputs,
   command: desktop_command,
   build_by_default: true,
 )
+desktop_image = desktop_image_outputs[0]
+desktop_seal = desktop_image_outputs[1]
+
+boot_archive_command += [
+  '--entry',
+  '/Desktop/Settings/System/Boot.json',
+  boot_configuration,
+  '--entry',
+  '/Desktop/Settings/System/Log.json',
+  log_configuration,
+  '--entry',
+  '/Desktop/System/System.seal',
+  desktop_seal,
+]
+
+boot_archive = custom_target(
+  'Boot.img',
+  output: 'Boot.img',
+  input: boot_program_bins + boot_service_manifests + [
+    base_shared_library[0],
+    cxx_shared_library[0],
+    base_cpp_shared_library[0],
+    boot_configuration,
+    log_configuration,
+    desktop_seal,
+  ],
+  command: boot_archive_command,
+  build_by_default: true,
+)
+
+#############################################################
+# Boot medium
+#
+# One protocol per architecture, each required by the platform: the PC requires
+# UEFI, so it boots the EFI application below from an EFI system partition, and
+# ARM boards (QEMU virt, and the Raspberry Pi once supported) take the
+# architecture's flat image with a devicetree. See kernel/boot.md.
+#############################################################
+
+pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
+
+if machine == 'pc'
+  # The boot loader, a PE32+ EFI application rather than ELF, built by explicit compiler and linker
+  # commands. See tools/link-efi.py for why.
+  efi_loader = custom_target(
+    'BOOTX64.EFI',
+    output: 'BOOTX64.EFI',
+    input: files('kernel/machine/pc/efi/loader.cpp'),
+    depend_files: files(
+      'kernel/machine/pc/efi/efi.h',
+      'common-include/desktop/framebuffer.h',
+      'kernel/machine/pc/include/machine/boot_info.h',
+    ),
+    command: [
+      link_efi_tool,
+      '--clang',
+      meson.get_compiler('cpp').cmd_array()[0],
+      '--link',
+      lld_link.full_path(),
+      '--include',
+      src_root / 'kernel' / 'machine' / 'pc' / 'include',
+      '--include',
+      src_root / 'common-include',
+      '--output',
+      '@OUTPUT@',
+      '@INPUT@',
+    ],
+    build_by_default: true,
+  )
+endif
+
+if machine != 'pc'
+  # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses are
+  # the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MiB above it,
+  # leaving the megabyte between for the header and padding. See the script for why the kernel is
+  # wrapped rather than built in this format.
+  arm64_image = custom_target(
+    'kernel8.img',
+    output: 'kernel8.img',
+    input: kernel_image,
+    build_by_default: true,
+    command: [
+      mkarm64image_tool,
+      '--kernel',
+      '@INPUT@',
+      '--output',
+      '@OUTPUT@',
+      '--ram-base',
+      '0x40000000',
+      '--load-address',
+      '0x40100000',
+    ],
+  )
+endif
+
+# The FAT boot disk: the EFI system partition on the PC, and what the Raspberry Pi firmware reads on
+# ARM. QEMU attaches this and the system and data volumes as separate disks.
+
+boot_disk_command = [
+  mkfatimage_tool,
+  '--output',
+  '@OUTPUT@',
+  # The whole disk: 1 MiB before the partition for the table, then the partition. The size keeps the
+  # volume above the FAT32 minimum; below about 33 MB the same layout is a FAT16 volume, which a
+  # strict reader rightly rejects. See tools/mkfatimage.py.
+  '--size',
+  '50331648',
+  '--label',
+  'BOOT',
+  '--serial',
+  boot_volume_serial,
+]
+
+if machine == 'pc'
+  # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
+  # removable-media path on a partition of that type and runs the loader there, which reads the
+  # other two files. The command line is not included: tools/run.py writes
+  # /Desktop/System/CommandLine.txt into the partition on every run, and the loader treats its
+  # absence as an empty command line.
+  boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
+  boot_disk_command += [
+    '--scheme',
+    'gpt',
+    '--esp',
+    '--entry',
+    '/EFI/BOOT/BOOTX64.EFI',
+    '@INPUT0@',
+    '--entry',
+    '/Desktop/System/Kernel',
+    '@INPUT1@',
+    '--entry',
+    '/Desktop/System/Boot.img',
+    '@INPUT2@',
+  ]
+else
+  # What the Raspberry Pi firmware reads, on the MBR it requires: a configuration file, the kernel
+  # under the name it expects, and the ramdisk. The virt board reads none of it (it has no firmware
+  # that reads a disk, so QEMU passes the same two files directly), so nothing here exercises this
+  # path.
+  boot_disk_inputs = [arm64_image, boot_archive]
+  boot_disk_command += [
+    '--entry',
+    '/config.txt',
+    pi_configuration,
+    '--entry',
+    '/kernel8.img',
+    '@INPUT0@',
+    '--entry',
+    '/Boot.img',
+    '@INPUT1@',
+  ]
+endif
+
+# Boot.disk rather than Boot.img, which is the boot archive inside it.
+boot_disk = custom_target(
+  'Boot.disk',
+  output: 'Boot.disk',
+  input: boot_disk_inputs,
+  command: boot_disk_command,
+  depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
+  build_by_default: true,
+)
+
 
 # Writable Data volume, including the home directory named by system.boot.homeVolume. Seed the
 # user's .zshrc when creating the image, plus a file for write tests.
@@ -1536,7 +1547,7 @@ usb_test_image = custom_target(
 
 # The four media, which a plain `ninja` already builds. The name is kept for .vscode/tasks.json and
 # habit.
-alias_target('disk', boot_disk, desktop_image, data_image, usb_test_image)
+alias_target('disk', boot_disk, desktop_image_outputs, data_image, usb_test_image)
 
 if machine == 'pc'
   # One disk with everything the machine needs: the EFI system partition it boots, and the two

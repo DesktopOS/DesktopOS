@@ -20,6 +20,9 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <block.capnp.h>
+#include <block.rpc.h>
+#include <cctype>
 #include <desktop/boot_archive.h>
 #include <exception>
 #include <filesystem.capnp.h>
@@ -65,6 +68,10 @@ constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packa
 // The private archive names the stable file system identity of the system install. Labels are
 // display names and enumeration order depends on hardware, so neither identifies a volume.
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
+
+// The digest of the system volume the build made, in hexadecimal, which tells it apart from any
+// other build's system volume. Written by tools/mkdesktopfs.py --seal-output.
+constexpr std::string_view kSystemSeal = "/Desktop/System/System.seal";
 
 class Namespace;
 
@@ -327,17 +334,10 @@ public:
       co_return;
     }
 
-    // Probe every partition before choosing one. A system identity appearing twice is as useless as
-    // one appearing nowhere: neither says which volume this boot was configured to use.
-    std::vector<Mounts::Point> volumes;
-    Mounts::Point system;
-    size_t systemMatches = 0;
-    // Where /Home will point, recorded under the volume's mount point name as mountPointName chose
-    // it, not its label, so a second volume with the same label does not confuse the link.
-    std::string homeName;
-    std::string homeSource;
-    size_t homeFormat = 0;
-    size_t homeMatches = 0;
+    // Probe every partition before choosing one, since which copy of the system is used depends on
+    // what else is attached.
+    std::vector<std::pair<std::string, Recognised>> recognised;
+    std::vector<size_t> systems;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
@@ -346,17 +346,43 @@ public:
         continue;
       }
 
-      if (found.identifier == systemVolume_) {
-        // Always read-only. See Point::readOnly.
-        system = {kSystemMount, name, found.format, nextDevice_++, true};
-        system.formatName = found.formatName;
-        system.label = found.label;
-        system.identifier = found.identifier;
-        systemSource_ = name;
-        ++systemMatches;
+      if (isSystem(name, found)) {
+        systems.push_back(recognised.size());
+      }
+      recognised.emplace_back(name, std::move(found));
+    }
+
+    if (systems.empty()) {
+      desktop::base::logError("No volume is the system volume %s sealed as %s.",
+                              systemVolume_.c_str(), systemSeal_.c_str());
+      executor_.stop();
+      co_return;
+    }
+
+    auto chosen = co_await chooseSystem(recognised, systems);
+    const auto &[systemName, systemFound] = recognised[chosen];
+
+    // Always read-only. See Point::readOnly.
+    Mounts::Point system{kSystemMount, systemName, systemFound.format, nextDevice_++, true};
+    system.formatName = systemFound.formatName;
+    system.label = systemFound.label;
+    system.identifier = systemFound.identifier;
+    systemSource_ = systemName;
+
+    // Everything else, including other copies of the system, is under /Volumes.
+    std::vector<Mounts::Point> volumes;
+    // Where /Home will point, recorded under the volume's mount point name as mountPointName chose
+    // it, not its label, so a second volume with the same label does not confuse the link.
+    std::string homeName;
+    std::string homeSource;
+    size_t homeFormat = 0;
+    size_t homeMatches = 0;
+    for (size_t index = 0; index < recognised.size(); ++index) {
+      if (index == chosen) {
         continue;
       }
 
+      const auto &[name, found] = recognised[index];
       std::vector<std::string> taken;
       taken.reserve(volumes.size());
       for (const auto &point : volumes) {
@@ -380,17 +406,10 @@ public:
       volumes.back().identifier = found.identifier;
     }
 
-    if (systemMatches != 1) {
-      desktop::base::logError(
-          "The configured system volume %s matched %llu volumes; exactly one is required.",
-          systemVolume_.c_str(), static_cast<unsigned long long>(systemMatches));
-      executor_.stop();
-      co_return;
-    }
-
     std::vector<Mounts::Point> roots;
-    desktop::base::logInfo("/%s is %s, identified as %s, mounted read only.", kSystemMount,
-                           system.source.c_str(), systemVolume_.c_str());
+    desktop::base::logInfo("/%s is %s, identified as %s and sealed as %s, mounted read only.",
+                           kSystemMount, system.source.c_str(), systemVolume_.c_str(),
+                           systemSeal_.c_str());
     roots.push_back(std::move(system));
 
     // The link is published only once its target exists, so /Home is either writable or absent. A
@@ -618,12 +637,10 @@ private:
       co_return false;
     }
 
-    if (found.identifier == systemVolume_) {
-      desktop::base::logError("A second volume appeared with the configured system identity %s; "
-                              "terminating the namespace.",
-                              systemVolume_.c_str());
-      executor_.stop();
-      co_return false;
+    // Another copy of the system, or another build's, is an ordinary volume once /Desktop is
+    // chosen.
+    if (isSystem(source, found)) {
+      desktop::base::logInfo("%s is another copy of the system volume.", source.c_str());
     }
 
     auto pointName = mountPointName(found.label, volumes_->usedNames());
@@ -835,6 +852,9 @@ private:
     std::string label;
     std::string identifier;
 
+    // The digest a sealed volume claims, in hexadecimal; empty if it is not sealed.
+    std::string seal;
+
     // The format's name, which `mount` prints. Stored beside the formats_ index rather than derived
     // from it, since the index identifies the answering service, whose name is not what should be
     // shown.
@@ -883,6 +903,18 @@ private:
         co_return false;
       }
       systemVolume_ = configured->get_string().c_str();
+
+      BootArchive::File seal;
+      if (!archive.find(kSystemSeal, seal) || !seal.size) {
+        desktop::base::logError("The boot archive has no %.*s.",
+                                static_cast<int>(kSystemSeal.size()), kSystemSeal.data());
+        co_return false;
+      }
+
+      systemSeal_.assign(static_cast<const char *>(seal.data), seal.size);
+      while (!systemSeal_.empty() && isspace(static_cast<unsigned char>(systemSeal_.back()))) {
+        systemSeal_.pop_back();
+      }
 
       // Where user state goes, also a configuration decision: which of several writable volumes is
       // this machine's home is not something a disk can say. A configuration naming none has no
@@ -962,6 +994,7 @@ private:
       found.format = index;
       found.label = probed.results().getLabel().cStr();
       found.identifier = probed.results().getIdentifier().cStr();
+      found.seal = probed.results().getSeal().cStr();
       found.formatName = probed.results().getFormat().cStr();
       break;
     }
@@ -969,11 +1002,77 @@ private:
     co_return found;
   }
 
+  // Whether a volume is this build's system volume: its identity, and the seal the build recorded
+  // in the boot archive. Every build's system volume has the same identity, so the identity alone
+  // cannot tell this build's from one left on another disk; the seal can. A volume with the
+  // identity and another seal is said so, and is otherwise an ordinary volume.
+  bool isSystem(const std::string &name, const Recognised &found) const {
+    if (found.identifier != systemVolume_) {
+      return false;
+    }
+
+    if (found.seal != systemSeal_) {
+      desktop::base::logInfo("%s is a system volume sealed as %s, not this build's.", name.c_str(),
+                             found.seal.empty() ? "nothing" : found.seal.c_str());
+      return false;
+    }
+
+    return true;
+  }
+
+  // Which of several identical copies of the system volume to use, as an index into `recognised`.
+  // Their contents are the same, so this decides only where the system is read from: a RAM disk the
+  // boot loader supplied first, since it costs nothing to read and cannot be unplugged, then the
+  // first found.
+  base::Async<size_t>
+  chooseSystem(const std::vector<std::pair<std::string, Recognised>> &recognised,
+               const std::vector<size_t> &systems) {
+    if (systems.size() > 1) {
+      for (auto index : systems) {
+        if (co_await mediumOf(recognised[index].first) == ::Medium::MEMORY) {
+          desktop::base::logInfo("%llu copies of the system volume; using %s, a RAM disk.",
+                                 static_cast<unsigned long long>(systems.size()),
+                                 recognised[index].first.c_str());
+          co_return index;
+        }
+      }
+
+      desktop::base::logInfo("%llu copies of the system volume; using %s, the first found.",
+                             static_cast<unsigned long long>(systems.size()),
+                             recognised[systems.front()].first.c_str());
+    }
+
+    co_return systems.front();
+  }
+
+  // What kind of device a volume is on, asked of the volume itself.
+  base::Async<::Medium> mediumOf(const std::string &name) {
+    auto request = volumeRegistry_->openRequest();
+    request.setName(name.c_str());
+
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      co_return ::Medium::UNKNOWN;
+    }
+
+    base::Channel channel{base::ChannelRef(opened.handles.volume)};
+    base::rpc::Client transport(executor_, channel.handle(), rpc::Block::kInterfaceId);
+    rpc::Block::Client block(transport);
+    transport.start();
+
+    auto described = co_await block.infoRequest().send();
+    transport.stop();
+    co_return described.ok() ? described.results().getMedium() : ::Medium::UNKNOWN;
+  }
+
   base::Executor &executor_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::string> names_;
   std::string systemVolume_;
+
+  // The seal of the system volume this build made, which the boot archive carries.
+  std::string systemSeal_;
 
   // The volume /Home links into, if the configuration names one. It also appears under /Volumes;
   // the link is a second name, not a second mount.

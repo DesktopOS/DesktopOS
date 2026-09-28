@@ -802,6 +802,12 @@ def main() -> int:
         " to -- a digest of a volume that then changed would be a digest of nothing",
     )
     parser.add_argument(
+        "--seal-output",
+        metavar="FILE",
+        help="with --seal, also write the digest to FILE as hexadecimal. The boot archive carries it, so the"
+        " namespace can tell this build's system volume from another's with the same UUID",
+    )
+    parser.add_argument(
         "--compress",
         action="store_true",
         help="store files compressed. Only worth it for a volume that is read far more often than"
@@ -896,6 +902,10 @@ def main() -> int:
         sys.stderr.write("mkdesktopfs: --output, --check or --list is required\n")
         return 1
 
+    if options.seal_output and not options.seal:
+        sys.stderr.write("mkdesktopfs: --seal-output needs --seal\n")
+        return 1
+
     try:
         identity = uuidlib.UUID(options.uuid)
     except ValueError:
@@ -973,6 +983,10 @@ def main() -> int:
             handle.seek(options.partition_offset)
 
         handle.write(image)
+
+    if options.seal_output:
+        with open(options.seal_output, "w") as handle:
+            handle.write(bytes(image[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE]).hex())
 
     return 0
 

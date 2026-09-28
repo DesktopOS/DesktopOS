@@ -172,9 +172,9 @@ BootRequest parseCommandLine(std::string_view line) {
 // What the loader starts once the system volume is mounted.
 //
 // A setting rather than a constant, since it belongs to the install, not the loader. Read from the
-// archive's copy of the system.boot schema, which readInstalledCatalog has already required to
-// match the volume's byte for byte, so the answer is the same on both sides of the handover and the
-// name can be resolved against the install.
+// archive's copy of the system.boot schema. The namespace mounts only the system volume whose seal
+// the same build recorded in the archive, so the volume's copy is the same file, the answer is the
+// same on both sides of the handover, and the name can be resolved against the install.
 struct BootConfiguration {
   std::string initialProgram;
   std::vector<std::string> environment;
@@ -1700,27 +1700,6 @@ private:
   // bootstrap catalog in place rather than produce a hybrid of the two.
   desktop::base::Async<bool> readInstalledCatalog(desktop::rpc::Directory::Client &root,
                                                   std::vector<loader::Declaration> &installed) {
-    // The configuration on disk must be the one that selected this disk. Exact equality also
-    // catches a stale install whose identifier was reused.
-    desktop::BootArchive::File bootConfiguration;
-    if (!archive_.reader.find(kBootConfiguration, bootConfiguration)) {
-      desktop::base::logWarning("The boot archive has no %.*s.",
-                                static_cast<int>(kBootConfiguration.size()),
-                                kBootConfiguration.data());
-      co_return false;
-    }
-
-    MappedImage diskConfiguration;
-    if (!co_await mapPath(root, kBootConfiguration, diskConfiguration)) {
-      co_return false;
-    }
-    if ((diskConfiguration.payload.size != bootConfiguration.size) ||
-        memcmp(diskConfiguration.payload.data, bootConfiguration.data, bootConfiguration.size)) {
-      desktop::base::logWarning(
-          "The installed boot configuration does not match the one that selected it.");
-      co_return false;
-    }
-
     // Both are required parts of an install even though adopting the service catalog does not yet
     // read them, so their absence is found here rather than at a later launch.
     std::vector<std::string> applicationFiles;

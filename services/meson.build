@@ -149,7 +149,7 @@ program_schemas += {
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
-  'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
+  'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'service_registry', 'logger'],
 }
 

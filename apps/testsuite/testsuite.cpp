@@ -3020,6 +3020,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Settings/System/Boot.json",
       "/Desktop/Settings/System/Log.json",
+      // The system volume's seal, which the namespace selects /Desktop by.
+      "/Desktop/System/System.seal",
   };
 
   constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
@@ -3037,6 +3039,7 @@ static int readBootArchive() {
       "/Desktop/Services",
       "/Desktop/Manifests/Packages",
       "/Desktop/Settings/System",
+      "/Desktop/System",
   };
 
   for (auto directory : kDirectories) {

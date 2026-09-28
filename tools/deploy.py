@@ -7,7 +7,7 @@
     tools/deploy.py write     test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
     tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
-    tools/deploy.py system    test --disk /dev/disk4           the system volume, leaving /Home alone
+    tools/deploy.py system    test --disk /dev/disk4           the system volume and boot files, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py log       test --disk /dev/disk4           what the loader and the system said on the last boot
                                                                (the system's only after a boot with keeplog=1)
@@ -19,7 +19,9 @@ one.
 
 `write` is for a stick that does not hold this system yet. The other actions avoid rewriting
 180 MB to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
-system partition, and with `--image` also that image's kernel command line.
+system partition, and with `--image` also that image's kernel command line. `system` rewrites
+the system volume and copies the same boot files, since the boot archive names the system volume
+it was built with by its seal.
 
 `write`, `update`, and `system` also accept `--command-line` to set boot arguments before
 ejecting. See library/commandline.md for command-line defaults and overrides.
@@ -485,13 +487,18 @@ def main() -> int:
         return 0
 
     if options.action == "system":
+        # The boot files go with the volume: the archive names the system volume by the seal of the one built with it,
+        # so a new volume beside an old archive is a stick that finds no system. Read them before writing anything.
+        boot_files = [(esp_path, image_esp_file(image, esp_path)) for esp_path, _source in ESP_FILES]
         entry = partition(directory, "desktopfs", "DESKTOPOS")
-        confirm(info, f"rewrite the {entry['label']} partition", options.yes)
+        confirm(info, f"rewrite the {entry['label']} partition and the boot files", options.yes)
         quiesce(identifier)
         copy_region(image, entry["offset"], raw(identifier), entry["offset"], entry["size"])
         subprocess.run(["sync"], check=False)
-        if options.command_line is not None:
-            with esp(identifier) as point:
+        with esp(identifier) as point:
+            for esp_path, content in boot_files:
+                put(point, esp_path, content)
+            if options.command_line is not None:
                 put_command_line(point, options.command_line)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print(f"deploy: {entry['label']} is this build's; /Home is untouched.")

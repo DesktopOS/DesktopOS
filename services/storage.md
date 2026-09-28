@@ -178,10 +178,20 @@ named by identity (a volume's format-qualified UUID or serial) in the read-only
 `system.boot` settings the build writes into the boot archive; see
 [library/settings.md](../library/settings.md#read-only-domains).
 
-The **system volume** is mounted read-only at `/Desktop`. Exactly one volume must
-match its identity when the namespace is assembled, or the namespace stops. It
-cannot be removed or replaced while the system runs: losing it, or a second
-volume with its identity appearing, stops the namespace.
+The **system volume** is mounted read-only at `/Desktop`. Every build's system
+volume has the same identity, so the build also records the seal of the one it
+made, `/Desktop/System/System.seal` in the boot archive, and only a volume with
+both is this build's. A volume with the identity and another seal is another
+build's install, logged as such and otherwise an ordinary volume.
+
+- No match stops the namespace, and the boot with it.
+- Several matches are identical copies, such as a network boot's RAM disk beside
+  the same build on a stick. The namespace uses a RAM disk if one is among them
+  (the `memory` medium in Block `info`), else the first found, and the others
+  appear under `/Volumes`.
+- Losing the chosen volume while the system runs stops the namespace.
+
+Only the chosen copy is mounted at boot, so only its seal is verified then.
 
 The **home volume** is where `/Home` links, to the `Home` directory on it, which
 the VFS creates if absent. The build names its own data volume; `home=` on the
