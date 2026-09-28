@@ -7,21 +7,39 @@
  **********************************************************/
 #include "submitter.h"
 
+#include <algorithm>
+
 namespace desktop::amdgpu {
 
-Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline, uint64_t address,
-                                       uint32_t dwords) {
+bool Submitter::hasRoom(size_t buffers) const {
+  // Everything after the last retired submission may still be unread, so a new one must fit in
+  // what that leaves of the ring.
+  auto used = ring_.writePointer() - retiredPointer_;
+  return used + submissionDwords(buffers) <= ring_.capacity();
+}
+
+Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
+                                       std::span<const IndirectBuffer> buffers,
+                                       std::function<void()> retired) {
   if (!timeline || (timeline >= DESKTOP_GPU_MAX_TIMELINES)) {
     return {.refused = Refused::kTimeline};
   }
-  if (!dwords || (dwords > pm4::kIndirectBufferMaxDwords) || (address % 4)) {
+  if (buffers.empty() || (buffers.size() > kMaxIndirectBuffers)) {
     return {.refused = Refused::kSize};
   }
-  if (!context.mapped(address, uint64_t{dwords} * 4)) {
-    return {.refused = Refused::kUnmapped};
+  for (const auto &buffer : buffers) {
+    if (!buffer.dwords || (buffer.dwords > pm4::kIndirectBufferMaxDwords) || (buffer.address % 4)) {
+      return {.refused = Refused::kSize};
+    }
+    if (!context.mapped(buffer.address, uint64_t{buffer.dwords} * 4)) {
+      return {.refused = Refused::kUnmapped};
+    }
+  }
+  if (!hasRoom(buffers.size())) {
+    return {.refused = Refused::kFull};
   }
 
-  Submission submission{.vmid = context.vmid(), .address = address, .dwords = dwords};
+  Submission submission{.vmid = context.vmid(), .buffers = buffers};
   auto &flushed = flushed_[context.vmid()];
   if (flushed != context.generation()) {
     submission.flush = context.hub().ringFlush(context.vmid(), context.root(), engine_);
@@ -30,16 +48,27 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline, uint
 
   auto sequence = context.nextSequence(timeline);
   auto fence = ring_.submit(submission);
-  pending_.push_back({fence, &context, timeline, sequence});
+  pending_.push_back(
+      {fence, &context, timeline, sequence, ring_.writePointer(), std::move(retired)});
   return {.sequence = sequence, .flushed = submission.flush.has_value()};
 }
 
 void Submitter::retire() {
   auto completed = ring_.completed();
   while (!pending_.empty() && (static_cast<int32_t>(completed - pending_.front().fence) >= 0)) {
-    const auto &done = pending_.front();
-    done.context->complete(done.timeline, done.sequence);
+    auto done = std::move(pending_.front());
     pending_.pop_front();
+    retiredPointer_ = done.end;
+    if (done.retired) {
+      done.retired();
+    }
+    done.context->complete(done.timeline, done.sequence);
   }
+}
+
+size_t Submitter::pending(const Context &context) const {
+  return static_cast<size_t>(
+      std::count_if(pending_.begin(), pending_.end(),
+                    [&](const Pending &entry) { return entry.context == &context; }));
 }
 } // namespace desktop::amdgpu

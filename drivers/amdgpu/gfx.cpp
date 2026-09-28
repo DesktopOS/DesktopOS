@@ -404,7 +404,9 @@ uint32_t Graphics::submit(const Submission &submission) {
     }
     vmFlush(emitter, true, *submission.flush);
   }
-  indirectBuffer(emitter, true, submission.address, submission.dwords, submission.vmid);
+  for (const auto &buffer : submission.buffers) {
+    indirectBuffer(emitter, true, buffer.address, buffer.dwords, submission.vmid);
+  }
   releaseMem(emitter, fence, ++fenceValue_);
   commit();
   return fenceValue_;

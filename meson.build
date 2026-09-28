@@ -1271,6 +1271,15 @@ if arch == 'x86_64'
     desktop_command += ['--entry', '/Firmware/amdgpu/' + name, files('firmware/amdgpu' / name)[0]]
     desktop_inputs += files('firmware/amdgpu' / name)
   endforeach
+
+  # libdrm's table of AMD product names, where libdrm's own build installs it under its data
+  # directory. drivers/amdgpu names the device from it, as libdrm's amdgpu_get_marketing_name does.
+  desktop_command += [
+    '--entry',
+    '/Data/libdrm/amdgpu.ids',
+    files('external/libdrm/data/amdgpu.ids')[0],
+  ]
+  desktop_inputs += files('external/libdrm/data/amdgpu.ids')
 endif
 
 # Every toybox command, linked to the single binary containing them all, as upstream installs a

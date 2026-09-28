@@ -78,6 +78,19 @@ if ps2_drivers
   )
 endif
 
+# Where Mesa's amdgpu native-context protocol is defined: its headers, and libdrm's amdgpu.h for the
+# structures they embed. The AMD GPU driver serves the protocol and TestSuite speaks it; see
+# drivers/amdgpu/protocol.h. amdgpu/include holds the one header drm.h expects that mlibc names
+# differently.
+amdgpu_protocol_flags = [
+  '-I' + meson.current_source_dir() / 'amdgpu' / 'include',
+  '-I' + src_root / 'external' / 'mesa' / 'src',
+  '-I' + src_root / 'external' / 'mesa' / 'src' / 'amd',
+  '-I' + src_root / 'external' / 'mesa' / 'include',
+  '-I' + src_root / 'external' / 'mesa' / 'include' / 'drm-uapi',
+  '-I' + src_root / 'external' / 'libdrm' / 'amdgpu',
+]
+
 # The AMD GPU driver, x86-64 only: the only chips it knows are integrated in x86 processors. See
 # drivers/amdgpu/README.md.
 if arch == 'x86_64'
@@ -91,8 +104,11 @@ if arch == 'x86_64'
       'amdgpu/heap.cpp',
       'amdgpu/hub.cpp',
       'amdgpu/ih.cpp',
+      'amdgpu/info.cpp',
+      'amdgpu/native.cpp',
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
+      'amdgpu/server.cpp',
       'amdgpu/smu.cpp',
       'amdgpu/submitter.cpp',
       'amdgpu/vm.cpp',
@@ -100,6 +116,7 @@ if arch == 'x86_64'
   }
   program_schemas += {'AmdGpu': ['device', 'gpu', 'service_registry', 'logger']}
   program_libraries += {'AmdGpu': ['pci']}
+  program_extra_flags += {'AmdGpu': amdgpu_protocol_flags}
   service_programs += ['AmdGpu']
   service_manifests += files('amdgpu/amdgpu.json')
 endif

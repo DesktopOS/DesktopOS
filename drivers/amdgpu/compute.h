@@ -93,7 +93,8 @@ public:
   };
   State state() const;
 
-  uint64_t writePointer() const { return wptr_; }
+  uint64_t writePointer() const override { return wptr_; }
+  uint64_t capacity() const override { return memory_.ring.size / 4; }
 
 private:
   void select() const;

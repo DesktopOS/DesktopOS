@@ -130,6 +130,7 @@ int testWindowPresentation();
 int testRuntimeObjects();
 int testGraphite(bool accelerated);
 int testGpuThreads(bool accelerated);
+int testAmdGpuNative();
 } // namespace desktop
 
 // System integration tests, running in a dynamically linked process built by Loader.
@@ -16356,6 +16357,10 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("Graphite", [] {
         return desktop::testGraphite(bootOption("graphics", "auto") == "vulkan");
       })) {
+    return result;
+  }
+
+  if (auto result = runTest("amdgpu native context", desktop::testAmdGpuNative)) {
     return result;
   }
 

@@ -1,6 +1,7 @@
 # Proposal: one GPU interface for Venus and AMD hardware
 
-**Status: proposal, accepted 2026-09-28, not implemented.** Written for the second half
+**Status: proposal, accepted 2026-09-28; phases 1 to 3 done, phase 4 written but not yet
+run on hardware.** Written for the second half
 of step 6 of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7
 (RADV) needs from it. [gpu.md](gpu.md) describes the interface as it is today; the
 decisions made in review are [at the end](#decisions).
@@ -115,11 +116,11 @@ reports it. Nothing else changes.
 Each `GpuContext` becomes an `AmdGpuContext` in the driver, holding:
 
 - **A VM:** a GPUVM page table in the four-level format [vm.cpp](amdgpu/vm.cpp) already
-  writes, its tables drawn from a carve-out heap rather than today's fixed 64 KiB pool.
-  The VA range `DEV_INFO` reports is the client's to allocate from.
+  writes, its tables drawn from the carve-out heap. The VA range `DEV_INFO` reports is the
+  client's to allocate from.
 - **A VMID, when it has work.** There are 15 per hub. To start, a context takes one at
-  creation and gives it back at destruction, and a sixteenth context is refused with
-  `kNoResources`. Assigning them per submission, as amdgpu's VMID manager does, can
+  creation and gives it back at destruction, and a context made while none is free is
+  refused with `kNotReady`. The bring-up check keeps VMID 1, leaving 14. Assigning them per submission, as amdgpu's VMID manager does, can
   come later: the ring already has to flush the VMID after each `BO_VA_OP`, so this is
   a policy change, not a new mechanism.
 - **Buffers.** `GEM_NEW` creates one in a heap: `VRAM` from the carve-out, `GTT` from
@@ -254,10 +255,12 @@ otherwise.
    builds in a context's VM write values through both rings, remapping the target
    between rounds so that only the ring's own flush puts each value in the right page.
    Confirmed on the laptop with commit `e923046c`.
-4. **Native-context server.** Implement `QUERY_INFO` against Linux's answers, then
-   `GEM_NEW`, `BO_VA_OP`, `CREATE_CTX`, `CS_SUBMIT`, `SET_METADATA` and
-   `BO_QUERY_INFO`, with the shared response buffer. The fault check moves behind a
-   switch. Tested on the laptop: a small client drives the protocol directly.
+4. **Native-context server.** Written: every command amdgpu_virtio sends, with the shared
+   response buffer, `QUERY_INFO` against Linux's answers, and the fault check behind
+   `amdgpufault=1`; see step 16 of the driver's
+   [current behavior](amdgpu/README.md#current-behavior). The TestSuite's
+   [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and is to be
+   confirmed on the laptop; in QEMU it finds no such GPU.
 5. **Mesa.** Port libdrm, and add RADV with ACO, the `vdrm` backend, the sync provider
    and enumeration. Tested: vkinfo on the laptop (step 7).
 

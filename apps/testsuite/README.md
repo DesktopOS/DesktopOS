@@ -50,6 +50,11 @@ working Venus device: a fenced submission from [vkinfo](../vulkan/vkinfo.cpp), l
 from four threads at once all succeeding, and Graphite drawing that matches the CPU.
 Otherwise they require each to report no device cleanly.
 
+The [amdgpu test](amdgpu.cpp) drives the AMD GPU driver's native-context protocol where one
+serves it, and logs its `QUERY_INFO` answers in the format of
+[amdgpu-linux-query.c](../../tools/amdgpu-linux-query.c) for comparison with Linux's. Where
+no such GPU exists, as in QEMU, it passes without checking anything.
+
 Some older probes only log observed values without making mismatches fail the
 suite. Do not treat incidental execution by another test as equivalent coverage:
 retain their distinct cases, or move them into explicit checks before removing

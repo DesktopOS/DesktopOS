@@ -12,6 +12,8 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <span>
 
 namespace desktop::amdgpu {
 
@@ -21,12 +23,17 @@ namespace desktop::amdgpu {
 // VMID; each ring tracks this for itself, so a change is never missed by a ring whose work may run
 // before another ring's flush. Completion comes from the ring's own fence, which the ring writes to
 // the carve-out; retire() reads it when the ring's end-of-pipe interrupt arrives.
+//
+// The ring holds only so much: a submission is refused with kFull until retire() has freed the
+// space it needs, and the caller waits for that.
 class Submitter {
 public:
-  // `engine` is the invalidation engine this ring's flushes use on the contexts' hub.
-  Submitter(CommandRing &ring, uint32_t engine) : ring_(ring), engine_(engine) {}
+  // `engine` is the invalidation engine this ring's flushes use on the contexts' hub. Everything
+  // the ring holds when this is made has already run.
+  Submitter(CommandRing &ring, uint32_t engine)
+      : ring_(ring), engine_(engine), retiredPointer_(ring.writePointer()) {}
 
-  enum class Refused { kNone, kTimeline, kUnmapped, kSize };
+  enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull };
 
   struct Submitted {
     Refused refused = Refused::kNone;
@@ -36,17 +43,24 @@ public:
     bool flushed = false;
   };
 
-  // Runs the `dwords` dwords at `address` in `context`'s VMID, reporting completion as the next
-  // sequence on `timeline`. Refused if the timeline is out of range, the buffer is empty, too large
-  // or unaligned, or it is not within one of the context's mappings.
-  Submitted submit(Context &context, uint32_t timeline, uint64_t address, uint32_t dwords);
+  // Whether a submission of `buffers` indirect buffers would fit now.
+  bool hasRoom(size_t buffers) const;
+
+  // Runs `buffers` in order in `context`'s VMID, reporting completion as the next sequence on
+  // `timeline`, and calls `retired`, if given, when it completes, before the progress page says so.
+  // Refused if the timeline is out of range, there are no buffers or more than
+  // kMaxIndirectBuffers, one is empty, too large or unaligned or lies outside every one of the
+  // context's mappings, or the ring has no room.
+  Submitted submit(Context &context, uint32_t timeline, std::span<const IndirectBuffer> buffers,
+                   std::function<void()> retired = {});
 
   // Publishes every submission whose fence the ring has written. The context of each still waiting
   // must outlive it.
   void retire();
 
-  // Submissions not yet retired.
+  // Submissions not yet retired, in all or of one context.
   size_t pending() const { return pending_.size(); }
+  size_t pending(const Context &context) const;
 
 private:
   struct Pending {
@@ -54,6 +68,9 @@ private:
     Context *context;
     uint32_t timeline;
     uint32_t sequence;
+    // The ring's write pointer after the submission, which the CP has consumed once it completes.
+    uint64_t end;
+    std::function<void()> retired;
   };
 
   CommandRing &ring_;
@@ -61,5 +78,7 @@ private:
   // The context generation this ring last flushed each VMID at; zero is never a generation.
   std::array<uint64_t, 16> flushed_{};
   std::deque<Pending> pending_;
+  // Where the CP has certainly read up to: the end of the last retired submission.
+  uint64_t retiredPointer_;
 };
 } // namespace desktop::amdgpu

@@ -239,7 +239,9 @@ uint32_t ComputeQueue::submit(const Submission &submission) {
     }
     vmFlush(emitter, false, *submission.flush);
   }
-  indirectBuffer(emitter, false, submission.address, submission.dwords, submission.vmid);
+  for (const auto &buffer : submission.buffers) {
+    indirectBuffer(emitter, false, buffer.address, buffer.dwords, submission.vmid);
+  }
   releaseMem(emitter, fence, ++fenceValue_);
   commit();
   return fenceValue_;

@@ -12,15 +12,20 @@
 #include "heap.h"
 #include "hub.h"
 #include "ih.h"
+#include "info.h"
+#include "native.h"
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
+#include "server.h"
 #include "smu.h"
 #include "submitter.h"
+#include "waiters.h"
 
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -205,6 +210,10 @@ constexpr uint64_t kIndirectStride = 256;
 constexpr uint32_t kGfxTimeline = 1;
 constexpr uint32_t kComputeTimeline = 2;
 
+// The boot option that has the driver end its checks with a write to an unmapped page, which stops
+// the first MEC, instead of serving clients.
+constexpr const char *kFaultCheckOption = "amdgpufault";
+
 // What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
 
@@ -236,6 +245,10 @@ constexpr uint8_t kClientSdma0 = 0x08;
 constexpr uint8_t kSourceSdmaTrap = 224;
 constexpr uint8_t kClientGrbmCp = 0x14;
 constexpr uint8_t kSourceCpEndOfPipe = 181;
+// The CP rejecting a packet: a bad opcode, or a privileged register or instruction.
+constexpr uint8_t kSourceCpBadOpcode = 183;
+constexpr uint8_t kSourceCpPrivReg = 184;
+constexpr uint8_t kSourceCpPrivInstr = 185;
 // A GPUVM fault: from the GFXHUB's UTCL2 or the MMHUB's VMC, source 0 for either
 // (irqsrcs_vmc_1_0.h, irqsrcs_utcl2_1_0.h).
 constexpr uint8_t kClientVmc = 0x12;
@@ -271,16 +284,27 @@ constexpr uint32_t kFwTypeRlcRestoreListGpm = 20;
 constexpr uint32_t kFwTypeRlcRestoreListSrm = 21;
 constexpr uint32_t kFwTypeRlcRestoreListCntl = 22;
 
-// Header offsets past amdgpu_ucode.h's common header: gfx_firmware_header_v1_0's jump table, in
-// dwords from the image, and rlc_firmware_header_v2_1's three save/restore lists, in bytes from the
-// file's start.
+// Header offsets past amdgpu_ucode.h's common header, in bytes from the file's start: each header's
+// feature version (gfx_firmware_header_v1_0, sdma_firmware_header_v1_0, rlc_firmware_header_v2_0,
+// and psp_firmware_header_v1_0, whose field there amdgpu reports as ASD's),
+// gfx_firmware_header_v1_0's jump table, whose offset and size are in dwords from the image, and
+// rlc_firmware_header_v2_1's three save/restore lists.
 constexpr size_t kCpFeatureVersion = 32;
+constexpr size_t kSdmaFeatureVersion = 32;
+constexpr size_t kPspFeatureVersion = 32;
 constexpr size_t kCpJumpTableOffset = 36;
 constexpr size_t kCpJumpTableSize = 40;
+constexpr size_t kRlcFeatureVersion = 32;
+constexpr size_t kRlcListCntlVersion = 108;
+constexpr size_t kRlcListCntlFeature = 112;
 constexpr size_t kRlcListCntlSize = 116;
 constexpr size_t kRlcListCntlOffset = 120;
+constexpr size_t kRlcListGpmVersion = 124;
+constexpr size_t kRlcListGpmFeature = 128;
 constexpr size_t kRlcListGpmSize = 132;
 constexpr size_t kRlcListGpmOffset = 136;
+constexpr size_t kRlcListSrmVersion = 140;
+constexpr size_t kRlcListSrmFeature = 144;
 constexpr size_t kRlcListSrmSize = 148;
 constexpr size_t kRlcListSrmOffset = 152;
 
@@ -295,41 +319,82 @@ size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
-// The GPU class interface, before the driver serves contexts: every call answers kNoCall, so a
-// client looking for a GPU moves on to the next. See drivers/gpu-proposal.md.
-class Unserved : public rpc::Gpu::Service {
+// The GPU class interface. Callers that arrive while the driver is still bringing the GPU up wait
+// for it; if that fails, every call answers kNoCall, so a client looking for a GPU moves on to the
+// next. See drivers/gpu-proposal.md.
+class Gate : public rpc::Gpu::Service {
 public:
+  explicit Gate(base::Executor &executor) : executor_(executor) {}
+
+  // Serves callers through `server`, or, if null, turns them away.
+  void open(NativeServer *server) {
+    server_ = server;
+    decided_ = true;
+    waiting_.wake(executor_);
+  }
+
   base::rpc::Handled capabilities(CapabilitiesContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    while (!decided_) {
+      co_await waiting_.wait();
+    }
+    if (!server_) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server_->capabilities(std::move(context));
   }
 
   base::rpc::Handled createContext(CreateContextContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    while (!decided_) {
+      co_await waiting_.wait();
+    }
+    if (!server_) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server_->createContext(std::move(context));
   }
+
+private:
+  base::Executor &executor_;
+  NativeServer *server_ = nullptr;
+  bool decided_ = false;
+  Waiters waiting_;
 };
 
 // Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
 // answers them as a GPU.
 class Callers : public rpc::DeviceProvider::Service {
 public:
-  explicit Callers(base::Executor &executor) : executor_(executor) {}
+  explicit Callers(base::Executor &executor) : executor_(executor), gate_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::erase_if(servers_, [](const auto &server) { return server->finished(); });
-    auto server =
-        std::make_unique<rpc::Gpu::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Gpu::Server>(executor_, context.paramHandles.client, gate_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
     co_return;
   }
 
+  Gate &gate() { return gate_; }
+
 private:
   base::Executor &executor_;
-  Unserved service_;
+  Gate gate_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> servers_;
+};
+
+// Turns callers away when the bring-up stage holding it ends early, so none waits for a GPU that
+// will not be served.
+struct Refusing {
+  Gate &gate;
+  bool armed = true;
+  ~Refusing() {
+    if (armed) {
+      gate.open(nullptr);
+    }
+  }
 };
 
 class Driver : public rpc::DriverProvider::Service {
@@ -375,7 +440,10 @@ public:
       auto memory = frameBuffer();
       if (!(co_await startInterrupts(memory.size - kTmrSize - kWorkSize, reason))) {
         base::logError("Not taking interrupts: %s.", reason);
+        callers_.gate().open(nullptr);
       }
+    } else {
+      callers_.gate().open(nullptr);
     }
 
     auto pair = base::Channel::create();
@@ -849,6 +917,7 @@ private:
       }
 
       ++interrupts_;
+      bool retired = false;
       InterruptRing::Entry entry;
       while (ih_->take(entry)) {
         ++entries_;
@@ -860,15 +929,30 @@ private:
             counted = &endOfPipes_;
             if (gfxSubmitter_) {
               gfxSubmitter_->retire();
+              retired = true;
             }
           } else if (compute_ && (entry.ring == compute_->ringId())) {
             counted = &computeEndOfPipes_;
             if (computeSubmitter_) {
               computeSubmitter_->retire();
+              retired = true;
             }
           } else if (translated_ && (entry.ring == translated_->ringId())) {
             counted = &translatedEndOfPipes_;
           }
+        } else if ((entry.client == kClientGrbmCp) &&
+                   ((entry.source == kSourceCpBadOpcode) || (entry.source == kSourceCpPrivReg) ||
+                    (entry.source == kSourceCpPrivInstr))) {
+          // The ring stops on the packet it rejected, so whatever is queued there never completes.
+          auto timeline = (entry.ring == 0)                                  ? kGraphicsTimeline
+                          : (compute_ && (entry.ring == compute_->ringId())) ? kComputeTimeline
+                                                                             : 0u;
+          base::logError("The CP rejected a packet on ring %u (source %u).", entry.ring,
+                         entry.source);
+          if (server_ && timeline) {
+            server_->ringFailed(timeline);
+          }
+          counted = &rejected_;
         } else if (((entry.client == kClientUtcl2) || (entry.client == kClientVmc)) &&
                    (entry.source == kSourceVmFault)) {
           // gmc_v9_0_process_interrupt's decoding.
@@ -879,6 +963,11 @@ private:
               (uint64_t{entry.data[0]} << 12) | (uint64_t{entry.data[1] & 0xf} << 44);
           lastFault_.retry = entry.data[1] & 0x80;
           lastFault_.write = entry.data[1] & 0x20;
+          if (server_ && (entry.client == kClientUtcl2)) {
+            auto status = gfxHub_->lastFault().status;
+            gfxHub_->clearFault();
+            server_->fault(entry.vmid, lastFault_.address, status);
+          }
         }
         if (counted) {
           ++counted->count;
@@ -899,6 +988,9 @@ private:
       // The ring first, then the kernel: the read pointer re-arms the vector.
       ih_->release();
       interrupt_.acknowledge();
+      if (retired && server_) {
+        server_->retired();
+      }
     }
   }
 
@@ -961,6 +1053,7 @@ private:
   // SDMA's traps first, since they need only what is already running; then the graphics engines,
   // started now, and their end-of-pipe interrupts.
   base::Task checkInterrupts() {
+    Refusing refusing{callers_.gate()};
     auto &sdma = *sdma_;
     sdma.enableTrap();
     auto sdmaWorks = co_await checkRounds(
@@ -1002,14 +1095,17 @@ private:
       }
     }
 
+    refusing.armed = false;
     executor_.spawn(checkTranslation());
   }
 
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
   // reaches only through page tables this driver writes: three fences through translation, one to
-  // each page of system memory, then, after the kernel rings have run the context's indirect
-  // buffers, one to an unmapped page, which should fault.
+  // each page of system memory, then the kernel rings running the context's indirect buffers. If
+  // those pass, the driver serves clients; or, with amdgpufault=1 on the boot command line, has the
+  // queue write to an unmapped page instead, which should fault and leaves the first MEC stopped.
   base::Task checkTranslation() {
+    Refusing refusing{callers_.gate()};
     if (!(co_await startInterfaceQueue()) || !startTranslated()) {
       co_return;
     }
@@ -1076,7 +1172,11 @@ private:
                   systemFault.status, static_cast<unsigned long long>(systemFault.address));
 
     if (!(co_await checkSubmissions())) {
-      base::logError("Not having the VMID 1 queue fault, since a kernel ring may be stopped.");
+      base::logError("Not serving clients, since a kernel ring may be stopped.");
+      co_return;
+    }
+    if (base::commandLineOption(kFaultCheckOption) != "1") {
+      refusing.armed = !serve();
       co_return;
     }
 
@@ -1185,7 +1285,8 @@ private:
         auto before = counted.count;
         base::logSync();
         auto submitted = std::chrono::steady_clock::now();
-        auto result = submitter.submit(context, timeline, indirectAddress + offset, dwords);
+        IndirectBuffer buffer{indirectAddress + offset, dwords};
+        auto result = submitter.submit(context, timeline, {&buffer, 1});
         if (result.refused != Submitter::Refused::kNone) {
           base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
           co_return outcome;
@@ -1635,7 +1736,7 @@ private:
   // The first messages to the hardware: the SMU's firmware version, the interface it offers the
   // driver, and the graphics clock range, the queries amdgpu starts with. None changes the SMU's
   // state. Synced first, so a hang leaves the lines before it.
-  void querySmu() const {
+  void querySmu() {
     base::logInfo("Querying the SMU.");
     base::logSync();
 
@@ -1661,6 +1762,139 @@ private:
     base::logInfo("SMU firmware %u.%u.%u, driver interface %u; graphics clock %u-%u MHz.",
                   (version.value >> 24) & 0xff, (version.value >> 16) & 0xff,
                   (version.value >> 8) & 0xff, interface.value, minimum.value, maximum.value);
+    smuVersion_ = version.value;
+    minGraphicsClock_ = minimum.value;
+    maxGraphicsClock_ = maximum.value;
+  }
+
+  // The PCI Express capability's supported link speed, as a generation, and width, or zeros if the
+  // function has none.
+  std::pair<uint32_t, uint32_t> pcieLink() const {
+    constexpr size_t kStatus = 0x06;
+    constexpr size_t kCapabilities = 0x34;
+    constexpr uint16_t kHasCapabilities = 1u << 4;
+    constexpr uint8_t kExpress = 0x10;
+    constexpr size_t kLinkCapabilities = 0x0c;
+    auto status = *reinterpret_cast<const volatile uint16_t *>(configuration_ + kStatus);
+    if (!(status & kHasCapabilities)) {
+      return {0, 0};
+    }
+    auto at = configuration_[kCapabilities] & 0xfcu;
+    for (unsigned hops = 0; at && (hops < 48); ++hops) {
+      if (configuration_[at] == kExpress) {
+        auto link =
+            *reinterpret_cast<const volatile uint32_t *>(configuration_ + at + kLinkCapabilities);
+        return {link & 0xf, (link >> 4) & 0x3f};
+      }
+      at = configuration_[at + 1] & 0xfcu;
+    }
+    return {0, 0};
+  }
+
+  // What the device looks like to a client, from the hardware, the firmware and the SMU, as amdgpu
+  // gathers it; see info.h. Empty if the shader layout's firmware is missing.
+  std::optional<DeviceFacts> gatherFacts() {
+    const auto &chip = variant();
+    auto layoutFile = Firmware::read(chip.firmware, "gpu_info");
+    auto layout = layoutFile.valid() ? ShaderLayout::parse(layoutFile) : std::nullopt;
+    if (!layout) {
+      base::logError(
+          "Not serving clients: %s is not a usable shader layout (%s).", layoutFile.path().c_str(),
+          layoutFile.valid() ? "its table is not understood" : layoutFile.error().c_str());
+      return std::nullopt;
+    }
+
+    DeviceFacts facts;
+    facts.device = device_;
+    facts.pciRevision = pciRevision_;
+    facts.chipRevision = strapRevision();
+    // soc15_common_early_init.
+    if (&chip == &kRaven2) {
+      facts.externalRevision = facts.chipRevision + 0x79;
+    } else if (device_ == 0x15d8) {
+      facts.externalRevision = facts.chipRevision + 0x41;
+    } else {
+      facts.externalRevision = facts.chipRevision + ((facts.chipRevision == 1) ? 0x20 : 0x01);
+    }
+    facts.layout = *layout;
+    readShaderHarvest(mmio_, facts);
+    facts.gbAddrConfig = read(kGbAddrConfig);
+    facts.minEngineClock = minGraphicsClock_ * 1000;
+    facts.maxEngineClock = maxGraphicsClock_ * 1000;
+    std::tie(facts.pcieGen, facts.pcieLanes) = pcieLink();
+    facts.vramTotal = frameBuffer().size;
+
+    // The versions amdgpu reports: each file's ucode version, and its feature version where its
+    // header has one; the RLC's save/restore lists from rlc_firmware_header_v2_1; the SMU's
+    // version as smu10_smumgr records it.
+    auto version = [&](const char *name, size_t feature) -> FirmwareVersion {
+      const auto *file = findFirmware(name);
+      return file ? FirmwareVersion{file->version(), feature ? file->word(feature) : 0}
+                  : FirmwareVersion{};
+    };
+    facts.firmware[AMDGPU_INFO_FW_GFX_ME] = version("me", kCpFeatureVersion);
+    facts.firmware[AMDGPU_INFO_FW_GFX_PFP] = version("pfp", kCpFeatureVersion);
+    facts.firmware[AMDGPU_INFO_FW_GFX_CE] = version("ce", kCpFeatureVersion);
+    facts.firmware[AMDGPU_INFO_FW_GFX_MEC] = version("mec", kCpFeatureVersion);
+    facts.mec2 = version("mec2", kCpFeatureVersion);
+    facts.firmware[AMDGPU_INFO_FW_SDMA] = version("sdma", kSdmaFeatureVersion);
+    facts.firmware[AMDGPU_INFO_FW_ASD] = version("asd", kPspFeatureVersion);
+    const auto *rlc = findFirmware("rlc");
+    if (!rlc) {
+      rlc = findFirmware("rlc_am4");
+    }
+    if (rlc) {
+      facts.firmware[AMDGPU_INFO_FW_GFX_RLC] = {rlc->version(), rlc->word(kRlcFeatureVersion)};
+      facts.firmware[AMDGPU_INFO_FW_GFX_RLC_RESTORE_LIST_CNTL] = {rlc->word(kRlcListCntlVersion),
+                                                                  rlc->word(kRlcListCntlFeature)};
+      facts.firmware[AMDGPU_INFO_FW_GFX_RLC_RESTORE_LIST_GPM_MEM] = {rlc->word(kRlcListGpmVersion),
+                                                                     rlc->word(kRlcListGpmFeature)};
+      facts.firmware[AMDGPU_INFO_FW_GFX_RLC_RESTORE_LIST_SRM_MEM] = {rlc->word(kRlcListSrmVersion),
+                                                                     rlc->word(kRlcListSrmFeature)};
+    }
+    facts.firmware[AMDGPU_INFO_FW_SMC] = {smuVersion_ >> 8, 0};
+
+    if (auto *file = fopen(kMarketingNames, "rb")) {
+      std::string table;
+      char chunk[4096];
+      size_t got = 0;
+      while ((got = fread(chunk, 1, sizeof(chunk), file)) > 0) {
+        table.append(chunk, got);
+      }
+      fclose(file);
+      facts.marketingName = amdgpu::marketingName(table, device_, pciRevision_);
+    }
+    if (facts.marketingName.empty()) {
+      facts.marketingName = "AMD Radeon Graphics";
+    }
+    return facts;
+  }
+
+  // Starts serving clients over the kernel rings the checks ran. False if the device cannot be
+  // described.
+  bool serve() {
+    auto facts = gatherFacts();
+    if (!facts) {
+      return false;
+    }
+    info_.emplace(mmio_, std::move(*facts));
+    const auto &described = info_->facts();
+    base::logInfo("Serving %s (%s): %u CUs (%08x), render backends %x, PCIe gen %u x%u, %llu MiB "
+                  "of frame buffer heap.",
+                  described.marketingName.c_str(), variant().name, described.activeCus,
+                  described.cuBitmap[0][0], described.enabledBackends, described.pcieGen,
+                  described.pcieLanes, static_cast<unsigned long long>(heap_->size() >> 20));
+    gpu_.reset(new Device{executor_,
+                          *info_,
+                          *gfxHub_,
+                          *heap_,
+                          gfxVmids_,
+                          kContextLimits,
+                          {nullptr, &*gfxSubmitter_, &*computeSubmitter_},
+                          {}});
+    server_ = std::make_unique<NativeServer>(*gpu_, name_);
+    callers_.gate().open(server_.get());
+    return true;
   }
 
   // What firmware left: the chip, where its memory is, and whether its engines and the processors
@@ -1759,6 +1993,13 @@ private:
   Counted computeEndOfPipes_;
   Counted translatedEndOfPipes_;
   Counted faults_;
+  Counted rejected_;
+  uint32_t smuVersion_ = 0;
+  uint32_t minGraphicsClock_ = 0;
+  uint32_t maxGraphicsClock_ = 0;
+  std::optional<DeviceInfo> info_;
+  std::unique_ptr<Device> gpu_;
+  std::unique_ptr<NativeServer> server_;
   struct {
     uint8_t client = 0;
     uint8_t vmid = 0;

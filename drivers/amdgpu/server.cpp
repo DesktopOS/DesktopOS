@@ -1,0 +1,377 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   AMD GPU service
+ *   Desktop Drivers
+ **********************************************************/
+#include "server.h"
+
+#include <algorithm>
+#include <base/channel.h>
+#include <base/log.h>
+#include <exception>
+#include <gpu.capnp.h>
+
+namespace desktop::amdgpu {
+namespace {
+
+// Blob sizes and the CPU's view of them are in pages.
+constexpr uint32_t kBlobAlignment = 4096;
+
+// A token's fields: the context in the top 24 bits, the timeline in the next 8, the sequence in the
+// low 32.
+uint64_t token(uint32_t context, uint32_t timeline, uint32_t sequence) {
+  return (uint64_t{context & 0xffffff} << 40) | (uint64_t{timeline} << 32) | sequence;
+}
+} // namespace
+
+class ResourceService;
+
+// One client's GpuContext: its NativeContext, and the resources made through it. Commands run one
+// submission at a time, in the order they arrive, so a later call from the client sees an earlier
+// one's effects.
+class ContextService : public rpc::GpuContext::Service {
+public:
+  // Both defined after ResourceService, which their members need whole.
+  ContextService(NativeServer &server, uint32_t id, uint32_t timelines,
+                 std::unique_ptr<NativeContext> native);
+  ~ContextService() override;
+
+  base::rpc::Handled createBlob(CreateBlobContext context) override;
+  base::rpc::Handled submit(SubmitContext context) override;
+  base::rpc::Handled destroy(DestroyContext context) override {
+    co_await close();
+    context.reply();
+  }
+
+  void scheduleClose() {
+    if (!closing_ && native_) {
+      server_.device_.executor.spawn(closeDetached());
+    }
+  }
+
+  // Always true.
+  base::Async<bool> close();
+
+  NativeContext *native() { return native_.get(); }
+
+  // Whether nothing can reach this service any more, so it may be destroyed.
+  bool reclaimable() const;
+
+private:
+  friend class ResourceService;
+
+  base::Task closeDetached() { co_await close(); }
+
+  struct Entry {
+    std::unique_ptr<ResourceService> service;
+    std::unique_ptr<rpc::GpuResource::Server> server;
+  };
+
+  NativeServer &server_;
+  uint32_t id_;
+  uint32_t timelines_;
+  std::unique_ptr<NativeContext> native_;
+  base::AsyncMutex lock_{server_.device_.executor};
+  std::vector<Entry> resources_;
+  bool closing_ = false;
+};
+
+// One blob: the response memory (blob ID 0) or a buffer GEM_NEW made.
+class ResourceService : public rpc::GpuResource::Service {
+public:
+  ResourceService(ContextService &owner, NativeContext::Object *object, uint64_t blobId,
+                  uint64_t size, uint32_t flags)
+      : owner_(owner), object_(object), blobId_(blobId), size_(size), flags_(flags) {}
+
+  base::rpc::Handled info(InfoContext context) override {
+    if (closed_ || !owner_.native()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    context.results().setSize(size_);
+    context.results().setBlobId(blobId_);
+    context.results().setFlags(flags_);
+    context.results().setCommandId(object_ ? object_->resourceId : 0);
+    context.reply();
+  }
+
+  base::rpc::Handled map(MapContext context) override {
+    auto *native = owner_.native();
+    if (closed_ || !native) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!(flags_ & VIRTGPU_BLOB_FLAG_USE_MAPPABLE)) {
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    auto cache = MemoryCache::kWriteBack;
+    const auto *pages = object_ ? native->view(*object_, cache) : native->responsePages();
+    if (!pages) {
+      context.fail(SystemCallError::kNoMemory);
+      co_return;
+    }
+    try {
+      auto shared =
+          pages->duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                           PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
+      context.handles.pages = shared.release();
+      context.results().setSize(size_);
+      context.results().setCache(static_cast<uint32_t>(cache));
+      context.reply();
+    } catch (const std::exception &) {
+      context.fail(SystemCallError::kNoMemory);
+    }
+  }
+
+  // The client's mappings stay valid until the resource is destroyed, which revokes them.
+  base::rpc::Handled unmap(UnmapContext context) override {
+    if (closed_ || !owner_.native()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled present(PresentContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled destroy(DestroyContext context) override {
+    close();
+    context.reply();
+    co_return;
+  }
+
+  // Frees the buffer once the GPU is done with it. The response memory lives as long as the
+  // context.
+  void close() {
+    if (closed_) {
+      return;
+    }
+    closed_ = true;
+    if (object_ && owner_.native()) {
+      owner_.native()->release(object_->resourceId);
+    }
+    object_ = nullptr;
+  }
+
+private:
+  ContextService &owner_;
+  NativeContext::Object *object_;
+  uint64_t blobId_;
+  uint64_t size_;
+  uint32_t flags_;
+  bool closed_ = false;
+};
+
+ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines,
+                               std::unique_ptr<NativeContext> native)
+    : server_(server), id_(id), timelines_(timelines), native_(std::move(native)) {}
+
+ContextService::~ContextService() = default;
+
+base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
+  auto memory = context.params().getMemory();
+  auto flags = context.params().getFlags();
+  auto blobId = context.params().getBlobId();
+  auto size = context.params().getSize();
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  // Nothing is shared with another device or process, so only mappability is offered.
+  if ((memory != VIRTGPU_BLOB_MEM_HOST3D) || (flags & ~uint32_t{VIRTGPU_BLOB_FLAG_USE_MAPPABLE}) ||
+      !size || (size % kBlobAlignment) || (!blobId && !(flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE))) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+
+  auto held = co_await lock_.lock();
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  NativeContext::Object *object = nullptr;
+  if (!blobId) {
+    if (!native_->createResponses(size)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+  } else if (!(object = native_->claim(blobId, size))) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  auto pair = base::Channel::create();
+  auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
+  auto server = std::make_unique<rpc::GpuResource::Server>(server_.device_.executor,
+                                                           pair.first.handle(), *service);
+  server->onEnded([](void *opaque) { static_cast<ResourceService *>(opaque)->close(); },
+                  service.get());
+  server->start();
+  (void)pair.first.release();
+  resources_.push_back({std::move(service), std::move(server)});
+  context.handles.resource = pair.second.release();
+  context.reply();
+}
+
+base::rpc::Handled ContextService::submit(SubmitContext context) {
+  auto timeline = context.params().getTimeline();
+  auto command = context.params().getCommand();
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  if ((timeline >= timelines_) || !command.size()) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  for (auto dependency : context.params().getDependencies()) {
+    auto on = static_cast<uint32_t>((dependency >> 32) & 0xff);
+    auto sequence = static_cast<uint32_t>(dependency);
+    if (((dependency >> 40) != id_) || (on >= timelines_) ||
+        (static_cast<int32_t>(native_->progress().completed[on] - sequence) < 0)) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+  }
+
+  // The command may be changed by the client while it runs, so it runs from a copy.
+  std::vector<uint8_t> bytes(command.begin(), command.end());
+  auto held = co_await lock_.lock();
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  auto sequence = co_await native_->execute(bytes, timeline);
+  if (!sequence) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  context.results().setCompletion(token(id_, timeline, *sequence));
+  context.reply();
+}
+
+base::Async<bool> ContextService::close() {
+  if (closing_ || !native_) {
+    co_return true;
+  }
+  closing_ = true;
+  // Once any command under way has run.
+  auto held = co_await lock_.lock();
+  for (auto &resource : resources_) {
+    resource.service->close();
+    resource.server->stop();
+  }
+  co_await native_->close();
+  native_.reset();
+  co_return true;
+}
+
+bool ContextService::reclaimable() const {
+  if (native_ || closing_ == false) {
+    return false;
+  }
+  for (const auto &resource : resources_) {
+    if (!resource.server->finished()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+NativeServer::NativeServer(Device &device, std::string name)
+    : device_(device), name_(std::move(name)), capset_(device.info.capset()) {}
+
+NativeServer::~NativeServer() = default;
+
+base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
+  context.results().setDevice(name_);
+  context.results().setProtocol(::GpuProtocol::AMDGPU_NATIVE);
+  // virglrenderer's DRM capset has only version 0.
+  context.results().setCapsetVersion(0);
+  context.results().setCapset(capnp::Data::Reader(capset_.data(), capset_.size()));
+  context.results().setApertureSize(std::min(device_.limits.vram, device_.heap.size()));
+  context.results().setBlobAlignment(kBlobAlignment);
+  context.results().setMaxTimelines(kTimelines);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
+  auto timelines = context.params().getTimelines();
+  auto name = context.params().getName();
+  if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+
+  std::erase_if(contexts_, [](const Entry &entry) {
+    return entry.server->finished() && entry.service->reclaimable();
+  });
+
+  const char *reason = nullptr;
+  auto native = NativeContext::create(device_, reason);
+  if (!native) {
+    base::logWarning("No GPU context for %s: %s.", name.cStr(), reason);
+    context.fail(SystemCallError::kNotReady);
+    co_return;
+  }
+
+  PagesetHandle progress;
+  try {
+    progress =
+        native->vm()
+            .progressPages()
+            .duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kObserve)
+            .release();
+  } catch (const std::exception &) {
+    context.fail(SystemCallError::kNoMemory);
+    co_return;
+  }
+
+  base::logInfo("GPU context %u for %s in VMID %u.", nextId_, name.cStr(), native->vm().vmid());
+  auto pair = base::Channel::create();
+  auto service = std::make_unique<ContextService>(
+      *this, nextId_++, std::min<uint32_t>(timelines, kTimelines), std::move(native));
+  auto server =
+      std::make_unique<rpc::GpuContext::Server>(device_.executor, pair.first.handle(), *service);
+  server->onEnded([](void *opaque) { static_cast<ContextService *>(opaque)->scheduleClose(); },
+                  service.get());
+  server->start();
+  (void)pair.first.release();
+  contexts_.push_back({std::move(service), std::move(server)});
+  context.handles.context = pair.second.release();
+  context.handles.progress = progress;
+  context.reply();
+}
+
+void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status) {
+  for (auto &entry : contexts_) {
+    auto *native = entry.service->native();
+    if (native && (native->vm().vmid() == vmid)) {
+      base::logError("GPU context in VMID %u faulted at GPU %llx (status %08x); it is lost.", vmid,
+                     static_cast<unsigned long long>(address), status);
+      native->fault(address, status);
+    }
+  }
+}
+
+void NativeServer::ringFailed(uint32_t timeline) {
+  auto *ring = (timeline < kTimelines) ? device_.rings[timeline] : nullptr;
+  if (!ring) {
+    return;
+  }
+  for (auto &entry : contexts_) {
+    auto *native = entry.service->native();
+    if (native && ring->pending(native->vm())) {
+      native->lose();
+    }
+  }
+}
+} // namespace desktop::amdgpu

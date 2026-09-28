@@ -203,6 +203,7 @@ program_sources += {
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',
+    'testsuite/amdgpu.cpp',
     '../services/compositor/scene.cpp',
     '../services/console/screen.cpp',
     'ui-demo/drawing.cpp',
@@ -266,7 +267,9 @@ program_extra_flags += {
   'TestSuite': [
     '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
-  ],
+    # The amdgpu native-context test includes the driver's protocol header.
+    '-I' + src_root / 'drivers',
+  ] + amdgpu_protocol_flags,
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 

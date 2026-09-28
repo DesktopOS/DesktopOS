@@ -95,7 +95,7 @@ Context::~Context() {
   }
 }
 
-Buffer *Context::allocate(Buffer::Heap heap, size_t size) {
+Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
   if (!size) {
     return nullptr;
   }
@@ -110,7 +110,7 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size) {
   buffer.heap_ = heap;
   buffer.size_ = size;
   if (heap == Buffer::Heap::kVram) {
-    auto range = heap_.allocate(size);
+    auto range = heap_.allocate(size, std::max<size_t>(alignment, PageTables::kPageSize));
     if (!range) {
       return nullptr;
     }
@@ -139,18 +139,33 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size) {
   return &buffers_.back();
 }
 
-void Context::release(Buffer *buffer) {
+size_t Context::unmapAll(const Buffer &buffer) {
   std::vector<Mapping> gone;
   for (const auto &mapping : mappings_) {
-    if (mapping.buffer == buffer) {
+    if (mapping.buffer == &buffer) {
       gone.push_back(mapping);
     }
   }
   for (const auto &mapping : gone) {
     unmap(mapping.address, mapping.size);
   }
+  return gone.size();
+}
+
+bool Context::unmap(uint64_t address, const Buffer &buffer) {
+  auto found = std::find_if(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {
+    return (mapping.address == address) && (mapping.buffer == &buffer);
+  });
+  if (found == mappings_.end()) {
+    return false;
+  }
+  unmap(found->address, found->size);
+  return true;
+}
+
+void Context::release(Buffer *buffer) {
   // The GPU must not reach the memory through a stale translation once it is reused.
-  if (!gone.empty()) {
+  if (unmapAll(*buffer)) {
     (void)flush();
   }
 
@@ -173,6 +188,12 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
   constexpr auto kPage = PageTables::kPageSize;
   if ((address % kPage) || (offset % kPage) || (size % kPage) || !size || (offset > buffer.size_) ||
       (size > buffer.size_ - offset)) {
+    return false;
+  }
+  auto overlaps = std::any_of(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {
+    return (address < mapping.address + mapping.size) && (mapping.address < address + size);
+  });
+  if (overlaps) {
     return false;
   }
 

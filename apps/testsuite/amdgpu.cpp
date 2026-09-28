@@ -1,0 +1,470 @@
+#include <amdgpu/protocol.h>
+#include <atomic>
+#include <base/log.h>
+#include <cerrno>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <gpu/native.h>
+#include <string>
+#include <vector>
+
+namespace desktop {
+namespace {
+
+constexpr uint32_t kGraphics = 1;
+constexpr uint32_t kCompute = 2;
+constexpr uint64_t kResponseSize = 64 * 1024;
+constexpr uint64_t kBufferSize = 64 * 1024;
+
+// Where the client puts its buffers: an ordinary address, and one in the high range, reached by the
+// sign-extended addresses 32-bit pointers use (address32_hi).
+constexpr uint64_t kVramAddress = 0x200000000;
+constexpr uint64_t kGttAddress = 0x200100000;
+constexpr uint64_t kHighAddress = 0xffff800000100000;
+constexpr uint64_t kUnmappedAddress = 0x300000000;
+
+// Offsets in the GTT buffer: the values each ring writes, and the user fences.
+constexpr uint32_t kGraphicsValue = 0x100;
+constexpr uint32_t kComputeValue = 0x104;
+constexpr uint32_t kHighValue = 0x108;
+constexpr uint32_t kUserFences = 0x800;
+
+// PM4: WRITE_DATA of one dword to memory, confirmed, and the type-3 NOP that pads.
+uint32_t packet3(uint32_t opcode, uint32_t count) {
+  return (3u << 30) | ((count & 0x3fff) << 16) | (opcode << 8);
+}
+constexpr uint32_t kOpWriteData = 0x37;
+constexpr uint32_t kNop = 0xffff1000;
+
+// Prints an answer as tools/amdgpu-linux-query.c does, so the log can be compared with what Linux
+// answered on the same machine.
+void dump(const char *name, int result, const void *data, size_t size) {
+  if (result) {
+    base::logInfo("amdgpu query %s: result %d", name, result);
+    return;
+  }
+  base::logInfo("amdgpu query %s: result 0, %zu bytes", name, size);
+  const auto *bytes = static_cast<const uint8_t *>(data);
+  std::string line;
+  for (size_t at = 0; at < size; at += 4) {
+    uint32_t word = 0;
+    memcpy(&word, bytes + at, (size - at < 4) ? size - at : 4);
+    char text[16];
+    snprintf(text, sizeof(text), "%s%08x", line.empty() ? "  " : " ", word);
+    line += text;
+    if ((at % 32 == 28) || (at + 4 >= size)) {
+      base::logInfo("%s", line.c_str());
+      line.clear();
+    }
+  }
+}
+
+// One client of the native-context protocol, driving it as amdgpu_virtio does: commands with a
+// sequence number and a place in the response memory, submitted through libgpu.
+class Client {
+public:
+  explicit Client(desktop_gpu_context *context) : context_(context) {}
+
+  bool start() {
+    responses_ = desktop_gpu_resource_create(context_, VIRTGPU_BLOB_MEM_HOST3D,
+                                             VIRTGPU_BLOB_FLAG_USE_MAPPABLE, 0, kResponseSize);
+    size_t size = 0;
+    shared_ =
+        responses_
+            ? static_cast<amdvgpu_shmem *>(desktop_gpu_resource_map(responses_, nullptr, &size))
+            : nullptr;
+    return shared_ && (size == kResponseSize) &&
+           (shared_->base.rsp_mem_offset == sizeof(amdvgpu_shmem));
+  }
+
+  void stop() { desktop_gpu_resource_destroy(responses_); }
+
+  const amdvgpu_shmem &shared() const { return *shared_; }
+
+  // Room for an answer of `size` bytes, its header filled in as vdrm_alloc_rsp does.
+  uint8_t *answer(vdrm_ccmd_req &request, uint32_t size) {
+    size = (size + 7) & ~7u;
+    auto *memory = reinterpret_cast<uint8_t *>(shared_) + shared_->base.rsp_mem_offset;
+    if (next_ + size > kResponseSize - shared_->base.rsp_mem_offset) {
+      next_ = 0;
+    }
+    request.rsp_off = next_;
+    next_ += size;
+    memset(memory + request.rsp_off, 0, size);
+    reinterpret_cast<vdrm_ccmd_rsp *>(memory + request.rsp_off)->len = size;
+    return memory + request.rsp_off;
+  }
+
+  // Sends `request`, `length` bytes, on `timeline`. False if the driver refused it.
+  bool send(vdrm_ccmd_req &request, uint32_t length, uint32_t timeline = 0) {
+    request.len = length;
+    request.seqno = ++seqno_;
+    if (desktop_gpu_submit(context_, &request, length, timeline, nullptr, 0, &completion_)) {
+      return false;
+    }
+    return __atomic_load_n(&shared_->base.seqno, __ATOMIC_ACQUIRE) == seqno_;
+  }
+
+  uint64_t completion() const { return completion_; }
+
+  // Waits up to a second for the last submission on `timeline` to complete.
+  bool wait(uint32_t timeline) {
+    for (int round = 0; round < 100; ++round) {
+      auto generation = desktop_gpu_progress_generation(context_);
+      auto done = desktop_gpu_completed(context_, timeline, completion_);
+      if (done) {
+        return done > 0;
+      }
+      desktop_gpu_wait_progress(context_, generation, 10'000'000);
+    }
+    return false;
+  }
+
+  int query(drm_amdgpu_info info, void *out) {
+    amdgpu_ccmd_query_info_req request{};
+    request.hdr.cmd = AMDGPU_CCMD_QUERY_INFO;
+    request.info = info;
+    auto *answer = reinterpret_cast<amdgpu_ccmd_query_info_rsp *>(
+        this->answer(request.hdr, sizeof(amdgpu_ccmd_query_info_rsp) + info.return_size));
+    if (!send(request.hdr, sizeof(request))) {
+      return -EIO;
+    }
+    memcpy(out, answer->payload, info.return_size);
+    return answer->hdr.ret;
+  }
+
+  int simple(uint32_t query, void *out, uint32_t size) {
+    drm_amdgpu_info info{};
+    info.query = query;
+    info.return_size = size;
+    return this->query(info, out);
+  }
+
+private:
+  desktop_gpu_context *context_;
+  desktop_gpu_resource *responses_ = nullptr;
+  amdvgpu_shmem *shared_ = nullptr;
+  uint32_t next_ = 0;
+  uint32_t seqno_ = 0;
+  uint64_t completion_ = 0;
+};
+
+// A buffer made with GEM_NEW and claimed as a blob.
+struct Bo {
+  desktop_gpu_resource *resource = nullptr;
+  uint32_t id = 0;
+  volatile uint8_t *cpu = nullptr;
+};
+
+bool makeBuffer(Client &client, desktop_gpu_context *context, uint32_t blobId, uint32_t heap,
+                Bo &bo) {
+  amdgpu_ccmd_gem_new_req request{};
+  request.hdr.cmd = AMDGPU_CCMD_GEM_NEW;
+  request.blob_id = blobId;
+  request.r.alloc_size = kBufferSize;
+  request.r.phys_alignment = 4096;
+  request.r.preferred_heap = heap;
+  request.r.flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+  if (!client.send(request.hdr, sizeof(request))) {
+    return false;
+  }
+  bo.resource = desktop_gpu_resource_create(context, VIRTGPU_BLOB_MEM_HOST3D,
+                                            VIRTGPU_BLOB_FLAG_USE_MAPPABLE, blobId, kBufferSize);
+  if (!bo.resource) {
+    return false;
+  }
+  bo.id = desktop_gpu_resource_command_id(bo.resource);
+  size_t size = 0;
+  bo.cpu = static_cast<volatile uint8_t *>(desktop_gpu_resource_map(bo.resource, nullptr, &size));
+  return bo.id && bo.cpu && (size == kBufferSize);
+}
+
+int mapBuffer(Client &client, const Bo &bo, uint64_t address, uint32_t op) {
+  amdgpu_ccmd_bo_va_op_req request{};
+  request.hdr.cmd = AMDGPU_CCMD_BO_VA_OP;
+  request.va = address;
+  request.vm_map_size = kBufferSize;
+  request.flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE;
+  request.res_id = bo.id;
+  request.op = op;
+  auto *answer =
+      reinterpret_cast<amdgpu_ccmd_rsp *>(client.answer(request.hdr, sizeof(amdgpu_ccmd_rsp)));
+  return client.send(request.hdr, sizeof(request)) ? answer->ret : -EIO;
+}
+
+// A CS_SUBMIT of one indirect buffer on `timeline`, with the buffer list and a user fence, and a
+// dependency when `after` is nonzero, as amdgpu_virtio lays it out.
+bool submit(Client &client, uint32_t context, uint32_t timeline, uint64_t ib, uint32_t dwords,
+            const Bo &list0, const Bo &list1, const Bo &fence, uint32_t fenceOffset,
+            uint32_t afterTimeline = 0, uint64_t after = 0) {
+  struct Descriptor {
+    uint16_t chunk;
+    uint16_t dwords;
+    uint32_t offset;
+  };
+  drm_amdgpu_cs_chunk_ib chunk{};
+  chunk.va_start = ib;
+  chunk.ib_bytes = dwords * 4;
+  chunk.ip_type = (timeline == kGraphics) ? AMDGPU_HW_IP_GFX : AMDGPU_HW_IP_COMPUTE;
+  drm_amdgpu_bo_list_entry list[2] = {{list0.id, 0}, {list1.id, 0}};
+  drm_amdgpu_cs_chunk_fence fenceChunk{fence.id, fenceOffset};
+  drm_amdgpu_cs_chunk_dep dependency{};
+  dependency.ip_type = (afterTimeline == kGraphics) ? AMDGPU_HW_IP_GFX : AMDGPU_HW_IP_COMPUTE;
+  dependency.ctx_id = context;
+  dependency.handle = after;
+
+  std::vector<std::pair<uint16_t, std::vector<uint8_t>>> chunks;
+  auto add = [&](uint16_t id, const void *data, size_t size) {
+    chunks.emplace_back(id, std::vector<uint8_t>(static_cast<const uint8_t *>(data),
+                                                 static_cast<const uint8_t *>(data) + size));
+  };
+  add(AMDGPU_CHUNK_ID_IB, &chunk, sizeof(chunk));
+  add(AMDGPU_CHUNK_ID_BO_HANDLES, list, sizeof(list));
+  add(AMDGPU_CHUNK_ID_FENCE, &fenceChunk, sizeof(fenceChunk));
+  if (after) {
+    add(AMDGPU_CHUNK_ID_DEPENDENCIES, &dependency, sizeof(dependency));
+  }
+
+  std::vector<uint8_t> bytes(sizeof(amdgpu_ccmd_cs_submit_req) +
+                             chunks.size() * sizeof(Descriptor));
+  uint32_t offset = 0;
+  for (size_t index = 0; index < chunks.size(); ++index) {
+    Descriptor descriptor{chunks[index].first,
+                          static_cast<uint16_t>(chunks[index].second.size() / 4), offset};
+    memcpy(bytes.data() + sizeof(amdgpu_ccmd_cs_submit_req) + index * sizeof(Descriptor),
+           &descriptor, sizeof(descriptor));
+    offset += static_cast<uint32_t>(chunks[index].second.size());
+  }
+  for (const auto &entry : chunks) {
+    bytes.insert(bytes.end(), entry.second.begin(), entry.second.end());
+  }
+  bytes.resize((bytes.size() + 7) & ~size_t{7});
+
+  auto &request = *reinterpret_cast<amdgpu_ccmd_cs_submit_req *>(bytes.data());
+  request.hdr.cmd = AMDGPU_CCMD_CS_SUBMIT;
+  request.ctx_id = context;
+  request.num_chunks = static_cast<uint32_t>(chunks.size());
+  request.ring_idx = timeline;
+  client.answer(request.hdr, sizeof(amdgpu_ccmd_rsp));
+  return client.send(request.hdr, static_cast<uint32_t>(bytes.size()), timeline);
+}
+
+// Writes an indirect buffer at `at` that stores each value at its address, padded to 8 dwords.
+uint32_t writeIb(volatile uint8_t *at,
+                 std::initializer_list<std::pair<uint64_t, uint32_t>> writes) {
+  uint32_t dwords = 0;
+  auto emit = [&](uint32_t dword) {
+    *reinterpret_cast<volatile uint32_t *>(at + 4 * dwords++) = dword;
+  };
+  for (const auto &[address, value] : writes) {
+    emit(packet3(kOpWriteData, 3));
+    emit((5u << 8) | (1u << 20));
+    emit(static_cast<uint32_t>(address));
+    emit(static_cast<uint32_t>(address >> 32));
+    emit(value);
+  }
+  while (dwords % 8) {
+    emit(kNop);
+  }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  return dwords;
+}
+
+uint32_t read32(const volatile uint8_t *at) {
+  return *reinterpret_cast<const volatile uint32_t *>(at);
+}
+uint64_t read64(const volatile uint8_t *at) {
+  return *reinterpret_cast<const volatile uint64_t *>(at);
+}
+} // namespace
+
+// Drives the AMD GPU driver's amdgpu native-context server directly, as Mesa's amdgpu_virtio will:
+// the capset, QUERY_INFO's answers (logged as tools/amdgpu-linux-query.c prints Linux's, to compare
+// by eye), buffers in both heaps mapped at an ordinary and a high address, and indirect buffers on
+// the graphics ring and the compute queue that write through them, with user fences and a
+// dependency between the rings. Only where such a GPU exists: elsewhere it finds none and passes.
+int testAmdGpuNative() {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!gpu) {
+    base::logInfo("amdgpu native context: no such GPU.");
+    return 0;
+  }
+
+  int failures = 0;
+  auto check = [&](bool condition, const char *what) {
+    if (!condition) {
+      base::logError("amdgpu native context: %s.", what);
+      ++failures;
+    }
+    return condition;
+  };
+
+  desktop_gpu_capabilities capabilities{};
+  desktop_gpu_get_capabilities(gpu, &capabilities);
+  virgl_renderer_capset_drm capset{};
+  if (!check(capabilities.capset_size == sizeof(capset), "the capset has the wrong size")) {
+    desktop_gpu_close(gpu);
+    return failures;
+  }
+  memcpy(&capset, capabilities.capset, sizeof(capset));
+  check(capset.context_type == VIRTGPU_DRM_CONTEXT_AMDGPU, "the capset is not AMDGPU's");
+  base::logInfo("amdgpu native context: %s, %s, DRM %u.%u.", capabilities.device,
+                capset.u.amdgpu.marketing_name, capset.version_major, capset.version_minor);
+  dump("capset gpu_info", 0, &capset.u.amdgpu.gpu_info, sizeof(capset.u.amdgpu.gpu_info));
+
+  auto *context = desktop_gpu_context_create(gpu, "suite-amdgpu", capabilities.max_timelines);
+  Client client(context);
+  if (!check(context && client.start(), "no context and response memory")) {
+    desktop_gpu_context_destroy(context);
+    desktop_gpu_close(gpu);
+    return failures;
+  }
+
+  drm_amdgpu_info_device device{};
+  check(client.simple(AMDGPU_INFO_DEV_INFO, &device, sizeof(device)) == 0, "DEV_INFO failed");
+  dump("DEV_INFO", 0, &device, sizeof(device));
+  check((device.device_id == capset.u.amdgpu.gpu_info.asic_id) && device.cu_active_number &&
+            (device.high_va_offset >> 32 == capset.u.amdgpu.address32_hi),
+        "DEV_INFO disagrees with the capset");
+  drm_amdgpu_memory_info memory{};
+  dump("MEMORY", client.simple(AMDGPU_INFO_MEMORY, &memory, sizeof(memory)), &memory,
+       sizeof(memory));
+  drm_amdgpu_info_vram_gtt sizes{};
+  dump("VRAM_GTT", client.simple(AMDGPU_INFO_VRAM_GTT, &sizes, sizeof(sizes)), &sizes,
+       sizeof(sizes));
+  uint32_t ibs[AMDGPU_HW_IP_NUM] = {};
+  dump("MAX_IBS", client.simple(AMDGPU_INFO_MAX_IBS, ibs, sizeof(ibs)), ibs, sizeof(ibs));
+  for (uint32_t type = 0; type < AMDGPU_HW_IP_NUM; ++type) {
+    char name[32];
+    drm_amdgpu_info info{};
+    info.query = AMDGPU_INFO_HW_IP_INFO;
+    info.return_size = sizeof(drm_amdgpu_info_hw_ip);
+    info.query_hw_ip.type = type;
+    drm_amdgpu_info_hw_ip ip{};
+    snprintf(name, sizeof(name), "HW_IP_INFO type %u", type);
+    dump(name, client.query(info, &ip), &ip, sizeof(ip));
+    uint32_t count = 0;
+    info.query = AMDGPU_INFO_HW_IP_COUNT;
+    info.return_size = sizeof(count);
+    snprintf(name, sizeof(name), "HW_IP_COUNT type %u", type);
+    dump(name, client.query(info, &count), &count, sizeof(count));
+  }
+  for (uint32_t type = 0; type < 0x40; ++type) {
+    char name[32];
+    drm_amdgpu_info info{};
+    info.query = AMDGPU_INFO_FW_VERSION;
+    info.return_size = sizeof(drm_amdgpu_query_fw);
+    info.query_fw.fw_type = type;
+    uint8_t firmware[sizeof(drm_amdgpu_query_fw)] = {};
+    auto result = client.query(info, firmware);
+    if (result != -EINVAL) {
+      snprintf(name, sizeof(name), "FW_VERSION type %u", type);
+      dump(name, result, firmware, sizeof(firmware));
+    }
+  }
+  uint64_t before = 0;
+  uint64_t after = 0;
+  client.simple(AMDGPU_INFO_TIMESTAMP, &before, sizeof(before));
+  client.simple(AMDGPU_INFO_TIMESTAMP, &after, sizeof(after));
+  check(after > before, "the GPU clock did not advance");
+
+  amdgpu_ccmd_create_ctx_req create{};
+  create.hdr.cmd = AMDGPU_CCMD_CREATE_CTX;
+  auto *created = reinterpret_cast<amdgpu_ccmd_create_ctx_rsp *>(
+      client.answer(create.hdr, sizeof(amdgpu_ccmd_create_ctx_rsp)));
+  check(client.send(create.hdr, sizeof(create)) && !created->hdr.ret && created->ctx_id,
+        "CREATE_CTX failed");
+  auto amdgpuContext = created->ctx_id;
+
+  Bo vram;
+  Bo gtt;
+  if (check(makeBuffer(client, context, 1, AMDGPU_GEM_DOMAIN_VRAM, vram) &&
+                makeBuffer(client, context, 2, AMDGPU_GEM_DOMAIN_GTT, gtt),
+            "GEM_NEW and createBlob did not make both buffers") &&
+      check(!mapBuffer(client, vram, kVramAddress, AMDGPU_VA_OP_MAP) &&
+                !mapBuffer(client, gtt, kGttAddress, AMDGPU_VA_OP_MAP) &&
+                !mapBuffer(client, gtt, kHighAddress, AMDGPU_VA_OP_MAP),
+            "BO_VA_OP could not map the buffers")) {
+    // The graphics ring writes one value through each GTT mapping; the compute queue, after it,
+    // another. Each submission's sequence goes to its user fence.
+    auto dwords = writeIb(vram.cpu, {{kGttAddress + kGraphicsValue, 0x6a000001},
+                                     {kHighAddress + kHighValue, 0x6a000003}});
+    auto computeDwords = writeIb(vram.cpu + 0x100, {{kGttAddress + kComputeValue, 0x6a000002}});
+    auto gfxFence = kUserFences;
+    auto computeFence = kUserFences + 0x40;
+    if (check(submit(client, amdgpuContext, kGraphics, kVramAddress, dwords, vram, gtt, gtt,
+                     gfxFence),
+              "the graphics submission was refused")) {
+      auto graphics = client.completion();
+      check(client.wait(kGraphics), "the graphics submission did not complete");
+      if (check(submit(client, amdgpuContext, kCompute, kVramAddress + 0x100, computeDwords, vram,
+                       gtt, gtt, computeFence, kGraphics, static_cast<uint32_t>(graphics)),
+                "the compute submission was refused")) {
+        check(client.wait(kCompute), "the compute submission did not complete");
+      }
+      base::logInfo("amdgpu native context: read %x, %x and %x; user fences %llx and %llx.",
+                    read32(gtt.cpu + kGraphicsValue), read32(gtt.cpu + kComputeValue),
+                    read32(gtt.cpu + kHighValue),
+                    static_cast<unsigned long long>(read64(gtt.cpu + gfxFence)),
+                    static_cast<unsigned long long>(read64(gtt.cpu + computeFence)));
+      check((read32(gtt.cpu + kGraphicsValue) == 0x6a000001) &&
+                (read32(gtt.cpu + kComputeValue) == 0x6a000002) &&
+                (read32(gtt.cpu + kHighValue) == 0x6a000003),
+            "the rings' writes did not land");
+      check((read64(gtt.cpu + gfxFence) == 1) && (read64(gtt.cpu + computeFence) == 1),
+            "the user fences are wrong");
+
+      amdgpu_ccmd_cs_query_fence_status_req status{};
+      status.hdr.cmd = AMDGPU_CCMD_CS_QUERY_FENCE_STATUS;
+      status.ctx_id = amdgpuContext;
+      status.ip_type = AMDGPU_HW_IP_GFX;
+      status.fence = 1;
+      auto *expired = reinterpret_cast<amdgpu_ccmd_cs_query_fence_status_rsp *>(
+          client.answer(status.hdr, sizeof(amdgpu_ccmd_cs_query_fence_status_rsp)));
+      check(client.send(status.hdr, sizeof(status)) && !expired->hdr.ret && expired->expired,
+            "CS_QUERY_FENCE_STATUS does not report the graphics submission");
+    }
+
+    // Metadata round-trips.
+    std::vector<uint8_t> bytes(sizeof(amdgpu_ccmd_set_metadata_req) + 8);
+    auto &metadata = *reinterpret_cast<amdgpu_ccmd_set_metadata_req *>(bytes.data());
+    metadata.hdr.cmd = AMDGPU_CCMD_SET_METADATA;
+    metadata.tiling_info = 0x1234;
+    metadata.res_id = vram.id;
+    metadata.size_metadata = 8;
+    metadata.umd_metadata[0] = 0xabcd;
+    auto *set =
+        reinterpret_cast<amdgpu_ccmd_rsp *>(client.answer(metadata.hdr, sizeof(amdgpu_ccmd_rsp)));
+    check(client.send(metadata.hdr, static_cast<uint32_t>(bytes.size())) && !set->ret,
+          "SET_METADATA failed");
+    amdgpu_ccmd_bo_query_info_req query{};
+    query.hdr.cmd = AMDGPU_CCMD_BO_QUERY_INFO;
+    query.res_id = vram.id;
+    auto *info = reinterpret_cast<amdgpu_ccmd_bo_query_info_rsp *>(
+        client.answer(query.hdr, sizeof(amdgpu_ccmd_bo_query_info_rsp)));
+    check(client.send(query.hdr, sizeof(query)) && !info->hdr.ret &&
+              (info->info.alloc_size == kBufferSize) &&
+              (info->info.preferred_heap == AMDGPU_GEM_DOMAIN_VRAM) &&
+              (info->info.metadata.tiling_info == 0x1234) &&
+              (info->info.metadata.umd_metadata[0] == 0xabcd),
+          "BO_QUERY_INFO does not report the buffer");
+
+    // An indirect buffer outside every mapping is refused, and counted as an asynchronous error.
+    auto errors = client.shared().async_error;
+    check(!submit(client, amdgpuContext, kGraphics, kUnmappedAddress, 8, vram, gtt, gtt, gfxFence),
+          "an unmapped indirect buffer was accepted");
+    check(client.shared().async_error == errors + 1, "the refusal was not reported");
+
+    check(!mapBuffer(client, gtt, kHighAddress, AMDGPU_VA_OP_UNMAP), "BO_VA_OP could not unmap");
+  }
+
+  desktop_gpu_resource_destroy(vram.resource);
+  desktop_gpu_resource_destroy(gtt.resource);
+  client.stop();
+  desktop_gpu_context_destroy(context);
+  desktop_gpu_close(gpu);
+  base::logInfo("amdgpu native context: %d failure(s).", failures);
+  return failures;
+}
+} // namespace desktop

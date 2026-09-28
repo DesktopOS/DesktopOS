@@ -228,6 +228,15 @@ inline constexpr Register kGcCcGcShaderArrayConfig{Block::kGc, 0, 0x026f,
                                                    "CC_GC_SHADER_ARRAY_CONFIG"};
 inline constexpr Register kGcGcUserShaderArrayConfig{Block::kGc, 0, 0x0270,
                                                      "GC_USER_SHADER_ARRAY_CONFIG"};
+// The render backends harvested and disabled, and the RLC's GPU clock counter, for describing the
+// device to clients.
+inline constexpr Register kGcCcRbBackendDisable{Block::kGc, 0, 0x063d, "CC_RB_BACKEND_DISABLE"};
+inline constexpr Register kGcGcUserRbBackendDisable{Block::kGc, 0, 0x06df,
+                                                    "GC_USER_RB_BACKEND_DISABLE"};
+inline constexpr Register kGcRlcCaptureGpuClockCount{Block::kGc, 1, 0x4c26,
+                                                     "RLC_CAPTURE_GPU_CLOCK_COUNT"};
+inline constexpr Register kGcRlcGpuClockCountLsb{Block::kGc, 1, 0x4c24, "RLC_GPU_CLOCK_COUNT_LSB"};
+inline constexpr Register kGcRlcGpuClockCountMsb{Block::kGc, 1, 0x4c25, "RLC_GPU_CLOCK_COUNT_MSB"};
 
 // The RLC.
 inline constexpr Register kGcRlcSerdesCuMasterBusy{Block::kGc, 1, 0x4c61,

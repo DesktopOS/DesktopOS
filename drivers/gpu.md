@@ -3,10 +3,10 @@
 [`Gpu`](gpu.capnp) is the same interface whatever the device: `capabilities` names the
 `GpuProtocol` its capset describes and its contexts' submissions carry. Two places offer
 it. The class interface of a `gpu` device is `Gpu`. The [AMD GPU driver](amdgpu/README.md)
-presents one, though for now every call answers `kNoCall`;
-[gpu-proposal.md](gpu-proposal.md) proposes how it will speak the `amdgpuNative`
-protocol. And [`Display.accelerator`](display.capnp) returns a channel speaking `Gpu`,
-with the `venus` protocol, when virtio-gpu negotiated VIRGL, blob resources and context
+presents one speaking the `amdgpuNative` protocol, Mesa's amdgpu native context, as
+[gpu-proposal.md](gpu-proposal.md) describes; its behavior is in the driver's
+[README](amdgpu/README.md#current-behavior). And [`Display.accelerator`](display.capnp)
+returns a channel speaking `Gpu`, with the `venus` protocol, when virtio-gpu negotiated VIRGL, blob resources and context
 initialization, published a valid host-visible shared-memory aperture, and supplied a
 Venus capset. Firmware displays and incomplete virtio devices answer `kNoCall` there.
 `Display.frame` and `Display.flush` remain available independently.

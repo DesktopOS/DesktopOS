@@ -12,7 +12,8 @@ what it is running, reads the firmware the PSP will load, maps the carve-out, st
 the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
 memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
 compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
-in a translated address space. On binding it:
+in a translated address space and the kernel rings' work in it. It then serves clients
+Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -172,14 +173,53 @@ in a translated address space. On binding it:
     ([gpu/progress.h](../../user-include/gpu/progress.h)). A round passes once the page
     reports it, the value is in the page the address maps to and nowhere else, and the
     ring flushed exactly when expected.
-    Only if every round passes does the VMID 1 queue write to an unmapped page, since a
-    stopped kernel ring would confuse what the fault stops. VMID 1 allows retry faults, as
-    amdgpu does on the Raven family, but the CPC does not retry: the write raises one
-    no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
-    driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
-    `CPC_UTCL1_ERROR`. The fault stops the first MEC until the GPU is reset (see
-    [Reference data](#reference-data)), so it is the last thing the driver has the
-    engines do.
+    If every round passes, the driver serves clients (step 16). With `amdgpufault=1` on the
+    boot command line it instead has the VMID 1 queue write to an unmapped page, and serves
+    no one. VMID 1 allows retry faults, as amdgpu does on the Raven family, but the CPC does
+    not retry: the write raises one no-retry fault. The pump decodes it as
+    `gmc_v9_0_process_interrupt` does, and the driver logs it with the GFXHUB's fault
+    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`. The fault stops the
+    first MEC until the GPU is reset (see [Reference data](#reference-data)), which is why
+    it is behind a switch.
+16. Describes the device ([info.cpp](info.cpp)) and answers `Gpu`
+    ([server.cpp](server.cpp)), speaking Mesa's amdgpu native-context protocol as
+    virglrenderer's `amdgpu_renderer.c` does for a virtual machine
+    ([native.cpp](native.cpp); the protocol's headers are Mesa's and libdrm's, included
+    through [protocol.h](protocol.h)). A caller that arrives during bring-up waits for it;
+    if bring-up stops early, every call answers `kNoCall`. Each `GpuContext` is a context
+    with its own VMID from 2 up, VMID 1 staying with the check's queue, so at most 14
+    clients at once. Its commands run in order, one submission at a time:
+    - `QUERY_INFO` answers amdgpu's `AMDGPU_INFO_*` queries in Linux's layouts, from what
+      amdgpu reads: the shader layout from `picasso_gpu_info.bin`, CU and render backend
+      harvesting from the GC's registers, the graphics clock range and SMU version from the
+      SMU, the PCI Express link from the function's capability, and firmware versions from
+      the files' headers. The capset is what libdrm builds from the same answers, with the
+      product name from libdrm's `amdgpu.ids`, which the image installs at
+      `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under
+      [Reference data](#reference-data).
+    - `GEM_NEW` allocates from the frame buffer heap or system memory, VRAM first when both
+      are allowed, within the context's quotas (512 MiB and 1 GiB). `createBlob` claims the
+      buffer by its blob ID and gives it the resource ID later commands use. The client maps
+      frame buffer memory write-combining through a physical view and system memory through
+      its own pages, write-back unless it asked for `AMDGPU_GEM_CREATE_CPU_GTT_USWC`.
+    - `BO_VA_OP` maps and unmaps buffers in the context's 48-bit space with amdgpu's checks,
+      sign-extended high addresses included, and the PTE bits `gmc_v9_0_get_vm_pte` gives
+      GC 9.1: the memory type the client asks for, NC by default, UC for buffers made
+      uncached or coherent, and system memory snooped. Sparse buffers, PRT mappings,
+      `CLEAR` and `REPLACE` are refused.
+    - `CS_SUBMIT` runs up to 64 indirect buffers on the graphics ring (timeline 1) or the
+      compute queue (timeline 2), after waiting for its dependencies and for room in the
+      ring, then writes its user fence when it completes. It answers once the work is
+      queued; the progress page reports completion. `CREATE_CTX`, `SET_METADATA`,
+      `BO_QUERY_INFO`, `RESERVE_VMID`, `SET_PSTATE` (reporting no stable power state) and
+      `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
+
+    A destroyed buffer's mappings go at once and its memory once every submission the
+    context had made has completed; a closed context waits the same way. A GPUVM fault in a
+    context's VMID, or a packet the CP rejects on a ring it has work on, marks it lost,
+    raising the response memory's `async_error` as virglrenderer does for any failed
+    command. A context whose work never completes, as after a CPC fault, holds its memory
+    and VMID until a reboot.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
@@ -192,9 +232,8 @@ and frame buffer memory come from the heap.
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
 It is listed in `tools/format.py`'s `VENDORED_FILES`.
 
-It presents the device class `gpu`, whose interface is [`Gpu`](../gpu.capnp); every call
-answers `kNoCall` until the driver serves contexts. It is not a `display`
-driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
+It presents the device class `gpu`, whose interface is [`Gpu`](../gpu.capnp). It is not a
+`display` driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
 
 Every address comes from the hardware at run time: BARs from PCI enumeration, and the
 frame buffer from the memory controller's own registers. The chip table in
@@ -392,7 +431,36 @@ skipped its flush in round 5, and each round completed 46-98 us after submission
 [amdgpu-linux-query.c](../../tools/amdgpu-linux-query.c) records, on Linux, the
 answers the driver must give Mesa's native-context `QUERY_INFO`: every `AMDGPU_INFO`
 query RADV can make, as the raw bytes virglrenderer would pass back, and the capset
-virglrenderer builds for the device. Its comment says how to build and run it.
+virglrenderer builds for the device. Its comment says how to build and run it. The
+TestSuite's [amdgpu test](../../apps/testsuite/amdgpu.cpp) logs the driver's answers in the
+same format.
+
+On 2026-09-28 it ran on the laptop under Linux 7.2.5 (amdgpu 3.64.0), with `RADV_DEBUG=info`
+and vulkaninfo from Mesa 26.2.2 beside it. The captures stay outside the repository. Linux
+reported family 142, external revision `42`, chip revision 1, one shader engine and array,
+8 of 11 CUs active (`cu_bitmap` `17f`, the first four always on), render backends `3` of 2
+per engine, 4 texture channel caches, `GB_ADDR_CONFIG` `24000042`, a 25 MHz counter,
+graphics clocks of 200 to 1200 MHz, memory clocks of 400 to 1200 MHz, DDR4 on a 64-bit bus,
+PCI Express 3 x16, and client addresses `10000`-`800000000000` and
+`ffff800000000000`-`ffffffffffbf0000`. The firmware versions matched the files'. RADV named
+it "AMD Radeon Vega 8 Graphics (RADV RAVEN)", GFX 9.1 with one graphics and four compute
+queues, SDMA 4.1, and the three VCN engines.
+
+The driver answers the same except where it differs on purpose or cannot yet find the value:
+
+- One compute ring rather than four, and SDMA reported with no rings, since only the
+  graphics ring and one compute queue run clients' work. VCN, and the firmware versions of
+  video and display engines it does not load, are reported absent, as amdgpu reports them
+  for blocks it has not started. So are sensors, video capabilities and the VBIOS.
+- `ids_flags` is `1` rather than `15`: no TMZ, since there is no secure memory, and no gang
+  submission, since a submission names one ring.
+- Memory is reported against the client's quotas: the heaps are its limits, the usage its
+  own. amdgpu reports the device's.
+- The memory clocks, VRAM type and bus width are zero. amdgpu reads them from the SMU's
+  clock table and the VBIOS, which the driver does not yet.
+- The PCI Express link is the function's own capability; amdgpu takes the lesser of it and
+  the upstream port's.
+- Only `GB_ADDR_CONFIG` can be read through `READ_MMR_REG`.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -445,7 +513,9 @@ against the trace:
    to NC memory stays in the GPU's L2 until a later release (see
    [Reference data](#reference-data)). Phase 3 is done: the kernel rings ran a context's
    indirect buffers with their own VM flushes, and reported completions on its progress
-   page, on the laptop with commit `e923046c`.
+   page, on the laptop with commit `e923046c`. Phase 4, the native-context server, is
+   written (step 16 of [Current behavior](#current-behavior)) and has run only in QEMU,
+   where there is no such GPU; the TestSuite's amdgpu test is its check on the laptop.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

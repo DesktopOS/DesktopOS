@@ -46,6 +46,9 @@ public:
   size_t size() const { return size_; }
   volatile uint8_t *cpu() const { return cpu_; }
 
+  // kGtt: the pages, which the driver may share with a client.
+  const base::Pageset &pages() const { return pages_; }
+
   // The physical address of the page at `offset`.
   uint64_t physical(uint64_t offset) const {
     return (heap_ == Heap::kVram) ? vram_.physical + offset
@@ -105,9 +108,10 @@ public:
     return (heap == Buffer::Heap::kVram) ? vramUsed_ : gttUsed_;
   }
 
-  // `size` bytes, rounded up to pages, of `heap`, zeroed. Null if the context's quota for the heap
-  // would be exceeded or the memory is not there.
-  Buffer *allocate(Buffer::Heap heap, size_t size);
+  // `size` bytes, rounded up to pages, of `heap`, zeroed. Frame buffer memory starts at a multiple
+  // of `alignment`, a power of two of at least a page; system memory is only page-aligned. Null if
+  // the context's quota for the heap would be exceeded or the memory is not there.
+  Buffer *allocate(Buffer::Heap heap, size_t size, size_t alignment = PageTables::kPageSize);
 
   // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and frees it.
   void release(Buffer *buffer);
@@ -115,10 +119,17 @@ public:
   // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned, with the page table
   // entry bits `flags`, or the heap's usual ones if zero (PageTables::kReadWrite for frame buffer
   // memory, kSystemReadWrite for system memory). False if they are not aligned, the range lies
-  // outside the buffer, or the heap has no room for tables. Takes effect for the GPU after
-  // flush().
+  // outside the buffer or overlaps an existing mapping, or the heap has no room for tables. Takes
+  // effect for the GPU after flush().
   bool map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size,
            uint64_t flags = 0);
+
+  // Removes the mapping of `buffer` that starts at `address`, as amdgpu_vm_bo_unmap does. False if
+  // there is none. Takes effect after flush().
+  bool unmap(uint64_t address, const Buffer &buffer);
+
+  // Removes every mapping of `buffer`, returning how many there were. Takes effect after flush().
+  size_t unmapAll(const Buffer &buffer);
 
   // The page table entry mapping `address`, or zero.
   uint64_t entry(uint64_t address) { return tables_.lookup(address); }
@@ -136,6 +147,9 @@ public:
   // The next sequence on `timeline`, below DESKTOP_GPU_MAX_TIMELINES. Sequences start at 1.
   uint32_t nextSequence(uint32_t timeline) { return ++issued_[timeline]; }
 
+  // The last sequence issued on `timeline`, or zero.
+  uint32_t issued(uint32_t timeline) const { return issued_[timeline]; }
+
   // Records that `sequence` has completed on `timeline` and wakes waiters, as <gpu/progress.h>
   // describes. An earlier sequence than the page holds is ignored.
   void complete(uint32_t timeline, uint32_t sequence);
@@ -143,8 +157,9 @@ public:
   // Marks the context lost, as <gpu/progress.h> describes.
   void lose();
 
-  // The progress page as the driver reads it.
+  // The progress page as the driver reads it, and its pages, which the client maps read-only.
   const desktop_gpu_progress &progress() const { return *progress_; }
+  const base::Pageset &progressPages() const { return progressPages_; }
 
 private:
   void changed();
