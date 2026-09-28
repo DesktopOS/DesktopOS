@@ -13,18 +13,12 @@ This is a plan, not a description of the tree. What exists today is described in
 - The [NVMe driver](../drivers/README.md#nvme) is in the boot archive, and Volumes
   reads partition tables on disks with 512- to 4096-byte blocks. So a home on a
   partition of the laptop's SSD, which it shares with Linux, works today.
+- Every recognized volume is mounted under `/Volumes` as writable as its device
+  allows, Linux's EFI system partition included. That is a decision, not a gap.
 
 What remains is booting from that SSD.
 
-## 1. Unnamed volumes on internal disks
-
-Every recognized volume is mounted under `/Volumes` as writable as its device
-allows. With the SSD reachable, that includes Linux's EFI system partition.
-**Open decision:** mount volumes read-only unless something names them (`home=`,
-or a later setting), or read-only only on non-removable media. Either needs the
-Block medium, which exists, and possibly a removable flag.
-
-## 2. Booting from the SSD
+## 1. Booting from the SSD
 
 - **The EFI system partition.** Share Linux's rather than add a second. The
   loader and its files go in `\EFI\DesktopOS\`, and the loader reads `Kernel`,
@@ -42,7 +36,7 @@ Block medium, which exists, and possibly a removable flag.
   An update is the same command. This matches formatting the home from Linux,
   and needs nothing new in the OS.
 
-## 3. Where the boot came from
+## 2. Where the boot came from
 
 With identical copies of the system volume on the SSD and on a stick, the
 namespace uses the first found. That could be the stick, so pulling the stick
@@ -58,7 +52,7 @@ would stop the system. The fix is for the loader to record where it booted from:
 This also lets the test suite learn whether there is a boot partition, instead of
 being told `bootvolume=none`.
 
-## 4. Telling drives the machine is stopping
+## 3. Telling drives the machine is stopping
 
 The Power service flushes every volume before stopping the machine, but no driver
 is told the machine is stopping. An NVMe drive therefore records each power-off
