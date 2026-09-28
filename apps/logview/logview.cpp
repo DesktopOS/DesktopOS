@@ -24,9 +24,9 @@ constexpr useconds_t kPollMicroseconds = 100 * 1000;
 
 int usage(int status) {
   auto *output = status ? stderr : stdout;
-  fprintf(output, "usage: logview [--once]\n");
-  fprintf(output, "  Print the retained system log and follow new output.\n");
-  fprintf(output, "  --once  print available output and exit\n");
+  fprintf(output, "usage: logview [-w]\n");
+  fprintf(output, "  Print the retained system log and exit.\n");
+  fprintf(output, "  -w  follow new output\n");
   return status;
 }
 
@@ -46,7 +46,7 @@ bool writeAll(const unsigned char *data, size_t length) {
   return true;
 }
 
-desktop::base::Task follow(desktop::base::Executor &executor, bool once, int &result) {
+desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &result) {
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
     fprintf(stderr, "logview: no service registry is available.\n");
@@ -107,7 +107,7 @@ desktop::base::Task follow(desktop::base::Executor &executor, bool once, int &re
     position = start + data.size();
 
     if (!data.size()) {
-      if (once) {
+      if (!watch) {
         break;
       }
       usleep(kPollMicroseconds);
@@ -127,10 +127,10 @@ desktop::base::Task follow(desktop::base::Executor &executor, bool once, int &re
 } // namespace
 
 int main(int argc, char *argv[], char *[]) {
-  bool once = false;
+  bool watch = false;
   for (int index = 1; index < argc; ++index) {
-    if (!std::strcmp(argv[index], "--once")) {
-      once = true;
+    if (!std::strcmp(argv[index], "-w")) {
+      watch = true;
     } else if (!std::strcmp(argv[index], "--help") || !std::strcmp(argv[index], "-h")) {
       return usage(0);
     } else {
@@ -146,7 +146,7 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   int result = 0;
-  executor.spawn(follow(executor, once, result));
+  executor.spawn(view(executor, watch, result));
   executor.run();
   return result;
 }

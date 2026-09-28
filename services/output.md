@@ -58,12 +58,12 @@ diagnostics, every line the Logger kept, and what programs wrote there directly.
 position, and requires the `read-log` right, which only the Logger holds.
 `Logger.read` exposes bounded chunks from that ring to clients, with a byte position
 that advances across reads and reports when older bytes were overwritten.
-`logview` prints the retained bytes and then polls for new ones about every 100 ms.
-Run `logview --once` to print the currently available bytes and exit. It reads the
-live ring regardless of `keeplog=1`. The ring includes kernel diagnostics and
-direct debug-port writes; Logger-filtered lines do not enter it. `logview` writes
-those bytes without a second formatting or filtering pass. A slow reader can
-lose bytes when the ring wraps; `logview` reports the gap on standard error.
+`logview` prints the retained bytes and exits. `logview -w` prints them and then
+polls for new ones about every 100 ms. It reads the live ring regardless of
+`keeplog=1`. The ring includes kernel diagnostics and direct debug-port writes;
+Logger-filtered lines do not enter it. `logview` writes those bytes without a
+second formatting or filtering pass. A slow reader can lose bytes when the ring
+wraps; `logview` reports the gap on standard error.
 
 On a boot whose command line says `keeplog=1`, the Logger copies that text to
 `Logs/System.log` on the home volume, which on a USB stick is the data partition,

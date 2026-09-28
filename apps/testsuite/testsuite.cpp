@@ -4598,14 +4598,9 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
                                               const char *name, desktop::ChannelHandle stream,
                                               desktop::ChannelHandle errors, long &code,
-                                              int &failures, const char *option = nullptr) {
+                                              int &failures) {
   auto request = loader.launchRequest();
   request.setName(name);
-  if (option) {
-    auto arguments = request.initArguments(2);
-    arguments.set(0, name);
-    arguments.set(1, option);
-  }
 
   // Moved, not shared: the far end goes into the child's table as the process is created, and this
   // end is served above.
@@ -4824,12 +4819,12 @@ static int useLogview() {
   long code = -1;
   int failures = 0;
   executor.spawn(redirectedLauncher(executor, loader, "logview", pair.second.release(),
-                                    desktop::ChannelHandle{}, code, failures, "--once"));
+                                    desktop::ChannelHandle{}, code, failures));
   executor.run();
   desktop::base::handleClose(channel);
 
   if (code != 0) {
-    debugf("  logview --once exited with %ld.\n", code);
+    debugf("  logview exited with %ld.\n", code);
     ++failures;
   }
   if (captured.captured().find(marker) == std::string::npos) {
