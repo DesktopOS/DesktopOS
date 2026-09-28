@@ -52,11 +52,13 @@ int main(int argc, char *argv[], char *[]) {
   printf("%s...\n", restarting ? "Restarting" : "Shutting down");
   fflush(stdout);
 
+  // No writes remain in this utility. Power can end it after accepting the request rather than
+  // waiting for an RPC reply that success never sends.
   long error = 0;
   if (restarting) {
-    desktop::power::restart(reason.c_str(), error);
+    desktop::power::restart(reason.c_str(), error, true);
   } else {
-    desktop::power::shutdown(reason.c_str(), error);
+    desktop::power::shutdown(reason.c_str(), error, true);
   }
 
   // Reached only on failure.

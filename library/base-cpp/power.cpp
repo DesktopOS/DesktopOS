@@ -80,14 +80,16 @@ base::Task readStatusFrom(base::Executor &executor, rpc::Power::Client &power, S
 
 // A reply means failure: the machine should have stopped before one could be written.
 base::Task stopFrom(base::Executor &executor, rpc::Power::Client &power, const char *reason,
-                    bool restarting, long &error) {
+                    bool restarting, bool readyToStop, long &error) {
   if (restarting) {
     auto request = power.restartRequest();
     request.setReason(reason);
+    request.setReadyToStop(readyToStop);
     error = static_cast<long>((co_await request.send()).status());
   } else {
     auto request = power.shutdownRequest();
     request.setReason(reason);
+    request.setReadyToStop(readyToStop);
     error = static_cast<long>((co_await request.send()).status());
   }
 
@@ -137,7 +139,7 @@ Connection &connection() {
   return instance;
 }
 
-bool stop(const char *reason, bool restarting, long &error) {
+bool stop(const char *reason, bool restarting, bool readyToStop, long &error) {
   auto *power = connection().client();
   if (!power) {
     error = static_cast<long>(SystemCallError::kNotFound);
@@ -145,7 +147,7 @@ bool stop(const char *reason, bool restarting, long &error) {
   }
 
   auto &executor = connection().executor();
-  executor.spawn(stopFrom(executor, *power, reason ? reason : "", restarting, error));
+  executor.spawn(stopFrom(executor, *power, reason ? reason : "", restarting, readyToStop, error));
   executor.run();
 
   // Returning at all means the request failed. The error says which step refused.
@@ -166,7 +168,11 @@ bool readStatus(Status &into) {
   return ok;
 }
 
-bool shutdown(const char *reason, long &error) { return stop(reason, false, error); }
+bool shutdown(const char *reason, long &error, bool readyToStop) {
+  return stop(reason, false, readyToStop, error);
+}
 
-bool restart(const char *reason, long &error) { return stop(reason, true, error); }
+bool restart(const char *reason, long &error, bool readyToStop) {
+  return stop(reason, true, readyToStop, error);
+}
 } // namespace desktop::power

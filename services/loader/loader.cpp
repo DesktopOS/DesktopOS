@@ -1128,6 +1128,7 @@ public:
     // and a process that dies without answering closes its end, which fails this call.
     auto request = instance->provided->connectRequest();
     request.handles.client = pair.second.handle();
+    request.setSession(requester);
 
     auto response = co_await request.send();
     if (!response.ok()) {
@@ -1325,6 +1326,7 @@ public:
 
     auto services = context.params().getScope() == ::ProgramScope::SERVICES;
     auto grace = context.params().getGraceMilliseconds();
+    auto initiator = context.params().getInitiator();
 
     std::vector<std::string> keep;
     for (auto name : context.params().getKeep()) {
@@ -1334,6 +1336,7 @@ public:
     // Identifiers rather than pointers, since everything below suspends and a session can be
     // collected meanwhile. Each is looked up again on every use.
     std::vector<uint64_t> targets;
+    std::vector<uint64_t> graceTargets;
     for (const auto &session : sessions_) {
       if (session->ended || (session->id == sessionId) ||
           (static_cast<bool>(session->provided) != services)) {
@@ -1345,6 +1348,9 @@ public:
       }
 
       targets.push_back(session->id);
+      if (session->id != initiator) {
+        graceTargets.push_back(session->id);
+      }
     }
 
     auto timer = desktop::base::Timer::create();
@@ -1352,11 +1358,12 @@ public:
     // Polled rather than waited on. Each process already has a reaper waiting on its handle that
     // sets `ended` and releases memory; a second waiter would race it. The interval is short enough
     // not to delay a program that exits promptly.
-    auto settle = [&](uint64_t milliseconds) -> desktop::base::Async<bool> {
+    auto settle = [&](const std::vector<uint64_t> &waiting,
+                      uint64_t milliseconds) -> desktop::base::Async<bool> {
       constexpr uint64_t kSlice = 25;
       for (uint64_t waited = 0; waited < milliseconds; waited += kSlice) {
         auto outstanding = false;
-        for (auto id : targets) {
+        for (auto id : waiting) {
           const auto *session = sessionById(id);
           outstanding = outstanding || (session && !session->ended);
         }
@@ -1372,7 +1379,7 @@ public:
       co_return true;
     };
 
-    (void)co_await settle(grace);
+    (void)co_await settle(graceTargets, grace);
 
     uint32_t terminated = 0;
     for (auto id : targets) {
@@ -1381,7 +1388,12 @@ public:
         continue;
       }
 
-      desktop::base::logInfo("%s did not stop when asked; terminating it.", session->name.c_str());
+      if (id == initiator) {
+        desktop::base::logInfo("%s initiated the stop; terminating it.", session->name.c_str());
+      } else {
+        desktop::base::logInfo("%s did not stop when asked; terminating it.",
+                               session->name.c_str());
+      }
       session->launched.process.terminate(0);
       ++terminated;
     }
@@ -1389,7 +1401,7 @@ public:
     // Termination does not wait, and memory is only released when the reaper notices. A caller
     // about to flush volumes needs that to have happened.
     if (terminated) {
-      (void)co_await settle(kTerminationSettleMilliseconds);
+      (void)co_await settle(targets, kTerminationSettleMilliseconds);
     }
 
     uint32_t remaining = 0;
@@ -1848,6 +1860,7 @@ private:
     auto pair = desktop::base::Channel::create();
     auto request = instance.provided->connectRequest();
     request.handles.client = pair.second.handle();
+    request.setSession(0);
 
     auto connected = co_await request.send();
     if (!connected.ok()) {

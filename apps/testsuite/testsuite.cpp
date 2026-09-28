@@ -14873,11 +14873,13 @@ static desktop::base::Task stopCaller(desktop::base::Executor &executor,
   if (restarting) {
     auto request = power.restartRequest();
     request.setReason("the test suite is finished");
+    request.setReadyToStop(true);
     auto answered = co_await request.send();
     desktop::base::logError("Restart failed (%ld).", static_cast<long>(answered.status()));
   } else {
     auto request = power.shutdownRequest();
     request.setReason("the test suite is finished");
+    request.setReadyToStop(true);
     auto answered = co_await request.send();
     desktop::base::logError("Shutdown failed (%ld).", static_cast<long>(answered.status()));
   }

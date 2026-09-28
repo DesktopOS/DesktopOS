@@ -15,16 +15,19 @@
 #include <base/system.h>
 #include <base/system/system.h>
 #include <base/timer.h>
+#include <base/trace.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <optional>
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <utility>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
@@ -45,12 +48,6 @@ constexpr uint64_t kStopMilliseconds = 3000;
 // How often watchers are told to re-read the batteries, for firmware that never sends battery
 // notifications. Only fires while something is waiting in `watch`.
 constexpr uint64_t kPollMilliseconds = 30000;
-
-// Programs that are not ended, by manifest name, because later steps need them: this service runs
-// the sequence, Acpi performs the power-off, Logger records it, and Compositor keeps the screen up.
-// The Loader matches these against the programs it started, so an app cannot claim one of these
-// names to avoid being ended.
-const char *const kKeep[] = {"Power", "Acpi", "Logger", "Compositor"};
 
 ::Power::Stage StageNow = ::Power::Stage::IDLE;
 
@@ -116,11 +113,18 @@ public:
   }
 
   base::rpc::Handled shutdown(ShutdownContext context) override {
-    co_await ask(context, desktop::SystemPowerAction::kOff, context.params().getReason().cStr());
+    return request(std::move(context), desktop::SystemPowerAction::kOff, 0);
   }
 
   base::rpc::Handled restart(RestartContext context) override {
-    co_await ask(context, desktop::SystemPowerAction::kReset, context.params().getReason().cStr());
+    return request(std::move(context), desktop::SystemPowerAction::kReset, 0);
+  }
+
+  template <typename Context>
+  base::rpc::Handled request(Context context, desktop::SystemPowerAction action,
+                             uint64_t initiator) {
+    co_await ask(context, action, context.params().getReason().cStr(),
+                 context.params().getReadyToStop() ? initiator : 0);
   }
 
   base::rpc::Handled watch(WatchContext context) override {
@@ -238,10 +242,11 @@ private:
   // The sequence runs as a separate task because the caller is usually an app that the sequence
   // ends, which closes the channel this handler would reply on.
   template <typename Context>
-  base::Async<bool> ask(Context &context, desktop::SystemPowerAction action, std::string reason) {
+  base::Async<bool> ask(Context &context, desktop::SystemPowerAction action, std::string reason,
+                        uint64_t initiator) {
     if (StageNow == ::Power::Stage::IDLE) {
       action_ = action;
-      executor_.spawn(sequence(action, std::move(reason)));
+      executor_.spawn(sequence(action, std::move(reason), initiator));
     } else if (action != action_) {
       // A repeat of the running request waits with the first; a conflicting one is refused.
       context.fail(SystemCallError::kNotReady);
@@ -255,14 +260,20 @@ private:
   }
 
   // Runs the stop sequence. A failed step is logged and skipped; the sequence always continues.
-  base::Task sequence(desktop::SystemPowerAction action, std::string reason) {
+  base::Task sequence(desktop::SystemPowerAction action, std::string reason, uint64_t initiator) {
     auto restarting = action == desktop::SystemPowerAction::kReset;
     base::logInfo("%s: %s", restarting ? "Restarting" : "Shutting down",
                   reason.empty() ? "no reason given" : reason.c_str());
 
     co_await closeWindows();
-    co_await endPrograms(kProgramGraceMilliseconds);
-    co_await flushVolumes();
+    co_await endPrograms(kProgramGraceMilliseconds, initiator);
+    auto flushed = co_await flushVolumes();
+
+    // The machine may stop in the next call, so publish this thread's stage timings now.
+    base::traceFlush();
+    if (flushed) {
+      base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
+    }
 
     enterStage(::Power::Stage::STOPPING);
     failure_ = co_await stopMachine(action);
@@ -282,6 +293,7 @@ private:
   }
 
   base::Async<bool> closeWindows() {
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.closeWindows");
     enterStage(::Power::Stage::CLOSING_WINDOWS);
 
     auto *compositor = co_await reachCompositor();
@@ -304,7 +316,8 @@ private:
   // Ends apps only. Services stay up because the file systems they provide back the demand-paged
   // code of every remaining process; ending them would make those processes fault. Services stop
   // when the machine does.
-  base::Async<bool> endPrograms(uint32_t grace) {
+  base::Async<bool> endPrograms(uint32_t grace, uint64_t initiator) {
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.endPrograms");
     enterStage(::Power::Stage::ENDING_PROGRAMS);
 
     auto *loader = co_await reachLoader();
@@ -315,11 +328,7 @@ private:
     auto request = loader->endProgramsRequest();
     request.setScope(::ProgramScope::APPS);
     request.setGraceMilliseconds(grace);
-
-    auto kept = request.initKeep(sizeof(kKeep) / sizeof(kKeep[0]));
-    for (unsigned index = 0; index < kept.size(); ++index) {
-      kept.set(index, kKeep[index]);
-    }
+    request.setInitiator(initiator);
 
     auto answered = co_await request.send();
     if (!answered.ok()) {
@@ -330,7 +339,13 @@ private:
     co_return answered.results().getRemaining() == 0;
   }
 
-  base::Async<bool> flushVolumes() {
+  struct FlushCounts {
+    uint32_t count;
+    uint32_t failed;
+  };
+
+  base::Async<std::optional<FlushCounts>> flushVolumes() {
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.flushVolumes");
     enterStage(::Power::Stage::FLUSHING);
 
     // The kept log's last chance: nothing the Logger copies after the flush reaches the volume.
@@ -338,18 +353,17 @@ private:
 
     auto *namespaceTree = co_await reachNamespace();
     if (!namespaceTree) {
-      co_return false;
+      co_return std::nullopt;
     }
 
     auto answered = co_await namespaceTree->flushRequest().send();
     if (!answered.ok()) {
       base::logError("Flushing the volumes failed with %ld.", static_cast<long>(answered.status()));
-      co_return false;
+      co_return std::nullopt;
     }
 
-    auto failed = answered.results().getFailed();
-    base::logInfo("Flushed %u volume(s); %u failed.", answered.results().getFlushed(), failed);
-    co_return failed == 0;
+    co_return std::optional<FlushCounts>{
+        FlushCounts{answered.results().getFlushed(), answered.results().getFailed()}};
   }
 
   // Powers off or resets. Uses the Acpi service when present, since \_S5_ comes from the DSDT and
@@ -485,25 +499,62 @@ private:
   std::unique_ptr<rpc::Acpi::Client> firmwareClient_;
 };
 
+// One Power connection with the session identity the Loader attached when it opened the channel.
+// The shared implementation still owns the single stop sequence and the firmware watchers.
+class CallerImplementation : public rpc::Power::Service {
+public:
+  CallerImplementation(PowerImplementation &service, uint64_t session)
+      : service_(service), session_(session) {}
+
+  base::rpc::Handled shutdown(ShutdownContext context) override {
+    return service_.request(std::move(context), desktop::SystemPowerAction::kOff, session_);
+  }
+
+  base::rpc::Handled restart(RestartContext context) override {
+    return service_.request(std::move(context), desktop::SystemPowerAction::kReset, session_);
+  }
+
+  base::rpc::Handled watch(WatchContext context) override {
+    return service_.watch(std::move(context));
+  }
+
+  base::rpc::Handled status(StatusContext context) override {
+    return service_.status(std::move(context));
+  }
+
+private:
+  PowerImplementation &service_;
+  uint64_t session_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, PowerImplementation &service)
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Power::Server>(executor_, context.paramHandles.client, service_);
-    server->start();
-    callers_.push_back(std::move(server));
+    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client, service_,
+                                                context.params().getSession()));
 
     context.reply();
     co_return;
   }
 
 private:
+  struct Caller {
+    Caller(base::Executor &executor, ChannelHandle channel, PowerImplementation &power,
+           uint64_t session)
+        : service(power, session), server(executor, channel, service) {
+      server.start();
+    }
+
+    CallerImplementation service;
+    rpc::Power::Server server;
+  };
+
   base::Executor &executor_;
   PowerImplementation &service_;
-  std::vector<std::unique_ptr<rpc::Power::Server>> callers_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
 } // namespace
 } // namespace desktop::power

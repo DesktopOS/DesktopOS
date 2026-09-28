@@ -7,14 +7,16 @@ interface Power {
   # Ends every app, flushes every volume, and powers off.
   #
   # Replies only on failure: kNotReady if a different stop (restart vs. shutdown) is already in
-  # progress, kNoCall if the machine has no way to power off, and kUnexpected if the firmware accepted
-  # the request but the machine kept running.
+  # progress. If the final power action returns, its error is reported; earlier step failures are
+  # logged and the sequence continues. See services/power.md.
   #
   # `reason` is logged before anything is ended.
-  shutdown @0 (reason :Text) -> ();
+  # `readyToStop` says this caller has finished its writes and may be ended without the app grace
+  # wait after the request is accepted. Other apps still get the full grace period.
+  shutdown @0 (reason :Text, readyToStop :Bool) -> ();
 
   # The same sequence, ending in a restart.
-  restart @1 (reason :Text) -> ();
+  restart @1 (reason :Text, readyToStop :Bool) -> ();
 
   # Waits for the next power event after `seen`, the count the caller last received, as in
   # Acpi.watch. The returned count lets a slow caller tell that it missed events. Callers should call

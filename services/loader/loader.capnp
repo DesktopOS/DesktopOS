@@ -43,20 +43,22 @@ interface Loader {
   # exit. It deliberately cannot target one program: it exists for shutdown, and killing a chosen
   # process is a different facility with different rules.
   #
-  # Each session in scope is given up to `graceMilliseconds` to exit, on the assumption that it has
-  # already been asked to (for example, by the compositor's advisory close for windowed programs).
-  # Anything left is terminated, followed by a short settle so the memory is released before the
-  # reply. `keep` lists programs, by manifest program name, that are left alone, so that, for
-  # example, the Logger survives to record the last shutdown step. The caller is never ended by its
-  # own request.
+  # Each session in scope except `initiator` is given up to `graceMilliseconds` to exit, on the
+  # assumption that it has already been asked to (for example, by the compositor's advisory close
+  # for windowed programs). The initiator is a Power caller that declared `readyToStop`; its
+  # stop request waits for failure and it cannot finish that call on success. Anything left is
+  # terminated, followed by a short settle so the memory is released before the reply. `keep`
+  # lists programs, by manifest program name, that are left alone. The caller is never ended by its
+  # own request. Only the Loader's declared Power service may set `initiator`.
   #
   # `ended` counts programs that exited on their own, `terminated` those that were killed, and
-  # `remaining` those still running afterward. Remaining programs are not an error, since one that
-  # will not die is no reason to leave a disk dirty. See services/power.md.
+  # `remaining` those still running afterward. A nonzero `remaining` does not fail this RPC; Power
+  # logs it and continues. See services/power.md for the shutdown limitation.
   #
   # kAccess if the caller is not the program declaring the `power` service. The Loader identifies
   # the caller by the session it created; nothing in the message identifies it.
-  endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text))
+  endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text),
+                  initiator :UInt64)
       -> (ended :UInt32, terminated :UInt32, remaining :UInt32);
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.

@@ -8,36 +8,45 @@ table, the firmware provides `\_S5_`, and the kernel provides PSCI.
 
 ## The sequence
 
-[power.cpp](power/power.cpp) runs one sequence at a time. Each stage is logged
-when it starts and reported through `watch` as `stageChanged`.
+[power.cpp](power/power.cpp) runs one sequence at a time. Each stage is reported
+through `watch` as `stageChanged`.
 
 | Stage | What happens |
 |---|---|
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
-| `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` waits for apps to exit, ends the rest, and waits for their memory to be freed. |
+| `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` waits for apps to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
 | `stopping` | `Acpi.powerOff` or `Acpi.reset` if there is firmware, then `systemPower` if that did not stop the machine. |
 
-**Only apps are ended.** Volumes are safe to flush once no program is writing to
-them, and services are only the path writes go through. Ending services would
-also remove the file systems that remaining processes are demand-paged from, so
-those processes would fault on their own code. Services stop when the machine
-does. A few programs are also kept even though they are apps: `Power` (it runs
-the sequence), `Acpi` (it performs the power-off), `Logger` (it records the last
-step), and `Compositor` (it keeps the screen up).
+**Only apps are ended.** The Loader waits for each app to exit or be terminated
+before the volume flush. Services remain available because they provide the
+file systems that the remaining processes are demand-paged from. They stop when
+the machine does. If an app remains after the Loader's bounded termination
+settle, Power logs the failure and continues to the flush; that case has no
+guarantee that the app has stopped writing.
 
-**`shutdown` and `restart` reply only on failure**, with an error naming the
-stage. On success the machine stops and the caller never hears back. The
-sequence runs as its own task rather than inside the request handler, because
-the caller is usually an app that the sequence ends, which closes the channel
-the reply would go on.
+`Compositor.closeAll` sends an advisory close to every window. The Shell exits
+when its panel receives that event, as other windowed apps do. The command-line
+`shutdown` utility finishes its output before requesting the stop and sets
+`readyToStop`; the test suite does the same after its tests finish. Power passes
+the requesting program's Loader session identity to `endPrograms`, which skips
+the grace wait for that program but still terminates and reaps it before
+flushing. Other apps retain the full grace period. The Loader supplies the
+session identity on its private [provider connection](loader/service_registry.capnp),
+so a caller cannot choose another app to end early.
+
+**`shutdown` and `restart` reply only on failure.** A conflicting stop request
+gets `kNotReady`. A request that reaches the final power action gets its error
+if the machine remains running; earlier step failures are logged and the
+sequence continues. On success the machine stops and the caller never hears
+back. The sequence runs as its own task because the caller is usually an app
+that the sequence ends.
 
 **A step that never replies stalls the sequence.** Only two waits have a
 timeout: the grace period in `endPrograms`, and the wait for firmware to act on
 a power-off. The executor cannot race an RPC against a timer, so other steps
 wait indefinitely; a wedged device leaves the machine running rather than
-stopping with a volume unflushed. A program refusing to exit is far more likely
-than a wedged file system, so the grace period is the timeout that matters.
+stopping with a volume unflushed.
 
 **The last few log lines can be lost.** The Logger is a process, and a record
 written just before the power-off may not reach the console. Keeping the Logger
@@ -109,7 +118,12 @@ is a synchronous client for code that is not written as coroutines.
 ```sh
 tools/run.py test aarch64 --headless
 tools/run.py test aarch64 --headless --power restart
+tools/run.py test aarch64 --headless --trace=app
 ```
+
+The `app` trace includes `Power.closeWindows`, `Power.endPrograms` and
+`Power.flushVolumes` through the last completed stage. The Power service
+flushes its trace buffer before requesting the final power action.
 
 A headless test run shuts the machine down by default. The suite prints
 `POWER-STOP requested` before printing that the tests passed, which tells

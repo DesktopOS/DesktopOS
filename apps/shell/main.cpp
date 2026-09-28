@@ -175,6 +175,10 @@ private:
         if (!running_) {
           co_return;
         }
+        if (event.kind == window::Input::kClose) {
+          stop();
+          co_return;
+        }
         if (input_.accept(tree_, event)) {
           status_.clear();
           invalidate();
@@ -345,6 +349,9 @@ private:
       error = static_cast<long>((co_await request.send()).status());
     }
 
+    if (!running_) {
+      co_return;
+    }
     base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown", error);
     status_ = restarting ? "Could not restart" : "Could not shut down";
     invalidate();

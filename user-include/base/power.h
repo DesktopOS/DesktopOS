@@ -49,6 +49,8 @@ Export bool readStatus(Status &into);
 
 // Shuts down or restarts the machine, and only returns on failure. `error` receives the
 // SystemCallError for the step that failed; any return means the machine is still running.
-Export bool shutdown(const char *reason, long &error);
-Export bool restart(const char *reason, long &error);
+// Pass `readyToStop` only after this process has finished its writes: the Power service may end
+// it without the app grace wait while other apps are closing.
+Export bool shutdown(const char *reason, long &error, bool readyToStop = false);
+Export bool restart(const char *reason, long &error, bool readyToStop = false);
 } // namespace desktop::power
