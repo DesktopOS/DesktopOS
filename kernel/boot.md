@@ -9,7 +9,8 @@ requires rather than what is convenient under emulation.
 | Raspberry Pi | VideoCore | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
 | QEMU `virt` | QEMU's Linux loader | the same |
 
-The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. Both ARM
+The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. Booting
+from the PC's internal disk is a [proposal](disk-boot-proposal.md). Both ARM
 machines speak the arm64 Linux boot protocol, which is what the Pi's firmware
 produces from `config.txt`, so the path QEMU `virt` exercises every day is the
 path a Pi will take. Raspberry Pi bring-up itself is incomplete; see
