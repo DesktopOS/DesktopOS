@@ -136,6 +136,7 @@ void ComputeQueue::start() {
   field(kGcCpHqdPersistentState, persistentState);
   field(kGcCpHqdIbControl, ibControl);
   field(kGcCpHqdQuantum, quantum);
+  field(kGcCpHqdVmid, vmid_);
   field(kGcCpHqdActive, 1);
   publish();
 
@@ -172,7 +173,7 @@ void ComputeQueue::start() {
   mmio_.write(kGcCpHqdPqDoorbellControl, doorbellControl);
   mmio_.write(kGcCpHqdPqWptrLo, 0);
   mmio_.write(kGcCpHqdPqWptrHi, 0);
-  mmio_.write(kGcCpHqdVmid, 0);
+  mmio_.write(kGcCpHqdVmid, vmid_);
   mmio_.write(kGcCpHqdPersistentState, persistentState);
   mmio_.write(kGcCpHqdActive, 1);
   mmio_.modify(kGcCpPqStatus, 0, kCpPqStatusDoorbellEnable);
@@ -206,9 +207,10 @@ void ComputeQueue::commit() {
   *reinterpret_cast<volatile uint64_t *>(doorbell_) = wptr_;
 }
 
-uint32_t ComputeQueue::signal() {
-  releaseMem([&](uint32_t dword) { emit(dword); }, memory_.writeback.gpu + kFenceOffset,
-             ++fenceValue_);
+uint32_t ComputeQueue::signal() { return signalAt(memory_.writeback.gpu + kFenceOffset); }
+
+uint32_t ComputeQueue::signalAt(uint64_t address) {
+  releaseMem([&](uint32_t dword) { emit(dword); }, address, ++fenceValue_);
   commit();
   return fenceValue_;
 }

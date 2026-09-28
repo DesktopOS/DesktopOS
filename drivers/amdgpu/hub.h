@@ -25,6 +25,10 @@ struct HubRegisters {
   const Register &context0Cntl, &tableBaseLo, &tableBaseHi, &tableStartLo, &tableStartHi,
       &tableEndLo, &tableEndHi;
   const Register &invalidateReq, &invalidateAck;
+  // VMID 1's; a later VMID's are one register on for the control and two for each address.
+  const Register &context1Cntl, &context1BaseLo, &context1BaseHi, &context1StartLo,
+      &context1StartHi, &context1EndLo, &context1EndHi;
+  const Register &faultCntl;
 };
 
 inline constexpr HubRegisters kGfxhub{"GFXHUB",
@@ -54,7 +58,15 @@ inline constexpr HubRegisters kGfxhub{"GFXHUB",
                                       kGcContext0TableEndLo,
                                       kGcContext0TableEndHi,
                                       kGcInvalidateEng17Req,
-                                      kGcInvalidateEng17Ack};
+                                      kGcInvalidateEng17Ack,
+                                      kGcContext1Cntl,
+                                      kGcContext1TableBaseLo,
+                                      kGcContext1TableBaseHi,
+                                      kGcContext1TableStartLo,
+                                      kGcContext1TableStartHi,
+                                      kGcContext1TableEndLo,
+                                      kGcContext1TableEndHi,
+                                      kGcFaultCntl};
 
 inline constexpr HubRegisters kMmhub{"MMHUB",
                                      kMmAgpTop,
@@ -83,7 +95,15 @@ inline constexpr HubRegisters kMmhub{"MMHUB",
                                      kMmContext0TableEndLo,
                                      kMmContext0TableEndHi,
                                      kMmInvalidateEng17Req,
-                                     kMmInvalidateEng17Ack};
+                                     kMmInvalidateEng17Ack,
+                                     kMmContext1Cntl,
+                                     kMmContext1TableBaseLo,
+                                     kMmContext1TableBaseHi,
+                                     kMmContext1TableStartLo,
+                                     kMmContext1TableStartHi,
+                                     kMmContext1TableEndLo,
+                                     kMmContext1TableEndHi,
+                                     kMmFaultCntl};
 
 // A hub's VMID 0, set up as gfxhub_v1_0.c's and mmhub_v1_0.c's gart_enable do: the system aperture
 // covers the frame buffer, so a GPU address in the carve-out reaches it untranslated; the L1 TLB
@@ -102,8 +122,14 @@ public:
                           const CarveOutRange &pageTable, const CarveOutRange &defaultPage,
                           bool raven2);
 
-  // Invalidates VMID 0's translations and waits for the hub to acknowledge. False if it does not.
-  bool flush();
+  // A process VMID (1-15), set up as gfxhub_v1_0_setup_vmid_config does on Raven: a four-level
+  // table rooted at `root`, a physical address, over the whole 48-bit range. Faults on it do not
+  // retry: the access goes to the default page and the fault is reported once, where amdgpu lets
+  // them retry for recoverable faults it does not need here.
+  void enableContext(uint32_t vmid, uint64_t root);
+
+  // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.
+  bool flush(uint32_t vmid = 0);
 
   struct Fault {
     uint32_t status = 0;
@@ -113,6 +139,9 @@ public:
 
   // The last protection fault the L2 recorded, for a report after an engine stalls.
   Fault lastFault() const;
+
+  // Lets the L2 record the next fault, as gmc_v9_0_process_interrupt does after reading one.
+  void clearFault();
 
   const HubRegisters &registers() const { return registers_; }
 

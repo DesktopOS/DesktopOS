@@ -396,6 +396,20 @@ inline constexpr Register kGcMxL1TlbCntl{Block::kGc, 0, 0x0987, "GC MC_VM_MX_L1_
 inline constexpr Register kGcVmL2Cntl{Block::kGc, 0, 0x0840, "GC VM_L2_CNTL"};
 inline constexpr Register kGcVmContext0Cntl{Block::kGc, 0, 0x0880, "GC VM_CONTEXT0_CNTL"};
 // The rest of the GFXHUB's VMID 0 setup (gc_9_1_offset.h), the same registers as the MMHUB's below.
+inline constexpr Register kGcContext1Cntl{Block::kGc, 0, 0x0881, "GC VM_CONTEXT1_CNTL"};
+inline constexpr Register kGcContext1TableBaseLo{Block::kGc, 0, 0x08ed,
+                                                 "GC VM_CONTEXT1_PAGE_TABLE_BASE_ADDR_LO32"};
+inline constexpr Register kGcContext1TableBaseHi{Block::kGc, 0, 0x08ee,
+                                                 "GC VM_CONTEXT1_PAGE_TABLE_BASE_ADDR_HI32"};
+inline constexpr Register kGcContext1TableStartLo{Block::kGc, 0, 0x090d,
+                                                  "GC VM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32"};
+inline constexpr Register kGcContext1TableStartHi{Block::kGc, 0, 0x090e,
+                                                  "GC VM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32"};
+inline constexpr Register kGcContext1TableEndLo{Block::kGc, 0, 0x092d,
+                                                "GC VM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32"};
+inline constexpr Register kGcContext1TableEndHi{Block::kGc, 0, 0x092e,
+                                                "GC VM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32"};
+inline constexpr Register kGcFaultCntl{Block::kGc, 0, 0x0847, "GC VM_L2_PROTECTION_FAULT_CNTL"};
 inline constexpr Register kGcAgpTop{Block::kGc, 0, 0x0982, "GC MC_VM_AGP_TOP"};
 inline constexpr Register kGcAgpBot{Block::kGc, 0, 0x0983, "GC MC_VM_AGP_BOT"};
 inline constexpr Register kGcAgpBase{Block::kGc, 0, 0x0984, "GC MC_VM_AGP_BASE"};
@@ -482,6 +496,20 @@ inline constexpr Register kMmContext0TableEndLo{Block::kMmhub, 0, 0x076b,
                                                 "MM VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32"};
 inline constexpr Register kMmContext0TableEndHi{Block::kMmhub, 0, 0x076c,
                                                 "MM VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32"};
+inline constexpr Register kMmContext1Cntl{Block::kMmhub, 0, 0x06c1, "MM VM_CONTEXT1_CNTL"};
+inline constexpr Register kMmContext1TableBaseLo{Block::kMmhub, 0, 0x072d,
+                                                 "MM VM_CONTEXT1_PAGE_TABLE_BASE_ADDR_LO32"};
+inline constexpr Register kMmContext1TableBaseHi{Block::kMmhub, 0, 0x072e,
+                                                 "MM VM_CONTEXT1_PAGE_TABLE_BASE_ADDR_HI32"};
+inline constexpr Register kMmContext1TableStartLo{Block::kMmhub, 0, 0x074d,
+                                                  "MM VM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32"};
+inline constexpr Register kMmContext1TableStartHi{Block::kMmhub, 0, 0x074e,
+                                                  "MM VM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32"};
+inline constexpr Register kMmContext1TableEndLo{Block::kMmhub, 0, 0x076d,
+                                                "MM VM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32"};
+inline constexpr Register kMmContext1TableEndHi{Block::kMmhub, 0, 0x076e,
+                                                "MM VM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32"};
+inline constexpr Register kMmFaultCntl{Block::kMmhub, 0, 0x0687, "MM VM_L2_PROTECTION_FAULT_CNTL"};
 inline constexpr Register kMmInvalidateEng17Req{Block::kMmhub, 0, 0x06f4,
                                                 "MM VM_INVALIDATE_ENG17_REQ"};
 inline constexpr Register kMmInvalidateEng17Ack{Block::kMmhub, 0, 0x0706,
@@ -508,6 +536,9 @@ inline constexpr uint32_t kFaultPteReadRetry = 0x00040000;
 inline constexpr uint32_t kContextEnable = 0x00000001;
 inline constexpr uint32_t kContextPageTableDepthMask = 0x00000006;
 inline constexpr uint32_t kContextRetryFault = 0x00000080;
+inline constexpr uint32_t kContextPageTableDepthShift = 1;
+inline constexpr uint32_t kContextBlockSizeMask = 0x00000078;
+inline constexpr uint32_t kFaultClearStatus = 0x00000001;
 
 // SDMA 4.1 (sdma0_4_1_offset.h, sdma0_4_1_sh_mask.h), the one SDMA engine of the Raven family.
 // Its queue registers are the graphics queue's; the RLC queues are named only for the golden

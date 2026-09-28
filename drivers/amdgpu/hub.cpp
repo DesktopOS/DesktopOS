@@ -33,10 +33,15 @@ constexpr uint32_t kL2Cntl4 = 0x00000001;
 // A page directory entry's valid bit, which amdgpu_gmc_pd_addr sets on the page table's address.
 constexpr uint64_t kPdeValid = 1;
 
-// gmc_v9_0_get_invalidate_req for VMID 0, flush type 0: every L2 level and the L1 TLBs. Engine 17
-// is the one amdgpu keeps for the driver's own flushes.
-constexpr uint32_t kInvalidateVmid0 = 0x007c0001;
-constexpr uint32_t kAckVmid0 = 0x00000001;
+// gmc_v9_0_get_invalidate_req, flush type 0: every L2 level and the L1 TLBs, for the VMIDs in the
+// low 16 bits. Engine 17 is the one amdgpu keeps for the driver's own flushes, and acknowledges
+// each VMID by its bit.
+constexpr uint32_t kInvalidateAllLevels = 0x007c0000;
+
+// amdgpu_vm_adjust_size(256 TiB, 9, 3, 48) on Raven and Picasso: three levels of directory above
+// the page tables, 512 entries each, over 48 bits.
+constexpr uint32_t kProcessDepth = 3;
+constexpr uint64_t kLastProcessPage = (uint64_t{1} << 36) - 1;
 constexpr auto kFlushTimeout = std::chrono::milliseconds(100);
 } // namespace
 
@@ -88,11 +93,30 @@ void MemoryHub::enableSystemDomain(uint64_t frameBufferStart, uint64_t frameBuff
   mmio_.modify(r.context0Cntl, kContextPageTableDepthMask | kContextRetryFault, kContextEnable);
 }
 
-bool MemoryHub::flush() {
-  mmio_.write(registers_.invalidateReq, kInvalidateVmid0);
+void MemoryHub::enableContext(uint32_t vmid, uint64_t root) {
+  const auto &r = registers_;
+  auto shift = [](const Register &reg, uint32_t by) {
+    return Register{reg.block, reg.segment, reg.offset + by, reg.name};
+  };
+  auto one = vmid - 1;
+  auto two = 2 * (vmid - 1);
+  auto base = root | kPdeValid;
+  mmio_.write(shift(r.context1BaseLo, two), static_cast<uint32_t>(base));
+  mmio_.write(shift(r.context1BaseHi, two), static_cast<uint32_t>(base >> 32));
+  mmio_.write(shift(r.context1StartLo, two), 0);
+  mmio_.write(shift(r.context1StartHi, two), 0);
+  mmio_.write(shift(r.context1EndLo, two), static_cast<uint32_t>(kLastProcessPage));
+  mmio_.write(shift(r.context1EndHi, two), static_cast<uint32_t>(kLastProcessPage >> 32));
+  mmio_.modify(shift(r.context1Cntl, one),
+               kContextPageTableDepthMask | kContextBlockSizeMask | kContextRetryFault,
+               kContextEnable | (kProcessDepth << kContextPageTableDepthShift));
+}
+
+bool MemoryHub::flush(uint32_t vmid) {
+  mmio_.write(registers_.invalidateReq, kInvalidateAllLevels | (1u << vmid));
   auto deadline = std::chrono::steady_clock::now() + kFlushTimeout;
   do {
-    if (mmio_.read(registers_.invalidateAck) & kAckVmid0) {
+    if (mmio_.read(registers_.invalidateAck) & (1u << vmid)) {
       return true;
     }
   } while (std::chrono::steady_clock::now() < deadline);
@@ -107,4 +131,6 @@ MemoryHub::Fault MemoryHub::lastFault() const {
       << kPageShift;
   return fault;
 }
+
+void MemoryHub::clearFault() { mmio_.modify(registers_.faultCntl, 0, kFaultClearStatus); }
 } // namespace desktop::amdgpu

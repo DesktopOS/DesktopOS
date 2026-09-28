@@ -14,6 +14,7 @@
 #include "registers.h"
 #include "sdma.h"
 #include "smu.h"
+#include "vm.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -133,6 +134,24 @@ constexpr uint32_t kComputeMe = 1;
 constexpr uint32_t kComputePipe = 0;
 constexpr uint32_t kComputeQueue = 0;
 constexpr uint32_t kComputeDoorbellIndex = 3 * 2;
+
+// The translation check: a second queue on the same pipe, in VMID 1, with the next doorbell
+// (AMDGPU_DOORBELL64_MEC_RING1), its page tables from a pool of their own, and its memory mapped at
+// an ordinary address in VMID 1, with an unmapped page in the same page table to fault on.
+constexpr uint32_t kProcessVmid = 1;
+constexpr uint32_t kTranslatedQueue = 1;
+constexpr uint32_t kTranslatedDoorbellIndex = 4 * 2;
+constexpr uint64_t kPageTablePoolOffset = 0x80000;
+constexpr size_t kPageTablePoolSize = 0x10000;
+constexpr uint64_t kTranslatedRingOffset = 0x90000;
+constexpr uint64_t kTranslatedMqdOffset = 0x94000;
+constexpr uint64_t kTranslatedWritebackOffset = 0x95000;
+constexpr uint64_t kTranslatedEopOffset = 0x96000;
+constexpr uint64_t kProcessBase = 0x100000000;
+constexpr uint64_t kProcessRingOffset = 0;
+constexpr uint64_t kProcessWritebackOffset = 0x10000;
+constexpr uint64_t kProcessEopOffset = 0x11000;
+constexpr uint64_t kUnmappedOffset = 0x100000;
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -147,6 +166,11 @@ constexpr uint8_t kClientSdma0 = 0x08;
 constexpr uint8_t kSourceSdmaTrap = 224;
 constexpr uint8_t kClientGrbmCp = 0x14;
 constexpr uint8_t kSourceCpEndOfPipe = 181;
+// A GPUVM fault: from the GFXHUB's UTCL2 or the MMHUB's VMC, source 0 for either
+// (irqsrcs_vmc_1_0.h, irqsrcs_utcl2_1_0.h).
+constexpr uint8_t kClientVmc = 0x12;
+constexpr uint8_t kClientUtcl2 = 0x1b;
+constexpr uint8_t kSourceVmFault = 0;
 
 // The interrupt checks: how many fences with interrupts an engine writes one after another, each
 // waited for before the next so that every one needs the vector re-armed, and how long each may
@@ -741,7 +765,19 @@ private:
             counted = &endOfPipes_;
           } else if (compute_ && (entry.ring == compute_->ringId())) {
             counted = &computeEndOfPipes_;
+          } else if (translated_ && (entry.ring == translated_->ringId())) {
+            counted = &translatedEndOfPipes_;
           }
+        } else if (((entry.client == kClientUtcl2) || (entry.client == kClientVmc)) &&
+                   (entry.source == kSourceVmFault)) {
+          // gmc_v9_0_process_interrupt's decoding.
+          counted = &faults_;
+          lastFault_.client = entry.client;
+          lastFault_.vmid = entry.vmid;
+          lastFault_.address =
+              (uint64_t{entry.data[0]} << 12) | (uint64_t{entry.data[1] & 0xf} << 44);
+          lastFault_.retry = entry.data[1] & 0x80;
+          lastFault_.write = entry.data[1] & 0x20;
         }
         if (counted) {
           ++counted->count;
@@ -855,15 +891,125 @@ private:
     auto submit = [&compute] { return compute.signal(); };
     auto signalled = [&compute](uint32_t value) { return compute.signalled(value); };
     auto report = [this, &compute] { reportCompute(compute); };
-    if (co_await checkRounds("the compute queue", "end-of-pipe interrupt", computeEndOfPipes_,
-                             submit, signalled, report)) {
+    if (!(co_await checkRounds("the compute queue", "end-of-pipe interrupt", computeEndOfPipes_,
+                               submit, signalled, report))) {
+      base::logWarning("Turning on write pointer polling for the compute queue.");
+      compute.enablePolling();
+      if (!(co_await checkRounds("the polled compute queue", "end-of-pipe interrupt",
+                                 computeEndOfPipes_, submit, signalled, report))) {
+        co_return;
+      }
+    }
+
+    executor_.spawn(checkTranslation());
+  }
+
+  // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
+  // reaches only through page tables this driver writes: three fences through translation, then
+  // one to an unmapped page, which should fault, then three more to show the queue survived it.
+  base::Task checkTranslation() {
+    if (!startTranslated()) {
       co_return;
     }
 
-    base::logWarning("Turning on write pointer polling for the compute queue.");
-    compute.enablePolling();
-    co_await checkRounds("the polled compute queue", "end-of-pipe interrupt", computeEndOfPipes_,
-                         submit, signalled, report);
+    auto &queue = *translated_;
+    queue.enableInterrupts();
+    auto submit = [&queue] { return queue.signal(); };
+    auto signalled = [&queue](uint32_t value) { return queue.signalled(value); };
+    auto report = [this, &queue] { reportCompute(queue); };
+    if (!(co_await checkRounds("the VMID 1 queue", "end-of-pipe interrupt", translatedEndOfPipes_,
+                               submit, signalled, report))) {
+      co_return;
+    }
+
+    // With retry off, the write goes to the default page and the hub reports the fault once.
+    auto unmapped = kProcessBase + kUnmappedOffset;
+    auto before = faults_.count;
+    base::logInfo("Having the VMID 1 queue write a fence to unmapped GPU address %llx.",
+                  static_cast<unsigned long long>(unmapped));
+    base::logSync();
+    auto value = queue.signalAt(unmapped);
+    auto timer = base::Timer::create();
+    auto deadline = std::chrono::steady_clock::now() + kInterruptTimeout;
+    while ((faults_.count == before) && (std::chrono::steady_clock::now() < deadline)) {
+      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+
+    auto registers = gfxHub_->lastFault();
+    auto defaultPage = carveOut(work_ + kDefaultPageOffset, kPspPage);
+    auto redirected = read32(defaultPage.cpu + (unmapped % kPspPage)) == value;
+    if (faults_.count == before) {
+      base::logError("No fault arrived for the unmapped write; the GFXHUB's fault status reads "
+                     "%08x at GPU %llx.",
+                     registers.status, static_cast<unsigned long long>(registers.address));
+      reportCompute(queue);
+      co_return;
+    }
+
+    base::logInfo("The write faulted: IH client %x, VMID %u, GPU %llx (%s, %s); the GFXHUB's fault "
+                  "status reads %08x at GPU %llx; the fence %s in the default page.",
+                  lastFault_.client, lastFault_.vmid,
+                  static_cast<unsigned long long>(lastFault_.address),
+                  lastFault_.write ? "write" : "read", lastFault_.retry ? "retry" : "no retry",
+                  registers.status, static_cast<unsigned long long>(registers.address),
+                  redirected ? "landed" : "did not land");
+    gfxHub_->clearFault();
+
+    co_await checkRounds("the VMID 1 queue after its fault", "end-of-pipe interrupt",
+                         translatedEndOfPipes_, submit, signalled, report);
+  }
+
+  // Page tables for VMID 1 mapping the queue's ring, writeback page and end-of-pipe buffer at
+  // kProcessBase, the GFXHUB's VMID 1 pointed at them, and the queue started. False if the pool
+  // runs out or the hub does not acknowledge the flush.
+  bool startTranslated() {
+    tables_.emplace(carveOut(work_ + kPageTablePoolOffset, kPageTablePoolSize));
+    auto &tables = *tables_;
+    auto ring = carveOut(work_ + kTranslatedRingOffset, kComputeRingSize);
+    auto writeback = carveOut(work_ + kTranslatedWritebackOffset, kPspPage);
+    auto eop = carveOut(work_ + kTranslatedEopOffset, ComputeQueue::kEopSize);
+    if (!tables.map(kProcessBase + kProcessRingOffset, ring, PageTables::kReadWrite) ||
+        !tables.map(kProcessBase + kProcessWritebackOffset, writeback, PageTables::kReadWrite) ||
+        !tables.map(kProcessBase + kProcessEopOffset, eop, PageTables::kReadWrite)) {
+      base::logError("Not starting the VMID 1 queue: its page tables do not fit.");
+      return false;
+    }
+
+    base::logInfo("Enabling VMID 1 on the GFXHUB: %zu pages of tables rooted at physical %llx, "
+                  "mapping GPU %llx-%llx.",
+                  tables.pagesUsed(), static_cast<unsigned long long>(tables.root()),
+                  static_cast<unsigned long long>(kProcessBase),
+                  static_cast<unsigned long long>(kProcessBase + kProcessEopOffset +
+                                                  ComputeQueue::kEopSize - 1));
+    base::logSync();
+    gfxHub_->enableContext(kProcessVmid, tables.root());
+    if (!gfxHub_->flush(kProcessVmid)) {
+      base::logError("The GFXHUB did not acknowledge VMID 1's flush.");
+      return false;
+    }
+    dump(kGcContext1Cntl);
+
+    // The CPU writes through the carve-out; the queue sees the same memory at kProcessBase.
+    auto translate = [](CarveOutRange range, uint64_t address) {
+      range.gpu = address;
+      return range;
+    };
+    ComputeQueue::Memory memory{
+        .ring = translate(ring, kProcessBase + kProcessRingOffset),
+        .writeback = translate(writeback, kProcessBase + kProcessWritebackOffset),
+        .mqd = carveOut(work_ + kTranslatedMqdOffset, kPspPage),
+        .eop = translate(eop, kProcessBase + kProcessEopOffset),
+    };
+    translated_.emplace(mmio_, memory, kComputeMe, kComputePipe, kTranslatedQueue, kProcessVmid,
+                        doorbells_ + size_t{kTranslatedDoorbellIndex} * 4,
+                        kTranslatedDoorbellIndex);
+    base::logInfo("Starting a compute queue (MEC %u, pipe %u, queue %u) in VMID %u.", kComputeMe,
+                  kComputePipe, kTranslatedQueue, kProcessVmid);
+    base::logSync();
+    translated_->start();
+    reportComputeState(*translated_, false);
+    return true;
   }
 
   // Maps the doorbell BAR, then sets up the compute queue as amdgpu sets up its kernel interface
@@ -886,10 +1032,10 @@ private:
     auto rounded = alignUp(offset + size, kPageSize);
     doorbellPages_ = base::Pageset(base::PagesetRef(response.handles.pages, rounded));
     doorbellMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
-    auto *doorbells = reinterpret_cast<volatile uint8_t *>(doorbellMapping_.map(
-                          doorbellPages_, rounded, MemoryPermissions::kReadWrite,
-                          MemoryCache::kStrongUncacheable, 0, doorbellMapping_.start())) +
-                      offset;
+    doorbells_ = reinterpret_cast<volatile uint8_t *>(doorbellMapping_.map(
+                     doorbellPages_, rounded, MemoryPermissions::kReadWrite,
+                     MemoryCache::kStrongUncacheable, 0, doorbellMapping_.start())) +
+                 offset;
 
     ComputeQueue::Memory memory{
         .ring = carveOut(work_ + kComputeRingOffset, kComputeRingSize),
@@ -897,8 +1043,8 @@ private:
         .mqd = carveOut(work_ + kMqdOffset, kPspPage),
         .eop = carveOut(work_ + kEopOffset, ComputeQueue::kEopSize),
     };
-    compute_.emplace(mmio_, memory, kComputeMe, kComputePipe, kComputeQueue,
-                     doorbells + size_t{kComputeDoorbellIndex} * 4, kComputeDoorbellIndex);
+    compute_.emplace(mmio_, memory, kComputeMe, kComputePipe, kComputeQueue, 0,
+                     doorbells_ + size_t{kComputeDoorbellIndex} * 4, kComputeDoorbellIndex);
     base::logInfo("Starting a compute queue (MEC %u, pipe %u, queue %u) at GPU %llx, doorbell %u "
                   "of %zu KiB.",
                   kComputeMe, kComputePipe, kComputeQueue,
@@ -1183,6 +1329,9 @@ private:
   std::optional<MemoryHub> gfxHub_;
   std::optional<Graphics> gfx_;
   std::optional<ComputeQueue> compute_;
+  std::optional<PageTables> tables_;
+  std::optional<ComputeQueue> translated_;
+  volatile uint8_t *doorbells_ = nullptr;
   base::Pageset doorbellPages_;
   base::Vmar doorbellMapping_;
   // Where the driver's structures start in the carve-out; see kTmrSize.
@@ -1196,6 +1345,15 @@ private:
   Counted sdmaTraps_;
   Counted endOfPipes_;
   Counted computeEndOfPipes_;
+  Counted translatedEndOfPipes_;
+  Counted faults_;
+  struct {
+    uint8_t client = 0;
+    uint8_t vmid = 0;
+    uint64_t address = 0;
+    bool retry = false;
+    bool write = false;
+  } lastFault_;
   unsigned logged_ = 0;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;

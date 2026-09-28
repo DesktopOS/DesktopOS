@@ -15,9 +15,10 @@ namespace desktop::amdgpu {
 
 // One MEC queue, set up as gfx_v9_0.c sets up its kernel interface queue: the MQD built by
 // gfx_v9_0_mqd_init and the HQD's registers programmed directly by gfx_v9_0_kiq_init_register, so
-// no other queue has to map it. The CP reads the ring through the GFXHUB's VMID 0, and learns of
-// new packets from a doorbell, as amdgpu requires for compute queues, or, once enablePolling is
-// called, by polling the write pointer in memory.
+// no other queue has to map it. The MQD is read in VMID 0; the ring, the writeback page, the
+// end-of-pipe buffer and fences are addressed in the queue's own VMID, 0 or a process's. The CP
+// learns of new packets from a doorbell, as amdgpu requires for compute queues, or, once
+// enablePolling is called, by polling the write pointer in memory.
 class ComputeQueue {
 public:
   struct Memory {
@@ -38,11 +39,12 @@ public:
   static constexpr size_t kEopSize = 4096;
 
   // `me` is 1 for the first MEC; `doorbell` is the queue's doorbell in the mapped doorbell BAR, and
-  // `doorbellIndex` its offset there in dwords.
+  // `doorbellIndex` its offset there in dwords. The GPU addresses of `memory`'s ring, writeback and
+  // end-of-pipe buffer are in `vmid`'s address space; the MQD's is in VMID 0's.
   ComputeQueue(const Mmio &mmio, const Memory &memory, uint32_t me, uint32_t pipe, uint32_t queue,
-               volatile uint8_t *doorbell, uint32_t doorbellIndex)
-      : mmio_(mmio), memory_(memory), me_(me), pipe_(pipe), queue_(queue), doorbell_(doorbell),
-        doorbellIndex_(doorbellIndex) {}
+               uint32_t vmid, volatile uint8_t *doorbell, uint32_t doorbellIndex)
+      : mmio_(mmio), memory_(memory), me_(me), pipe_(pipe), queue_(queue), vmid_(vmid),
+        doorbell_(doorbell), doorbellIndex_(doorbellIndex) {}
 
   // Turns the doorbell aperture on, as nbio_v7_0_enable_doorbell_aperture does, builds the MQD and
   // programs and activates the HQD.
@@ -60,6 +62,9 @@ public:
   // ring.
   uint32_t signal();
   bool signalled(uint32_t value) const;
+
+  // The same, writing the fence to `address` in the queue's VMID instead.
+  uint32_t signalAt(uint64_t address);
 
   // The ring's IH ring ID: the queue, micro engine and pipe, as gfx_v9_0_eop_irq decodes it.
   uint8_t ringId() const { return static_cast<uint8_t>((queue_ << 4) | (me_ << 2) | pipe_); }
@@ -92,6 +97,7 @@ private:
   uint32_t me_;
   uint32_t pipe_;
   uint32_t queue_;
+  uint32_t vmid_;
   volatile uint8_t *doorbell_;
   uint32_t doorbellIndex_;
   // In dwords, from the ring's start; it only grows, and wraps when used as an index.

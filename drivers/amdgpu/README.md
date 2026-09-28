@@ -11,7 +11,8 @@ The driver identifies the chip, reports the state firmware left it in, asks the 
 what it is running, reads the firmware the PSP will load, maps the carve-out, starts
 the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
 memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
-compute queue, and takes their end-of-pipe interrupts. On binding it:
+compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
+in a translated address space. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -122,11 +123,26 @@ compute queue, and takes their end-of-pipe interrupts. On binding it:
     has not run, which hangs nothing, so the driver turns on the MECs' write pointer
     polling and runs the check again. A failure logs the queue's registers, the MEC's
     status and the GFXHUB's last fault.
+15. Once the compute queue's interrupts have arrived, gives VMID 1 page tables of its
+    own ([vm.cpp](vm.cpp)): GMC 9's four-level format as amdgpu uses it on Raven and
+    Picasso (`amdgpu_vm_adjust_size(256 TiB, 9, 3, 48)`, no "translate further"), each
+    entry holding a physical address, from a 64 KiB pool in the carve-out. It maps a
+    second compute queue's ring, writeback page and end-of-pipe buffer at GPU
+    `100000000`, enables VMID 1 on the GFXHUB with a depth of 3 over the whole 48-bit
+    range, and flushes it. The queue, on the same pipe with the next doorbell, runs in
+    VMID 1; its MQD stays in VMID 0. It writes three fences through translation, then
+    one to an unmapped page in the same page table, which should raise a GPUVM fault
+    interrupt naming that address, then three more to show the queue survived.
+    Unlike amdgpu, VMID 1 does not retry faults: the write goes to the default page and
+    the fault is reported once, where a retry would stall the queue until the page
+    appeared. The fault's IH entry is decoded as `gmc_v9_0_process_interrupt` decodes
+    it, and logged with the GFXHUB's fault registers and whether the fence reached the
+    default page.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
-fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, and the
-compute queue's ring, writeback, MQD and end-of-pipe buffer share the 4 MiB below the
-PSP's region with the PSP's structures.
+fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
+compute queues' rings, writeback pages, MQDs and end-of-pipe buffers, and VMID 1's page
+tables share the 4 MiB below the PSP's region with the PSP's structures.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
@@ -299,7 +315,11 @@ against the trace:
    with commit `898fc6d9`, and the compute queue's three, rung through its doorbell,
    with `932da044`.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
-   tables.
+   tables. The first half, a VMID with page tables the driver writes and a queue that
+   runs in it and faults on an unmapped page, is written, not yet run on hardware; see
+   [Current behavior](#current-behavior). The second is the interface for them: a
+   device-neutral GPU interface and pinned system memory, below, which want a proposal
+   first.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
