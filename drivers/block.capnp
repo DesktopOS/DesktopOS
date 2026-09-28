@@ -3,8 +3,20 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 
 # The block device class: storage addressed in fixed-size blocks, with no notion of what is in them.
+# What a block device is, which says nothing about its contents. A partition reports its disk's.
+enum Medium {
+  unknown @0;
+
+  # Memory the boot loader filled, which is gone when the machine stops.
+  memory @1;
+  virtio @2;
+  ata @3;
+  usb @4;
+  nvme @5;
+}
+
 interface Block {
-  info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool);
+  info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium);
 
   # Bulk I/O transfers a pageset handle plus an offset. The returned count may be
   # short; retry the remainder as needed. Handles move with each request, so retain

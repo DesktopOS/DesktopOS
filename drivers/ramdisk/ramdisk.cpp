@@ -70,6 +70,7 @@ public:
     context.results().setBlockSize(kBlockSize);
     context.results().setBlockCount(blocks_);
     context.results().setReadOnly(false);
+    context.results().setMedium(::Medium::MEMORY);
     context.reply();
     co_return;
   }

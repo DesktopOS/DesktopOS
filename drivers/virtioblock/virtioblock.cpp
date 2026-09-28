@@ -395,6 +395,7 @@ public:
     context.results().setBlockSize(kBlockSize);
     context.results().setBlockCount(device_.capacity);
     context.results().setReadOnly(device_.readOnly);
+    context.results().setMedium(::Medium::VIRTIO);
     context.reply();
     co_return;
   }

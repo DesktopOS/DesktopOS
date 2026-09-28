@@ -459,6 +459,7 @@ public:
     context.results().setBlockSize(device_.blockSize);
     context.results().setBlockCount(device_.blockCount);
     context.results().setReadOnly(device_.readOnly);
+    context.results().setMedium(::Medium::USB);
     context.reply();
     co_return;
   }

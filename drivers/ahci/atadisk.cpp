@@ -153,6 +153,7 @@ public:
     context.results().setBlockSize(device_.blockSize);
     context.results().setBlockCount(device_.blockCount);
     context.results().setReadOnly(false);
+    context.results().setMedium(::Medium::ATA);
     context.reply();
     co_return;
   }

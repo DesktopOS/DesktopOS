@@ -134,6 +134,7 @@ struct Disk {
   uint32_t blockSize = 0;
   uint64_t blockCount = 0;
   bool readOnly = false;
+  ::Medium medium = ::Medium::UNKNOWN;
   bool active = true;
 };
 
@@ -155,6 +156,7 @@ public:
     context.results().setBlockSize(disk_.blockSize);
     context.results().setBlockCount(count_);
     context.results().setReadOnly(disk_.readOnly);
+    context.results().setMedium(disk_.medium);
     context.reply();
     co_return;
   }
@@ -441,6 +443,7 @@ private:
     disk->blockSize = described.results().getBlockSize();
     disk->blockCount = described.results().getBlockCount();
     disk->readOnly = described.results().getReadOnly();
+    disk->medium = described.results().getMedium();
 
     if (disk->blockSize == kRecordBlockSize) {
       auto buffer = base::PagesetRef::create(kBufferSize);
