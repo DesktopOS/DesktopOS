@@ -147,7 +147,9 @@ probe write read back.
 On the same machine this driver (commit `08a55e00`) had the PSP load all twelve
 images, still without programming either memory hub. With commit `e79a0d47` it then
 set up the MMHUB, started SDMA, and had it write a value and fill 64 KiB of the
-carve-out, every dword correct and both guards intact.
+carve-out, every dword correct and both guards intact. With commit `023bbd37` SDMA raised three
+traps through the IH's ring and MSI-X: three interrupts, three entries, nothing from
+any other source.
 
 In the trace amdgpu programmed both memory hubs and the interrupt ring before its
 first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
@@ -205,10 +207,9 @@ against the trace:
 3. **SDMA.** Done; see [Current behavior](#current-behavior). The ring test and the
    64 KiB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
    the MMHUB's system aperture rather than the GART amdgpu used.
-4. **Interrupts.** Written, not yet run on hardware; see
-   [Current behavior](#current-behavior). SDMA's trap is the first interrupt source,
-   so fences can wake waiters. If no trap arrives but the fence was written, the IH's
-   ring address space is the first suspect, since amdgpu's ring is in system memory.
+4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
+   each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,
+   with the IH's ring in the carve-out rather than system memory.
 5. **The graphics engines.** The GFXHUB set up like the MMHUB, the RLC started, and
    the graphics ring and one compute queue each completing an end-of-pipe fence.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
