@@ -145,7 +145,8 @@ void Context::release(Buffer *buffer) {
   buffers_.erase(found);
 }
 
-bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size) {
+bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size,
+                  uint64_t flags) {
   constexpr auto kPage = PageTables::kPageSize;
   if ((address % kPage) || (offset % kPage) || (size % kPage) || !size || (offset > buffer.size_) ||
       (size > buffer.size_ - offset)) {
@@ -157,11 +158,11 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
     auto pages = buffer.vram_;
     pages.physical += offset;
     pages.size = size;
-    mapped = tables_.map(address, pages, PageTables::kReadWrite);
+    mapped = tables_.map(address, pages, flags ? flags : PageTables::kReadWrite);
   } else {
     mapped = tables_.map(
         address, std::span<const uint64_t>(buffer.frames_).subspan(offset / kPage, size / kPage),
-        PageTables::kSystemReadWrite);
+        flags ? flags : PageTables::kSystemReadWrite);
   }
   if (mapped) {
     mappings_.push_back({address, size, &buffer});

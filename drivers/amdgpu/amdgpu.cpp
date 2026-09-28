@@ -151,6 +151,20 @@ constexpr uint64_t kProcessEopOffset = 0x11000;
 constexpr uint64_t kProcessSystemOffset = 0x20000;
 constexpr uint64_t kUnmappedOffset = 0x100000;
 
+// The ways the translation check maps a page of system memory for the queue to write a fence to,
+// one page each: as clients' memory is mapped, with the processor's cache as the kernel left it and
+// then with its lines flushed first, and as amdgpu maps its own GTT memory.
+struct SystemVariant {
+  const char *name;
+  uint64_t flags;
+  bool cleanFirst;
+};
+constexpr SystemVariant kSystemVariants[] = {
+    {"snooped NC, cache untouched", PageTables::kSystemReadWrite, false},
+    {"snooped NC, cache flushed first", PageTables::kSystemReadWrite, true},
+    {"snooped UC, cache flushed first", PageTables::kSystemUncachedReadWrite, true},
+};
+
 // What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
 
@@ -961,30 +975,58 @@ private:
       co_return;
     }
 
-    // A fence into system memory through the context's page tables: GTT pages mapped system and
-    // snooped, which the driver reads through a write-back mapping.
-    auto *system = systemBuffer_;
-    auto systemAddress = kProcessBase + kProcessSystemOffset;
-    auto endsBefore = translatedEndOfPipes_.count;
-    base::logInfo("Having the VMID 1 queue write a fence to system memory at GPU %llx.",
-                  static_cast<unsigned long long>(systemAddress));
-    base::logSync();
-    auto submitted = std::chrono::steady_clock::now();
-    auto systemValue = queue.signalAt(systemAddress);
-    auto arrived = co_await waitForMore(translatedEndOfPipes_, endsBefore);
-    auto landed = read32(system->cpu()) == systemValue;
-    if (!arrived || !landed) {
-      base::logError("The fence to system memory %s its interrupt, and %s.",
-                     arrived ? "raised" : "did not raise",
-                     landed ? "was written" : "was not written");
-      reportCompute(queue);
-      co_return;
+    // Fences into system memory through the context's page tables, one page per kSystemVariants
+    // entry. Each is read as it arrives, then again after the line is flushed, and if neither
+    // read finds it the page is searched, so a stale processor cache, a write elsewhere on the page
+    // and no write at all can be told apart.
+    for (size_t index = 0; index < std::size(kSystemVariants); ++index) {
+      const auto &variant = kSystemVariants[index];
+      auto offset = index * kPspPage;
+      auto *page = const_cast<uint8_t *>(systemBuffer_->cpu() + offset);
+      auto address = kProcessBase + kProcessSystemOffset + offset;
+      if (variant.cleanFirst) {
+        flushCpuCache(page, kPspPage);
+      }
+
+      auto endsBefore = translatedEndOfPipes_.count;
+      base::logInfo("Having the VMID 1 queue write a fence to system memory at GPU %llx (%s).",
+                    static_cast<unsigned long long>(address), variant.name);
+      base::logSync();
+      auto submitted = std::chrono::steady_clock::now();
+      auto value = queue.signalAt(address);
+      auto arrived = co_await waitForMore(translatedEndOfPipes_, endsBefore);
+      auto first = read32(page);
+      flushCpuCache(page, 64);
+      auto second = read32(page);
+      long found = -1;
+      for (size_t at = 0; (found < 0) && (at < kPspPage); at += 4) {
+        if (read32(page + at) == value) {
+          found = static_cast<long>(at);
+        }
+      }
+
+      auto landed = (first == value);
+      (landed ? base::logInfo
+              : base::logError)("  %s: interrupt %s; read %x, then %x after flushing the line, for "
+                                "fence %x; %s at offset "
+                                "%ld. Physical %llx, PTE %016llx.",
+                                variant.name, arrived ? "arrived" : "missing", first, second, value,
+                                (found >= 0) ? "found" : "not found", found,
+                                static_cast<unsigned long long>(systemBuffer_->physical(offset)),
+                                static_cast<unsigned long long>(context_->entry(address)));
+      if (arrived) {
+        base::logInfo("  The interrupt arrived %lld us after submission.",
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                 translatedEndOfPipes_.last - submitted)
+                                                 .count()));
+      }
     }
-    base::logInfo("The fence to system memory was written; its interrupt arrived %lld us after "
-                  "submission.",
-                  static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                             translatedEndOfPipes_.last - submitted)
-                                             .count()));
+    for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
+      dump(*reg);
+    }
+    auto systemFault = gfxHub_->lastFault();
+    base::logInfo("  GFXHUB fault status %08x at GPU %llx after the system memory fences.",
+                  systemFault.status, static_cast<unsigned long long>(systemFault.address));
 
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
     // no-retry fault and stalls the first MEC's firmware on the packet. Neither a dequeue request,
@@ -1073,6 +1115,17 @@ private:
     co_return counted.count != before;
   }
 
+  // Maps each page of the system memory buffer after kProcessSystemOffset with its variant's bits.
+  bool mapSystemVariants(Context &context) {
+    for (size_t index = 0; index < std::size(kSystemVariants); ++index) {
+      if (!context.map(kProcessBase + kProcessSystemOffset + index * kPspPage, *systemBuffer_,
+                       index * kPspPage, kPspPage, kSystemVariants[index].flags)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // The frame buffer memory to leave to firmware, as gmc_v9_0_get_vbios_fb_size and
   // amdgpu_gmc_get_vbios_allocations size it on Raven: the scanout's viewport at 4 bytes a pixel,
   // or all of kVgaAllocation if the display is in VGA mode, and never less than that.
@@ -1126,7 +1179,7 @@ private:
     auto *ring = context.allocate(Heap::kVram, kComputeRingSize);
     auto *writeback = context.allocate(Heap::kVram, kPspPage);
     auto *eop = context.allocate(Heap::kVram, ComputeQueue::kEopSize);
-    systemBuffer_ = context.allocate(Heap::kGtt, kPspPage);
+    systemBuffer_ = context.allocate(Heap::kGtt, std::size(kSystemVariants) * kPspPage);
     if (!ring || !writeback || !eop || !systemBuffer_) {
       base::logError("Not starting the VMID 1 queue: its buffers were not allocated.");
       return false;
@@ -1134,8 +1187,7 @@ private:
     if (!context.map(kProcessBase + kProcessRingOffset, *ring, 0, ring->size()) ||
         !context.map(kProcessBase + kProcessWritebackOffset, *writeback, 0, writeback->size()) ||
         !context.map(kProcessBase + kProcessEopOffset, *eop, 0, eop->size()) ||
-        !context.map(kProcessBase + kProcessSystemOffset, *systemBuffer_, 0,
-                     systemBuffer_->size())) {
+        !mapSystemVariants(context)) {
       base::logError("Not starting the VMID 1 queue: its page tables do not fit.");
       return false;
     }

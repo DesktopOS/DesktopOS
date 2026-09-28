@@ -137,17 +137,23 @@ in a translated address space. On binding it:
     system memory as a scatter pageset, which the kernel zeroes and keeps resident, each
     within a fixed per-context quota. It maps a second compute queue's ring, writeback
     page and end-of-pipe buffer from the heap at GPU `100000000`, and a page of system
-    memory after them. Frame buffer pages are mapped uncached; system pages are mapped
-    system and snooped, as amdgpu maps cached GTT memory, and the driver reads them
-    through a write-back mapping. The queue, on the same pipe with the next doorbell,
+    memory after them. Frame buffer pages are mapped uncached. System pages are mapped
+    system and snooped, and the driver reads them through a write-back mapping. The queue, on the same pipe with the next doorbell,
     runs in the context's VMID; its MQD stays in VMID 0. Before the context is set up,
     the driver starts a kernel
     interface queue where amdgpu puts it: on the second MEC's second pipe, with doorbell
     0, named to the RLC in `RLC_CP_SCHEDULERS`. The queue is checked with one polled
     fence, written with `WRITE_DATA`, as amdgpu fences its kernel interface queue; nothing
     else uses the queue yet. The VMID 1 queue writes three fences through translation,
-    one to the page of system memory, which the driver reads back, and then one to an
-    unmapped page in the same page table. VMID 1 allows retry faults, as
+    then one to each of three pages of system memory, then one to an unmapped page in
+    the same page table. The system pages differ in how they are mapped and cached:
+    MTYPE NC and snooped, as amdgpu maps clients' cached GTT memory, first with the
+    processor's cache as the kernel left the zeroed page and then with its lines flushed
+    first, and MTYPE UC and snooped, as amdgpu's GART maps its own GTT memory, flushed
+    first. For each, the driver logs what it read before and after flushing the line,
+    where on the page the fence was found if anywhere, and the page's physical address
+    and PTE. The kernel's cache maintenance calls do nothing on x86-64, so the driver
+    flushes lines with `CLFLUSH`, which needs no privilege. VMID 1 allows retry faults, as
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
     no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
     driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
@@ -327,6 +333,14 @@ Raven, amdgpu's recovery then falls back to a mode2 reset
 2. The kernel interface queue's first fence, a `RELEASE_MEM`, was fetched but never
 completed (commit `b4476c1b`); amdgpu fences that queue with `WRITE_DATA`, which worked.
 
+With commit `9b75e127`, the frame buffer heap started at 9 MiB, the minimum firmware
+keeps, so the scanout's viewport was smaller than that. The context took VMID 1 and four
+pages of tables from the heap, and the queue's three fences through heap memory
+arrived in 43, 38 and 38 us (test build, `keeplog=1`, 2026-09-28). Its fence to a
+system page mapped MTYPE NC and snooped raised its interrupt with no fault, and the
+queue went idle, but the driver's write-back mapping of the page did not read the
+fence value.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -372,13 +386,15 @@ against the trace:
    later step. The second half is the interface for them, which
    [gpu-proposal.md](../gpu-proposal.md) proposes: the existing `Gpu` interface as a
    device-neutral core, with this driver speaking Mesa's amdgpu native-context
-   protocol through it. Its phase 2, the frame buffer heap, contexts with their own
-   VMIDs and page tables, and system memory buffers, is written but has not yet run on
-   hardware.
-7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
-   winsys replacing its libdrm_amdgpu calls, as
-   [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
-   vkinfo and the Graphite test then run unchanged.
+   protocol through it. Its phase 2 ran on the laptop with commit `9b75e127`: the frame
+   buffer heap and a context with its own VMID and page tables worked, and a fence into
+   system memory raised its interrupt but was not read back (see
+   [Reference data](#reference-data)); a check telling the likely causes apart is written
+   but has not yet run.
+7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
+   native-context layer and a DesktopOS `vdrm` backend, as
+   [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then
+   run unchanged.
 8. **Presentation.** Render into the firmware framebuffer, which is in the
    carve-out, then flip by rewriting the display engine's surface address, without
    porting amdgpu's display core. Mode changes wait for a display driver.

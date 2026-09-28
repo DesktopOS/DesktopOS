@@ -38,9 +38,11 @@ public:
   static constexpr uint64_t kUncached = 3ull << 57;
   // A carve-out page, as this driver maps its own and its clients' frame buffer memory.
   static constexpr uint64_t kReadWrite = kValid | kExecutable | kReadable | kWritable | kUncached;
-  // A system memory page, snooped as amdgpu maps cached GTT memory.
+  // A system memory page, snooped as amdgpu maps cached GTT memory for clients: MTYPE NC.
   static constexpr uint64_t kSystemReadWrite =
       kValid | kSystem | kSnooped | kExecutable | kReadable | kWritable;
+  // The same but uncached, as amdgpu's GART maps its own GTT memory (gart_pte_flags).
+  static constexpr uint64_t kSystemUncachedReadWrite = kSystemReadWrite | kUncached;
   static constexpr size_t kPageSize = 4096;
 
   // Takes the root from `heap`, zeroed. valid() is false if the heap had no page.
@@ -65,6 +67,9 @@ public:
 
   // Clears the entries for `size` bytes from `address`. Pages never mapped are left alone.
   void unmap(uint64_t address, uint64_t size);
+
+  // The page table entry for `address`, or zero if no table covers it.
+  uint64_t lookup(uint64_t address);
 
   // Pages of the heap used for tables, the root included.
   size_t pagesUsed() const { return tables_.size(); }

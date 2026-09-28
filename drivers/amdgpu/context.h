@@ -44,6 +44,12 @@ public:
   size_t size() const { return size_; }
   volatile uint8_t *cpu() const { return cpu_; }
 
+  // The physical address of the page at `offset`.
+  uint64_t physical(uint64_t offset) const {
+    return (heap_ == Heap::kVram) ? vram_.physical + offset
+                                  : frames_[offset / 4096] + offset % 4096;
+  }
+
 private:
   friend class Context;
 
@@ -95,10 +101,16 @@ public:
   // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and frees it.
   void release(Buffer *buffer);
 
-  // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned. False if they are
-  // not, the range lies outside the buffer, or the heap has no room for tables. Takes effect for
-  // the GPU after flush().
-  bool map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size);
+  // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned, with the page table
+  // entry bits `flags`, or the heap's usual ones if zero (PageTables::kReadWrite for frame buffer
+  // memory, kSystemReadWrite for system memory). False if they are not aligned, the range lies
+  // outside the buffer, or the heap has no room for tables. Takes effect for the GPU after
+  // flush().
+  bool map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size,
+           uint64_t flags = 0);
+
+  // The page table entry mapping `address`, or zero.
+  uint64_t entry(uint64_t address) { return tables_.lookup(address); }
 
   // Clears `size` bytes of mappings from `address`, as mapped by map. Takes effect after flush().
   void unmap(uint64_t address, uint64_t size);

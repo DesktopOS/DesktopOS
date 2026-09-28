@@ -110,6 +110,11 @@ bool PageTables::map(uint64_t address, std::span<const uint64_t> frames, uint64_
   return true;
 }
 
+uint64_t PageTables::lookup(uint64_t address) {
+  auto *slot = entry(address, false);
+  return slot ? read64(slot) : 0;
+}
+
 void PageTables::unmap(uint64_t address, uint64_t size) {
   for (uint64_t offset = 0; offset < size; offset += kPageSize) {
     if (auto *slot = entry(address + offset, false)) {
