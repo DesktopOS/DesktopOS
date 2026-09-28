@@ -226,11 +226,10 @@ of its own, named with `home=`:
   ```
 
   This writes only what an empty volume uses and prints the identity, such as
-  `desktopfs:1b4e28ba-2fa1-11d2-883f-0016d3cca427`. The partition must be on a
-  disk with 512-byte logical sectors, which is the only kind whose partition
-  table Volumes reads, and behind a controller the system has a driver for:
-  SATA through AHCI, USB storage, or virtio. There is no NVMe driver yet; see
-  the [proposal for booting from the internal disk](../kernel/disk-boot-proposal.md).
+  `desktopfs:1b4e28ba-2fa1-11d2-883f-0016d3cca427`. Volumes reads partition
+  tables on disks with 512- to 4096-byte blocks, behind NVMe, SATA through AHCI,
+  USB storage or virtio. Booting from the internal disk is a
+  [proposal](../kernel/disk-boot-proposal.md).
 
 A network boot names either with `tools/netboot.py serve production
 --command-line "home=desktopfs:…"`; see

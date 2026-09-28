@@ -1,0 +1,1149 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   NVMe controller
+ *   Desktop Drivers
+ **********************************************************/
+#include <pci/pci.h>
+
+#include <algorithm>
+#include <atomic>
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/system/time.h>
+#include <base/timer.h>
+#include <base/vmar.h>
+#include <block.capnp.h>
+#include <block.rpc.h>
+#include <coroutine>
+#include <cstring>
+#include <deque>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <vector>
+
+// A PCI Express NVMe controller, serving one namespace as Block. See drivers/README.md.
+//
+// Register and structure layouts are from the NVM Express Base Specification 2.0 and the NVM
+// Command Set Specification 1.0; section numbers below refer to the base specification.
+namespace desktop::nvme {
+namespace {
+constexpr size_t kPageSize = 0x1000;
+
+// The pool the manifest requests, and its division. Every queue and the PRP lists are page aligned,
+// which the controller requires of a queue's base (3.3.1) and which keeps a PRP list inside one
+// page.
+constexpr size_t kDmaPoolSize = 1024 * 1024;
+constexpr size_t kAdminSubmissionOffset = 0x0000;
+constexpr size_t kAdminCompletionOffset = 0x1000;
+constexpr size_t kSubmissionOffset = 0x2000;
+constexpr size_t kCompletionOffset = 0x3000;
+constexpr size_t kIdentifyOffset = 0x4000;
+constexpr size_t kPrpListOffset = 0x5000;
+constexpr size_t kPayloadOffset = 0x8000;
+constexpr size_t kQueuePages = kPayloadOffset / kPageSize;
+
+// Queue depths. The admin queue carries only the commands bind issues, one at a time. The I/O queue
+// holds one entry per slot, and a queue of n entries holds at most n - 1 outstanding (3.3.1.5).
+constexpr uint16_t kAdminQueueSize = 16;
+constexpr uint16_t kQueueSize = 32;
+
+// How many transfers may be outstanding and how much each moves, as in VirtioBlock: file system
+// reads are page faults, which wait for a slot rather than being refused.
+constexpr size_t kMaxSlots = 8;
+constexpr size_t kSlotSize = 16 * kPageSize;
+constexpr size_t kPrpListSize = (kSlotSize / kPageSize) * sizeof(uint64_t);
+static_assert(kMaxSlots < kQueueSize);
+static_assert(kMaxSlots * kPrpListSize <= kPayloadOffset - kPrpListOffset);
+static_assert(kPageSize % kPrpListSize == 0);
+
+constexpr size_t kSubmissionEntrySize = 64;
+constexpr size_t kCompletionEntrySize = 16;
+static_assert(kQueueSize * kSubmissionEntrySize <= kPageSize);
+static_assert(kAdminQueueSize * kSubmissionEntrySize <= kPageSize);
+
+// How long a command may take before the controller is considered unresponsive: the five seconds
+// the AHCI and xHCI drivers allow. One watchdog looks at every outstanding command this often,
+// rather than a timer per command, so a command takes up to a second longer to be given up on.
+constexpr uint64_t kCommandTimeout = 5ull * 1000 * 1000;
+constexpr uint64_t kWatchdogPeriod = 1000 * 1000;
+
+// How often a wait for the controller's ready bit looks again.
+constexpr uint64_t kReadyPoll = 1000;
+
+// Controller registers (3.1.4).
+constexpr size_t kCapabilities = 0x00;
+constexpr size_t kVersion = 0x08;
+constexpr size_t kConfiguration = 0x14;
+constexpr size_t kStatus = 0x1c;
+constexpr size_t kAdminQueueAttributes = 0x24;
+constexpr size_t kAdminSubmissionQueue = 0x28;
+constexpr size_t kAdminCompletionQueue = 0x30;
+constexpr size_t kDoorbells = 0x1000;
+
+constexpr uint32_t kConfigurationEnable = 1u << 0;
+constexpr uint32_t kConfigurationSubmissionEntry = 6u << 16;
+constexpr uint32_t kConfigurationCompletionEntry = 4u << 20;
+constexpr uint32_t kStatusReady = 1u << 0;
+constexpr uint32_t kStatusFatal = 1u << 1;
+
+constexpr uint64_t kCapabilityNvmCommandSet = uint64_t{1} << 37;
+
+// Admin and NVM command opcodes.
+constexpr uint8_t kCreateSubmissionQueue = 0x01;
+constexpr uint8_t kCreateCompletionQueue = 0x05;
+constexpr uint8_t kIdentify = 0x06;
+constexpr uint8_t kSetFeatures = 0x09;
+constexpr uint8_t kFlush = 0x00;
+constexpr uint8_t kWrite = 0x01;
+constexpr uint8_t kRead = 0x02;
+
+constexpr uint32_t kIdentifyNamespace = 0x00;
+constexpr uint32_t kIdentifyController = 0x01;
+constexpr uint32_t kIdentifyActiveNamespaces = 0x02;
+constexpr uint32_t kFeatureQueueCount = 0x07;
+
+// The one I/O queue pair's identifier, and the interrupt vector its completions raise, which is the
+// admin queue's too: the driver programs one message.
+constexpr uint16_t kQueueId = 1;
+
+uint32_t read32(const volatile uint8_t *base, size_t offset) {
+  return *reinterpret_cast<const volatile uint32_t *>(base + offset);
+}
+
+// A 64-bit register as two halves, low first, which every controller must accept (3.1.4) and which
+// works on buses that split wider accesses.
+uint64_t read64(const volatile uint8_t *base, size_t offset) {
+  uint64_t low = read32(base, offset);
+  uint64_t high = read32(base, offset + 4);
+  return low | (high << 32);
+}
+
+void write32(volatile uint8_t *base, size_t offset, uint32_t value) {
+  *reinterpret_cast<volatile uint32_t *>(base + offset) = value;
+}
+
+void write64(volatile uint8_t *base, size_t offset, uint64_t value) {
+  write32(base, offset, static_cast<uint32_t>(value));
+  write32(base, offset + 4, static_cast<uint32_t>(value >> 32));
+}
+
+// A submission queue entry (4.2).
+struct Command {
+  uint32_t dword0;
+  uint32_t namespaceId;
+  uint64_t reserved;
+  uint64_t metadata;
+  uint64_t prp1;
+  uint64_t prp2;
+  uint32_t dword10;
+  uint32_t dword11;
+  uint32_t dword12;
+  uint32_t dword13;
+  uint32_t dword14;
+  uint32_t dword15;
+};
+static_assert(sizeof(Command) == kSubmissionEntrySize);
+
+// A completion queue entry (4.6). The phase bit is bit 0 of `status`; the status field is the rest.
+struct Completion {
+  uint32_t result;
+  uint32_t reserved;
+  uint16_t submissionHead;
+  uint16_t submissionId;
+  uint16_t commandId;
+  uint16_t status;
+};
+static_assert(sizeof(Completion) == kCompletionEntrySize);
+
+struct SubmissionQueue {
+  uint8_t *entries = nullptr;
+  uint64_t address = 0;
+  uint16_t size = 0;
+  uint16_t tail = 0;
+  volatile uint32_t *doorbell = nullptr;
+};
+
+struct CompletionQueue {
+  uint8_t *entries = nullptr;
+  uint64_t address = 0;
+  uint16_t size = 0;
+  uint16_t head = 0;
+
+  // What the phase bit of an entry the controller has written this pass reads as. The queue starts
+  // zeroed, so the first pass writes ones, and each wrap inverts it (3.3.3.2.1).
+  uint16_t phase = 1;
+  volatile uint32_t *doorbell = nullptr;
+};
+
+// One command's progress, which the issuing coroutine waits on.
+struct Pending {
+  bool busy = false;
+  bool issued = false;
+  bool done = false;
+  bool timedOut = false;
+
+  // Set when the issuer gave up on a command the controller still owns. The slot's memory stays
+  // reserved until the controller completes it, since the controller may still be writing there.
+  bool abandoned = false;
+
+  // When the watchdog gives up on it, in monotonic microseconds.
+  uint64_t deadline = 0;
+  uint16_t status = 0;
+  uint32_t result = 0;
+  std::coroutine_handle<> waiter;
+};
+
+class PendingAwaiter {
+public:
+  PendingAwaiter(Pending &pending, const bool &stopped) : pending_(pending), stopped_(stopped) {}
+  bool await_ready() const { return pending_.done || stopped_; }
+  void await_suspend(std::coroutine_handle<> waiter) { pending_.waiter = waiter; }
+  void await_resume() const {}
+
+private:
+  Pending &pending_;
+  const bool &stopped_;
+};
+
+// One transfer's share of the pool: its data buffer and the PRP list describing it.
+struct Slot {
+  Pending pending;
+  uint8_t *payload = nullptr;
+  uint64_t payloadAddress = 0;
+  uint64_t *prpList = nullptr;
+  uint64_t prpListAddress = 0;
+};
+
+constexpr size_t kNoSlot = ~size_t{0};
+
+uint64_t now() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds);
+  return seconds * 1000000 + nanoseconds / 1000;
+}
+
+// The caller's buffer, mapped for the duration of one transfer. The controller never sees it; this
+// is the other end of the copy through the pool.
+class Window {
+public:
+  Window(PagesetHandle handle, size_t extent, bool writable) {
+    auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+    base::PagesetRef pageset(handle, rounded);
+    vmar_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+    base_ = reinterpret_cast<uint8_t *>(vmar_.map(
+        pageset, rounded, writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
+        MemoryCache::kWriteBack, 0, vmar_.start()));
+  }
+
+  uint8_t *base() const { return base_; }
+
+private:
+  base::Vmar vmar_;
+  uint8_t *base_ = nullptr;
+};
+
+// An ASCII field of an identify structure, padded with spaces, as text.
+std::string identifyText(const uint8_t *at, size_t length) {
+  std::string text(reinterpret_cast<const char *>(at), length);
+  while (!text.empty() && ((text.back() == ' ') || (text.back() == '\0'))) {
+    text.pop_back();
+  }
+  return text;
+}
+
+class Controller;
+
+class SlotAwaiter {
+public:
+  explicit SlotAwaiter(Controller &controller) : controller_(controller) {}
+  bool await_ready();
+  void await_suspend(std::coroutine_handle<> handle);
+  size_t await_resume() const { return index_; }
+  void grant(size_t index);
+
+private:
+  Controller &controller_;
+  std::coroutine_handle<> handle_;
+  size_t index_ = kNoSlot;
+};
+
+class Controller;
+
+// What a caller that opens the disk gets.
+class BlockService : public rpc::Block::Service {
+public:
+  explicit BlockService(Controller &controller) : controller_(controller) {}
+
+  base::rpc::Handled info(InfoContext context) override;
+  base::rpc::Handled read(ReadContext context) override;
+  base::rpc::Handled write(WriteContext context) override;
+  base::rpc::Handled flush(FlushContext context) override;
+
+private:
+  Controller &controller_;
+};
+
+// The manager's side: one Block server per connecting caller.
+class DeviceServer : public rpc::DeviceProvider::Service {
+public:
+  DeviceServer(base::Executor &executor, Controller &controller)
+      : executor_(executor), service_(controller) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server =
+        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client, service_);
+    server->start();
+    callers_.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  BlockService service_;
+  std::vector<std::unique_ptr<rpc::Block::Server>> callers_;
+};
+
+// One controller, and the namespace it serves. The process drives every controller it is bound to,
+// each through one of these.
+class Controller {
+public:
+  explicit Controller(base::Executor &executor) : executor_(executor), devices_(executor, *this) {}
+
+  base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
+    auto description = context.params().getDevice();
+    name_ = description.getName().cStr();
+    configurationPages_ = base::Pageset(base::PagesetRef(
+        context.paramHandles.registers,
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    dma_ = base::Pageset(
+        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
+
+    if (!configurationPages_.valid() || !dma_.valid() || !told.valid() ||
+        (description.getDmaSize() != kDmaPoolSize)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    const char *reason = nullptr;
+    try {
+      pci_.probe(mapConfiguration(description));
+      if (!co_await attach(told, reason)) {
+        base::logDebug("Declining %s: %s.", name_.c_str(), reason);
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+
+      mapDma(description);
+      if (!co_await start(reason)) {
+        base::logError("Could not start %s: %s.", name_.c_str(), reason);
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    } catch (const std::exception &thrown) {
+      base::logError("Could not attach %s: %s.", name_.c_str(), thrown.what());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto pair = base::Channel::create();
+    provider_ = std::move(pair.first);
+    providerServer_ =
+        std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), devices_);
+    providerServer_->start();
+
+    base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes%s.",
+                  name_.c_str(), version_ >> 16, (version_ >> 8) & 0xff, model_.c_str(),
+                  namespaceId_, static_cast<unsigned long long>(capacity_), blockSize_,
+                  volatileCache_ ? ", write cache" : "");
+
+    context.handles.provider = pair.second.release();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled info(rpc::Block::Service::InfoContext context) {
+    context.results().setBlockSize(blockSize_);
+    context.results().setBlockCount(capacity_);
+    context.results().setReadOnly(false);
+    context.results().setMedium(::Medium::NVME);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(rpc::Block::Service::ReadContext context) {
+    return transfer(std::move(context), false);
+  }
+
+  base::rpc::Handled write(rpc::Block::Service::WriteContext context) {
+    return transfer(std::move(context), true);
+  }
+
+  // A controller without a volatile write cache has nothing to lose, so it is already flushed; one
+  // with a cache is sent Flush, which returns once what was written is durable.
+  base::rpc::Handled flush(rpc::Block::Service::FlushContext context) {
+    if (!volatileCache_) {
+      context.reply();
+      co_return;
+    }
+
+    auto index = co_await SlotAwaiter(*this);
+    if (index == kNoSlot) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    Command command{};
+    command.dword0 = kFlush;
+    command.namespaceId = namespaceId_;
+
+    auto status = co_await issueTransfer(index, command);
+    if (status != SystemCallError::kSuccess) {
+      base::logError("%s failed a flush.", name_.c_str());
+      context.fail(status);
+      co_return;
+    }
+
+    releaseSlot(index);
+    context.reply();
+    co_return;
+  }
+
+private:
+  friend class SlotAwaiter;
+
+  volatile uint8_t *mapConfiguration(::Device::Reader description) {
+    auto extent =
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
+    auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+    configurationMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+    auto mapped = configurationMapping_.map(
+        configurationPages_, rounded, MemoryPermissions::kReadWrite,
+        MemoryCache::kStrongUncacheable, 0, configurationMapping_.start());
+    return reinterpret_cast<volatile uint8_t *>(mapped) + description.getRegisterOffset();
+  }
+
+  void mapDma(::Device::Reader description) {
+    dmaMapping_ = base::Vmar::reserve(kCurrentAddressSpace, kDmaPoolSize);
+    pool_ = reinterpret_cast<uint8_t *>(
+        dmaMapping_.map(dma_, kDmaPoolSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack,
+                        0, dmaMapping_.start()));
+    poolAddress_ = description.getDmaAddress();
+  }
+
+  // The controller's registers, in the first base address register (3.1.4), and the message its
+  // queues signal completions with.
+  base::Async<bool> attach(base::Channel &told, const char *&reason) {
+    base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(transport);
+    transport.start();
+
+    constexpr unsigned kRegisterIndex = 0;
+    auto needed = pci_.neededRegisters() | (1u << kRegisterIndex);
+    for (unsigned bar = 0; bar < 6; ++bar) {
+      if (!(needed & (1u << bar))) {
+        continue;
+      }
+
+      auto request = manager.regionRequest();
+      request.setIndex(1 + bar);
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        reason = "a required base address register was not assigned";
+        transport.stop();
+        co_return false;
+      }
+
+      auto offset = static_cast<size_t>(response.results().getOffset());
+      auto extent = offset + static_cast<size_t>(response.results().getSize());
+      auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+      barPages_.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+      barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
+      auto mapped =
+          barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,
+                                  MemoryCache::kStrongUncacheable, 0, barMappings_.back().start());
+      bars_[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+    }
+
+    registers_ = bars_[kRegisterIndex];
+    if (!registers_) {
+      reason = "the base address register holding the controller's registers is absent";
+      transport.stop();
+      co_return false;
+    }
+
+    auto request = manager.messageInterruptRequest();
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      reason = "the function could not be given a message interrupt";
+      transport.stop();
+      co_return false;
+    }
+
+    interrupt_ = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+    if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
+                               reason)) {
+      transport.stop();
+      co_return false;
+    }
+
+    transport.stop();
+    co_return true;
+  }
+
+  // Waits for the ready bit to reach `ready`, for at most the time the controller declares.
+  base::Async<bool> waitReady(bool ready, const char *&reason) {
+    auto timer = base::Timer::create();
+    for (uint64_t waited = 0;; waited += kReadyPoll) {
+      auto status = read32(registers_, kStatus);
+      if (ready && (status & kStatusFatal)) {
+        reason = "the controller reported a fatal status while enabling";
+        co_return false;
+      }
+
+      if (((status & kStatusReady) != 0) == ready) {
+        co_return true;
+      }
+
+      if (waited >= readyTimeout_) {
+        reason = ready ? "the controller did not become ready" : "the controller did not stop";
+        co_return false;
+      }
+
+      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+  }
+
+  // Resets the controller, gives it the admin queues, identifies it and its namespace, and creates
+  // the one I/O queue pair (3.5.1).
+  base::Async<bool> start(const char *&reason) {
+    auto capabilities = read64(registers_, kCapabilities);
+    version_ = read32(registers_, kVersion);
+
+    if (!(capabilities & kCapabilityNvmCommandSet)) {
+      reason = "the controller does not support the NVM command set";
+      co_return false;
+    }
+
+    // Memory page size 4 KiB, the only one the pool is laid out for, which every controller
+    // supports unless its minimum is larger.
+    if ((capabilities >> 48) & 0xf) {
+      reason = "the controller's smallest memory page is larger than 4 KiB";
+      co_return false;
+    }
+
+    readyTimeout_ = std::max<uint64_t>((capabilities >> 24) & 0xff, 1) * 500 * 1000;
+    auto stride = size_t{4} << ((capabilities >> 32) & 0xf);
+    auto largest = static_cast<uint16_t>(capabilities & 0xffff) + 1u;
+
+    // Firmware may have left the controller enabled. Disabling it resets every queue.
+    if (read32(registers_, kConfiguration) & kConfigurationEnable) {
+      write32(registers_, kConfiguration, 0);
+    }
+    if (!co_await waitReady(false, reason)) {
+      co_return false;
+    }
+
+    memset(pool_, 0, kPayloadOffset);
+    setUp(adminSubmission_, kAdminSubmissionOffset, kAdminQueueSize, stride, 0);
+    setUp(adminCompletion_, kAdminCompletionOffset, kAdminQueueSize, stride, 0);
+
+    write32(registers_, kAdminQueueAttributes,
+            (uint32_t{kAdminQueueSize - 1u} << 16) | (kAdminQueueSize - 1u));
+    write64(registers_, kAdminSubmissionQueue, adminSubmission_.address);
+    write64(registers_, kAdminCompletionQueue, adminCompletion_.address);
+    write32(registers_, kConfiguration,
+            kConfigurationEnable | kConfigurationSubmissionEntry | kConfigurationCompletionEntry);
+    if (!co_await waitReady(true, reason)) {
+      co_return false;
+    }
+
+    // Completions arrive by interrupt from here on, admin ones included.
+    executor_.spawn(pump());
+    executor_.spawn(watchdog());
+
+    const auto *identify = pool_ + kIdentifyOffset;
+    Command command{};
+    command.dword0 = kIdentify;
+    command.dword10 = kIdentifyController;
+    if (!co_await admin(command, "identify the controller", reason)) {
+      co_return false;
+    }
+
+    model_ = identifyText(identify + 24, 40);
+    maximumTransfer_ = identify[77] ? (kPageSize << identify[77]) : 0;
+    volatileCache_ = identify[525] & 1;
+
+    // The first active namespace. A controller older than 1.1 cannot list them, and one that
+    // refuses is taken to have namespace 1, which is where a single-namespace device keeps it.
+    namespaceId_ = 1;
+    command = {};
+    command.dword0 = kIdentify;
+    command.dword10 = kIdentifyActiveNamespaces;
+    const char *ignored = nullptr;
+    if ((version_ >= 0x10100) && co_await admin(command, "list namespaces", ignored)) {
+      uint32_t first = 0;
+      memcpy(&first, identify, sizeof(first));
+      if (!first) {
+        reason = "the controller has no active namespace";
+        co_return false;
+      }
+      namespaceId_ = first;
+    }
+
+    command = {};
+    command.dword0 = kIdentify;
+    command.namespaceId = namespaceId_;
+    command.dword10 = kIdentifyNamespace;
+    if (!co_await admin(command, "identify the namespace", reason)) {
+      co_return false;
+    }
+
+    memcpy(&capacity_, identify, sizeof(capacity_));
+    auto format = identify[26] & 0xf;
+    uint32_t descriptor = 0;
+    memcpy(&descriptor, identify + 128 + 4 * format, sizeof(descriptor));
+    auto shift = (descriptor >> 16) & 0xff;
+
+    // Metadata changes where data lands in memory, and nothing here asks for it.
+    if (descriptor & 0xffff) {
+      reason = "the namespace is formatted with metadata";
+      co_return false;
+    }
+
+    if ((shift < 9) || (shift > 12) || !capacity_) {
+      reason = "the namespace's block size is not between 512 bytes and 4 KiB";
+      co_return false;
+    }
+    blockSize_ = 1u << shift;
+
+    // One queue pair, zero-based.
+    command = {};
+    command.dword0 = kSetFeatures;
+    command.dword10 = kFeatureQueueCount;
+    command.dword11 = 0;
+    if (!co_await admin(command, "request an I/O queue", reason)) {
+      co_return false;
+    }
+
+    auto size = static_cast<uint16_t>(std::min<unsigned>(kQueueSize, largest));
+    setUp(submission_, kSubmissionOffset, size, stride, kQueueId);
+    setUp(completion_, kCompletionOffset, size, stride, kQueueId);
+
+    // Physically contiguous, interrupts enabled on vector 0.
+    command = {};
+    command.dword0 = kCreateCompletionQueue;
+    command.prp1 = completion_.address;
+    command.dword10 = (uint32_t{size - 1u} << 16) | kQueueId;
+    command.dword11 = (1u << 1) | 1u;
+    if (!co_await admin(command, "create the completion queue", reason)) {
+      co_return false;
+    }
+
+    command = {};
+    command.dword0 = kCreateSubmissionQueue;
+    command.prp1 = submission_.address;
+    command.dword10 = (uint32_t{size - 1u} << 16) | kQueueId;
+    command.dword11 = (uint32_t{kQueueId} << 16) | 1u;
+    if (!co_await admin(command, "create the submission queue", reason)) {
+      co_return false;
+    }
+
+    auto slots =
+        std::min<size_t>({kMaxSlots, size - 1u, (kDmaPoolSize - kPayloadOffset) / kSlotSize});
+    slots_.resize(slots);
+    for (size_t index = 0; index < slots; ++index) {
+      auto &slot = slots_[index];
+      auto payload = kPayloadOffset + index * kSlotSize;
+      auto list = kPrpListOffset + index * kPrpListSize;
+      slot.payload = pool_ + payload;
+      slot.payloadAddress = poolAddress_ + payload;
+      slot.prpList = reinterpret_cast<uint64_t *>(pool_ + list);
+      slot.prpListAddress = poolAddress_ + list;
+    }
+
+    co_return true;
+  }
+
+  static_assert(kQueuePages * kPageSize == kPayloadOffset);
+
+  void setUp(SubmissionQueue &queue, size_t offset, uint16_t size, size_t stride, uint16_t id) {
+    queue.entries = pool_ + offset;
+    queue.address = poolAddress_ + offset;
+    queue.size = size;
+    queue.tail = 0;
+    queue.doorbell =
+        reinterpret_cast<volatile uint32_t *>(registers_ + kDoorbells + (2 * id) * stride);
+  }
+
+  void setUp(CompletionQueue &queue, size_t offset, uint16_t size, size_t stride, uint16_t id) {
+    queue.entries = pool_ + offset;
+    queue.address = poolAddress_ + offset;
+    queue.size = size;
+    queue.head = 0;
+    queue.phase = 1;
+    queue.doorbell =
+        reinterpret_cast<volatile uint32_t *>(registers_ + kDoorbells + (2 * id + 1) * stride);
+  }
+
+  // Places a command at the tail and tells the controller. The entry is written before the doorbell
+  // that hands it over, and nothing may be reordered across that.
+  void submit(SubmissionQueue &queue, const Command &command) {
+    memcpy(queue.entries + queue.tail * kSubmissionEntrySize, &command, sizeof(command));
+    queue.tail = static_cast<uint16_t>((queue.tail + 1) % queue.size);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    *queue.doorbell = queue.tail;
+  }
+
+  // Issues one admin command and waits for it. Only bind issues these, one at a time, so the admin
+  // queue has one command identifier in use.
+  base::Async<bool> admin(Command command, const char *what, const char *&reason) {
+    adminPending_ = {};
+    adminPending_.busy = true;
+    adminPending_.issued = true;
+    adminPending_.deadline = now() + kCommandTimeout;
+
+    // Identify writes its answer through PRP1; the other admin commands here ignore it.
+    command.prp1 = command.prp1 ? command.prp1 : poolAddress_ + kIdentifyOffset;
+    submit(adminSubmission_, command);
+
+    co_await PendingAwaiter(adminPending_, stopped_);
+
+    auto &pending = adminPending_;
+    if (stopped_ || pending.timedOut || pending.status) {
+      base::logDebug("%s could not %s: status %#x%s.", name_.c_str(), what, pending.status,
+                     pending.timedOut ? ", timed out" : "");
+      reason = pending.timedOut ? "an admin command timed out" : "an admin command failed";
+      co_return false;
+    }
+
+    co_return true;
+  }
+
+  // Issues a slot's command and waits for it. On success the caller still holds the slot; on any
+  // failure the slot has been released, or kept back while the controller still owns it.
+  base::Async<SystemCallError> issueTransfer(size_t index, Command command) {
+    auto &slot = slots_[index];
+    auto &pending = slot.pending;
+    pending.issued = true;
+    pending.done = false;
+    pending.timedOut = false;
+    pending.deadline = now() + kCommandTimeout;
+    command.dword0 |= static_cast<uint32_t>(index) << 16;
+    submit(submission_, command);
+
+    co_await PendingAwaiter(pending, stopped_);
+
+    if (stopped_) {
+      releaseSlot(index);
+      co_return SystemCallError::kCanceled;
+    }
+
+    if (pending.timedOut) {
+      base::logError("%s did not complete a command in %llu seconds.", name_.c_str(),
+                     static_cast<unsigned long long>(kCommandTimeout / 1000000));
+      pending.abandoned = true;
+      co_return SystemCallError::kUnexpected;
+    }
+
+    if (pending.status) {
+      base::logError("%s failed a command with status %#x.", name_.c_str(), pending.status);
+      releaseSlot(index);
+      co_return SystemCallError::kUnexpected;
+    }
+
+    co_return SystemCallError::kSuccess;
+  }
+
+  template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
+    auto block = context.params().getBlock();
+    auto count = context.params().getCount();
+    auto offset = context.params().getOffset();
+    auto buffer = context.paramHandles.buffer;
+    base::Pageset owned(base::PagesetRef(buffer, 0));
+
+    if (!count || !buffer.isValid()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if ((block >= capacity_) || (count > capacity_ - block)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    // At most one slot, and at most what the controller accepts in one command. A caller wanting
+    // more asks again from where the returned count leaves off.
+    auto most = kSlotSize;
+    if (maximumTransfer_ && (maximumTransfer_ < most)) {
+      most = maximumTransfer_;
+    }
+    count = std::min<uint32_t>(count, static_cast<uint32_t>(most / blockSize_));
+
+    auto index = co_await SlotAwaiter(*this);
+    if (index == kNoSlot) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto &slot = slots_[index];
+    auto length = static_cast<size_t>(count) * blockSize_;
+
+    try {
+      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
+      if (writing) {
+        memcpy(slot.payload, window.base() + offset, length);
+      }
+
+      // The buffer is contiguous, so its first page is PRP1 and the rest are either PRP2 itself or
+      // a list PRP2 points to (4.1.1).
+      Command command{};
+      command.dword0 = writing ? kWrite : kRead;
+      command.namespaceId = namespaceId_;
+      command.prp1 = slot.payloadAddress;
+      auto pages = (length + kPageSize - 1) / kPageSize;
+      if (pages == 2) {
+        command.prp2 = slot.payloadAddress + kPageSize;
+      } else if (pages > 2) {
+        for (size_t page = 1; page < pages; ++page) {
+          slot.prpList[page - 1] = slot.payloadAddress + page * kPageSize;
+        }
+        command.prp2 = slot.prpListAddress;
+      }
+      command.dword10 = static_cast<uint32_t>(block);
+      command.dword11 = static_cast<uint32_t>(block >> 32);
+      command.dword12 = count - 1;
+
+      auto status = co_await issueTransfer(index, command);
+      if (status != SystemCallError::kSuccess) {
+        base::logError("%s failed a %s of %u blocks at %llu.", name_.c_str(),
+                       writing ? "write" : "read", count, static_cast<unsigned long long>(block));
+        context.fail(status);
+        co_return;
+      }
+
+      if (!writing) {
+        memcpy(window.base() + offset, slot.payload, length);
+      }
+    } catch (const std::exception &thrown) {
+      base::logError("%s could not map the caller's buffer: %s.", name_.c_str(), thrown.what());
+      releaseSlot(index);
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    releaseSlot(index);
+    context.results().setTransferred(count);
+    context.reply();
+    co_return;
+  }
+
+  size_t takeSlot() {
+    for (size_t index = 0; index < slots_.size(); ++index) {
+      if (!slots_[index].pending.busy) {
+        slots_[index].pending = {};
+        slots_[index].pending.busy = true;
+        return index;
+      }
+    }
+    return kNoSlot;
+  }
+
+  // Hands a free slot straight to the longest waiter, so a transfer arriving in between cannot take
+  // the slot someone was woken for. See VirtioBlock's SlotAwaiter.
+  void releaseSlot(size_t index) {
+    auto &pending = slots_[index].pending;
+    pending = {};
+    pending.busy = true;
+
+    if (waiting_.empty()) {
+      pending.busy = false;
+      return;
+    }
+
+    auto *next = waiting_.front();
+    waiting_.pop_front();
+    next->grant(index);
+  }
+
+  void complete(Pending &pending) {
+    pending.done = true;
+    if (pending.waiter) {
+      auto waiter = pending.waiter;
+      pending.waiter = {};
+      executor_.ready(waiter);
+    }
+  }
+
+  // Gives up on every command past its deadline, waking its issuer.
+  base::Task watchdog() {
+    auto timer = base::Timer::create();
+    while (!stopped_) {
+      timer.set(kSystemCallTimerRelative, kWatchdogPeriod);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+
+      auto at = now();
+      auto expire = [&](Pending &pending) {
+        if (pending.issued && !pending.done && !pending.abandoned && (at >= pending.deadline)) {
+          pending.timedOut = true;
+          complete(pending);
+        }
+      };
+
+      expire(adminPending_);
+      for (auto &slot : slots_) {
+        expire(slot.pending);
+      }
+    }
+  }
+
+  // Takes every entry the controller has posted, then tells it how far it was read.
+  template <typename Apply> void drain(CompletionQueue &queue, Apply apply) {
+    auto advanced = false;
+    for (;;) {
+      const auto *entry = reinterpret_cast<const volatile Completion *>(
+          queue.entries + queue.head * kCompletionEntrySize);
+      uint16_t status = entry->status;
+      if ((status & 1) != queue.phase) {
+        break;
+      }
+
+      // The phase bit is written last, so the rest of the entry is read only after it.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      apply(static_cast<uint16_t>(entry->commandId), static_cast<uint16_t>(status >> 1),
+            static_cast<uint32_t>(entry->result));
+
+      if (++queue.head == queue.size) {
+        queue.head = 0;
+        queue.phase ^= 1;
+      }
+      advanced = true;
+    }
+
+    if (advanced) {
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      *queue.doorbell = queue.head;
+    }
+  }
+
+  // Delivers completions from both queues, which share the one vector.
+  base::Task pump() {
+    for (;;) {
+      auto status = co_await base::Awaitable(executor_, interrupt_);
+      if (status != SystemCallError::kSuccess) {
+        base::logWarning("Waiting for %s's interrupt failed with %ld.", name_.c_str(),
+                         static_cast<long>(status));
+        stop();
+        co_return;
+      }
+
+      drain(adminCompletion_, [this](uint16_t, uint16_t result, uint32_t value) {
+        if (adminPending_.issued && !adminPending_.done) {
+          adminPending_.status = result;
+          adminPending_.result = value;
+          complete(adminPending_);
+        }
+      });
+
+      // The I/O queue exists only once start() has created it, and the admin commands before that
+      // raise the same vector.
+      if (!completion_.entries) {
+        interrupt_.acknowledge();
+        continue;
+      }
+
+      drain(completion_, [this](uint16_t id, uint16_t result, uint32_t value) {
+        if (id >= slots_.size() || !slots_[id].pending.issued) {
+          base::logWarning("%s completed command %u, which is not outstanding.", name_.c_str(), id);
+          return;
+        }
+
+        auto &pending = slots_[id].pending;
+        if (pending.abandoned) {
+          releaseSlot(id);
+          return;
+        }
+
+        if (!pending.done) {
+          pending.status = result;
+          pending.result = value;
+          complete(pending);
+        }
+      });
+
+      interrupt_.acknowledge();
+    }
+  }
+
+  // Fails everything outstanding and everything to come, since nothing will deliver completions.
+  void stop() {
+    stopped_ = true;
+    for (auto &slot : slots_) {
+      if (slot.pending.waiter) {
+        complete(slot.pending);
+      }
+    }
+    if (adminPending_.waiter) {
+      complete(adminPending_);
+    }
+    while (!waiting_.empty()) {
+      auto *next = waiting_.front();
+      waiting_.pop_front();
+      next->grant(kNoSlot);
+    }
+  }
+
+  base::Executor &executor_;
+  std::string name_;
+  pci::Function pci_;
+  base::Pageset configurationPages_;
+  base::Vmar configurationMapping_;
+  std::vector<base::Pageset> barPages_;
+  std::vector<base::Vmar> barMappings_;
+  volatile uint8_t *bars_[6] = {};
+  volatile uint8_t *registers_ = nullptr;
+  base::Interrupt interrupt_;
+  base::Pageset dma_;
+  base::Vmar dmaMapping_;
+  uint8_t *pool_ = nullptr;
+  uint64_t poolAddress_ = 0;
+
+  uint32_t version_ = 0;
+  uint64_t readyTimeout_ = 0;
+  std::string model_;
+  uint32_t namespaceId_ = 0;
+  uint64_t capacity_ = 0;
+  uint32_t blockSize_ = 0;
+
+  // The most one command may move, from MDTS; zero means the controller sets no limit.
+  size_t maximumTransfer_ = 0;
+  bool volatileCache_ = false;
+
+  SubmissionQueue adminSubmission_;
+  CompletionQueue adminCompletion_;
+  Pending adminPending_;
+  SubmissionQueue submission_;
+  CompletionQueue completion_;
+
+  // Sized once in start() and never resized, since a transfer holds a reference to its own.
+  std::vector<Slot> slots_;
+  std::deque<SlotAwaiter *> waiting_;
+  bool stopped_ = false;
+
+  DeviceServer devices_;
+  base::Channel provider_;
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
+};
+
+base::rpc::Handled BlockService::info(InfoContext context) {
+  return controller_.info(std::move(context));
+}
+
+base::rpc::Handled BlockService::read(ReadContext context) {
+  return controller_.read(std::move(context));
+}
+
+base::rpc::Handled BlockService::write(WriteContext context) {
+  return controller_.write(std::move(context));
+}
+
+base::rpc::Handled BlockService::flush(FlushContext context) {
+  return controller_.flush(std::move(context));
+}
+
+bool SlotAwaiter::await_ready() {
+  if (controller_.stopped_) {
+    return true;
+  }
+  index_ = controller_.takeSlot();
+  return index_ != kNoSlot;
+}
+
+void SlotAwaiter::await_suspend(std::coroutine_handle<> handle) {
+  handle_ = handle;
+  controller_.waiting_.push_back(this);
+}
+
+void SlotAwaiter::grant(size_t index) {
+  index_ = index;
+  controller_.executor_.ready(handle_);
+}
+
+class Driver : public rpc::DriverProvider::Service {
+public:
+  explicit Driver(base::Executor &executor) : executor_(executor) {}
+
+  // Kept whether or not the bind succeeds, since a controller that got as far as starting its pump
+  // has a task referring to it.
+  base::rpc::Handled bind(BindContext context) override {
+    controllers_.push_back(std::make_unique<Controller>(executor_));
+    return controllers_.back()->bind(std::move(context));
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Controller>> controllers_;
+};
+
+class ProviderImplementation : public rpc::Provider::Service {
+public:
+  ProviderImplementation(base::Executor &executor, Driver &driver)
+      : executor_(executor), driver_(driver) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  Driver &driver_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace
+} // namespace desktop::nvme
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  desktop::nvme::Driver driver(executor);
+  desktop::nvme::ProviderImplementation answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run();
+
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

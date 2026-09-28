@@ -7,6 +7,7 @@ program_sources += {
   # different device classes to the Device Manager.
   'Ahci': files('ahci/ahci.cpp'),
   'AtaDisk': files('ahci/atadisk.cpp'),
+  'Nvme': files('nvme/nvme.cpp'),
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp'),
@@ -41,6 +42,7 @@ program_sources += {
 # bus-mastering driver that is not virtio.
 program_libraries += {
   'Ahci': ['pci'],
+  'Nvme': ['pci'],
   'Xhci': ['pci'],
   'VirtioEntropy': ['virtio'],
   'VirtioBlock': ['virtio'],
@@ -126,6 +128,7 @@ capnp_schemas += {
 program_schemas += {
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
+  'Nvme': ['device', 'block', 'service_registry', 'logger'],
   'PciBus': ['device', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
@@ -142,6 +145,7 @@ program_schemas += {
 service_programs += [
   'Ahci',
   'AtaDisk',
+  'Nvme',
   'PciBus',
   'Xhci',
   'UsbStorage',
@@ -158,6 +162,7 @@ service_programs += [
 service_manifests += files(
   'ahci/ahci.json',
   'ahci/atadisk.json',
+  'nvme/nvme.json',
   'pcibus/pcibus.json',
   'xhci/xhci.json',
   'usbstorage/usbstorage.json',

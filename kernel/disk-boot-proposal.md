@@ -10,33 +10,21 @@ This is a plan, not a description of the tree. What exists today is described in
   the system.
 - `tools/mkdesktopfs.py --uuid random` formats a partition in place, from Linux
   or macOS.
+- The [NVMe driver](../drivers/README.md#nvme) is in the boot archive, and Volumes
+  reads partition tables on disks with 512- to 4096-byte blocks. So a home on a
+  partition of the laptop's SSD, which it shares with Linux, works today.
 
-What remains is reaching the laptop's NVMe SSD, which it shares with Linux, and
-then booting from it.
+What remains is booting from that SSD.
 
-## 1. An NVMe driver
-
-`drivers/nvme`, bound to PCI class `01:08:02`: one admin queue pair and one I/O
-queue pair, MSI-X or MSI interrupts through the PCI bus library, and the Block
-interface with the `nvme` medium. QEMU's `-device nvme` tests it. It belongs in
-the `--hardware` device set on x86-64, where the SSD is what the laptop has.
-
-It belongs in the boot archive only once the system volume can be on the SSD
-(step 3). A home volume on it attaches after the rescan like any late volume.
-
-Volumes reads partition tables only on disks with 512-byte logical blocks. An
-NVMe namespace may be formatted with 4096-byte blocks, where the GPT header is at
-byte 4096, so that restriction has to go with this step.
-
-## 2. Unnamed volumes on internal disks
+## 1. Unnamed volumes on internal disks
 
 Every recognized volume is mounted under `/Volumes` as writable as its device
-allows. Once the SSD is reachable, that includes Linux's EFI system partition.
+allows. With the SSD reachable, that includes Linux's EFI system partition.
 **Open decision:** mount volumes read-only unless something names them (`home=`,
 or a later setting), or read-only only on non-removable media. Either needs the
 Block medium, which exists, and possibly a removable flag.
 
-## 3. Booting from the SSD
+## 2. Booting from the SSD
 
 - **The EFI system partition.** Share Linux's rather than add a second. The
   loader and its files go in `\EFI\DesktopOS\`, and the loader reads `Kernel`,
@@ -54,7 +42,7 @@ Block medium, which exists, and possibly a removable flag.
   An update is the same command. This matches formatting the home from Linux,
   and needs nothing new in the OS.
 
-## 4. Where the boot came from
+## 3. Where the boot came from
 
 With identical copies of the system volume on the SSD and on a stick, the
 namespace uses the first found. That could be the stick, so pulling the stick
@@ -69,3 +57,11 @@ would stop the system. The fix is for the loader to record where it booted from:
 
 This also lets the test suite learn whether there is a boot partition, instead of
 being told `bootvolume=none`.
+
+## 4. Telling drives the machine is stopping
+
+The Power service flushes every volume before stopping the machine, but no driver
+is told the machine is stopping. An NVMe drive therefore records each power-off
+as an unsafe shutdown. A driver stage in the Power service's ordered stop, after
+`flushing`, would let the NVMe driver send a normal shutdown notification
+(`CC.SHN`) and wait for `CSTS.SHST`.

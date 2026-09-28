@@ -1070,6 +1070,7 @@ boot_service_programs = [
   'PciBus',
   'Ahci',
   'AtaDisk',
+  'Nvme',
   'Xhci',
   'UsbStorage',
   'VirtioBlock',
@@ -1086,6 +1087,7 @@ boot_service_manifests = files(
   'drivers/pcibus/pcibus.json',
   'drivers/ahci/ahci.json',
   'drivers/ahci/atadisk.json',
+  'drivers/nvme/nvme.json',
   'drivers/xhci/xhci.json',
   'drivers/usbstorage/usbstorage.json',
   'drivers/virtioblock/virtioblock.json',
@@ -1781,10 +1783,11 @@ if machine == 'pc'
     'virtio-blk-pci,drive=data0',
   ]
 
-  # The same three on SATA, as a machine with a real disk has. q35 includes an ICH9 AHCI controller
-  # at 00:1f.2 whose six ports are `ide.0` onward, so unlike the virt board below no controller is
-  # added; the drives attach to the built-in one, and the firmware boots the first through its own
-  # AHCI driver.
+  # The same three as a machine with real disks has: the boot and data disks on SATA, and the system
+  # volume on NVMe, which is where a laptop keeps it. q35 includes an ICH9 AHCI controller at 00:1f.2
+  # whose six ports are `ide.0` onward, so unlike the virt board below no AHCI controller is added;
+  # the drives attach to the built-in one, and the firmware boots the first through its own AHCI
+  # driver.
   qemu_hardware_storage_args = [
     '-drive',
     'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
@@ -1793,7 +1796,7 @@ if machine == 'pc'
     '-drive',
     'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'ide-hd,drive=desktop0,bus=ide.1',
+    'nvme,drive=desktop0,serial=desktop0',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
@@ -1935,10 +1938,11 @@ else
     'virtio-blk-device,drive=data0',
   ]
 
-  # The same three on SATA. This board has no storage controller, so unlike q35 an AHCI controller
-  # is added: the same ICH9 part, on this machine's PCIe bus. Its MSI capability is what makes it
-  # usable here, since messages are the only interrupts a PCI function on this board can raise; pin
-  # routing would need tables neither firmware description provides.
+  # The same three as the PC: boot and data on SATA, the system volume on NVMe. This board has no
+  # storage controller, so unlike q35 an AHCI controller is added: the same ICH9 part, on this
+  # machine's PCIe bus. Its MSI capability is what makes it usable here, since messages are the only
+  # interrupts a PCI function on this board can raise; pin routing would need tables neither
+  # firmware description provides. The NVMe controller signals with MSI-X for the same reason.
   qemu_hardware_storage_args = [
     '-device',
     'ich9-ahci,id=ahci',
@@ -1949,7 +1953,7 @@ else
     '-drive',
     'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'ide-hd,drive=desktop0,bus=ahci.1',
+    'nvme,drive=desktop0,serial=desktop0',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',

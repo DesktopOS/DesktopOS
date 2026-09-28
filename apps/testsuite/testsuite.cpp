@@ -2988,6 +2988,7 @@ static int readBootArchive() {
       "/Desktop/Services/PciBus",
       "/Desktop/Services/Ahci",
       "/Desktop/Services/AtaDisk",
+      "/Desktop/Services/Nvme",
       "/Desktop/Services/Xhci",
       "/Desktop/Services/UsbStorage",
       "/Desktop/Services/VirtioBlock",
@@ -3011,6 +3012,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/ahci.json",
       "/Desktop/Manifests/Packages/atadisk.json",
+      "/Desktop/Manifests/Packages/nvme.json",
 #ifdef __x86_64__
       "/Desktop/Manifests/Packages/acpi.json",
       "/Desktop/Manifests/Packages/ramdisk.json",

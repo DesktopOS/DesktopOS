@@ -346,8 +346,9 @@ command queuing, power management and the packet command set are unsupported.
 Both QEMU machines have a second device set, which replaces virtio devices with
 emulations of real hardware so the drivers real machines need can be tested.
 `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it from the
-same build. Storage uses the four disk images on SATA behind an ICH9 AHCI controller
-instead of virtio-blk. On the PC, input uses the PS/2 keyboard and mouse on the
+same build. Storage uses real controllers instead of virtio-blk: the boot and data
+disks on SATA behind an ICH9 AHCI controller, and the system volume on an NVMe
+controller, where a laptop keeps it. On the PC, input uses the PS/2 keyboard and mouse on the
 machine's own 8042; the virtio set builds the machine with `i8042=off`, since the
 controller is built into a PC and disabling it is the only way to exclude it. This
 set also covers a relative pointer: the PS/2 mouse reports movement, while the
@@ -362,3 +363,32 @@ the UEFI display handoff without relying on a QEMU-specific display driver.
 
 There is no PCI rescan, general power management, legacy USB- or IDE-controller support
 or automatic driver restart/rebind policy.
+
+## NVMe
+
+[Nvme](nvme/nvme.cpp) handles `pci-class:01:08:02` and publishes Block directly: a
+controller's namespaces are not separate devices on a bus the way AHCI ports are.
+One process drives every controller it is bound to. For each it resets the
+controller, identifies it, and takes the first active namespace, or namespace 1 on
+a controller older than 1.1. It then creates one I/O queue pair beside the admin
+queue. Both queues signal the one message interrupt the PCI library programs, MSI-X
+or MSI. A namespace formatted with metadata, or with blocks outside 512 bytes to
+4 KiB, is declined.
+
+The Device Manager's 1 MiB pool holds the queues and eight 64 KiB transfer slots,
+each with its own PRP list. A transfer copies through a slot as VirtioBlock's does,
+limited to the slot and to the controller's MDTS. Up to eight are outstanding, and
+a transfer arriving when all are busy waits for one. `Block.flush` sends Flush when
+the controller reports a volatile write cache, and succeeds at once when it has
+none.
+
+A watchdog gives up on a command after five to six seconds. A slot whose command
+timed out stays reserved until the controller completes it, since the controller
+may still be writing to its buffer. Nothing aborts or resets a controller that
+stops answering.
+
+Further namespaces, more queues, interrupt coalescing, shutdown notification and
+power states are unsupported. The Power service flushes volumes before stopping
+the machine, so data reaches the drive, but no driver is told the machine is
+stopping and the drive records each power-off as an unsafe shutdown.
+
