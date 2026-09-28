@@ -76,4 +76,9 @@ struct Mount {
   # The stable identity the boot configuration uses for volumes. Not a display name; it does not
   # change when the label does.
   identifier @7 :Text;
+
+  # The digest a sealed volume claims, in hexadecimal, as the probe reported it; empty if the volume
+  # is not sealed. The system volume's is the seal the boot archive names, and another build's
+  # system volume has its own. See services/storage.md.
+  seal @8 :Text;
 }

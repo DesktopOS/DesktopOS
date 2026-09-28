@@ -294,6 +294,14 @@ program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['shutdown']
 
+# Copies the running build onto a disk it can boot from. Named sysinstall because toybox provides
+# install. It reads the seal from a boot archive, hence the archive reader.
+program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}
+program_schemas += {
+  'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'console', 'logger'],
+}
+app_programs += ['sysinstall']
+
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'console']}

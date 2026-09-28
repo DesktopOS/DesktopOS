@@ -1,123 +1,17 @@
-# Installing to the internal disk (proposal)
+# Booting from the internal disk: what remains (proposal)
 
-This is a plan, not a description of the tree. What exists today is described in
-[services/storage.md](../services/storage.md#the-system-and-home-volumes) and
-[boot.md](boot.md):
+This is a plan, not a description of the tree. A PC installs the build it is
+running onto an internal disk with `sysinstall` and boots from it; that is
+described in [boot.md](boot.md#installing-to-a-disk) and tested under QEMU by
+`tools/run.py test x86_64 --headless --install`. What follows is not done.
 
-- The system volume is chosen by its seal, preferring a RAM disk among
-  identical copies, and another build's is an ordinary volume.
-- `home=` names the home volume. Removing it withdraws `/Home` without stopping
-  the system.
-- `tools/mkdesktopfs.py --uuid random` formats a partition in place, from Linux
-  or macOS.
-- The [NVMe driver](../drivers/README.md#nvme) is in the boot archive, and Volumes
-  reads partition tables on disks with 512- to 4096-byte blocks. So a home on a
-  partition of the laptop's SSD, which it shares with Linux, works today.
-- Every recognized volume is mounted under `/Volumes` as writable as its device
-  allows, Linux's EFI system partition included. That is a decision, not a gap.
-- The EFI loader reads its files from its own directory (see
-  [boot.md](boot.md#the-pc)), so a copy in `\EFI\DesktopOS\` on a shared EFI
-  system partition reads its own `Kernel` and `Boot.img`.
-- `VolumeRegistry.describe` reports each partition's disk and GPT type, unique
-  GUID and name, and `VolumeRegistry.claim` takes a partition away from the VFS
-  and every other holder while it is rewritten; see
-  [block cache and removable media](../services/storage.md#block-cache-and-removable-media).
-  Any program can reach either; restricting raw access to a right is a separate
-  gap.
-- A desktopfs volume may be smaller than its partition; only a partition smaller
-  than the volume is refused (`DesktopFormat` in
-  [desktopformat.cpp](../services/desktopfs/desktopformat.cpp)).
+## On the laptop
 
-The goal: while network booted, run one command that copies the running build
-onto the SSD, so that the next boot comes from the SSD with no network. An update
-is the same command, run from a network boot of the newer build.
-
-## The installed layout
-
-- **The EFI system partition is Linux's.** The loader, `Kernel`, `Boot.img` and
-  `CommandLine.txt` go in `\EFI\DesktopOS\`. `\EFI\BOOT\BOOTX64.EFI` is the
-  firmware's fallback path, which Linux's own installation may be using, so the
-  installer leaves it alone unless told the disk is ours alone.
-- **System slots.** Two partitions of at least the system volume's size (64 MiB
-  today; 256 MiB each leaves room), created empty from Linux and given the GPT
-  partition name `DesktopOS System`:
-
-  ```sh
-  sudo sgdisk -n 0:0:+256M -c 0:"DesktopOS System" /dev/nvme0n1
-  ```
-
-  The seal already decides which volume is the system volume, so two builds'
-  volumes can sit side by side and `Boot.img` picks one. The installer writes the
-  slot that the installed `Boot.img` does *not* name, and changes the ESP last,
-  so the installed build keeps booting until the new one is complete. With one
-  slot the installer overwrites it, and the SSD cannot boot until it finishes;
-  recovering from that is another network boot.
-- **The home** stays the partition `home=` names today. The installer carries
-  the running command line over, so a network boot with a persistent home
-  installs a system that uses the same home.
-
-## Where the boot files come from
-
-A network boot serves its boot partition as a RAM disk mounted at `/Volumes/BOOT`
-(see [boot.md](boot.md#network-boot)). The installer finds the boot files by the
-seal rather than by a label: the FAT volume whose `\EFI\BOOT\Boot.img` names the
-seal of the running `/Desktop`. The same rule finds a stick's ESP when booted
-from a stick, so installing from a stick works too.
-
-## The installer
-
-`install`, a program in `/Desktop/Apps` beside the statistics utilities.
-
-```sh
-install --list
-install [--slot PARTUUID] [--command-line TEXT] [--removable] [--dry-run]
-```
-
-`--list` prints every partition: its disk, medium, size, GPT name and unique
-GUID, what is on it, and which is the running system volume, the home, an ESP, a
-slot, and which slot the installed `Boot.img` names.
-
-An install:
-
-1. **Finds its sources.** The running system volume is the source of the mount at
-   `/Desktop`. The boot files come from the FAT volume whose `Boot.img` names its
-   seal.
-2. **Chooses its targets.** The slot is `--slot`, else the `DesktopOS System`
-   partition the ESP's installed `Boot.img` does not name. The ESP is the one on
-   the slot's disk.
-3. **Refuses** a slot that is on a RAM disk, holds the running system volume or
-   the home, is smaller than the volume, or holds anything but nothing or a
-   sealed desktopfs volume.
-4. **Writes the slot.** It claims the slot, copies the volume's own block count
-   from its superblock, not the whole source partition, flushes, reads it back and
-   compares, and releases the claim.
-5. **Writes the ESP.** It writes `\EFI\DesktopOS.new\` with `BOOTX64.EFI`,
-   `Kernel`, `Boot.img`, and `CommandLine.txt` holding `--command-line` or else
-   the running command line (`systemCommandLine`), flushes, and reads it back.
-   Then it removes `\EFI\DesktopOS.old\`, renames `\EFI\DesktopOS\` to it, and
-   renames `\EFI\DesktopOS.new\` into place. FAT's rename refuses to replace, so
-   the directory swap is the smallest window available: a stop between the two
-   renames leaves no `\EFI\DesktopOS\`, the firmware moves on to its next boot
-   entry, and a network boot recovers. `--removable` also writes
-   `\EFI\BOOT\BOOTX64.EFI` and its files, for a disk nothing else boots from.
-6. **Says what is left:** the firmware boot entry, if none names
-   `\EFI\DesktopOS\BOOTX64.EFI`.
-
-`--dry-run` does steps 1 to 3 and prints what 4 and 5 would write.
-
-## The firmware boot entry
-
-The kernel does not call UEFI runtime services, so the installer cannot create a
-`Boot####` variable. Create it once from Linux:
-
-```sh
-sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
-  --loader '\EFI\DesktopOS\BOOTX64.EFI'
-```
-
-Every later install keeps that path, so the entry stays valid. The firmware's
-one-time boot menu can also select the file. Runtime variable services in the
-kernel would remove this step and are a separate piece of work.
+Nothing has installed to the laptop's SSD yet. Back up its EFI system partition
+from Linux first (`sudo dd if=/dev/nvme0n1p1 of=esp.img`): the FAT service has so
+far written only to volumes this tree made, and the install is its first write to
+a Linux-made FAT32 volume holding other systems' files, where it creates a long
+name (`DesktopOS`) and renames a directory.
 
 ## Where the boot came from
 
@@ -129,31 +23,23 @@ would stop the system. The fix is for the loader to record where it booted from:
   device path node, or nothing for a network boot.
 - The kernel publishes it.
 - The namespace prefers, in order: a RAM disk, then a copy on the disk the loader
-  came from, then anything else, using the partition identity `describe` reports.
+  came from, then anything else, using the partition identity
+  `VolumeRegistry.describe` reports.
 
 A network boot with the same build installed on the SSD needs none of this, since
 the RAM disk already wins.
 
-## Testing
+## Smaller gaps
 
-- **QEMU, two boots.** `tools/run.py --network` with a blank NVMe disk attached,
-  partitioned as the laptop's will be: an ESP and two slots. The first boot's
-  suite runs `install --removable`, since edk2's fresh variable store names no
-  boot entry, and stops. The second boot has no network and that disk alone, and
-  passes the suite. A third boot, installing again, checks that the other slot is
-  chosen and that the first still boots if the ESP is left unchanged.
-- **The suite** checks the refusals: a RAM-disk slot, the running system volume's
-  partition, and a slot too small.
-- **The laptop.** Back up the ESP from Linux first (`sudo dd if=/dev/nvme0n1p1
-  of=esp.img`). The FAT driver has so far written only to volumes this tree made;
-  this is its first write to a Linux-made FAT32 volume holding other systems'
-  files, and it has to create a long name (`DesktopOS`) and rename a directory
-  there.
-
-## Phases
-
-Each is tested and committed on its own.
-
-1. `install --list`, then the write path, and the two-boot QEMU test.
-2. The laptop: `efibootmgr`, an install, and a boot from the SSD.
-3. Where the boot came from.
+- **The firmware boot entry.** Runtime variable services in the kernel would let
+  `sysinstall` make the `Boot####` entry itself instead of leaving it to
+  `efibootmgr` from Linux.
+- **Raw access.** Any program can open or claim any partition through
+  `VolumeRegistry`. Restricting that to a right is separate work.
+- **A refused write kills the writer.** Files are written through mappings, so
+  when a file system refuses to write a page back, the program that wrote it takes
+  a page fault rather than an error from `write` or `fsync`. `sysinstall` met this
+  when an NVMe read timed out under it.
+- **Tests.** The two-boot test installs once. A third boot, installing again,
+  would check that the other slot is chosen and that the first build still boots
+  when the ESP is left unchanged.

@@ -120,6 +120,7 @@ public:
     std::string formatName;
     std::string label;
     std::string identifier;
+    std::string seal;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -371,6 +372,7 @@ public:
     system.formatName = systemFound.formatName;
     system.label = systemFound.label;
     system.identifier = systemFound.identifier;
+    system.seal = systemFound.seal;
     systemSource_ = systemName;
 
     // Everything else, including other copies of the system, is under /Volumes.
@@ -424,6 +426,7 @@ public:
       volumes.back().formatName = found.formatName;
       volumes.back().label = found.label;
       volumes.back().identifier = found.identifier;
+      volumes.back().seal = found.seal;
     }
 
     std::vector<Mounts::Point> roots;
@@ -529,6 +532,7 @@ public:
       answer[index].setReadOnly(point.readOnly);
       answer[index].setLabel(point.label.c_str());
       answer[index].setIdentifier(point.identifier.c_str());
+      answer[index].setSeal(point.seal.c_str());
 
       if (point.format < formats_.size()) {
         answer[index].setService(formats_[point.format]->service.c_str());
@@ -676,6 +680,7 @@ private:
     point.formatName = found.formatName;
     point.label = found.label;
     point.identifier = found.identifier;
+    point.seal = found.seal;
     volumes_->add(std::move(point));
 
     desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),

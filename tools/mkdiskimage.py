@@ -99,6 +99,15 @@ def main() -> int:
         metavar="IMAGE",
         help="a desktopfs image whose volume becomes a partition, in the order given",
     )
+    parser.add_argument(
+        "--empty",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("NAME", "SIZE"),
+        help="an empty partition of SIZE bytes with this GPT name, after the volumes, as a system slot is made"
+        " before anything is installed in it",
+    )
     parser.add_argument("--volume-offset", type=int, default=DEFAULT_VOLUME_OFFSET, help="(default: %(default)d)")
     parser.add_argument("--esp-size", type=int, default=DEFAULT_ESP_SIZE, help="(default: %(default)d)")
     parser.add_argument("--esp-label", default="BOOT")
@@ -153,6 +162,13 @@ def main() -> int:
             }
         )
         at += volume.size
+
+    for index, (name, size_text) in enumerate(options.empty):
+        at = align(at)
+        size = int(size_text)
+        partitions.append(Partition(at // SECTOR_SIZE, size // SECTOR_SIZE, GPT_TYPE_DATA, name, f"empty{index}"))
+        layout.append({"label": name, "kind": "empty", "offset": at, "size": size, "source": None, "sourceOffset": 0})
+        at += size
 
     # Room after the last partition for the backup header and array, rounded up to a whole megabyte.
     size = align(at + GPT_RESERVED_SECTORS * SECTOR_SIZE + SECTOR_SIZE)

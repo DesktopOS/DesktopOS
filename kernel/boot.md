@@ -9,8 +9,10 @@ requires rather than what is convenient under emulation.
 | Raspberry Pi | VideoCore | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
 | QEMU `virt` | QEMU's Linux loader | the same |
 
-The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. Booting
-from the PC's internal disk is a [proposal](disk-boot-proposal.md). Both ARM
+The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A PC
+can [install](#installing-to-a-disk) the build it is running onto an internal
+disk and boot from it; what remains of that work is a
+[proposal](disk-boot-proposal.md). Both ARM
 machines speak the arm64 Linux boot protocol, which is what the Pi's firmware
 produces from `config.txt`, so the path QEMU `virt` exercises every day is the
 path a Pi will take. Raspberry Pi bring-up itself is incomplete; see
@@ -212,6 +214,73 @@ persistent home instead, on a USB stick or a disk partition; see
 [a persistent home](../services/storage.md#a-persistent-home). A copy of the same
 build's system volume on an attached disk is not a conflict: the namespace uses
 the RAM disk and lists the other under `/Volumes`.
+
+### Installing to a disk
+
+`sysinstall` copies the running build onto a disk the PC can then boot from with
+no network: the system volume into a *system slot*, and the loader, kernel, boot
+archive and a command line into `\EFI\DesktopOS\` on the EFI system partition of
+the slot's disk. It is meant to be run from a network boot, whose boot partition
+supplies the files; an update is the same command, run from a network boot of the
+newer build. [`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is
+the program, and `sysinstall --help` lists its options.
+
+The disk is prepared once, from Linux when it is shared with Linux as the
+laptop's SSD is. A system slot is a GPT partition named `DesktopOS System`, at
+least as large as the system volume (64 MiB today), with anything or nothing in
+it; make two:
+
+```sh
+sudo sgdisk -n 0:0:+256M -c 0:"DesktopOS System" /dev/nvme0n1
+```
+
+The EFI system partition is the disk's own, shared with whatever else it boots.
+`\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
+so it is left alone unless `--removable` says the disk is ours alone. The firmware
+needs a boot entry naming the loader. The kernel does not call UEFI runtime
+services, so `sysinstall` cannot make one; make it once from Linux, and every
+later install keeps the path it names:
+
+```sh
+sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
+  --loader '\EFI\DesktopOS\BOOTX64.EFI'
+```
+
+`sysinstall --list` shows every partition, what it holds and which is the running
+system volume, the home, an EFI system partition or a slot, and writes nothing.
+An install:
+
+1. Takes the system volume from the mount at `/Desktop`, and the boot files from
+   the FAT volume whose `\EFI\BOOT\Boot.img` names that volume's seal: the boot
+   partition of a network boot, or a stick's.
+2. Chooses the slot the installed `\EFI\DesktopOS\Boot.img` does not name,
+   preferring an empty one, or the partition `--slot` names by its unique GUID.
+   The seal is what makes this safe: the installed archive names the volume in
+   the other slot, so the installed build keeps booting until the last step.
+3. Refuses a slot on a RAM disk, one holding the running system volume or the
+   home, one smaller than the volume, and one holding a recognized volume that is
+   not a sealed desktopfs volume unless `--force` is given.
+4. Claims the slot (see [VolumeRegistry.claim](../services/storage.md#block-cache-and-removable-media)),
+   copies the system volume's own length into it, flushes, reads it back and
+   compares.
+5. Writes `\EFI\DesktopOS.new\` with the three files and `CommandLine.txt`,
+   holding `--command-line` or else the running command line, so a network boot
+   naming a persistent home with `home=` installs a system using the same home.
+   Each file is flushed and read back. Then it moves `\EFI\DesktopOS\` aside and
+   renames the new directory into place. FAT's rename does not replace, so a stop
+   between the two renames leaves no `\EFI\DesktopOS\`; the firmware then moves
+   on to its next boot entry, and a network boot recovers.
+
+`--dry-run` stops after step 3 and says what it would write.
+
+`tools/run.py test x86_64 --headless --install` tests this in two boots. The
+first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
+system partition holding another system's file, and two empty slots); the suite
+runs `sysinstall --list`, `--dry-run`, a refusal and an install with
+`--removable`, since edk2's fresh variable store names no boot entry. The second
+boots that disk alone with the build's data volume, checks that `/Desktop` is the
+slot and that the other system's file is still there, and runs the whole suite.
+The first boot's console is kept as `install.log` in the build directory.
 
 ## The ARM boards
 

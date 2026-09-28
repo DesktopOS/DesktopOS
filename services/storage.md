@@ -230,8 +230,8 @@ of its own, named with `home=`:
   This writes only what an empty volume uses and prints the identity, such as
   `desktopfs:1b4e28ba-2fa1-11d2-883f-0016d3cca427`. Volumes reads partition
   tables on disks with 512- to 4096-byte blocks, behind NVMe, SATA through AHCI,
-  USB storage or virtio. Booting from the internal disk is a
-  [proposal](../kernel/disk-boot-proposal.md).
+  USB storage or virtio. A system on the internal disk is
+  [installed](../kernel/boot.md#installing-to-a-disk) from a network boot.
 
 A network boot names either with `tools/netboot.py serve production
 --command-line "home=desktopfs:…"`; see

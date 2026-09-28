@@ -430,6 +430,70 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
         return source.read().splitlines()
 
 
+# The disk tools/run.py --install installs onto, shaped as the laptop's SSD is for an install: an EFI system partition
+# holding a file of another system's, which the install must keep, and two empty system slots larger than the system
+# volume. See kernel/disk-boot-proposal.md.
+INSTALL_DISK = "Install.disk"
+INSTALL_SLOT_SIZE = 80 * 1024 * 1024
+
+
+def make_install_disk(directory: str) -> str:
+    """A blank Install.disk, made again for every run so each install starts from nothing."""
+    disk = os.path.join(directory, INSTALL_DISK)
+    with tempfile.NamedTemporaryFile(suffix=".efi") as other:
+        other.write(b"Another system's loader, which an install must leave alone.\n")
+        other.flush()
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(ROOT, "tools", "mkdiskimage.py"),
+                "--output",
+                disk,
+                "--esp-label",
+                "EFI",
+                "--esp-serial",
+                "45464920",
+                "--entry",
+                "/EFI/Other/Other.efi",
+                other.name,
+                "--empty",
+                "DesktopOS System",
+                str(INSTALL_SLOT_SIZE),
+                "--empty",
+                "DesktopOS System",
+                str(INSTALL_SLOT_SIZE),
+            ],
+            check=True,
+        )
+    return disk
+
+
+def install_drive(disk: str, boot: bool) -> list[str]:
+    """Install.disk as an NVMe drive, as the laptop's SSD is, and the firmware's first choice on the second boot."""
+    device = "nvme,drive=install0,serial=install0" + (",bootindex=0" if boot else "")
+    return ["-drive", f"if=none,format=raw,id=install0,file={disk}", "-device", device]
+
+
+def installed_command(directory: str, disk: str) -> list[str]:
+    """The second boot of --install: the build's usual machine, with Install.disk in place of the boot disk and the
+    system volume. The data volume stays, since the suite writes to it."""
+    command = qemu_command(directory, False)
+    kept = []
+    at = 0
+    while at < len(command):
+        option = command[at]
+        value = command[at + 1] if at + 1 < len(command) else ""
+        if option in ("-drive", "-device") and any(
+            name in value for name in ("id=boot0", "drive=boot0", "id=desktop0", "drive=desktop0")
+        ):
+            at += 2
+            continue
+        kept.append(option)
+        at += 1
+    at = kept.index("-m")
+    return kept[:at] + install_drive(disk, True) + kept[at:]
+
+
 def claim(directory: str):
     """Hold the build directory for one VM.
 
@@ -722,6 +786,13 @@ def main() -> int:
         " the same RAM disks as --ram-disk from there. What tools/netboot.py does for a physical PC",
     )
     parser.add_argument(
+        "--install",
+        action="store_true",
+        help="boot twice: over the network with a blank NVMe disk attached, where the suite installs this build onto"
+        " the disk with sysinstall, then from that disk alone. The first boot's console is kept in install.log."
+        " Test builds on the PC only",
+    )
+    parser.add_argument(
         "--screenshot",
         metavar="PATH",
         help="write what the guest is displaying when the run ends. The kernel console draws"
@@ -745,12 +816,22 @@ def main() -> int:
             " comes up. The headless test build plugs its own in, over QMP."
         )
 
+    if arguments.install and (
+        arguments.architecture != "x86_64"
+        or arguments.mode != "test"
+        or not arguments.headless
+        or arguments.hardware
+        or arguments.usb_image
+        or arguments.ram_disk
+    ):
+        raise SystemExit("--install is a headless PC test run of its own, and takes no other boot medium.")
+
     media = [
         medium
         for medium, chosen in (
             ("Desktop.usb", arguments.usb_image),
             ("RamDisk.disk", arguments.ram_disk),
-            ("Netboot.stamp", arguments.network),
+            ("Netboot.stamp", arguments.network or arguments.install),
         )
         if chosen
     ]
@@ -771,6 +852,9 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
+    if arguments.install:
+        install_disk = make_install_disk(directory)
+        command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
 
     line = arguments.command_line
 
@@ -790,6 +874,8 @@ def main() -> int:
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
+    if arguments.install:
+        line = (line + " installtest=write").strip()
 
     if arguments.memory:
         set_memory(command, arguments.memory)
@@ -819,6 +905,15 @@ def main() -> int:
                 result = interactive_utm(command, directory, runtime, private, environment)
             else:
                 result = run_qemu(command, directory, arguments, environment)
+
+            # The second boot takes its command line from what the first installed.
+            if arguments.install and result == 0:
+                os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
+                print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
+                second = installed_command(directory, install_disk)
+                if arguments.memory:
+                    set_memory(second, arguments.memory)
+                result = run_qemu([*second, "-display", "none"], directory, arguments, environment)
     finally:
         lock.close()
 

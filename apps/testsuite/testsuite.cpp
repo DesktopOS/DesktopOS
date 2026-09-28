@@ -15699,6 +15699,123 @@ static int useVolumeClaim() {
   return failures;
 }
 
+// Logs each line a program printed, so a headless run's console shows what it said.
+static void logOutput(const char *program, const std::string &output) {
+  size_t at = 0;
+  while (at < output.size()) {
+    auto end = output.find('\n', at);
+    if (end == std::string::npos) {
+      end = output.size();
+    }
+    desktop::base::logInfo("%s: %.*s", program, static_cast<int>(end - at), output.data() + at);
+    at = end + 1;
+  }
+}
+
+// The first boot of tools/run.py --install: a network boot with a blank disk attached, which
+// installs this build onto it and ends. The installed command line asks the second boot, from
+// that disk alone, to check where it came from; see useInstalledSystem.
+static int installSystem() {
+  int failures = 0;
+  long code = 0;
+  constexpr const char *kProgram = "/Desktop/Apps/sysinstall";
+
+  auto listed = runToybox({kProgram, "--list"}, code, failures);
+  logOutput("sysinstall --list", listed);
+  failures += code != 0;
+
+  auto dry = runToybox({kProgram, "--dry-run"}, code, failures);
+  logOutput("sysinstall --dry-run", dry);
+  failures += (code != 0) || (dry.find("Nothing was written") == std::string::npos);
+
+  // A partition that does not exist is refused, and so is the running system volume, which is a
+  // RAM disk here and has no GUID to name it by.
+  runToybox({kProgram, "--slot", "00000000-0000-0000-0000-000000000000"}, code, failures);
+  failures += code == 0;
+
+  auto line = desktop::base::commandLine();
+  auto at = line.find("installtest=write");
+  if (at == std::string::npos) {
+    return failures + 1;
+  }
+  line.replace(at, strlen("installtest=write"), "installtest=boot");
+
+  auto installed = runToybox({kProgram, "--removable", "--command-line", line}, code, failures);
+  logOutput("sysinstall", installed);
+  failures += code != 0;
+  return failures;
+}
+
+// The second boot of tools/run.py --install: the system volume is the slot the first boot wrote,
+// on the NVMe disk it installed to, and the EFI system partition kept the file standing in for
+// another system's.
+static desktop::base::Task installedCaller(desktop::base::Executor &executor,
+                                           desktop::rpc::VolumeRegistry::Client &volumes,
+                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
+  auto mounted = co_await vfs.mountsRequest().send();
+  std::string systemSource;
+  std::string espTarget;
+  if (mounted.ok()) {
+    for (auto mount : mounted.results().getMounts()) {
+      if (mount.getTarget() == "/Desktop") {
+        systemSource = mount.getSource().cStr();
+      } else if (mount.getLabel() == "EFI") {
+        espTarget = mount.getTarget().cStr();
+      }
+    }
+  }
+
+  auto request = volumes.describeRequest();
+  request.setName(systemSource.c_str());
+  auto described = co_await request.send();
+  if (!described.ok() || (described.results().getDescription().getMedium() != ::Medium::NVME) ||
+      (described.results().getDescription().getName() != "DesktopOS System")) {
+    desktop::base::logError("/Desktop is %s, not the slot the install wrote.",
+                            systemSource.c_str());
+    ++failures;
+  }
+
+  std::error_code error;
+  for (const auto *path : {"/EFI/Other/Other.efi", "/EFI/DesktopOS/Boot.img",
+                           "/EFI/DesktopOS/CommandLine.txt", "/EFI/BOOT/Kernel"}) {
+    if (espTarget.empty() || !std::filesystem::exists(espTarget + path, error)) {
+      desktop::base::logError("The EFI system partition has no %s.", path);
+      ++failures;
+    }
+  }
+
+  executor.stop();
+}
+
+static int useInstalledSystem() {
+  desktop::ChannelHandle volumesChannel;
+  desktop::ChannelHandle vfsChannel;
+  if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
+      openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client volumesTransport(executor, volumesChannel,
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(vfsTransport);
+  volumesTransport.start();
+  vfsTransport.start();
+  executor.spawn(installedCaller(executor, volumes, vfs, failures));
+  executor.run();
+
+  desktop::base::handleClose(volumesChannel);
+  desktop::base::handleClose(vfsChannel);
+  return failures;
+}
+
 static std::string usbMount(uint64_t *inode = nullptr) {
   auto directory = opendir("/Volumes");
   if (!directory) {
@@ -16383,6 +16500,8 @@ static int useUsbHotplug() {
   return failures;
 }
 
+static int finishSuite();
+
 int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--usb-stale-map")) {
     return usbStaleMappingChild();
@@ -16413,6 +16532,20 @@ int main(int argc, char *argv[], char *[]) {
 
   if (auto result = runTest("command line", useCommandLine)) {
     return result;
+  }
+
+  // tools/run.py --install boots twice: once to install, and once from what was installed.
+  auto install = bootOption("installtest", "");
+  if (install == "write") {
+    if (auto result = runTest("installSystem", installSystem)) {
+      return result;
+    }
+    return finishSuite();
+  }
+  if (install == "boot") {
+    if (auto result = runTest("useInstalledSystem", useInstalledSystem)) {
+      return result;
+    }
   }
 
   if (auto result = runTest("kept log", useKeptLog)) {
@@ -16817,6 +16950,11 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  return finishSuite();
+}
+
+// Ends a passing run the way the command line asked: stopping the machine, or starting a shell.
+static int finishSuite() {
   // Flush everything traced during the run. Kernel trace paths never flush, and a program's own
   // buffer drains only when full, so without this the last events would be lost when the machine
   // stops. In a production build a `trace` program would do this; here the suite is the only thing
