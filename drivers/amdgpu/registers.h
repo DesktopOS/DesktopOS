@@ -269,6 +269,22 @@ inline constexpr Register kGcCpCpfStatus{Block::kGc, 0, 0x0087, "CP_CPF_STATUS"}
 inline constexpr Register kGcScratchReg0{Block::kGc, 1, 0x2040, "SCRATCH_REG0"};
 inline constexpr Register kGcVgtIndexType{Block::kGc, 1, 0x2243, "VGT_INDEX_TYPE"};
 
+// Why the CP is stalled, the last packet header each of its engines read, and where each is in its
+// firmware, reported when the ring stops.
+inline constexpr Register kGcCpStalledStat1{Block::kGc, 0, 0x019d, "CP_STALLED_STAT1"};
+inline constexpr Register kGcCpStalledStat2{Block::kGc, 0, 0x019e, "CP_STALLED_STAT2"};
+inline constexpr Register kGcCpStalledStat3{Block::kGc, 0, 0x019c, "CP_STALLED_STAT3"};
+inline constexpr Register kGcCpPfpHeaderDump{Block::kGc, 0, 0x01a2, "CP_PFP_HEADER_DUMP"};
+inline constexpr Register kGcCpMeHeaderDump{Block::kGc, 0, 0x01a1, "CP_ME_HEADER_DUMP"};
+inline constexpr Register kGcCpCeHeaderDump{Block::kGc, 0, 0x01a4, "CP_CE_HEADER_DUMP"};
+inline constexpr Register kGcCpPfpInstrPntr{Block::kGc, 0, 0x01a5, "CP_PFP_INSTR_PNTR"};
+inline constexpr Register kGcCpMeInstrPntr{Block::kGc, 0, 0x01a6, "CP_ME_INSTR_PNTR"};
+inline constexpr Register kGcCpCeInstrPntr{Block::kGc, 0, 0x01a7, "CP_CE_INSTR_PNTR"};
+inline constexpr Register kGcGrbmStatusSe0{Block::kGc, 0, 0x0005, "GRBM_STATUS_SE0"};
+inline constexpr Register kGcRlcStat{Block::kGc, 1, 0x4c04, "RLC_STAT"};
+inline constexpr Register kGcRlcSafeMode{Block::kGc, 1, 0x4c05, "RLC_SAFE_MODE"};
+inline constexpr Register kGcRlcGpmThreadEnable{Block::kGc, 1, 0x4c45, "RLC_GPM_THREAD_ENABLE"};
+
 inline constexpr uint32_t kGrbmReadTimeoutMask = 0x000000ff;
 inline constexpr uint32_t kGrbmIndexBroadcast = 0xe0000000;
 inline constexpr uint32_t kGrbmIndexFirstShaderArray = 0x40000000;
@@ -539,6 +555,7 @@ inline constexpr uint16_t kGetDriverIfVersion = 0x03;
 inline constexpr uint16_t kGetMinGfxclkFrequency = 0x2c;
 inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;
+inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 
 inline constexpr uint32_t kResultOk = 0x01;
 inline constexpr uint32_t kResultFailed = 0xff;

@@ -40,6 +40,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <unistd.h>
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
@@ -836,6 +837,26 @@ private:
       return false;
     }
 
+    // smu10_init_power_gate_state, which amdgpu's power management runs before the graphics
+    // engines start: the SMU hands graphics power gating to the RLC, setting PWR_MISC_CNTL_STATUS
+    // and RLC_PG_CNTL. The RLC's restart below expects that; without it, the CP stalled in the
+    // clear state with a register request pending (RSMU_RQ_PENDING).
+    base::logInfo("Handing graphics power gating to the RLC (SetGfxCGPG).");
+    for (const auto *reg : {&kGcRlcPgCntl, &kPwrMiscCntlStatus}) {
+      dump(*reg);
+    }
+    base::logSync();
+    Smu smu(mmio_);
+    auto gating = smu.send(smu10::kSetGfxCgpg, 1);
+    if (!gating.ok()) {
+      base::logError("The SMU answered SetGfxCGPG with %s (%x).", Smu::describe(gating.response),
+                     gating.response);
+      return false;
+    }
+    for (const auto *reg : {&kGcRlcPgCntl, &kPwrMiscCntlStatus}) {
+      dump(*reg);
+    }
+
     auto memory = frameBuffer();
     base::logInfo("Enabling the GFXHUB's system aperture.");
     base::logSync();
@@ -910,14 +931,26 @@ private:
     return true;
   }
 
+  // The ring's pointers and the CP's, RLC's and GRBM's state, sampled twice 10 ms apart so a slow
+  // ring can be told from a stopped one, then the GFXHUB's last fault.
   void reportGraphics(const Graphics &gfx) const {
-    base::logError("  read pointer %llx (written back %llx), write pointer %llx",
-                   static_cast<unsigned long long>(gfx.readPointer()),
-                   static_cast<unsigned long long>(gfx.writtenBackReadPointer()),
-                   static_cast<unsigned long long>(gfx.writePointer()));
+    for (unsigned sample = 1; sample <= 2; ++sample) {
+      base::logError("  Sample %u: read pointer %llx (written back %llx), write pointer %llx",
+                     sample, static_cast<unsigned long long>(gfx.readPointer()),
+                     static_cast<unsigned long long>(gfx.writtenBackReadPointer()),
+                     static_cast<unsigned long long>(gfx.writePointer()));
+      for (const auto *reg :
+           {&kGrbmStatus, &kGrbmStatus2, &kGcGrbmStatusSe0, &kGcCpStat, &kGcCpBusyStat,
+            &kGcCpCpfStatus, &kGcCpStalledStat1, &kGcCpStalledStat2, &kGcCpStalledStat3,
+            &kGcCpPfpHeaderDump, &kGcCpMeHeaderDump, &kGcCpCeHeaderDump, &kGcCpPfpInstrPntr,
+            &kGcCpMeInstrPntr, &kGcCpCeInstrPntr}) {
+        dump(*reg);
+      }
+      usleep(10000);
+    }
     for (const auto *reg :
-         {&kGrbmStatus, &kGrbmStatus2, &kGcCpStat, &kGcCpBusyStat, &kGcCpCpfStatus, &kCpMeCntl,
-          &kRlcCntl, &kGcRlcGpmStat, &kGcRlcPgCntl, &kGcScratchReg0}) {
+         {&kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kGcRlcStat, &kGcRlcSafeMode, &kGcRlcGpmStat,
+          &kGcRlcGpmThreadEnable, &kGcRlcPgCntl, &kPwrMiscCntlStatus, &kGcScratchReg0}) {
       dump(*reg);
     }
     auto fault = gfxHub_->lastFault();

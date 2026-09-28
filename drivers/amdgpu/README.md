@@ -85,6 +85,8 @@ takes its end-of-pipe interrupts. On binding it:
     first sixteen only.
 13. Once SDMA's traps have arrived, starts the graphics engines in `gfx_v9_0_hw_init`'s
     order ([gfx.cpp](gfx.cpp)), calling `logSync` before each step:
+    - `SetGfxCGPG(1)` sent to the SMU, as amdgpu's `smu10_init_power_gate_state` does,
+      handing graphics power gating to the RLC;
     - the GFXHUB's VMID 0, set up as the MMHUB's was;
     - amdgpu's golden graphics settings, the GRBM read timeout and VMID 0's shader
       memory configuration;
@@ -93,7 +95,7 @@ takes its end-of-pipe interrupts. On binding it:
       machine, the CE, PFP, ME, MEC and MEC2 jump tables, the power-gating delays and
       the load balancing amdgpu enables on Raven, and started. Firmware leaves
       graphics power gating on (`RLC_PG_CNTL` 1), so the RLC may need all of it once
-      running; the driver leaves gating as firmware set it;
+      running; the driver leaves gating as the SMU set it;
     - the CP halted, a 16 KiB `CP_RB0` ring started without a doorbell, the CE, PFP
       and ME unhalted, and the clear state submitted as `gfx_v9_0_cp_gfx_start` does.
       The compute micro engines stay halted, so amdgpu's kernel interface queue and
@@ -103,7 +105,8 @@ takes its end-of-pipe interrupts. On binding it:
     `SCRATCH_REG0`, enables the CP's end-of-pipe interrupt and its privileged-register,
     privileged-instruction and bad-opcode interrupts, and has the ring write three
     `RELEASE_MEM` fences, each raising an end-of-pipe interrupt, checked as SDMA's
-    traps are. A failure logs the ring's pointers, the CP's and RLC's status and the
+    traps are. A failure logs the ring's pointers and the CP's stall, header and
+    instruction-pointer registers twice, 10 ms apart, then the RLC's status and the
     GFXHUB's last fault. Raven2 is refused, since its RLC also needs a save/restore
     list the driver does not build.
 
@@ -209,14 +212,18 @@ amdgpu set up the IH's ring 0 before its first PSP command: 256 KiB at bus addre
 snooped, read pointer re-arm, write pointer writeback and overflow detection), with its
 read pointer doorbell on, and `INTERRUPT_CNTL` left `00000000`.
 
-amdgpu started the graphics engines before SDMA, the reverse of this driver. It found
-the RLC running (`RLC_CNTL` 1) once the PSP had loaded it, with graphics power gating
-enabled (`RLC_PG_CNTL` 1) and the RLC controlling it (`PWR_MISC_CNTL_STATUS` 5). It
-stopped the RLC, gave it a 904-dword clear-state buffer at GPU `f4009fa000` and jump
-tables at `f4009c0000`, and restarted it. It then set up its kernel interface queue on
-the second MEC before the graphics ring, which it placed in the GART (`CP_RB0_BASE`
-`000024b0`, 8 KiB, `CP_RB0_CNTL` `0000080a`), and unhalted both. Its first graphics ring
-test, writing `SCRATCH_REG0`, took about 60 polls.
+amdgpu started the graphics engines before SDMA, the reverse of this driver. Its power
+management had already sent the SMU `SetGfxCGPG(1)` (trace line 955). It found the RLC
+running (`RLC_CNTL` 1) once the PSP had loaded it, with graphics power gating enabled
+(`RLC_PG_CNTL` 1) and the RLC controlling it (`PWR_MISC_CNTL_STATUS` 5). Without that
+message, this driver (commit `4560ac37`) read 0 and 4 there, and after its RLC restart,
+which set the PWR bit itself, the CP stopped 0x98 dwords into the clear state, with its
+CE parsing packets and `GRBM_STATUS` reporting `RSMU_RQ_PENDING`. It stopped the RLC,
+gave it a 904-dword clear-state buffer at GPU `f4009fa000` and jump tables at
+`f4009c0000`, and restarted it. It then set up its kernel interface queue on the second
+MEC before the graphics ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8
+KiB, `CP_RB0_CNTL` `0000080a`), and unhalted both. Its first graphics ring test, writing
+`SCRATCH_REG0`, took about 60 polls.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
