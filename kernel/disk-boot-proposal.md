@@ -15,6 +15,9 @@ This is a plan, not a description of the tree. What exists today is described in
   partition of the laptop's SSD, which it shares with Linux, works today.
 - Every recognized volume is mounted under `/Volumes` as writable as its device
   allows, Linux's EFI system partition included. That is a decision, not a gap.
+- The EFI loader reads its files from its own directory (see
+  [boot.md](boot.md#the-pc)), so a copy in `\EFI\DesktopOS\` on a shared EFI
+  system partition reads its own `Kernel` and `Boot.img`.
 - A desktopfs volume may be smaller than its partition; only a partition smaller
   than the volume is refused (`DesktopFormat` in
   [desktopformat.cpp](../services/desktopfs/desktopformat.cpp)).
@@ -67,20 +70,6 @@ stick's ESP when booted from a stick, so installing from a stick works too.
 Handing the files from the loader to the kernel was the alternative. It needs
 new `BootInfo` fields, a kernel device and a service to serve them, and the loader
 would have to keep the kernel's file as well as placing it.
-
-## The loader reads files beside itself
-
-The loader reads `Kernel`, `Boot.img`, `CommandLine.txt`, `RamDisk0.img` to
-`RamDisk3.img` and writes `BootLog.txt` in the directory of its own image, from
-`EFI_LOADED_IMAGE_PROTOCOL.FilePath`, rather than from `\Desktop\System\`. A
-network boot already works this way, taking the boot file's directory from the
-DHCP reply. So `\EFI\DesktopOS\BOOTX64.EFI` reads `\EFI\DesktopOS\Kernel`, and a
-stick's `\EFI\BOOT\BOOTX64.EFI` reads `\EFI\BOOT\Kernel`.
-
-This moves the files on sticks and `Boot.disk`: `mkfatimage` invocations in
-[meson.build](../meson.build), the `mcopy` path in `tools/run.py`,
-`tools/deploy.py`, and the command-line and kept-log documentation. A stick
-written before must be rewritten.
 
 ## Volumes: partition identity and exclusive access
 
@@ -191,12 +180,9 @@ the RAM disk already wins.
 
 Each is tested and committed on its own.
 
-1. The loader reads files beside itself; sticks, `Boot.disk`, `run.py` and
-   `deploy.py` follow. The suite on both device sets, `--ram-disk` and
-   `--network`.
-2. `VolumeRegistry.describe` reports partition identity, and `claim` withdraws a
+1. `VolumeRegistry.describe` reports partition identity, and `claim` withdraws a
    partition while held. Suite tests for both.
-3. `ninja netboot` serves the boot partition as `RamDisk2.img`.
-4. `install --list`, then the write path, and the two-boot QEMU test.
-5. The laptop: `efibootmgr`, an install, and a boot from the SSD.
-6. Where the boot came from.
+2. `ninja netboot` serves the boot partition as `RamDisk2.img`.
+3. `install --list`, then the write path, and the two-boot QEMU test.
+4. The laptop: `efibootmgr`, an install, and a boot from the SSD.
+5. Where the boot came from.

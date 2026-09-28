@@ -67,7 +67,7 @@ MONITOR_PORTS = {
 BOOT_PARTITION_OFFSET = 1024 * 1024
 
 # Where the EFI loader reads the kernel command line on the boot volume. See kernel/machine/pc/efi/loader.cpp.
-COMMAND_LINE_PATH = "::/Desktop/System/CommandLine.txt"
+COMMAND_LINE_PATH = "::/EFI/BOOT/CommandLine.txt"
 
 
 # Lines the guest prints to request something only the emulator can do, in the order it prints them. Each is matched

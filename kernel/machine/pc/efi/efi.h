@@ -225,6 +225,20 @@ struct LoadedImageProtocol {
   void *unusedUnload;
 };
 
+// A device path is a sequence of these headers, each followed by its own data and `length` bytes
+// long in all, ending with a node of type kEndDevicePath. The length is unaligned.
+struct DevicePathNode {
+  uint8_t type;
+  uint8_t subType;
+  uint8_t length[2];
+};
+
+constexpr uint8_t kMediaDevicePath = 4;
+constexpr uint8_t kEndDevicePath = 0x7f;
+
+// A media node naming a file by a NUL-terminated UCS-2 path. A path may be split across several.
+constexpr uint8_t kFilePathSubType = 4;
+
 constexpr uint64_t kFileModeRead = 1;
 constexpr uint64_t kFileModeWrite = 2;
 constexpr uint64_t kFileModeCreate = uint64_t{1} << 63;

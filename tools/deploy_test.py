@@ -317,8 +317,8 @@ class EspFilesTest(unittest.TestCase):
         """They share BootInfo, so a stick carrying one of each from different builds will not boot."""
         paths = [image for image, _ in deploy.ESP_FILES]
         self.assertIn("EFI/BOOT/BOOTX64.EFI", paths)
-        self.assertIn("Desktop/System/Kernel", paths)
-        self.assertIn("Desktop/System/Boot.img", paths)
+        self.assertIn("EFI/BOOT/Kernel", paths)
+        self.assertIn("EFI/BOOT/Boot.img", paths)
 
     def test_the_paths_are_within_the_volume(self) -> None:
         """They are joined onto a mount point, so a leading separator would escape it."""
@@ -413,14 +413,14 @@ class PutTest(unittest.TestCase):
 
     def test_a_file_is_written_under_directories_it_needs(self) -> None:
         with tempfile.TemporaryDirectory() as point:
-            deploy.put(point, "Desktop/System/Kernel", b"kernel")
-            self.assertEqual((Path(point) / "Desktop/System/Kernel").read_bytes(), b"kernel")
+            deploy.put(point, "EFI/BOOT/Kernel", b"kernel")
+            self.assertEqual((Path(point) / "EFI/BOOT/Kernel").read_bytes(), b"kernel")
 
     def test_an_existing_file_is_replaced_whole(self) -> None:
         with tempfile.TemporaryDirectory() as point:
-            deploy.put(point, "Desktop/System/Kernel", b"a longer previous kernel")
-            deploy.put(point, "Desktop/System/Kernel", b"kernel")
-            self.assertEqual((Path(point) / "Desktop/System/Kernel").read_bytes(), b"kernel")
+            deploy.put(point, "EFI/BOOT/Kernel", b"a longer previous kernel")
+            deploy.put(point, "EFI/BOOT/Kernel", b"kernel")
+            self.assertEqual((Path(point) / "EFI/BOOT/Kernel").read_bytes(), b"kernel")
 
     def test_the_sidecar_macos_leaves_beside_it_is_removed(self) -> None:
         """A FAT volume keeps the attribute macOS puts on every file written to it in a ._ file."""

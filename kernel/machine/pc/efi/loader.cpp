@@ -35,30 +35,31 @@ constexpr uint64_t kPageSize = 0x1000;
 // first access to it. See kernel/arch/x86_64/boot_tables.cpp.
 constexpr uint64_t kBootInfoAddressLimit = 0x40000000;
 
-// Paths on the EFI system partition, written by the boot_disk target in the root meson.build. Over
-// the network only the leaf names are used; see readNetworkFile.
-constexpr const char16_t *kKernelPath = u"\\Desktop\\System\\Kernel";
-constexpr const char16_t *kArchivePath = u"\\Desktop\\System\\Boot.img";
-constexpr const char16_t *kCommandLinePath = u"\\Desktop\\System\\CommandLine.txt";
+// The loader's files, by leaf name in the directory the loader itself came from: \EFI\BOOT\ on a
+// stick or the build's boot disk, \EFI\DesktopOS\ when installed beside another system, or the
+// boot file's directory on a network boot server. See kernel/boot.md.
+constexpr const char16_t *kKernelName = u"Kernel";
+constexpr const char16_t *kArchiveName = u"Boot.img";
+constexpr const char16_t *kCommandLineName = u"CommandLine.txt";
 
 // Disk images to place in memory, loaded in order until one is absent. Neither boot disk the build
 // makes for QEMU carries them; the RAM disk and network media do. See kernel/boot.md.
-constexpr const char16_t *kRamDiskPaths[] = {
-    u"\\Desktop\\System\\RamDisk0.img",
-    u"\\Desktop\\System\\RamDisk1.img",
-    u"\\Desktop\\System\\RamDisk2.img",
-    u"\\Desktop\\System\\RamDisk3.img",
+constexpr const char16_t *kRamDiskNames[] = {
+    u"RamDisk0.img",
+    u"RamDisk1.img",
+    u"RamDisk2.img",
+    u"RamDisk3.img",
 };
-static_assert(sizeof(kRamDiskPaths) / sizeof(kRamDiskPaths[0]) ==
+static_assert(sizeof(kRamDiskNames) / sizeof(kRamDiskNames[0]) ==
               kernel::boot::kBootInfoMaxRamDisks);
 
 // The block size drivers/ramdisk serves, which every image the build makes is a multiple of.
 constexpr uint64_t kRamDiskBlockSize = 512;
 
 // The loader's own log, for machines with no other way to see it. Written before exiting boot
-// services; read by removing the drive and mounting it (the EFI system partition is FAT).
-// tools/deploy.py reads it back.
-constexpr const char16_t *kBootLogPath = u"\\Desktop\\System\\BootLog.txt";
+// services, beside the loader's other files; read by removing the drive and mounting it (the EFI
+// system partition is FAT). tools/deploy.py reads it back.
+constexpr const char16_t *kBootLogName = u"BootLog.txt";
 
 // QEMU's debug console, where the kernel's own output goes (see kernel/machine/pc/debugcon.cpp).
 // Writing to it is harmless on machines without the port, so it remains usable after boot services
@@ -177,10 +178,10 @@ void recordNumber(uint64_t value) {
 
 // Writes the log to the boot volume. Called last so everything has been recorded, and before
 // ExitBootServices, after which there is no file system.
-void writeBootLog(FileProtocol *root) {
+void writeBootLog(FileProtocol *directory) {
   FileProtocol *file = nullptr;
-  if (root->open(root, &file, kBootLogPath, kFileModeRead | kFileModeWrite | kFileModeCreate, 0) !=
-      kSuccess) {
+  if (directory->open(directory, &file, kBootLogName,
+                      kFileModeRead | kFileModeWrite | kFileModeCreate, 0) != kSuccess) {
     debug("boot: could not open the boot log");
     return;
   }
@@ -209,8 +210,9 @@ void writeBootLog(FileProtocol *root) {
 // it over the network, the TFTP server that sent it. Either way a file is read whole into boot
 // services memory, which the caller frees once it has placed the contents.
 struct Medium {
-  // The EFI system partition. Null when booted over the network.
-  FileProtocol *root = nullptr;
+  // The directory on the EFI system partition that the loader was loaded from. Null when booted
+  // over the network.
+  FileProtocol *folder = nullptr;
 
   // The network boot's TFTP client, the server that sent this loader, and the directory the loader
   // was in on that server, with a trailing slash unless it is the root.
@@ -258,9 +260,9 @@ void *allocateFor(uint64_t size) {
   return buffer;
 }
 
-void *readVolumeFile(FileProtocol *root, const char16_t *path, uint64_t &size) {
+void *readVolumeFile(FileProtocol *folder, const char16_t *name, uint64_t &size) {
   FileProtocol *file = nullptr;
-  if (root->open(root, &file, path, kFileModeRead, 0) != kSuccess) {
+  if (folder->open(folder, &file, name, kFileModeRead, 0) != kSuccess) {
     return nullptr;
   }
 
@@ -341,16 +343,9 @@ void *readFirmwareTftp(Medium &medium, const uint8_t *name, uint64_t &size) {
   return contents;
 }
 
-// Over the network, files are named by their leaf alone, in the directory the loader came from:
-// \Desktop\System\Kernel is Kernel. tools/netboot.py stages them that way.
-void *readNetworkFile(Medium &medium, const char16_t *path, uint64_t &size) {
-  const char16_t *leaf = path;
-  for (const char16_t *at = path; *at; ++at) {
-    if (*at == u'\\') {
-      leaf = at + 1;
-    }
-  }
-
+// Over the network, files are named in the directory the loader came from on the server.
+// tools/netboot.py stages them there.
+void *readNetworkFile(Medium &medium, const char16_t *leaf, uint64_t &size) {
   uint8_t name[256];
   uint64_t used = 0;
   for (uint64_t at = 0; at < medium.directoryLength; ++at) {
@@ -422,10 +417,10 @@ void sendBootLog(Medium &medium) {
   }
 }
 
-// Reads a file whole, or returns null if the medium has none by that name.
-void *readFile(Medium &medium, const char16_t *path, uint64_t &size) {
-  return medium.root ? readVolumeFile(medium.root, path, size)
-                     : readNetworkFile(medium, path, size);
+// Reads a file beside the loader whole, or returns null if the medium has none by that name.
+void *readFile(Medium &medium, const char16_t *name, uint64_t &size) {
+  return medium.folder ? readVolumeFile(medium.folder, name, size)
+                       : readNetworkFile(medium, name, size);
 }
 
 // The DHCP reply that named this loader, which also names the server and directory it came from.
@@ -480,6 +475,64 @@ bool serverAddress(const PxePacket &packet, IpAddress &server) {
   return true;
 }
 
+// Room for the loader's directory on its volume, which is two or three short names in practice.
+constexpr uint64_t kMaxDirectoryLength = 256;
+
+// The directory of the loader's own file on its volume, such as \EFI\BOOT, from the file path the
+// firmware loaded it by: every file-path node of the device path, in order, since firmware may
+// split one path across several. The volume's root when there is none, or when it names no
+// directory.
+void loaderDirectory(const void *filePath, char16_t (&into)[kMaxDirectoryLength]) {
+  uint64_t used = 0;
+  const auto *node = static_cast<const uint8_t *>(filePath);
+  while (node) {
+    // Read by bytes, since nodes are not aligned.
+    DevicePathNode header{node[0], node[1], {node[2], node[3]}};
+    uint64_t length = header.length[0] | uint64_t{header.length[1]} << 8;
+    if (header.type == kEndDevicePath || length < sizeof(header)) {
+      break;
+    }
+
+    if (header.type == kMediaDevicePath && header.subType == kFilePathSubType) {
+      const auto *text = node + sizeof(header);
+      for (uint64_t at = 0; at + 1 < length - sizeof(header); at += 2) {
+        auto unit = static_cast<char16_t>(text[at] | text[at + 1] << 8);
+        if (!unit) {
+          break;
+        }
+
+        // A node continuing a path may or may not begin with a separator, and some firmware
+        // writes forward slashes.
+        if (unit == u'/') {
+          unit = u'\\';
+        }
+        if (at == 0 && unit != u'\\' && used && into[used - 1] != u'\\' &&
+            used < kMaxDirectoryLength - 1) {
+          into[used++] = u'\\';
+        }
+        if (used >= kMaxDirectoryLength - 1) {
+          fail(u"the path this loader was loaded from is too long", "boot: loader path too long");
+        }
+        into[used++] = unit;
+      }
+    }
+
+    node += length;
+  }
+
+  // Up to, not including, the last separator; the root keeps its own.
+  while (used && into[used - 1] != u'\\') {
+    --used;
+  }
+  if (used > 1) {
+    --used;
+  }
+  if (!used) {
+    into[used++] = u'\\';
+  }
+  into[used] = 0;
+}
+
 // Where this loader came from, which holds everything else it needs: the EFI system partition it
 // was loaded from, or the network boot server that sent it. A machine may have several of either;
 // the one that started this loader is the intended one.
@@ -494,8 +547,18 @@ Medium openBootMedium(Handle image) {
   SimpleFileSystemProtocol *filesystem = nullptr;
   if (Boot->handleProtocol(loaded->deviceHandle, &kSimpleFileSystemProtocol,
                            reinterpret_cast<void **>(&filesystem)) == kSuccess) {
-    if (filesystem->openVolume(filesystem, &medium.root) != kSuccess) {
+    FileProtocol *root = nullptr;
+    if (filesystem->openVolume(filesystem, &root) != kSuccess) {
       fail(u"cannot open the boot volume", "boot: OpenVolume failed");
+    }
+
+    char16_t directory[kMaxDirectoryLength];
+    loaderDirectory(loaded->filePath, directory);
+    auto opened = root->open(root, &medium.folder, directory, kFileModeRead, 0);
+    root->close(root);
+    if (opened != kSuccess) {
+      fail(u"cannot open the directory this loader is in",
+           "boot: cannot open the loader's directory");
     }
 
     return medium;
@@ -1040,7 +1103,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   auto medium = openBootMedium(image);
 
   uint64_t kernelSize = 0;
-  auto *kernelImage = readFile(medium, kKernelPath, kernelSize);
+  auto *kernelImage = readFile(medium, kKernelName, kernelSize);
   if (!kernelImage) {
     fail(u"there is no kernel on the boot medium", "boot: cannot open the kernel");
   }
@@ -1049,7 +1112,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   Boot->freePool(kernelImage);
   debugHex("boot: kernel entry", entry);
 
-  auto *archiveContents = readFile(medium, kArchivePath, info->archiveSize);
+  auto *archiveContents = readFile(medium, kArchiveName, info->archiveSize);
   if (!archiveContents) {
     fail(u"there is no boot archive on the boot medium", "boot: cannot open the boot archive");
   }
@@ -1066,9 +1129,9 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   Boot->freePool(archiveContents);
   debugHex("boot: boot archive", archive);
 
-  for (auto *path : kRamDiskPaths) {
+  for (auto *name : kRamDiskNames) {
     uint64_t size = 0;
-    auto *contents = readFile(medium, path, size);
+    auto *contents = readFile(medium, name, size);
     if (!contents) {
       break;
     }
@@ -1078,7 +1141,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
 
   // Optional; absent or empty means the log level and trace mask the build was configured with.
   uint64_t commandLineSize = 0;
-  if (auto *commandLine = readFile(medium, kCommandLinePath, commandLineSize)) {
+  if (auto *commandLine = readFile(medium, kCommandLineName, commandLineSize)) {
     if (commandLineSize > sizeof(info->commandLine) - 1) {
       commandLineSize = sizeof(info->commandLine) - 1;
     }
@@ -1124,9 +1187,9 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
 
   // Written last so everything has been recorded, and here because there is no file system or
   // network after ExitBootServices. A network boot sends it to the server instead.
-  if (medium.root) {
-    writeBootLog(medium.root);
-    medium.root->close(medium.root);
+  if (medium.folder) {
+    writeBootLog(medium.folder);
+    medium.folder->close(medium.folder);
   } else {
     sendBootLog(medium);
   }

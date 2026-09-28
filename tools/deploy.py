@@ -60,15 +60,15 @@ from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, pr
 # hardware without a debug port is a black screen. So `update` always copies both.
 ESP_FILES = (
     ("EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI"),
-    ("Desktop/System/Kernel", os.path.join("kernel", "Kernel")),
-    ("Desktop/System/Boot.img", "Boot.img"),
+    ("EFI/BOOT/Kernel", os.path.join("kernel", "Kernel")),
+    ("EFI/BOOT/Boot.img", "Boot.img"),
 )
 
-COMMAND_LINE_PATH = "Desktop/System/CommandLine.txt"
+COMMAND_LINE_PATH = "EFI/BOOT/CommandLine.txt"
 
 # Where the EFI loader records what it found. A machine whose debug port decodes nothing has no other way to report it;
 # see kernel/machine/pc/efi/loader.cpp.
-BOOT_LOG_PATH = "Desktop/System/BootLog.txt"
+BOOT_LOG_PATH = "EFI/BOOT/BootLog.txt"
 
 # Where the Logger keeps the system's log, on the data volume, and the previous boot's. See services/output.md.
 SYSTEM_LOG_PATH = "/Logs/System.log"

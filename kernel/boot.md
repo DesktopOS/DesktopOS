@@ -42,14 +42,19 @@ a PE32+ application compiled for `x86_64-unknown-windows-msvc` and linked with
 it, [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h).
 
 `tools/mkfatimage.py` writes it to `\EFI\BOOT\BOOTX64.EFI` on an EFI system
-partition, beside `\Desktop\System\Kernel` and `\Desktop\System\Boot.img`. The disk
+partition, beside `\EFI\BOOT\Kernel` and `\EFI\BOOT\Boot.img`. The disk
 carries a GUID partition table -- a protective master boot record, a header and
 entry array at each end -- because that is what a UEFI machine expects of a disk
 it is asked to boot, so the image tested under QEMU is the image that would boot
 a real one. The firmware runs the removable-media path because a fresh variable
 store names no boot entry.
 
-The loader reads those two files off the volume it was itself loaded from, places
+The loader reads its files from the directory it was itself loaded from, which it
+takes from the file path in its `EFI_LOADED_IMAGE_PROTOCOL`: `\EFI\BOOT\` on the
+build's disks and sticks, and whatever directory a firmware boot entry names, so a
+copy in `\EFI\DesktopOS\` on an EFI system partition shared with another system
+reads `\EFI\DesktopOS\Kernel`. A [network boot](#network-boot) does the same in
+the boot file's directory on the server. The loader places
 the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in a
 `BootInfo`, leaves boot services and enters the kernel with the block's physical
 address in `rdi`.
@@ -105,13 +110,13 @@ it may use a stack until after `CR3` is loaded — the firmware's stack is not
 mapped by the new tables, and the identity entry in them is read only, so the
 kernel's own stack is taken at its high alias.
 
-The kernel command line is a file, `\Desktop\System\CommandLine.txt`, because UEFI
+The kernel command line is a file, `CommandLine.txt` beside the loader, because UEFI
 boots a file rather than a command. Its absence is an empty line. See
 [library/commandline.md](../library/commandline.md).
 
 ### RAM disks
 
-The loader also reads `\Desktop\System\RamDisk0.img` through `RamDisk3.img`, in
+The loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in
 order, stopping at the first that is absent, and places each in memory as a whole
 disk. This is how the machine boots with no drive holding its volumes, which a
 [network boot](#network-boot) depends on. Neither `Boot.disk` nor `Desktop.usb`

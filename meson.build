@@ -1456,7 +1456,7 @@ if machine == 'pc'
   # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
   # removable-media path on a partition of that type and runs the loader there, which reads the
   # other two files. The command line is not included: tools/run.py writes
-  # /Desktop/System/CommandLine.txt into the partition on every run, and the loader treats its
+  # /EFI/BOOT/CommandLine.txt into the partition on every run, and the loader treats its
   # absence as an empty command line.
   boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
   boot_disk_command += [
@@ -1467,10 +1467,10 @@ if machine == 'pc'
     '/EFI/BOOT/BOOTX64.EFI',
     '@INPUT0@',
     '--entry',
-    '/Desktop/System/Kernel',
+    '/EFI/BOOT/Kernel',
     '@INPUT1@',
     '--entry',
-    '/Desktop/System/Boot.img',
+    '/EFI/BOOT/Boot.img',
     '@INPUT2@',
   ]
 else
@@ -1577,10 +1577,10 @@ if machine == 'pc'
       '/EFI/BOOT/BOOTX64.EFI',
       '@INPUT0@',
       '--entry',
-      '/Desktop/System/Kernel',
+      '/EFI/BOOT/Kernel',
       '@INPUT1@',
       '--entry',
-      '/Desktop/System/Boot.img',
+      '/EFI/BOOT/Boot.img',
       '@INPUT2@',
       '--volume',
       '@INPUT3@',
@@ -1631,16 +1631,16 @@ if machine == 'pc'
       '/EFI/BOOT/BOOTX64.EFI',
       '@INPUT0@',
       '--entry',
-      '/Desktop/System/Kernel',
+      '/EFI/BOOT/Kernel',
       '@INPUT1@',
       '--entry',
-      '/Desktop/System/Boot.img',
+      '/EFI/BOOT/Boot.img',
       '@INPUT2@',
       '--entry',
-      '/Desktop/System/RamDisk0.img',
+      '/EFI/BOOT/RamDisk0.img',
       '@INPUT3@',
       '--entry',
-      '/Desktop/System/RamDisk1.img',
+      '/EFI/BOOT/RamDisk1.img',
       '@INPUT4@',
     ],
     build_by_default: false,

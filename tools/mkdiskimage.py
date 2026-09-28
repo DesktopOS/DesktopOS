@@ -8,7 +8,7 @@ is a disk with one partition at an offset, so the volume inside it is copied.
 
     tools/mkdiskimage.py --output Desktop.usb \\
         --entry /EFI/BOOT/BOOTX64.EFI BOOTX64.EFI \\
-        --entry /Desktop/System/Kernel kernel/Kernel \\
+        --entry /EFI/BOOT/Kernel kernel/Kernel \\
         --volume Desktop.img --volume Data.img
 
 Writes a JSON description of the layout beside the image, which tools/deploy.py
