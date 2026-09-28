@@ -335,8 +335,8 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
     return false;
   }
 
-  if ((read32(block + kSuperVersion) != kVersion) ||
-      (read32(block + kSuperBlockSize) != kBlockSize)) {
+  into.version = read32(block + kSuperVersion);
+  if ((into.version != kVersion) || (read32(block + kSuperBlockSize) != kBlockSize)) {
     return false;
   }
 

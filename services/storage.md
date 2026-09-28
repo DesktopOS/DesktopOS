@@ -19,6 +19,12 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Object 2 | Root directory |
 | Remaining objects | Files, directories, symlinks and internal metadata |
 
+The superblock records the format version, `kVersion` in
+[desktopfs.h](desktopfs/desktopfs.h). A volume written in any other version is
+refused when probed, with an error naming both versions. Nothing converts between
+versions, including a persistent data volume: changing the format means
+reformatting it.
+
 A pointer contains a block number and its xxHash64 checksum. A pointer block holds
 256 pointers. An object has a 64-byte header and a radix tree; the checkpoint stores
 the object table's own header inline. Object n's header is at byte offset n × 64

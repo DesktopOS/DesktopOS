@@ -67,6 +67,12 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   }
 
   if (!desktopfs::readSuperblock(held.data(), superblock_)) {
+    if (superblock_.version && (superblock_.version != desktopfs::kVersion)) {
+      desktop::base::logError("The volume is desktopfs version %u and this system reads only "
+                              "version %u; reformat it to use it.",
+                              static_cast<unsigned>(superblock_.version),
+                              static_cast<unsigned>(desktopfs::kVersion));
+    }
     co_return false;
   }
 

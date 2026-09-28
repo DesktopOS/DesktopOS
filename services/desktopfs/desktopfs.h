@@ -147,6 +147,10 @@ struct ObjectHeader {
 
 // The contents of block 0, written once; everything that changes is in a checkpoint.
 struct Superblock {
+  // The format version the volume was written in, set whenever the magic matches, even when
+  // readSuperblock then refuses it. Only kVersion is read: there is no compatibility with other
+  // versions, and a volume written in one is reformatted rather than converted.
+  uint32_t version = 0;
   uint64_t blockCount = 0;
   uint64_t checkpointFirst = 0;
   uint32_t checkpointCount = 0;
