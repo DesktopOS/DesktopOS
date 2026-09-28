@@ -19,6 +19,7 @@ namespace {
 constexpr uint32_t kOpNop = 0;
 constexpr uint32_t kOpWrite = 2;
 constexpr uint32_t kOpFence = 5;
+constexpr uint32_t kOpTrap = 6;
 constexpr uint32_t kOpConstFill = 11;
 constexpr uint32_t kSubOpWriteLinear = 0;
 // CONST_FILL's fill size, in the header's top two bits: 2 is a dword pattern, as Mesa fills.
@@ -203,6 +204,25 @@ bool Sdma::fill(const CarveOutRange &target, uint32_t pattern) {
   commit();
 
   return await(kFenceOffset, fenceValue_);
+}
+
+void Sdma::enableTrap() { mmio_.write(kSdmaCntl, mmio_.read(kSdmaCntl) | kSdmaCntlTrapEnable); }
+
+uint32_t Sdma::signal() {
+  auto fence = writeback_.gpu + kFenceOffset;
+  emit(header(kOpFence));
+  emit(static_cast<uint32_t>(fence));
+  emit(static_cast<uint32_t>(fence >> 32));
+  emit(++fenceValue_);
+  // The trap's context, which the IH entry carries back; amdgpu always uses zero.
+  emit(header(kOpTrap));
+  emit(0);
+  commit();
+  return fenceValue_;
+}
+
+bool Sdma::signalled(uint32_t value) const {
+  return read32(writeback_.cpu + kFenceOffset) == value;
 }
 
 uint64_t Sdma::readPointer() const {

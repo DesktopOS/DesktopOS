@@ -7,6 +7,7 @@
  **********************************************************/
 #include "firmware.h"
 #include "hub.h"
+#include "ih.h"
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
@@ -17,16 +18,21 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/interrupt.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/vmar.h>
+#include <chrono>
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <optional>
+#include <pci/pci.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <span>
@@ -35,8 +41,8 @@
 #include <vector>
 
 // The integrated GPU of Raven-family APUs. So far this identifies the chip, reports the state
-// firmware left it in, has the PSP load the engines' firmware, and checks that SDMA runs; see
-// README.md for the bring-up plan.
+// firmware left it in, has the PSP load the engines' firmware, checks that SDMA runs, and takes its
+// interrupts through the IH; see README.md for the bring-up plan.
 namespace desktop::amdgpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -88,7 +94,8 @@ constexpr size_t kProbeBytes = 64;
 // sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MiB, where
 // amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MiB
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
-// page; SDMA's ring and writeback page; the buffer SDMA fills; and the firmware staging area.
+// page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the buffer SDMA
+// fills; and the firmware staging area.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
 constexpr uint64_t kRingOffset = 0;
@@ -98,6 +105,9 @@ constexpr uint64_t kPageTableOffset = 0x3000;
 constexpr uint64_t kDefaultPageOffset = 0x4000;
 constexpr uint64_t kSdmaRingOffset = 0x5000;
 constexpr uint64_t kSdmaWritebackOffset = 0x6000;
+constexpr uint64_t kIhWritebackOffset = 0x7000;
+constexpr uint64_t kIhRingOffset = 0x40000;
+constexpr size_t kIhRingSize = 0x10000;
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -105,6 +115,21 @@ constexpr uint64_t kFillOffset = 0x10000;
 constexpr size_t kFillSize = 0x10000;
 constexpr uint32_t kFillPattern = 0xa5c3e1f0;
 constexpr uint32_t kFillGuard = 0x5a5a5a5a;
+
+// soc15_ih_clientid.h's SDMA0 client and irqsrcs_sdma0_4_0.h's trap, the IH entry an SDMA TRAP
+// packet produces.
+constexpr uint8_t kClientSdma0 = 0x08;
+constexpr uint8_t kSourceSdmaTrap = 224;
+
+// The interrupt check: how many fences with traps SDMA writes one after another, each waited for
+// before the next so that every one needs the vector re-armed, and how long each may take. The wait
+// polls the count the pump keeps, so its granularity is the poll's.
+constexpr unsigned kTrapRounds = 3;
+constexpr auto kTrapTimeout = std::chrono::seconds(1);
+constexpr uint64_t kTrapPollMicroseconds = 1000;
+
+// How many IH entries the pump logs whole, in case something other than SDMA floods the ring.
+constexpr unsigned kLoggedEntries = 16;
 
 // Where firmware is copied for the PSP to read, in the same 4 MiB, and how much room it has. The
 // images this driver loads take about 700 KiB.
@@ -184,8 +209,8 @@ public:
 
     const char *reason = nullptr;
     try {
-      auto configuration = mapConfiguration(description);
-      if (!identify(configuration, reason) || !(co_await mapRegisters(reason))) {
+      configuration_ = mapConfiguration(description);
+      if (!identify(configuration_, reason) || !(co_await mapRegisters(reason))) {
         base::logWarning("Declining %s: %s.", name_.c_str(), reason);
         context.fail(SystemCallError::kNotFound);
         co_return;
@@ -200,7 +225,12 @@ public:
     querySmu();
     readFirmware();
     mapCarveOut();
-    startPsp();
+    if (startPsp()) {
+      auto memory = frameBuffer();
+      if (!(co_await startInterrupts(memory.size - kTmrSize - kWorkSize, reason))) {
+        base::logError("Not taking interrupts: %s.", reason);
+      }
+    }
 
     auto pair = base::Channel::create();
     provider_ = std::move(pair.first);
@@ -355,9 +385,10 @@ private:
   // No firmware is loaded yet. The memory hubs are reported first, since amdgpu programs them
   // before this and this driver does not: every address here is in the frame buffer, which firmware
   // already placed.
-  void startPsp() {
+  // True if SDMA ran, so interrupts can be tried.
+  bool startPsp() {
     if (!carveOut_) {
-      return;
+      return false;
     }
 
     base::logInfo("Memory hubs as firmware left them:");
@@ -380,7 +411,7 @@ private:
     std::string error;
     if (!psp.createRing(error)) {
       base::logError("The PSP did not accept its ring: %s.", error.c_str());
-      return;
+      return false;
     }
 
     auto tmr = carveOut(memory.size - kTmrSize, kTmrSize);
@@ -393,14 +424,15 @@ private:
     auto result = psp.setupTmr(tmr);
     if (!result.completed) {
       base::logError("The PSP did not complete SETUP_TMR; its status reads %x.", result.status);
-    } else if (result.status) {
-      base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
-    } else {
-      base::logInfo("The PSP set up its trusted region.");
-      if (loadFirmware(psp, work)) {
-        startSdma(work);
-      }
+      return false;
     }
+    if (result.status) {
+      base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
+      return false;
+    }
+
+    base::logInfo("The PSP set up its trusted region.");
+    return loadFirmware(psp, work) && startSdma(work);
   }
 
   const Firmware *findFirmware(const char *name) const {
@@ -519,8 +551,9 @@ private:
   // The first work for an engine: sets up the MMHUB's VMID 0 so SDMA reaches the carve-out, has
   // the SMU power SDMA up, starts its ring, and has it write one value and then fill a buffer,
   // polling memory for each. amdgpu's order, less interrupts and doorbells. Each step that can hang
-  // is synced first, and a failure reports the engine's and hub's state.
-  void startSdma(uint64_t work) {
+  // is synced first, and a failure reports the engine's and hub's state. The hub and engine are
+  // kept for the interrupt check. True if the fill was right.
+  bool startSdma(uint64_t work) {
     auto memory = frameBuffer();
     auto pageTable = carveOut(work + kPageTableOffset, kPspPage);
     auto defaultPage = carveOut(work + kDefaultPageOffset, kPspPage);
@@ -532,11 +565,12 @@ private:
                   static_cast<unsigned long long>(memory.gpu),
                   static_cast<unsigned long long>(memory.gpu + memory.size - 1));
     base::logSync();
-    MemoryHub hub(mmio_);
+    hub_.emplace(mmio_);
+    auto &hub = *hub_;
     hub.enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage);
     if (!hub.flush()) {
       base::logError("The MMHUB did not acknowledge a TLB flush.");
-      return;
+      return false;
     }
     for (const auto *reg : {&kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
                             &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
@@ -550,11 +584,12 @@ private:
     if (!power.ok()) {
       base::logError("The SMU answered PowerUpSdma with %s (%x).", Smu::describe(power.response),
                      power.response);
-      return;
+      return false;
     }
 
     auto ring = carveOut(work + kSdmaRingOffset, kPspPage);
-    Sdma sdma(mmio_, ring, carveOut(work + kSdmaWritebackOffset, kPspPage));
+    sdma_.emplace(mmio_, ring, carveOut(work + kSdmaWritebackOffset, kPspPage));
+    auto &sdma = *sdma_;
     base::logInfo("Starting SDMA's ring at GPU %llx.", static_cast<unsigned long long>(ring.gpu));
     for (const auto *reg : {&kSdmaF32Cntl, &kSdmaStatus, &kSdmaCntl, &kSdmaRbCntl}) {
       dump(*reg);
@@ -567,7 +602,7 @@ private:
     if (!sdma.testRing()) {
       base::logError("SDMA did not write the value.");
       reportSdma(sdma, hub);
-      return;
+      return false;
     }
 
     auto target = carveOut(work + kFillOffset, kFillSize);
@@ -584,7 +619,7 @@ private:
     if (!sdma.fill(target, kFillPattern)) {
       base::logError("SDMA did not write the fill's fence.");
       reportSdma(sdma, hub);
-      return;
+      return false;
     }
 
     size_t wrong = 0;
@@ -602,10 +637,137 @@ private:
                      wrong, kFillSize / 4, first,
                      (first < kFillSize) ? read32(target.cpu + first) : 0,
                      guards ? "are intact" : "were overwritten");
-      return;
+      return false;
     }
 
     base::logInfo("SDMA filled %zu KiB and wrote its fence.", kFillSize >> 10);
+    return true;
+  }
+
+  // Gives the function a message interrupt, programs its first MSI-X vector with it, and starts the
+  // IH's ring, then starts the pump and the check. The vector is in the register BAR, already
+  // mapped. False, with `reason` set, if there is no interrupt to take.
+  base::Async<bool> startInterrupts(uint64_t work, const char *&reason) {
+    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(transport);
+    transport.start();
+    auto request = manager.messageInterruptRequest();
+    auto response = co_await request.send();
+    transport.stop();
+    if (!response.ok()) {
+      reason = "the function could not be given a message interrupt";
+      co_return false;
+    }
+
+    interrupt_ = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+    pci_.probe(configuration_);
+    volatile uint8_t *bars[6] = {};
+    bars[kRegisterBar] = registers_;
+    if (pci_.neededRegisters() & ~(1u << kRegisterBar)) {
+      reason = "its MSI-X table is not in the register BAR";
+      co_return false;
+    }
+    if (!pci_.programOneVector(bars, response.results().getAddress(), response.results().getData(),
+                               reason)) {
+      co_return false;
+    }
+
+    auto ring = carveOut(work + kIhRingOffset, kIhRingSize);
+    base::logInfo("Programmed %s. Starting the IH's ring at GPU %llx.",
+                  pci_.usesMsix() ? "MSI-X" : "MSI", static_cast<unsigned long long>(ring.gpu));
+    base::logSync();
+    ih_.emplace(mmio_, ring, carveOut(work + kIhWritebackOffset, kPspPage));
+    ih_->start(carveOut(work + kDefaultPageOffset, kPspPage));
+    for (const auto *reg : {&kIhRbCntl, &kIhRbBase, &kIhRbWptr, &kIhRbRptr, &kIhStatus}) {
+      dump(*reg);
+    }
+
+    executor_.spawn(pump());
+    executor_.spawn(checkInterrupts());
+    co_return true;
+  }
+
+  // Takes every IH entry after each interrupt. SDMA traps are counted for the check; anything else
+  // is logged, up to kLoggedEntries entries in all, since nothing else is expected yet.
+  base::Task pump() {
+    for (;;) {
+      auto status = co_await base::Awaitable(executor_, interrupt_.handle());
+      if (status != SystemCallError::kSuccess) {
+        base::logWarning("Waiting for %s's interrupt failed with %ld.", name_.c_str(),
+                         static_cast<long>(status));
+        co_return;
+      }
+
+      ++interrupts_;
+      InterruptRing::Entry entry;
+      while (ih_->take(entry)) {
+        ++entries_;
+        auto trap = (entry.client == kClientSdma0) && (entry.source == kSourceSdmaTrap);
+        if (trap) {
+          ++traps_;
+          lastTrap_ = std::chrono::steady_clock::now();
+        }
+        if (!trap && (logged_ < kLoggedEntries)) {
+          ++logged_;
+          base::logInfo("IH entry: client %u, source %u, ring %u, VMID %u, PASID %u, data %08x "
+                        "%08x %08x %08x.",
+                        entry.client, entry.source, entry.ring, entry.vmid, entry.pasid,
+                        entry.data[0], entry.data[1], entry.data[2], entry.data[3]);
+        }
+      }
+      if (ih_->overflowed()) {
+        base::logWarning("The IH's ring overflowed; entries were lost.");
+      }
+
+      // The ring first, then the kernel: the read pointer re-arms the vector.
+      ih_->release();
+      interrupt_.acknowledge();
+    }
+  }
+
+  // Has SDMA write kTrapRounds fences with traps, waiting for each trap's interrupt before the
+  // next, and reports how long each took from submission to the pump seeing it.
+  base::Task checkInterrupts() {
+    auto &sdma = *sdma_;
+    sdma.enableTrap();
+    auto timer = base::Timer::create();
+
+    for (unsigned round = 1; round <= kTrapRounds; ++round) {
+      auto before = traps_;
+      base::logInfo("Having SDMA raise trap %u of %u.", round, kTrapRounds);
+      base::logSync();
+      auto submitted = std::chrono::steady_clock::now();
+      auto value = sdma.signal();
+
+      auto deadline = submitted + kTrapTimeout;
+      while ((traps_ == before) && (std::chrono::steady_clock::now() < deadline)) {
+        timer.set(kSystemCallTimerRelative, kTrapPollMicroseconds);
+        (void)co_await base::Awaitable(executor_, timer.handle());
+      }
+
+      if (traps_ == before) {
+        base::logError("No trap arrived: the fence %s written; %llu interrupts and %llu entries so "
+                       "far.",
+                       sdma.signalled(value) ? "was" : "was not",
+                       static_cast<unsigned long long>(interrupts_),
+                       static_cast<unsigned long long>(entries_));
+        base::logError("  IH write pointer %x written back, %08x in its register; read pointer %x",
+                       ih_->writtenBackWritePointer(), read(kIhRbWptr), ih_->readPointer());
+        for (const auto *reg : {&kIhRbCntl, &kIhRbRptr, &kIhStatus, &kSdmaCntl, &kSdmaStatus}) {
+          dump(*reg);
+        }
+        co_return;
+      }
+
+      auto micros =
+          std::chrono::duration_cast<std::chrono::microseconds>(lastTrap_ - submitted).count();
+      base::logInfo("Trap %u arrived %lld us after submission; the fence %s written.", round,
+                    static_cast<long long>(micros), sdma.signalled(value) ? "was" : "was not");
+    }
+
+    base::logInfo("SDMA raised %u traps through the IH and MSI-X; %llu interrupts, %llu entries.",
+                  kTrapRounds, static_cast<unsigned long long>(interrupts_),
+                  static_cast<unsigned long long>(entries_));
   }
 
   void reportSdma(const Sdma &sdma, const MemoryHub &hub) const {
@@ -707,6 +869,8 @@ private:
   std::string name_;
   base::Pageset configurationPages_;
   base::Vmar configurationMapping_;
+  volatile uint8_t *configuration_ = nullptr;
+  pci::Function pci_;
   base::Pageset registerPages_;
   base::Vmar registerMapping_;
   volatile uint8_t *registers_ = nullptr;
@@ -717,6 +881,16 @@ private:
   base::Pageset carveOutPages_;
   base::Vmar carveOutMapping_;
   volatile uint8_t *carveOut_ = nullptr;
+  std::optional<MemoryHub> hub_;
+  std::optional<Sdma> sdma_;
+  std::optional<InterruptRing> ih_;
+  base::Interrupt interrupt_;
+  // Counted by the pump for the check.
+  uint64_t interrupts_ = 0;
+  uint64_t entries_ = 0;
+  uint64_t traps_ = 0;
+  unsigned logged_ = 0;
+  std::chrono::steady_clock::time_point lastTrap_;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;

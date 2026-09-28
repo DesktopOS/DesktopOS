@@ -14,7 +14,7 @@
 // byte offset in the register BAR is four times the sum. Only registers this driver uses are here.
 namespace desktop::amdgpu {
 
-enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0 };
+enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys };
 
 struct Register {
   Block block;
@@ -32,6 +32,7 @@ struct IpBases {
   uint32_t mp0[1];
   uint32_t mp1[1];
   uint32_t sdma0[1];
+  uint32_t osssys[1];
 };
 
 inline constexpr IpBases kVega10Bases{
@@ -41,6 +42,7 @@ inline constexpr IpBases kVega10Bases{
     .mp0 = {0x00016000},
     .mp1 = {0x00016000},
     .sdma0 = {0x00001260},
+    .osssys = {0x000010A0},
 };
 
 inline size_t byteOffset(const IpBases &bases, const Register &reg) {
@@ -63,6 +65,9 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kSdma0:
     base = bases.sdma0[reg.segment];
+    break;
+  case Block::kOsssys:
+    base = bases.osssys[reg.segment];
     break;
   }
   return (size_t{base} + reg.offset) * 4;
@@ -102,6 +107,13 @@ inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG
 inline constexpr Register kRccDev0Epf0Strap0{Block::kNbio, 2, 0x000f, "RCC_DEV0_EPF0_STRAP0"};
 inline constexpr uint32_t kStrapRevisionMask = 0x0f000000;
 inline constexpr unsigned kStrapRevisionShift = 24;
+
+// The interrupt handler's side of the bus interface: where the IH's dummy reads go, and whether its
+// writes snoop.
+inline constexpr Register kInterruptCntl{Block::kNbio, 2, 0x00f1, "INTERRUPT_CNTL"};
+inline constexpr Register kInterruptCntl2{Block::kNbio, 2, 0x00f2, "INTERRUPT_CNTL2"};
+inline constexpr uint32_t kInterruptDummyReadOverride = 0x00000001;
+inline constexpr uint32_t kInterruptRequestNonSnoop = 0x00000008;
 
 // GC 9.1 (gc_9_1_offset.h, gc_9_1_sh_mask.h).
 inline constexpr Register kGrbmStatus{Block::kGc, 0, 0x0004, "GRBM_STATUS"};
@@ -257,6 +269,36 @@ inline constexpr uint32_t kSdmaRptrWriteback = 0x00001000;
 inline constexpr uint32_t kSdmaIbEnable = 0x00000001;
 inline constexpr uint32_t kSdmaDoorbellEnable = 0x10000000;
 inline constexpr uint32_t kSdmaWptrPollEnable = 0x00000004;
+
+// OSSSYS 4.0 (osssys_4_0_offset.h, osssys_4_0_sh_mask.h): the interrupt handler's ring 0, which
+// collects every engine's interrupts and signals the function's first MSI-X vector.
+inline constexpr Register kIhRbCntl{Block::kOsssys, 0, 0x0080, "IH_RB_CNTL"};
+inline constexpr Register kIhRbBase{Block::kOsssys, 0, 0x0081, "IH_RB_BASE"};
+inline constexpr Register kIhRbBaseHi{Block::kOsssys, 0, 0x0082, "IH_RB_BASE_HI"};
+inline constexpr Register kIhRbRptr{Block::kOsssys, 0, 0x0083, "IH_RB_RPTR"};
+inline constexpr Register kIhRbWptr{Block::kOsssys, 0, 0x0084, "IH_RB_WPTR"};
+inline constexpr Register kIhRbWptrAddrHi{Block::kOsssys, 0, 0x0085, "IH_RB_WPTR_ADDR_HI"};
+inline constexpr Register kIhRbWptrAddrLo{Block::kOsssys, 0, 0x0086, "IH_RB_WPTR_ADDR_LO"};
+inline constexpr Register kIhDoorbellRptr{Block::kOsssys, 0, 0x0087, "IH_DOORBELL_RPTR"};
+inline constexpr Register kIhStatus{Block::kOsssys, 0, 0x00c2, "IH_STATUS"};
+
+inline constexpr uint32_t kIhRbEnable = 0x00000001;
+inline constexpr uint32_t kIhRbSizeMask = 0x0000003e;
+inline constexpr uint32_t kIhRbSizeShift = 1;
+inline constexpr uint32_t kIhRbGpuTimestamp = 0x00000080;
+inline constexpr uint32_t kIhWptrWriteback = 0x00000100;
+inline constexpr uint32_t kIhWptrOverflowEnable = 0x00010000;
+inline constexpr uint32_t kIhEnableInterrupt = 0x00020000;
+inline constexpr uint32_t kIhMcSnoop = 0x00100000;
+inline constexpr uint32_t kIhRptrRearm = 0x00200000;
+inline constexpr uint32_t kIhMcReadOnly = 0x00400000;
+inline constexpr uint32_t kIhMcVmidMask = 0x0f000000;
+inline constexpr uint32_t kIhMcSpaceMask = 0x70000000;
+inline constexpr uint32_t kIhMcSpaceShift = 28;
+inline constexpr uint32_t kIhWptrOverflowClear = 0x80000000;
+inline constexpr uint32_t kIhWptrOverflow = 0x00000001;
+inline constexpr uint32_t kIhWptrOffsetMask = 0x0003fffc;
+inline constexpr uint32_t kIhDoorbellEnable = 0x10000000;
 inline constexpr unsigned kFbLocationShift = 24;
 
 // MP 10.0 (mp_10_0_offset.h): the PSP's (MP0) and SMU's (MP1) message registers. The SMU's mailbox

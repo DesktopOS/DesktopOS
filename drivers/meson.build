@@ -84,12 +84,14 @@ if arch == 'x86_64'
       'amdgpu/amdgpu.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/hub.cpp',
+      'amdgpu/ih.cpp',
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
       'amdgpu/smu.cpp',
     ),
   }
   program_schemas += {'AmdGpu': ['device', 'service_registry', 'logger']}
+  program_libraries += {'AmdGpu': ['pci']}
   service_programs += ['AmdGpu']
   service_manifests += files('amdgpu/amdgpu.json')
 endif

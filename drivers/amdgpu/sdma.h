@@ -38,6 +38,16 @@ public:
   // the memory.
   bool fill(const CarveOutRange &target, uint32_t pattern);
 
+  // Lets the engine raise interrupts through the IH (SDMA0_CNTL's TRAP_ENABLE).
+  void enableTrap();
+
+  // Writes a fence and then a TRAP packet, as sdma_v4_0_ring_emit_fence does, so the IH receives an
+  // SDMA trap once the fence is in memory. Returns the fence's value.
+  uint32_t signal();
+
+  // Whether the fence written by `signal` holds `value`.
+  bool signalled(uint32_t value) const;
+
   // Where the engine's read pointer is, from its register and its writeback, in bytes.
   uint64_t readPointer() const;
   uint64_t writtenBackReadPointer() const;

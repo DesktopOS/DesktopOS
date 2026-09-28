@@ -9,8 +9,8 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 The driver identifies the chip, reports the state firmware left it in, asks the SMU
 what it is running, reads the firmware the PSP will load, maps the carve-out, starts
-the PSP and has it load the engines' firmware, then starts SDMA and checks that it
-writes memory. On binding it:
+the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
+memory, then takes SDMA's interrupts through the IH. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -62,15 +62,28 @@ writes memory. On binding it:
    translations. The GFXHUB is not programmed. See [hub.cpp](hub.cpp).
 10. Sends the SMU `PowerUpSdma`, writes amdgpu's golden SDMA settings, unhalts the
     engine and starts its graphics queue on a 4 KiB ring with read pointer writeback,
-    as `sdma_v4_0_start` does. There is no doorbell or interrupt: the driver moves the
+    as `sdma_v4_0_start` does. There is no doorbell: the driver moves the
     write pointer register, pads each submission to 256 dwords with NOPs as amdgpu
     does, and polls memory. The engine then writes one value (amdgpu's ring test), and
     fills a 64 KiB buffer with a pattern followed by a fence; the driver checks every
     dword and a guard on each side. A failure logs the read and write pointers, the
     engine's status and the MMHUB's last fault. See [sdma.cpp](sdma.cpp).
+11. Asks the Device Manager for a message interrupt and programs the function's first
+    MSI-X vector with it; the table is in the register BAR. It then starts the IH's
+    ring 0 as `vega10_ih.c` does, less the doorbell: a 64 KiB ring and its write
+    pointer writeback in the carve-out, with read pointer re-arm, so each interrupt
+    needs the read pointer written back before the next. Unlike amdgpu's ring, which
+    is in system memory at a bus address, this one is addressed in the GPU's space
+    (`MC_SPACE` 4) through the MMHUB's system aperture. See [ih.cpp](ih.cpp).
+12. Runs a pump that takes every IH entry after each interrupt, writes the read
+    pointer and acknowledges the interrupt, and a check that has SDMA write three
+    fences each followed by a `TRAP` packet, waiting up to a second for each trap's
+    entry before the next. It logs how long each took from submission, and on a
+    timeout whether the fence was written and the IH's pointers and status. Entries
+    other than SDMA's trap are logged, the first sixteen only.
 
-   The ring, writeback page, page table, default page and fill buffer share the 4 MiB
-   below the PSP's region with the PSP's structures.
+SDMA's ring and writeback page, the page table, default page, fill buffer and the IH's
+ring and writeback share the 4 MiB below the PSP's region with the PSP's structures.
 
 It presents the device class `gpu` and serves no interface yet. It is not a `display`
 driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
@@ -157,6 +170,11 @@ read `MC_VM_MX_L1_TLB_CNTL` `00002501`, `VM_L2_CNTL` `00080602` (L2 cache off) a
 `VM_CONTEXT0_CNTL` `007ffe80` (context 0 off); amdgpu wrote `00003d59`, `00080603` and
 `007ffe01`, the values this driver's field changes produce.
 
+amdgpu set up the IH's ring 0 before its first PSP command: 256 KiB at bus address
+`1ff080000` in system memory (`IH_RB_CNTL` `103301a1` once enabled: `MC_SPACE` 1,
+snooped, read pointer re-arm, write pointer writeback and overflow detection), with its
+read pointer doorbell on, and `INTERRUPT_CNTL` left `00000000`.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -187,16 +205,19 @@ against the trace:
 3. **SDMA.** Done; see [Current behavior](#current-behavior). The ring test and the
    64 KiB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
    the MMHUB's system aperture rather than the GART amdgpu used.
-4. **Interrupts and the graphics engines.** The IH ring on an MSI-X vector, so
-   fences can wake waiters, then the graphics ring and one compute queue completing an
-   end-of-pipe fence.
-5. **Per-process address spaces.** A VMID per context with four-level GPUVM page
+4. **Interrupts.** Written, not yet run on hardware; see
+   [Current behavior](#current-behavior). SDMA's trap is the first interrupt source,
+   so fences can wake waiters. If no trap arrives but the fence was written, the IH's
+   ring address space is the first suspect, since amdgpu's ring is in system memory.
+5. **The graphics engines.** The GFXHUB set up like the MMHUB, the RLC started, and
+   the graphics ring and one compute queue each completing an end-of-pipe fence.
+6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
-6. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
+7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
    vkinfo and the Graphite test then run unchanged.
-7. **Presentation.** Render into the firmware framebuffer, which is in the
+8. **Presentation.** Render into the firmware framebuffer, which is in the
    carve-out, then flip by rewriting the display engine's surface address, without
    porting amdgpu's display core. Mode changes wait for a display driver.
 
