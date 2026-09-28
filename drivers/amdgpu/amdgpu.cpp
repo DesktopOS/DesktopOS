@@ -794,9 +794,9 @@ private:
                     signalled(value) ? "was" : "was not");
     }
 
-    base::logInfo("%s raised %u of %s through the IH and MSI-X; %llu interrupts, %llu entries "
-                  "so far.",
-                  engine, kInterruptRounds, interrupt, static_cast<unsigned long long>(interrupts_),
+    base::logInfo("Every %s from %s arrived through the IH and MSI-X, %u in all; %llu interrupts, "
+                  "%llu entries so far.",
+                  interrupt, engine, kInterruptRounds, static_cast<unsigned long long>(interrupts_),
                   static_cast<unsigned long long>(entries_));
     co_return true;
   }

@@ -224,7 +224,10 @@ CE parsing packets and `GRBM_STATUS` reporting `RSMU_RQ_PENDING`. Sending the me
 PFP had parsed no packet, its instruction pointer stuck at `38` with a register read
 pending (`CP_STALLED_STAT2` `PFP_RCIU_READ_PENDING`), while the MECs were halted with
 every pipe in reset. amdgpu unhalts the MECs right after the graphics ring's first
-commit (trace line 10601), before its ring test. It stopped the RLC, gave it a 904-dword
+commit (trace line 10601), before its ring test. Doing the same (commit `898fc6d9`), the
+ring test passed and the ring wrote three fences, each raising an end-of-pipe interrupt,
+61, 61 and 59 us after submission (test build, `keeplog=1`, 2026-09-27); with SDMA's
+three traps, six interrupts carried six entries, none from another source. It stopped the RLC, gave it a 904-dword
 clear-state buffer at GPU `f4009fa000` and jump tables at `f4009c0000`, and restarted
 it. It then set up its kernel interface queue on the second MEC before the graphics
 ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8 KiB, `CP_RB0_CNTL`
@@ -264,11 +267,11 @@ against the trace:
 4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
    each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,
    with the IH's ring in the carve-out rather than system memory.
-5. **The graphics engines.** The graphics ring is written, not yet run on hardware;
-   see [Current behavior](#current-behavior). If the ring test times out, the RLC
-   restart is the first suspect, since it is the largest part and the CP depends on
-   it. One compute queue completing an end-of-pipe fence is next, which needs the
-   MEC unhalted and a queue's registers programmed.
+5. **The graphics engines.** The graphics ring is done; see
+   [Current behavior](#current-behavior). Its ring test and three end-of-pipe
+   interrupts were confirmed on the laptop with commit `898fc6d9`. One compute queue
+   completing an end-of-pipe fence is next, which needs a queue's registers
+   programmed; the MECs already run.
 6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
    tables.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
