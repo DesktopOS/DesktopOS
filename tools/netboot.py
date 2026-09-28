@@ -12,6 +12,7 @@ See kernel/boot.md."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import grp
 import ipaddress
 import os
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -147,13 +149,53 @@ def serve(arguments) -> int:
         written.write(configuration)
     try:
         print(f"Serving {files} to PXE clients on {interface} ({network}). Ctrl-C stops.", flush=True)
-        return subprocess.run(
-            [dnsmasq, "--keep-in-foreground", "--log-facility=-", f"--conf-file={written.name}"]
-        ).returncode
-    except KeyboardInterrupt:
-        return 0
+        server = subprocess.Popen(
+            [dnsmasq, "--keep-in-foreground", "--log-facility=-", f"--conf-file={written.name}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        with contextlib.suppress(KeyboardInterrupt):
+            report(server.stdout)
+        return server.wait()
     finally:
         os.remove(written.name)
+
+
+def report(lines) -> None:
+    """Echoes dnsmasq's log with the time since it started, and says how long each file took.
+
+    dnsmasq logs a transfer only when it ends. The loader learns each file's size first by starting a transfer and
+    abandoning it once the server has said how large the file is, which dnsmasq logs as "error 8 User aborted" and
+    "failed sending"; the real transfer starts there, so that line is what the time is measured from.
+    """
+    started = time.monotonic()
+    first = None
+    began: dict[str, float] = {}
+    total = 0
+    for line in lines:
+        now = time.monotonic()
+        print(f"[{now - started:7.2f}] {line.rstrip()}", flush=True)
+
+        probed = re.search(r"failed sending (\S+) to", line)
+        if probed:
+            began[probed.group(1)] = now
+            first = first if first is not None else now
+            print("          (a size query, which the loader abandons once answered; the transfer follows)", flush=True)
+            continue
+
+        sent = re.search(r"\bsent (\S+) to", line)
+        if sent and sent.group(1) in began:
+            path = sent.group(1)
+            size = os.path.getsize(path) if os.path.exists(path) else 0
+            seconds = now - began.pop(path)
+            total += size
+            rate = f"{size / seconds / 1e6:.1f} MB/s" if seconds > 0 else "instant"
+            print(f"          {os.path.basename(path)}: {size / 1e6:.1f} MB in {seconds:.1f} s, {rate}", flush=True)
+            if os.path.basename(path) == COMMAND_LINE and first is not None:
+                print(f"          everything: {total / 1e6:.1f} MB in {now - first:.1f} s", flush=True)
+                first = None
+                total = 0
 
 
 def main() -> int:

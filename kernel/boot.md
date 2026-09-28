@@ -167,6 +167,7 @@ archive, and the system and data volumes as RAM disks, about 55 MB in all.
   serves on the interface of the default route unless `--interface` names
   another, and `--command-line` sets the kernel command line. It keeps serving
   across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC.
+  It timestamps dnsmasq's log and reports each file's transfer time and rate.
 
 The PC needs network boot enabled in its firmware settings, with Secure Boot off,
 and a wired interface its firmware can boot from. The network path has passed the
