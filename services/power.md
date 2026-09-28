@@ -16,7 +16,7 @@ through `watch` as `stageChanged`.
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` waits for apps to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
-| `preparingDevices` | `DeviceRegistry.prepareToStop` asks every bound device to get ready for the power going, such as an NVMe controller's shutdown notification. |
+| `preparingDevices` | `DeviceRegistry.prepareToStop` asks every bound device to get ready for the power going: an NVMe controller's shutdown notification, or a SATA disk's cache flush and STANDBY IMMEDIATE. |
 | `stopping` | `Acpi.powerOff` or `Acpi.reset` if there is firmware, then `systemPower` if that did not stop the machine. Each is preceded by another `prepareToStop`. |
 
 **Only apps are ended.** The Loader waits for each app to exit or be terminated
@@ -44,7 +44,8 @@ controller's shutdown and the reply. A driver answers such a request by bringing
 its device back, so the stop never loses a read, and the repeated
 `prepareToStop` right before `Acpi.powerOff`, `Acpi.reset` and `systemPower`
 prepares it again. A read in the moment between that and the power going can still
-leave a drive running. `DeviceProvider.prepareToStop` in
+leave a drive running. The suite's `usePreparedDevices` checks the driver side: it
+prepares every device, then reads every disk. `DeviceProvider.prepareToStop` in
 [device.capnp](devicemanager/device.capnp) is the driver contract.
 
 **`shutdown` and `restart` reply only on failure.** A conflicting stop request

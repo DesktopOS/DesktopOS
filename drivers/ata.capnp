@@ -33,6 +33,10 @@ interface AtaPort {
   # only a status; the controller logs the task file registers where it read them, the only place
   # they mean anything alongside the port's state. kTimedOut means the device did not respond;
   # kCanceled, that the port is gone.
+  #
+  # `timeoutMilliseconds` is how long the device has before kTimedOut: zero for the controller's five
+  # seconds, and at most thirty, for commands that wait on the medium, such as STANDBY IMMEDIATE or
+  # the first command after it, which spins a disk up.
   command @1 (command  :UInt8,
               features :UInt16,
               lba      :UInt64,
@@ -41,6 +45,7 @@ interface AtaPort {
               buffer   :UInt32 $Rpc.handle(pageset),
               offset   :UInt64,
               length   :UInt32,
-              writing  :Bool)
+              writing  :Bool,
+              timeoutMilliseconds :UInt32)
           -> (transferred :UInt32);
 }

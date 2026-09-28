@@ -57,6 +57,10 @@ static_assert(kMaximumTransfer <= kRegionMaximum);
 // xHCI allows a control transfer, for the same reason.
 constexpr uint64_t kCommandTimeout = 5ull * 1000 * 1000;
 
+// The most a caller may allow one command instead: the thirty seconds Linux gives a disk to spin
+// up.
+constexpr uint64_t kLongestTimeout = 30ull * 1000 * 1000;
+
 // The limit for the specification's register waits. A reset is specified at up to a second; the
 // others settle much faster, and the loop below spins rather than sleeps.
 constexpr unsigned kRegisterAttempts = 2000000;
@@ -282,7 +286,8 @@ public:
   // outside the lock would let a second request overwrite a payload the device was still reading or
   // filling.
   base::Async<Completion> issue(Port &port, uint8_t command, uint16_t features, uint64_t lba,
-                                uint16_t count, uint8_t device, const Transfer &transfer) {
+                                uint16_t count, uint8_t device, const Transfer &transfer,
+                                uint64_t allowed = kCommandTimeout) {
     auto held = co_await port.lock.lock();
 
     Completion result;
@@ -348,7 +353,7 @@ public:
     std::atomic_thread_fence(std::memory_order_seq_cst);
     write32(port.registers, kPortCommandIssue, 1u << kCommandSlot);
 
-    executor_.spawn(timeout(port.completion, port.completion.serial));
+    executor_.spawn(timeout(port.completion, port.completion.serial, allowed));
     co_await CompletionAwaiter(port.completion);
 
     result = port.completion;
@@ -689,9 +694,9 @@ private:
     }
   }
 
-  base::Task timeout(Completion &completion, uint64_t serial) {
+  base::Task timeout(Completion &completion, uint64_t serial, uint64_t allowed) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, kCommandTimeout);
+    timer.set(kSystemCallTimerRelative, allowed);
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (completion.active && !completion.done && (completion.serial == serial)) {
       completion.timedOut = true;
@@ -944,10 +949,15 @@ base::rpc::Handled PortService::command(CommandContext context) {
       transfer.writing = writing;
     }
 
+    // The caller may allow longer than the usual five seconds, up to kLongestTimeout, for a command
+    // that waits on the medium, such as the first after a disk has spun down.
+    auto allowed = uint64_t{context.params().getTimeoutMilliseconds()} * 1000;
+    allowed = allowed ? std::min(allowed, kLongestTimeout) : kCommandTimeout;
+
     auto result = co_await controller_.issue(port_, context.params().getCommand(),
                                              context.params().getFeatures(),
                                              context.params().getLba(), context.params().getCount(),
-                                             context.params().getDevice(), transfer);
+                                             context.params().getDevice(), transfer, allowed);
 
     if (result.canceled) {
       context.fail(SystemCallError::kCanceled);

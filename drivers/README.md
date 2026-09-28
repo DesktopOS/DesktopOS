@@ -336,12 +336,23 @@ can be lost.
 One command is outstanding per port. A non-queued command owns the task file
 registers until the device releases them, so more would require native command
 queuing, which is not implemented; each port's `AsyncMutex` admits one at a time. A
-command has five seconds; one that fails or is abandoned leaves the engine holding a
-slot the driver no longer waits on, so the port is stopped, its errors cleared and
-its engines restarted before the next command.
+command has five seconds unless its caller allows up to thirty; one that fails or is
+abandoned leaves the engine holding a slot the driver no longer waits on, so the
+port is stopped, its errors cleared and its engines restarted before the next
+command.
+
+When the [Power service](../services/power.md) prepares devices for the machine
+stopping, AtaDisk flushes the disk's cache and sends STANDBY IMMEDIATE, where the
+disk has the power management feature set. A hard disk parks its heads rather than
+counting the power going as an emergency retract. A disk in standby wakes by itself
+on the next command that touches the medium, so nothing needs resetting. That
+command, and the standby, are allowed thirty seconds for a hard disk to spin up.
+For 30 s after being prepared, a disk woken this way is put back in standby once
+idle for 50 ms, as the NVMe driver does.
 
 Port multipliers, enclosure services, hot plug, staggered spin-up beyond setting the bit, native
-command queuing, power management and the packet command set are unsupported.
+command queuing, power management beyond that standby and the packet command set are
+unsupported.
 
 Both QEMU machines have a second device set, which replaces virtio devices with
 emulations of real hardware so the drivers real machines need can be tested.

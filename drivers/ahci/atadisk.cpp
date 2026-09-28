@@ -16,6 +16,8 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
@@ -44,6 +46,19 @@ constexpr uint8_t kCommandWriteDmaExtended = 0x35;
 constexpr uint8_t kCommandFlushCache = 0xe7;
 constexpr uint8_t kCommandFlushCacheExtended = 0xea;
 constexpr uint8_t kCommandIdentify = 0xec;
+constexpr uint8_t kCommandStandbyImmediate = 0xe0;
+
+// What the machine stopping asks of a disk: its cache flushed, then STANDBY IMMEDIATE, which parks
+// a hard disk's heads so it does not count the power going as an emergency retract. A disk in
+// standby wakes by itself on the next command that touches the medium, which for a hard disk means
+// spinning up, so that command and the standby itself are allowed thirty seconds rather than five.
+constexpr uint32_t kMediumTimeoutMilliseconds = 30 * 1000;
+
+// Services page code in from volumes until the power goes, so a disk put in standby may be woken.
+// For this long after being prepared it is put back once idle for kRestandbyDelay; a stop that has
+// not happened by then has failed. The same rule the NVMe driver follows.
+constexpr uint64_t kStoppingWindow = 30ull * 1000 * 1000;
+constexpr uint64_t kRestandbyDelay = 50 * 1000;
 
 // The drive/head register. Addressing is always linear rather than cylinder-based; the low four
 // bits hold the top of a 28-bit address and are zero for a 48-bit one.
@@ -57,6 +72,7 @@ constexpr uint32_t kSmallSectorLimit = 256;
 // The IDENTIFY DEVICE words read: 256 little-endian words, numbered as in the specification.
 constexpr size_t kIdentifyConfiguration = 0;
 constexpr size_t kIdentifyCapabilities = 49;
+constexpr size_t kIdentifyCommandsSupported1 = 82;
 constexpr size_t kIdentifySmallSectors = 60;
 constexpr size_t kIdentifyCommandsSupported2 = 83;
 constexpr size_t kIdentifyCommandsEnabled1 = 85;
@@ -69,6 +85,7 @@ constexpr size_t kIdentifyModelWords = 20;
 
 constexpr uint16_t kConfigurationNotAta = 1 << 15;
 constexpr uint16_t kCapabilityLinear = 1 << 9;
+constexpr uint16_t kSupportsPowerManagement = 1 << 3;
 constexpr uint16_t kSupportsWriteCache = 1 << 5;
 constexpr uint16_t kSupportsLargeAddress = 1 << 10;
 constexpr uint16_t kSupportsFlush = 1 << 12;
@@ -78,6 +95,13 @@ constexpr uint16_t kSupportsFlushExtended = 1 << 13;
 constexpr uint16_t kSectorSizeValidMask = 0xc000;
 constexpr uint16_t kSectorSizeValid = 0x4000;
 constexpr uint16_t kSectorSizeLarge = 1 << 12;
+
+uint64_t now() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds);
+  return seconds * 1000000 + nanoseconds / 1000;
+}
 
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -126,6 +150,20 @@ struct BoundDevice {
   uint8_t flushCommand = 0;
   bool volatileCache = false;
 
+  // Whether STANDBY IMMEDIATE is available: every device with the power management feature set.
+  bool standbySupported = false;
+
+  // Set once the disk has been prepared for the machine stopping, and cleared by the next command,
+  // which wakes it. `stoppingUntil` ends the window in which it is prepared again once idle; zero
+  // until the machine starts stopping. `commands` and `outstanding` are how the idle check knows.
+  bool prepared = false;
+  uint64_t stoppingUntil = 0;
+  bool restandbying = false;
+  bool stoppingAnnounced = false;
+  uint64_t commands = 0;
+  uint32_t outstanding = 0;
+  base::Executor *executor = nullptr;
+
   base::Channel portChannel;
   std::unique_ptr<base::rpc::Client> portTransport;
   std::unique_ptr<rpc::AtaPort::Client> port;
@@ -134,6 +172,87 @@ struct BoundDevice {
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Block::Server>> callers;
 };
+
+base::Async<bool> prepare(BoundDevice &device, bool announce);
+
+// Around every command from a caller: a disk that was prepared is woken by this one, which is given
+// time to spin up, and once the disk is idle again during the stopping window it is prepared again.
+uint32_t beginCommand(BoundDevice &device) {
+  auto allowed = device.prepared ? kMediumTimeoutMilliseconds : 0;
+  device.prepared = false;
+  ++device.commands;
+  ++device.outstanding;
+  return allowed;
+}
+
+base::Task restandby(BoundDevice &device) {
+  auto timer = base::Timer::create();
+  for (;;) {
+    auto seen = device.commands;
+    timer.set(kSystemCallTimerRelative, kRestandbyDelay);
+    (void)co_await base::Awaitable(*device.executor, timer.handle());
+
+    if (!device.online || device.prepared || (now() >= device.stoppingUntil)) {
+      break;
+    }
+
+    if ((seen == device.commands) && !device.outstanding) {
+      (void)co_await prepare(device, false);
+      break;
+    }
+  }
+
+  device.restandbying = false;
+}
+
+void endCommand(BoundDevice &device) {
+  --device.outstanding;
+  if (device.stoppingUntil && !device.restandbying && (now() < device.stoppingUntil)) {
+    device.restandbying = true;
+    device.executor->spawn(restandby(device));
+  }
+}
+
+// Flushes the cache and puts the disk in standby. A disk already prepared, with no command since,
+// is left alone. The first time is logged at info; the repeats the stopping window brings, at
+// debug.
+base::Async<bool> prepare(BoundDevice &device, bool announce) {
+  if (!device.online || device.prepared) {
+    co_return device.prepared;
+  }
+
+  if (device.flushCommand) {
+    auto request = device.port->commandRequest();
+    request.setCommand(device.flushCommand);
+    request.setDevice(kDeviceLinear);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logError("%s failed a cache flush before stopping with %ld.", device.name.c_str(),
+                     static_cast<long>(response.status()));
+      co_return false;
+    }
+  }
+
+  if (device.standbySupported) {
+    auto request = device.port->commandRequest();
+    request.setCommand(kCommandStandbyImmediate);
+    request.setTimeoutMilliseconds(kMediumTimeoutMilliseconds);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logError("%s refused STANDBY IMMEDIATE with %ld.", device.name.c_str(),
+                     static_cast<long>(response.status()));
+      co_return false;
+    }
+  }
+
+  // A command sent while these were outstanding woke the disk again; the idle check puts it back.
+  if (!device.outstanding) {
+    device.prepared = true;
+    base::log(announce ? base::LogLevel::kInfo : base::LogLevel::kDebug,
+              "%s is in standby for the machine stopping.", device.name.c_str());
+  }
+  co_return device.prepared;
+}
 
 // The service a caller gets when it opens the disk.
 //
@@ -191,8 +310,10 @@ public:
     auto request = device_.port->commandRequest();
     request.setCommand(device_.flushCommand);
     request.setDevice(kDeviceLinear);
+    request.setTimeoutMilliseconds(beginCommand(device_));
 
     auto response = co_await request.send();
+    endCommand(device_);
     if (!response.ok()) {
       base::logError("%s failed a cache flush with %ld.", device_.name.c_str(),
                      static_cast<long>(response.status()));
@@ -259,10 +380,12 @@ private:
     request.setLength(static_cast<uint32_t>(length));
     request.setOffset(offset);
     request.setWriting(writing);
+    request.setTimeoutMilliseconds(beginCommand(device_));
     request.handles.buffer = buffer.handle();
 
     auto response = co_await request.send();
     buffer.release();
+    endCommand(device_);
 
     // No separate diagnostic for a device error: the controller already logged the task file
     // registers, which is more than this side can see.
@@ -301,6 +424,15 @@ public:
     co_return;
   }
 
+  // Replies once the disk is flushed and in standby. See prepare().
+  base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
+    device_.stoppingUntil = now() + kStoppingWindow;
+    (void)co_await prepare(device_, !device_.stoppingAnnounced);
+    device_.stoppingAnnounced = true;
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled detach(DetachContext context) override {
     device_.online = false;
     if (device_.portTransport) {
@@ -325,6 +457,7 @@ public:
     auto description = context.params().getDevice();
     auto device = std::make_unique<BoundDevice>();
     device->name = description.getName().cStr();
+    device->executor = &executor_;
     device->portChannel = base::Channel(base::ChannelRef(context.paramHandles.transport));
 
     if (!device->portChannel.valid()) {
@@ -486,6 +619,8 @@ private:
     }
 
     device.volatileCache = (word(identify, kIdentifyCommandsEnabled1) & kSupportsWriteCache) != 0;
+    device.standbySupported =
+        (word(identify, kIdentifyCommandsSupported1) & kSupportsPowerManagement) != 0;
     if (supported2 & kSupportsFlushExtended) {
       device.flushCommand = kCommandFlushCacheExtended;
     } else if (supported2 & kSupportsFlush) {

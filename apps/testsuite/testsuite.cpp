@@ -8215,6 +8215,96 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   co_return;
 }
 
+static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
+                                             uint32_t count, const desktop::base::PagesetRef &into);
+
+// Asks every device to prepare for the machine stopping, then reads the first block of every disk
+// straight from its driver, past any cache. A prepared device must go on serving, since services
+// page code in until the power goes and the stop may fail: on the hardware device set this wakes
+// the SATA disks from standby and brings the NVMe controller back from its shutdown. See
+// services/power.md.
+static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &executor,
+                                                 desktop::rpc::DeviceRegistry::Client &devices,
+                                                 int &failures) {
+  auto prepared = co_await devices.prepareToStopRequest().send();
+  if (!prepared.ok()) {
+    debugf("  preparing the devices failed with %ld.\n", static_cast<long>(prepared.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  debugf("  prepared %u device(s).\n", prepared.results().getPrepared());
+
+  auto listRequest = devices.listRequest();
+  listRequest.setClass("block");
+  auto listed = co_await listRequest.send();
+  if (!listed.ok() || !listed.results().getDevices().size()) {
+    debugf("  listing the disks failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  for (auto name : listed.results().getDevices()) {
+    auto openRequest = devices.openRequest();
+    openRequest.setName(name);
+    auto opened = co_await openRequest.send();
+    if (!opened.ok()) {
+      debugf("  opening %s failed with %ld.\n", name.cStr(), static_cast<long>(opened.status()));
+      ++failures;
+      continue;
+    }
+
+    desktop::base::rpc::Client blockTransport(executor, opened.handles.device,
+                                              desktop::rpc::Block::kInterfaceId);
+    desktop::rpc::Block::Client disk(blockTransport);
+    blockTransport.start();
+
+    auto described = co_await disk.infoRequest().send();
+    auto buffer = desktop::base::PagesetRef::create(0x1000);
+    buffer.alloc(0, 0x1000);
+    if (!described.ok() || (described.results().getBlockSize() > 0x1000) ||
+        !co_await readBlocks(disk, 0, 1, buffer)) {
+      debugf("  reading %s after preparing it failed.\n", name.cStr());
+      ++failures;
+    }
+
+    blockTransport.stop();
+    desktop::base::handleClose(opened.handles.device);
+  }
+
+  executor.stop();
+  co_return;
+}
+
+static int usePreparedDevices() {
+  debugf("Reading every disk after preparing the devices for a stop:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel,
+                                       desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(transport);
+
+  transport.start();
+  executor.spawn(preparedDevicesCaller(executor, devices, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int useDevices() {
   debugf("Asking what the device manager bound:\n");
 
@@ -16438,6 +16528,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("endsAProcessOverItsLimit", endsAProcessOverItsLimit)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePreparedDevices", usePreparedDevices)) {
     return result;
   }
 
