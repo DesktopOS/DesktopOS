@@ -86,18 +86,22 @@ constexpr size_t kGptLastBlockOffset = 40;
 // header. The bound keeps the read below fixed in size.
 constexpr uint32_t kGptMaxEntryCount = 128;
 constexpr uint32_t kGptMaxEntrySize = 128;
-constexpr uint64_t kGptMaxBlocks =
-    kGptHeaderBlock + 1 + (kGptMaxEntryCount * kGptMaxEntrySize + kRecordSize - 1) / kRecordSize;
 
-// An MBR uses 512-byte units regardless of the device's block size, so a device with a different
-// block size has no readable table. Both QEMU machines' virtio disks use 512.
-constexpr uint32_t kRecordBlockSize = 512;
+// The block sizes whose partition tables are read. Both tables count in the device's own blocks, so
+// the MBR is the first 512 bytes of block 0, the GPT header begins block 1 and its array block 2;
+// 512 and 4096 are the sizes disks are made with, NVMe namespaces formatted for 4 KiB included.
+constexpr uint32_t kSmallestBlock = 512;
+constexpr uint32_t kLargestBlock = 4096;
 
-// A buffer for the start of a disk: an MBR, a GPT header and the whole entry array, rounded up to
-// pages. One read rather than three, since the array is checksummed as a whole.
-constexpr size_t kBufferSize = 0x5000;
-constexpr uint32_t kScanBlocks = static_cast<uint32_t>(kGptMaxBlocks);
-static_assert(kBufferSize >= kScanBlocks * kRecordSize,
+// How much of the front of a disk holds its tables: an MBR, a GPT header and the whole entry array.
+constexpr size_t frontBytes(uint32_t blockSize) {
+  return (kGptHeaderBlock + 1) * blockSize + kGptMaxEntryCount * kGptMaxEntrySize;
+}
+
+// A buffer for the front of a disk at the largest block size, rounded up to pages. One read rather
+// than three, since the array is checksummed as a whole.
+constexpr size_t kBufferSize = 0x6000;
+static_assert(kBufferSize >= frontBytes(kLargestBlock),
               "the front of a disk has to fit in the buffer it is read into");
 
 uint32_t readLittle(const uint8_t *from) {
@@ -445,7 +449,9 @@ private:
     disk->readOnly = described.results().getReadOnly();
     disk->medium = described.results().getMedium();
 
-    if (disk->blockSize == kRecordBlockSize) {
+    auto blockSize = disk->blockSize;
+    if ((blockSize >= kSmallestBlock) && (blockSize <= kLargestBlock) &&
+        !(blockSize & (blockSize - 1))) {
       auto buffer = base::PagesetRef::create(kBufferSize);
       buffer.alloc(0, kBufferSize);
       auto vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
@@ -456,7 +462,8 @@ private:
       // The start of the disk rather than its first block, since a GPT is a header and an array
       // after the MBR, and the array is checksummed as a whole. A shorter disk is read as far as it
       // goes.
-      auto blocks = static_cast<uint32_t>(std::min<uint64_t>(kScanBlocks, disk->blockCount));
+      auto wanted = (frontBytes(blockSize) + blockSize - 1) / blockSize;
+      auto blocks = static_cast<uint32_t>(std::min<uint64_t>(wanted, disk->blockCount));
       auto copy = buffer.duplicate(PagesetRights::kAll);
       auto readRequest = disk->block->readRequest();
       readRequest.setBlock(0);
@@ -474,9 +481,8 @@ private:
 
       cut(*disk, record, blocks);
     } else {
-      desktop::base::logInfo(
-          "%s is %u bytes to a block, and a master boot record is addressed in %u.", name.c_str(),
-          disk->blockSize, kRecordBlockSize);
+      desktop::base::logInfo("%s is %u bytes to a block, whose partition tables are not read.",
+                             name.c_str(), blockSize);
     }
 
     disks_.push_back(std::move(disk));
@@ -583,8 +589,8 @@ private:
     return true;
   }
 
-  // Carves a GPT into volumes. `front` is the first kScanBlocks blocks of the disk, and `blocks`
-  // how many were read; a disk shorter than its claimed table has no readable table.
+  // Carves a GPT into volumes. `front` is the first `blocks` blocks of the disk, as many as hold
+  // the largest table accepted; a disk shorter than its claimed table has no readable table.
   void cutGuidTable(Disk &disk, const uint8_t *front, uint32_t blocks) {
     if (blocks <= kGptHeaderBlock) {
       desktop::base::logWarning("%s is too short for the partition table it announces.",
@@ -592,7 +598,8 @@ private:
       return;
     }
 
-    const auto *header = front + kGptHeaderBlock * kRecordSize;
+    const size_t blockSize = disk.blockSize;
+    const auto *header = front + kGptHeaderBlock * blockSize;
     if (memcmp(header, kGptSignature, kGptSignatureSize)) {
       desktop::base::logWarning("%s has a protective MBR but no GUID partition table.",
                                 disk.name.c_str());
@@ -628,12 +635,12 @@ private:
     }
 
     size_t arraySize = static_cast<size_t>(entryCount) * entrySize;
-    if (entryBlock * kRecordSize + arraySize > static_cast<size_t>(blocks) * kRecordSize) {
+    if (entryBlock * blockSize + arraySize > static_cast<size_t>(blocks) * blockSize) {
       desktop::base::logWarning("%s is too short for its partition table.", disk.name.c_str());
       return;
     }
 
-    const auto *entries = front + entryBlock * kRecordSize;
+    const auto *entries = front + entryBlock * blockSize;
     if (checksum(entries, arraySize) != readLittle(header + kGptEntryChecksumOffset)) {
       desktop::base::logWarning("%s has a partition table with a bad checksum.", disk.name.c_str());
       return;
