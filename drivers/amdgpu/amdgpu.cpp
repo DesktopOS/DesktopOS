@@ -778,9 +778,6 @@ private:
               (uint64_t{entry.data[0]} << 12) | (uint64_t{entry.data[1] & 0xf} << 44);
           lastFault_.retry = entry.data[1] & 0x80;
           lastFault_.write = entry.data[1] & 0x20;
-          if (lastFault_.retry && (entry.vmid == kProcessVmid) && tables_) {
-            answerFault(lastFault_.address);
-          }
         }
         if (counted) {
           ++counted->count;
@@ -801,23 +798,6 @@ private:
       // The ring first, then the kernel: the read pointer re-arms the vector.
       ih_->release();
       interrupt_.acknowledge();
-    }
-  }
-
-  // amdgpu_vm_handle_fault for a context that is not a compute process's, with faults never
-  // stopping the GPU: maps the default page at the faulting page, read-write, without a flush,
-  // and the hub's retry walks the tables again. Retries raised before that name the same page
-  // and are not answered twice.
-  void answerFault(uint64_t address) {
-    if (answeredFaults_ && (address == answeredPage_)) {
-      return;
-    }
-    answeredPage_ = address;
-    ++answeredFaults_;
-    if (!tables_->map(address, carveOut(work_ + kDefaultPageOffset, kPspPage),
-                      PageTables::kReadWrite)) {
-      base::logError("Could not map the default page at GPU %llx for VMID %u's fault.",
-                     static_cast<unsigned long long>(address), kProcessVmid);
     }
   }
 
@@ -926,8 +906,8 @@ private:
 
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
   // reaches only through page tables this driver writes: three fences through translation, then
-  // one to an unmapped page, which should fault and be answered, then three more to show the queue
-  // survived it.
+  // one to an unmapped page, which should fault; then the queue is removed, and the pipe's other
+  // queue and the restarted one each write three more.
   base::Task checkTranslation() {
     if (!startTranslated()) {
       co_return;
@@ -943,69 +923,86 @@ private:
       co_return;
     }
 
-    // The write stalls the queue and raises a retry fault, which the pump answers by mapping the
-    // default page there; the write then lands in it and the fence's interrupt follows. If it does
-    // not, the queue is given a second chance with VMID 1's translations flushed.
+    // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
+    // no-retry fault and the queue stalls on the packet for good. As for a process whose queue
+    // faults, the driver removes the queue, then shows the pipe's other queue still runs and that
+    // the faulted one can be started again.
     auto unmapped = kProcessBase + kUnmappedOffset;
     auto faultsBefore = faults_.count;
     auto endsBefore = translatedEndOfPipes_.count;
     base::logInfo("Having the VMID 1 queue write a fence to unmapped GPU address %llx.",
                   static_cast<unsigned long long>(unmapped));
     base::logSync();
-    auto submitted = std::chrono::steady_clock::now();
     auto value = queue.signalAt(unmapped);
-    auto resumed = co_await waitForMore(translatedEndOfPipes_, endsBefore);
+    co_await waitForMore(faults_, faultsBefore);
 
     auto registers = gfxHub_->lastFault();
     auto defaultPage = carveOut(work_ + kDefaultPageOffset, kPspPage);
-    auto redirected = [&] { return read32(defaultPage.cpu + (unmapped % kPspPage)) == value; };
+    auto redirected = read32(defaultPage.cpu + (unmapped % kPspPage)) == value;
     if (faults_.count == faultsBefore) {
       base::logError("No fault arrived for the unmapped write; the GFXHUB's fault status reads "
-                     "%08x at GPU %llx; the fence %s in the default page.",
-                     registers.status, static_cast<unsigned long long>(registers.address),
-                     redirected() ? "landed" : "did not land");
+                     "%08x at GPU %llx.",
+                     registers.status, static_cast<unsigned long long>(registers.address));
       reportCompute(queue);
       co_return;
     }
+    base::logInfo(
+        "The write faulted: IH client %x, VMID %u, GPU %llx (%s, %s), %llu fault "
+        "entries; the GFXHUB's fault status reads %08x at GPU %llx; the fence %s in the "
+        "default page, and the queue %s.",
+        lastFault_.client, lastFault_.vmid, static_cast<unsigned long long>(lastFault_.address),
+        lastFault_.write ? "write" : "read", lastFault_.retry ? "retry" : "no retry",
+        static_cast<unsigned long long>(faults_.count - faultsBefore), registers.status,
+        static_cast<unsigned long long>(registers.address), redirected ? "landed" : "did not land",
+        (translatedEndOfPipes_.count == endsBefore) ? "stalled" : "went on");
+    for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
+      dump(*reg);
+    }
+    gfxHub_->clearFault();
 
-    base::logInfo("The write faulted: IH client %x, VMID %u, GPU %llx (%s, %s), %llu fault "
-                  "entries, answered %llu time(s); the GFXHUB's fault status reads %08x at GPU "
-                  "%llx.",
-                  lastFault_.client, lastFault_.vmid,
-                  static_cast<unsigned long long>(lastFault_.address),
-                  lastFault_.write ? "write" : "read", lastFault_.retry ? "retry" : "no retry",
-                  static_cast<unsigned long long>(faults_.count - faultsBefore),
-                  static_cast<unsigned long long>(answeredFaults_), registers.status,
-                  static_cast<unsigned long long>(registers.address));
-    if (!resumed) {
-      base::logError("No end-of-pipe interrupt arrived after the fault was answered; the fence %s "
-                     "in the default page. Flushing VMID 1 and waiting again.",
-                     redirected() ? "landed" : "did not land");
-      reportCompute(queue);
+    // kgd_gfx_v9_hqd_destroy's dequeue, and if the queue stays active, its whole pipe reset, which
+    // takes the VMID 0 queue with it.
+    base::logInfo("Removing the VMID 1 queue.");
+    base::logSync();
+    auto &kernelQueue = *compute_;
+    auto pipeReset = false;
+    if (!queue.reset()) {
+      base::logWarning("The VMID 1 queue stayed active after its dequeue; resetting pipe %u.",
+                       kComputePipe);
+      reportComputeState(queue, true);
       base::logSync();
-      if (!gfxHub_->flush(kProcessVmid)) {
-        base::logError("The GFXHUB did not acknowledge VMID 1's flush.");
-      }
-      resumed = co_await waitForMore(translatedEndOfPipes_, endsBefore);
-      if (!resumed) {
-        base::logError("Still no end-of-pipe interrupt after the flush; %llu fault entries in "
-                       "all; the fence %s in the default page.",
-                       static_cast<unsigned long long>(faults_.count - faultsBefore),
-                       redirected() ? "landed" : "did not land");
+      pipeReset = true;
+      if (!queue.resetPipe()) {
+        base::logError("The VMID 1 queue stayed active after its pipe was reset.");
         reportCompute(queue);
         co_return;
       }
     }
-    base::logInfo("The queue went on: its end-of-pipe interrupt arrived %lld us after submission, "
-                  "%llu fault entries in all; the fence %s in the default page.",
-                  static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                             translatedEndOfPipes_.last - submitted)
-                                             .count()),
-                  static_cast<unsigned long long>(faults_.count - faultsBefore),
-                  redirected() ? "landed" : "did not land");
-    gfxHub_->clearFault();
+    reportComputeState(queue, false);
+    for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
+      dump(*reg);
+    }
 
-    co_await checkRounds("the VMID 1 queue after its fault", "end-of-pipe interrupt",
+    if (pipeReset) {
+      base::logInfo("Starting the VMID 0 queue again after the pipe reset.");
+      base::logSync();
+      kernelQueue.start();
+      kernelQueue.enableInterrupts();
+      reportComputeState(kernelQueue, false);
+    }
+    auto kernelSubmit = [&kernelQueue] { return kernelQueue.signal(); };
+    auto kernelSignalled = [&kernelQueue](uint32_t value) { return kernelQueue.signalled(value); };
+    auto kernelReport = [this, &kernelQueue] { reportCompute(kernelQueue); };
+    if (!(co_await checkRounds("the VMID 0 queue after VMID 1's fault", "end-of-pipe interrupt",
+                               computeEndOfPipes_, kernelSubmit, kernelSignalled, kernelReport))) {
+      co_return;
+    }
+
+    base::logInfo("Starting the VMID 1 queue again.");
+    base::logSync();
+    queue.start();
+    reportComputeState(queue, false);
+    co_await checkRounds("the restarted VMID 1 queue", "end-of-pipe interrupt",
                          translatedEndOfPipes_, submit, signalled, report);
   }
 
@@ -1415,9 +1412,6 @@ private:
     bool retry = false;
     bool write = false;
   } lastFault_;
-  // The retry faults answerFault has mapped, and the page it mapped last.
-  uint64_t answeredFaults_ = 0;
-  uint64_t answeredPage_ = 0;
   unsigned logged_ = 0;
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;

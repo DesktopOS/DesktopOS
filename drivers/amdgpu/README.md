@@ -131,15 +131,15 @@ in a translated address space. On binding it:
     `100000000`, enables VMID 1 on the GFXHUB with a depth of 3 over the whole 48-bit
     range, and flushes it. The queue, on the same pipe with the next doorbell, runs in
     VMID 1; its MQD stays in VMID 0. It writes three fences through translation, then
-    one to an unmapped page in the same page table, then three more to show the queue
-    survived it. VMID 1 retries faults, as amdgpu leaves it on the Raven family: the
-    unmapped write stalls the queue and raises a retry fault, which the pump decodes as
-    `gmc_v9_0_process_interrupt` does and answers as `amdgpu_vm_handle_fault` does for
-    a graphics context, mapping the default page read-write at that address without a
-    flush. The retried write should then land there. The driver logs the fault, how
-    many entries the hub raised, the GFXHUB's fault registers, and whether the fence
-    reached the default page. If the fence's interrupt does not follow within a second,
-    it flushes VMID 1 and waits once more.
+    one to an unmapped page in the same page table. VMID 1 allows retry faults, as
+    amdgpu does on the Raven family, but the CPC does not retry: the write raises one
+    no-retry fault and the queue stalls on it. The pump decodes the fault as
+    `gmc_v9_0_process_interrupt` does. The driver logs it with the GFXHUB's fault
+    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`, then removes the
+    queue as `kgd_gfx_v9_hqd_destroy` does, with a `RESET_WAVES` dequeue. If the queue
+    stays active, it resets the pipe as `gfx_v9_4_3_reset_hw_pipe` does and restarts
+    the first compute queue, which shares that pipe. The first queue then writes three
+    fences, and the VMID 1 queue, started again, three more.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
@@ -290,7 +290,12 @@ wrote three fences through its page tables, taking 41, 38 and 37 us (test build,
 the UTCL2 (client `1b`) naming VMID 1 and the right address, with fault status
 `00140b5c`: a write by client 5, the CPC. The fence never reached the default page and
 the queue stopped. Its read pointer rested past the faulting packet (`400`, write
-pointer `500`), with `CP_CPC_STATUS` `a0000041` reporting MEC1 busy.
+pointer `500`), with `CP_CPC_STATUS` `a0000041` reporting MEC1 busy. With retry allowed
+as amdgpu allows it (`007ffe87`, commit `69f12328`), the same write raised the same single
+fault, still marked no-retry, so the CPC does not ask the hub to retry. The queue stalled
+the same way, and neither mapping a page there nor flushing VMID 1 brought it back. Nothing
+in amdgpu recovers a compute queue in place: a queue that stops is reset, through the
+kernel interface queue's `UNMAP_QUEUES` with `RESET_QUEUES` in `gfx_v9_0_reset_kcq`.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -333,8 +338,9 @@ against the trace:
    tables. The first half is a VMID with page tables the driver writes and a queue that
    runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
    Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
-   The queue did not survive a fault without retry, and answering a retry fault is
-   written but has not yet run on hardware. The second is the interface for them: a
+   A faulting queue does not recover whether retry is allowed or not, so the driver now
+   removes it and restarts it; that is written but has not yet run on hardware. The
+   second is the interface for them: a
    device-neutral GPU interface and pinned system memory, below, which want a proposal
    first.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS

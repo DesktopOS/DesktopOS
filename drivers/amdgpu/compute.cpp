@@ -58,6 +58,14 @@ constexpr size_t kFenceOffset = 0x40;
 
 constexpr auto kDequeueTimeout = std::chrono::milliseconds(100);
 
+// hqd_dequeue_request_type (amdgpu_amdkfd_gfx_v9.c).
+constexpr uint32_t kDequeueDrainPipe = 1;
+constexpr uint32_t kDequeueResetWaves = 2;
+
+// CP_MEC_CNTL's MEC_ME1_PIPE0_RESET, the first of four, one per pipe; the second MEC's two follow.
+constexpr uint32_t kMecMe1Pipe0Reset = 0x00010000;
+constexpr uint32_t kMecMe2Pipe0Reset = 0x00100000;
+
 uint32_t log2(size_t value) { return static_cast<uint32_t>(std::countr_zero(value)); }
 } // namespace
 
@@ -148,14 +156,8 @@ void ComputeQueue::start() {
   mmio_.write(kGcCpHqdPqDoorbellControl, doorbellControl);
 
   if (mmio_.read(kGcCpHqdActive) & 1) {
-    mmio_.write(kGcCpHqdDequeueRequest, 1);
-    auto deadline = std::chrono::steady_clock::now() + kDequeueTimeout;
-    while ((mmio_.read(kGcCpHqdActive) & 1) && (std::chrono::steady_clock::now() < deadline)) {
-    }
-    mmio_.write(kGcCpHqdDequeueRequest, 0);
-    mmio_.write(kGcCpHqdPqRptr, 0);
-    mmio_.write(kGcCpHqdPqWptrLo, 0);
-    mmio_.write(kGcCpHqdPqWptrHi, 0);
+    mmio_.write(kGcCpHqdDequeueRequest, kDequeueDrainPipe);
+    finishDequeue();
   }
 
   mmio_.write(kGcCpMqdBaseAddr, static_cast<uint32_t>(memory_.mqd.gpu) & ~3u);
@@ -179,6 +181,37 @@ void ComputeQueue::start() {
   mmio_.modify(kGcCpPqStatus, 0, kCpPqStatusDoorbellEnable);
 
   deselect();
+}
+
+bool ComputeQueue::finishDequeue() {
+  auto deadline = std::chrono::steady_clock::now() + kDequeueTimeout;
+  while ((mmio_.read(kGcCpHqdActive) & 1) && (std::chrono::steady_clock::now() < deadline)) {
+  }
+  auto inactive = !(mmio_.read(kGcCpHqdActive) & 1);
+  mmio_.write(kGcCpHqdDequeueRequest, 0);
+  mmio_.write(kGcCpHqdPqRptr, 0);
+  mmio_.write(kGcCpHqdPqWptrLo, 0);
+  mmio_.write(kGcCpHqdPqWptrHi, 0);
+  return inactive;
+}
+
+bool ComputeQueue::reset() {
+  select();
+  mmio_.write(kGcCpHqdDequeueRequest, kDequeueResetWaves);
+  auto inactive = finishDequeue();
+  deselect();
+  return inactive;
+}
+
+bool ComputeQueue::resetPipe() {
+  auto clean = mmio_.read(kCpMecCntl);
+  auto reset = (me_ == 1) ? (kMecMe1Pipe0Reset << pipe_) : (kMecMe2Pipe0Reset << pipe_);
+  mmio_.write(kCpMecCntl, clean | reset);
+  mmio_.write(kCpMecCntl, clean);
+  select();
+  auto inactive = finishDequeue();
+  deselect();
+  return inactive;
 }
 
 void ComputeQueue::enableInterrupts() {

@@ -326,6 +326,10 @@ inline constexpr Register kGcCpCpcStatus{Block::kGc, 0, 0x0084, "CP_CPC_STATUS"}
 inline constexpr Register kGcCpCpcBusyStat{Block::kGc, 0, 0x0085, "CP_CPC_BUSY_STAT"};
 inline constexpr Register kGcCpCpcStalledStat1{Block::kGc, 0, 0x0086, "CP_CPC_STALLED_STAT1"};
 inline constexpr Register kGcCpMecMe1HeaderDump{Block::kGc, 0, 0x008e, "CP_MEC_ME1_HEADER_DUMP"};
+// The CPC's translation cache: whether it has seen a fault, retry or PRT access, and the error it
+// latched.
+inline constexpr Register kGcCpcUtcl1Status{Block::kGc, 0, 0x11b5, "CPC_UTCL1_STATUS"};
+inline constexpr Register kGcCpcUtcl1Error{Block::kGc, 0, 0x105f, "CPC_UTCL1_ERROR"};
 inline constexpr Register kGcCpMec1InstrPntr{Block::kGc, 0, 0x01a8, "CP_MEC1_INSTR_PNTR"};
 
 inline constexpr uint32_t kCpHqdQueueSizeMask = 0x0000003f;
