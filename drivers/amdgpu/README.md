@@ -139,7 +139,9 @@ in a translated address space. On binding it:
     queue as `gfx_v9_0_reset_kcq` does, with an `UNMAP_QUEUES` packet (`RESET_QUEUES`)
     on a kernel interface queue. It set that queue up before VMID 1, where amdgpu puts
     it: on the second MEC's second pipe, with doorbell 0, named to the RLC in
-    `RLC_CP_SCHEDULERS`, and checked with one polled fence. The first compute queue,
+    `RLC_CP_SCHEDULERS`, and checked with one polled fence. As amdgpu's does, the kernel
+    interface queue fences with `WRITE_DATA`: a `RELEASE_MEM` on it was fetched but never
+    completed (commit `b4476c1b`), leaving the second MEC busy. The first compute queue,
     which shares the faulted queue's pipe, then writes three fences, whether or not the
     reset worked. If it worked, the VMID 1 queue is started again and writes three
     more.

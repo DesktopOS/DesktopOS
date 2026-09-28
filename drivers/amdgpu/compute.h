@@ -59,7 +59,7 @@ public:
   void enablePolling();
 
   // A RELEASE_MEM that writes a fence and raises an end-of-pipe interrupt, as for the graphics
-  // ring.
+  // ring; on the kernel interface queue, a WRITE_DATA of the fence alone.
   uint32_t signal();
   bool signalled(uint32_t value) const;
 
@@ -67,7 +67,8 @@ public:
   uint32_t signalAt(uint64_t address);
 
   // Tells the RLC this queue is the kernel interface queue, as gfx_v9_0_kiq_setting does before
-  // the queue is started.
+  // the queue is started. Its fences are then written with WRITE_DATA and raise no interrupt, as
+  // amdgpu's are; a RELEASE_MEM on it never completed on Picasso.
   void makeInterfaceQueue();
 
   // On the kernel interface queue: has the MEC reset the queue whose doorbell offset is
@@ -111,5 +112,6 @@ private:
   // In dwords, from the ring's start; it only grows, and wraps when used as an index.
   uint64_t wptr_ = 0;
   uint32_t fenceValue_ = 0;
+  bool interfaceQueue_ = false;
 };
 } // namespace desktop::amdgpu

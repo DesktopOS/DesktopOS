@@ -24,6 +24,7 @@ inline constexpr uint32_t kOpReleaseMem = 0x49;
 inline constexpr uint32_t kOpPreambleCntl = 0x4a;
 inline constexpr uint32_t kOpSetContextReg = 0x69;
 inline constexpr uint32_t kOpSetUconfigReg = 0x79;
+inline constexpr uint32_t kOpWriteData = 0x37;
 inline constexpr uint32_t kOpUnmapQueues = 0xa3;
 
 // UNMAP_QUEUES' action (amdgpu_unmap_queues_action) for a queue that is stuck: remove it without
@@ -62,6 +63,20 @@ template <typename Emit> void releaseMem(Emit &&emit, uint64_t address, uint32_t
   emit(value);
   emit(0);
   emit(0);
+}
+
+// WRITE_DATA's destination for memory, and its wait for the write to be confirmed.
+inline constexpr uint32_t kWriteDataDstMemory = 5u << 8;
+inline constexpr uint32_t kWriteDataConfirm = 1u << 20;
+
+// gfx_v9_0_ring_emit_fence_kiq: a 32-bit fence written straight to memory, with no end-of-pipe
+// event and no interrupt, as the kernel interface queue fences.
+template <typename Emit> void writeData(Emit &&emit, uint64_t address, uint32_t value) {
+  emit(packet3(kOpWriteData, 3));
+  emit(kWriteDataDstMemory | kWriteDataConfirm);
+  emit(static_cast<uint32_t>(address));
+  emit(static_cast<uint32_t>(address >> 32));
+  emit(value);
 }
 
 // gfx_v9_0_kiq_unmap_queues for one compute queue, named by its doorbell offset in dwords.

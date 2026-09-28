@@ -182,6 +182,7 @@ void ComputeQueue::start() {
 }
 
 void ComputeQueue::makeInterfaceQueue() {
+  interfaceQueue_ = true;
   mmio_.modify(kRlcCpSchedulers, kRlcScheduler0Mask,
                (me_ << 5) | (pipe_ << 3) | queue_ | kRlcScheduler0Valid);
 }
@@ -220,7 +221,12 @@ void ComputeQueue::commit() {
 uint32_t ComputeQueue::signal() { return signalAt(memory_.writeback.gpu + kFenceOffset); }
 
 uint32_t ComputeQueue::signalAt(uint64_t address) {
-  releaseMem([&](uint32_t dword) { emit(dword); }, address, ++fenceValue_);
+  auto emitter = [&](uint32_t dword) { emit(dword); };
+  if (interfaceQueue_) {
+    writeData(emitter, address, ++fenceValue_);
+  } else {
+    releaseMem(emitter, address, ++fenceValue_);
+  }
   commit();
   return fenceValue_;
 }
