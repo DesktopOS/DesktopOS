@@ -138,7 +138,11 @@ ring:
    invalidate request and wait.
 2. An `INDIRECT_BUFFER` naming the VMID.
 3. A `RELEASE_MEM` whose interrupt raises the context's completed sequence for that
-   ring's timeline on its progress page.
+   ring's timeline on its progress page. Its cache actions write back the GPU's L2
+   before it writes its value, which is what makes the client's work in NC system
+   memory visible to the processor. The value itself must go to uncached memory: one
+   written to NC memory stays in the L2 (see the
+   [reference data](amdgpu/README.md#reference-data)).
 
 The rings are the graphics ring and one compute queue that the bring-up already starts.
 SDMA is not offered as a transfer queue at first; RADV uses one only when asked.

@@ -339,7 +339,14 @@ pages of tables from the heap, and the queue's three fences through heap memory
 arrived in 43, 38 and 38 us (test build, `keeplog=1`, 2026-09-28). Its fence to a
 system page mapped MTYPE NC and snooped raised its interrupt with no fault, and the
 queue went idle, but the driver's write-back mapping of the page did not read the
-fence value.
+fence value. With commit `79c1b5c0` the same happened with the processor's lines
+flushed before and after, and the value was nowhere on the page. A page mapped MTYPE UC
+and snooped, as amdgpu's GART maps its own memory, received its fence at offset 0. So
+a `RELEASE_MEM` value written to NC system memory stays in the GPU's L2: the release's
+own writeback of the L2 happens before it writes the value. amdgpu's fences are in UC
+memory for this reason, and clients' NC memory reaches the processor at the writeback
+of the fence that follows their work. The next build rereads each page after a later
+fence to confirm that.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with

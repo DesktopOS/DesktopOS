@@ -977,8 +977,10 @@ private:
 
     // Fences into system memory through the context's page tables, one page per kSystemVariants
     // entry. Each is read as it arrives, then again after the line is flushed, and if neither
-    // read finds it the page is searched, so a stale processor cache, a write elsewhere on the page
-    // and no write at all can be told apart.
+    // read finds it the page is searched. Then the queue writes an ordinary fence, whose
+    // RELEASE_MEM writes back the GPU's L2 before writing its own value, and the page is read once
+    // more: a fence written to MTYPE NC memory stays in the L2 until such a writeback (commit
+    // 79c1b5c0), which is why amdgpu's fences are in uncached memory.
     for (size_t index = 0; index < std::size(kSystemVariants); ++index) {
       const auto &variant = kSystemVariants[index];
       auto offset = index * kPspPage;
@@ -1020,6 +1022,16 @@ private:
                                                  translatedEndOfPipes_.last - submitted)
                                                  .count()));
       }
+
+      auto writebackBefore = translatedEndOfPipes_.count;
+      auto writebackValue = queue.signal();
+      auto wroteBack = (co_await waitForMore(translatedEndOfPipes_, writebackBefore)) &&
+                       queue.signalled(writebackValue);
+      flushCpuCache(page, 64);
+      auto third = read32(page);
+      ((third == value) ? base::logInfo : base::logError)(
+          "  After a later fence's L2 writeback (%s), the page reads %x.",
+          wroteBack ? "written" : "not written", third);
     }
     for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
       dump(*reg);
