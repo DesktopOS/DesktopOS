@@ -19,6 +19,7 @@ endforeach
 base_cpp_library = static_library(
   'base-cpp',
   files(
+    'commandline.cpp',
     'error.cpp',
     'exception.cpp',
     'executor.cpp',

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -151,27 +152,6 @@ Archive mapArchive() {
   return archive;
 }
 
-// The boot command line, as one string.
-//
-// The kernel starts the loader with no environment, so boot requests arrive here, and the loader
-// passes them on in the environment of every process it builds. See library/commandline.md.
-std::string commandLine() {
-  size_t length = 0;
-  if (desktop::base::systemCommandLine(nullptr, 0, &length) != SystemCallError::kSuccess) {
-    return {};
-  }
-
-  std::string line(length + 1, '\0');
-  size_t reported = 0;
-  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
-      SystemCallError::kSuccess) {
-    return {};
-  }
-
-  line.resize(length);
-  return line;
-}
-
 // The command line words the loader interprets. `log` and `trace` distinguish absent from empty:
 // `trace=` means trace nothing, overriding an install whose system.boot settings trace everything.
 // `keepLog` is `keeplog=1`, which has the Logger keep the log; see services/output.md.
@@ -181,38 +161,11 @@ struct BootRequest {
   bool keepLog = false;
 };
 
-// Words that are not `key=value`, and unknown keys, are ignored rather than rejected. A typo on the
-// command line should not stop the machine from booting, and other parts of the system may define
-// their own keys.
 BootRequest parseCommandLine(std::string_view line) {
   BootRequest request;
-
-  for (size_t at = 0; at < line.size();) {
-    auto end = line.find_first_of(" \t", at);
-    if (end == std::string_view::npos) {
-      end = line.size();
-    }
-
-    auto word = line.substr(at, end - at);
-    at = end + 1;
-
-    auto equals = word.find('=');
-    if (equals == std::string_view::npos) {
-      continue;
-    }
-
-    auto key = word.substr(0, equals);
-    auto value = word.substr(equals + 1);
-
-    if (key == "log") {
-      request.log = std::string(value);
-    } else if (key == "trace") {
-      request.trace = std::string(value);
-    } else if (key == "keeplog") {
-      request.keepLog = (value == "1");
-    }
-  }
-
+  request.log = desktop::base::commandLineOption(line, "log");
+  request.trace = desktop::base::commandLineOption(line, "trace");
+  request.keepLog = (desktop::base::commandLineOption(line, "keeplog") == "1");
   return request;
 }
 
@@ -2110,7 +2063,7 @@ desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext con
 int main(int, char *argv[], char *[]) {
   // Before this program's first log line, so a run requesting more output also gets the archive
   // mapping lines.
-  auto request = parseCommandLine(commandLine());
+  auto request = parseCommandLine(desktop::base::commandLine());
   if (request.log) {
     desktop::base::setLogThreshold(request.log->c_str());
   }

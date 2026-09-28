@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -4683,42 +4684,10 @@ static int refusesToEndPrograms() {
   return failures;
 }
 
-// The value of one boot command line option, or `fallback` when it is absent.
-//
-// Read here rather than through a library since only the suite reads these: tools/run.py sets
+// The value of one boot command line option, or `fallback` when it is absent. tools/run.py sets
 // power= and graphics= on every run to tell the suite what the run expects.
 static std::string bootOption(const char *name, const char *fallback) {
-  size_t length = 0;
-  if (desktop::base::systemCommandLine(nullptr, 0, &length) != desktop::SystemCallError::kSuccess) {
-    return fallback;
-  }
-
-  std::string line(length + 1, '\0');
-  size_t reported = 0;
-  if (desktop::base::systemCommandLine(line.data(), line.size(), &reported) !=
-      desktop::SystemCallError::kSuccess) {
-    return fallback;
-  }
-
-  line.resize(reported);
-
-  // The last occurrence wins, as for every option on the line. Only whole words match, so
-  // "power=" does not find "xpower=".
-  std::string answer = fallback;
-  std::string key = std::string(name) + "=";
-  size_t at = 0;
-  while ((at = line.find(key, at)) != std::string::npos) {
-    if (at && line[at - 1] != ' ') {
-      at += key.size();
-      continue;
-    }
-
-    at += key.size();
-    auto end = line.find(' ', at);
-    answer = line.substr(at, (end == std::string::npos) ? std::string::npos : (end - at));
-  }
-
-  return answer;
+  return desktop::base::commandLineOption(name).value_or(fallback);
 }
 
 // Exercises redirection: a program's output going where its parent chose rather than to the
