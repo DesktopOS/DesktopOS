@@ -75,12 +75,13 @@ memory, then takes SDMA's interrupts through the IH. On binding it:
     needs the read pointer written back before the next. Unlike amdgpu's ring, which
     is in system memory at a bus address, this one is addressed in the GPU's space
     (`MC_SPACE` 4) through the MMHUB's system aperture. See [ih.cpp](ih.cpp).
-12. Runs a pump that takes every IH entry after each interrupt, writes the read
-    pointer and acknowledges the interrupt, and a check that has SDMA write three
-    fences each followed by a `TRAP` packet, waiting up to a second for each trap's
-    entry before the next. It logs how long each took from submission, and on a
-    timeout whether the fence was written and the IH's pointers and status. Entries
-    other than SDMA's trap are logged, the first sixteen only.
+12. Runs a pump that takes every IH entry after each interrupt, writes the read pointer
+    and acknowledges the interrupt, and a check that has SDMA write three fences each
+    followed by a `TRAP` packet, waiting up to a second for each trap's entry before the
+    next. It logs how long each took from submission to the pump taking the entry, which
+    the pump timestamps, and on a timeout whether the fence was written and the IH's
+    pointers and status. Entries other than SDMA's trap are logged, the first sixteen
+    only.
 
 SDMA's ring and writeback page, the page table, default page, fill buffer and the IH's
 ring and writeback share the 4 MiB below the PSP's region with the PSP's structures.
@@ -149,7 +150,9 @@ images, still without programming either memory hub. With commit `e79a0d47` it t
 set up the MMHUB, started SDMA, and had it write a value and fill 64 KiB of the
 carve-out, every dword correct and both guards intact. With commit `023bbd37` SDMA raised three
 traps through the IH's ring and MSI-X: three interrupts, three entries, nothing from
-any other source.
+any other source. From submitting each fence and trap to the pump taking the entry
+took 53, 55 and 55 us (test build, `keeplog=1`, 2026-09-27); that span includes
+SDMA's work, the IH, the kernel's delivery and the executor's wake-up.
 
 In the trace amdgpu programmed both memory hubs and the interrupt ring before its
 first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
