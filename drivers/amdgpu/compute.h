@@ -71,10 +71,6 @@ public:
   // amdgpu's are; a RELEASE_MEM on it never completed on Picasso.
   void makeInterfaceQueue();
 
-  // On the kernel interface queue: has the MEC reset the queue whose doorbell offset is
-  // `doorbellIndex`, as gfx_v9_0_reset_kcq does, followed by a fence. Returns the fence's value.
-  uint32_t resetQueue(uint32_t doorbellIndex);
-
   // The ring's IH ring ID: the queue, micro engine and pipe, as gfx_v9_0_eop_irq decodes it.
   uint8_t ringId() const { return static_cast<uint8_t>((queue_ << 4) | (me_ << 2) | pipe_); }
 

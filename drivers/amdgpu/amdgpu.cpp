@@ -163,7 +163,6 @@ constexpr uint64_t kKiqRingOffset = 0xa0000;
 constexpr uint64_t kKiqMqdOffset = 0xa4000;
 constexpr uint64_t kKiqWritebackOffset = 0xa5000;
 constexpr uint64_t kKiqEopOffset = 0xa6000;
-constexpr auto kDequeueTimeout = std::chrono::milliseconds(100);
 constexpr size_t kPspPage = 0x1000;
 
 // The buffer SDMA's first fill writes, with a guard dword on each side that it must leave alone.
@@ -918,8 +917,7 @@ private:
 
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
   // reaches only through page tables this driver writes: three fences through translation, then
-  // one to an unmapped page, which should fault; then the kernel interface queue resets it, and
-  // the pipe's other queue and the restarted one each write three more.
+  // one to an unmapped page, which should fault.
   base::Task checkTranslation() {
     if (!(co_await startInterfaceQueue()) || !startTranslated()) {
       co_return;
@@ -936,22 +934,19 @@ private:
     }
 
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
-    // no-retry fault and the queue stalls on the packet for good, and neither a dequeue request
-    // nor a pipe reset through CP_MEC_CNTL removes it. As amdgpu does for a stuck compute queue,
-    // the driver has the kernel interface queue reset it, then shows the pipe's other queue still
-    // runs and that the faulted one can be started again.
+    // no-retry fault and stalls the first MEC's firmware on the packet. Neither a dequeue request,
+    // a pipe reset, nor the kernel interface queue's RESET_QUEUES removes the queue, and the
+    // pipe's other queue stops too, so this is the last work the MEC does until the GPU is reset.
     auto unmapped = kProcessBase + kUnmappedOffset;
     auto faultsBefore = faults_.count;
-    auto endsBefore = translatedEndOfPipes_.count;
-    base::logInfo("Having the VMID 1 queue write a fence to unmapped GPU address %llx.",
+    base::logInfo("Having the VMID 1 queue write a fence to unmapped GPU address %llx; the first "
+                  "MEC will stop.",
                   static_cast<unsigned long long>(unmapped));
     base::logSync();
-    auto value = queue.signalAt(unmapped);
+    queue.signalAt(unmapped);
     co_await waitForMore(faults_, faultsBefore);
 
     auto registers = gfxHub_->lastFault();
-    auto defaultPage = carveOut(work_ + kDefaultPageOffset, kPspPage);
-    auto redirected = read32(defaultPage.cpu + (unmapped % kPspPage)) == value;
     if (faults_.count == faultsBefore) {
       base::logError("No fault arrived for the unmapped write; the GFXHUB's fault status reads "
                      "%08x at GPU %llx.",
@@ -959,62 +954,17 @@ private:
       reportCompute(queue);
       co_return;
     }
-    base::logInfo(
-        "The write faulted: IH client %x, VMID %u, GPU %llx (%s, %s), %llu fault "
-        "entries; the GFXHUB's fault status reads %08x at GPU %llx; the fence %s in the "
-        "default page, and the queue %s.",
-        lastFault_.client, lastFault_.vmid, static_cast<unsigned long long>(lastFault_.address),
-        lastFault_.write ? "write" : "read", lastFault_.retry ? "retry" : "no retry",
-        static_cast<unsigned long long>(faults_.count - faultsBefore), registers.status,
-        static_cast<unsigned long long>(registers.address), redirected ? "landed" : "did not land",
-        (translatedEndOfPipes_.count == endsBefore) ? "stalled" : "went on");
+    base::logInfo("The write faulted: IH client %x, VMID %u, GPU %llx (%s, %s), %llu fault "
+                  "entries; the GFXHUB's fault status reads %08x at GPU %llx.",
+                  lastFault_.client, lastFault_.vmid,
+                  static_cast<unsigned long long>(lastFault_.address),
+                  lastFault_.write ? "write" : "read", lastFault_.retry ? "retry" : "no retry",
+                  static_cast<unsigned long long>(faults_.count - faultsBefore), registers.status,
+                  static_cast<unsigned long long>(registers.address));
     for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
       dump(*reg);
     }
     gfxHub_->clearFault();
-
-    // gfx_v9_0_reset_kcq: UNMAP_QUEUES with RESET_QUEUES through the KIQ, then a wait for the
-    // HQD to go inactive.
-    auto &kiq = *kiq_;
-    base::logInfo("Having the KIQ reset the VMID 1 queue (doorbell %u).", kTranslatedDoorbellIndex);
-    base::logSync();
-    auto fence = kiq.resetQueue(kTranslatedDoorbellIndex);
-    auto kiqDone = co_await waitForSignal(kiq, fence);
-    auto deadline = std::chrono::steady_clock::now() + kDequeueTimeout;
-    auto timer = base::Timer::create();
-    while ((queue.state().active & 1) && (std::chrono::steady_clock::now() < deadline)) {
-      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
-      (void)co_await base::Awaitable(executor_, timer.handle());
-    }
-    auto removed = !(queue.state().active & 1);
-    (removed ? base::logInfo : base::logError)("The KIQ %s its fence; the VMID 1 queue is %s.",
-                                               kiqDone ? "wrote" : "did not write",
-                                               removed ? "inactive" : "still active");
-    reportComputeState(queue, !removed);
-    if (!kiqDone) {
-      reportComputeState(kiq, true);
-    }
-    for (const auto *reg : {&kGcCpcUtcl1Status, &kGcCpcUtcl1Error}) {
-      dump(*reg);
-    }
-
-    // Whether or not the reset worked, whether the pipe's other queue still runs.
-    auto &kernelQueue = *compute_;
-    auto kernelSubmit = [&kernelQueue] { return kernelQueue.signal(); };
-    auto kernelSignalled = [&kernelQueue](uint32_t value) { return kernelQueue.signalled(value); };
-    auto kernelReport = [this, &kernelQueue] { reportCompute(kernelQueue); };
-    if (!(co_await checkRounds("the VMID 0 queue after VMID 1's fault", "end-of-pipe interrupt",
-                               computeEndOfPipes_, kernelSubmit, kernelSignalled, kernelReport)) ||
-        !removed) {
-      co_return;
-    }
-
-    base::logInfo("Starting the VMID 1 queue again.");
-    base::logSync();
-    queue.start();
-    reportComputeState(queue, false);
-    co_await checkRounds("the restarted VMID 1 queue", "end-of-pipe interrupt",
-                         translatedEndOfPipes_, submit, signalled, report);
   }
 
   // Sets up the kernel interface queue as gfx_v9_0_kiq_init_queue does, and has it write one

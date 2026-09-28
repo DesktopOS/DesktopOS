@@ -130,26 +130,24 @@ in a translated address space. On binding it:
     second compute queue's ring, writeback page and end-of-pipe buffer at GPU
     `100000000`, enables VMID 1 on the GFXHUB with a depth of 3 over the whole 48-bit
     range, and flushes it. The queue, on the same pipe with the next doorbell, runs in
-    VMID 1; its MQD stays in VMID 0. It writes three fences through translation, then
-    one to an unmapped page in the same page table. VMID 1 allows retry faults, as
+    VMID 1; its MQD stays in VMID 0. Before VMID 1 is set up, the driver starts a kernel
+    interface queue where amdgpu puts it: on the second MEC's second pipe, with doorbell
+    0, named to the RLC in `RLC_CP_SCHEDULERS`. The queue is checked with one polled
+    fence, written with `WRITE_DATA`, as amdgpu fences its kernel interface queue; nothing
+    else uses the queue yet. The VMID 1 queue writes three fences through translation,
+    then one to an unmapped page in the same page table. VMID 1 allows retry faults, as
     amdgpu does on the Raven family, but the CPC does not retry: the write raises one
-    no-retry fault and the queue stalls on it. The pump decodes the fault as
-    `gmc_v9_0_process_interrupt` does. The driver logs it with the GFXHUB's fault
-    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`. It then resets the
-    queue as `gfx_v9_0_reset_kcq` does, with an `UNMAP_QUEUES` packet (`RESET_QUEUES`)
-    on a kernel interface queue. It set that queue up before VMID 1, where amdgpu puts
-    it: on the second MEC's second pipe, with doorbell 0, named to the RLC in
-    `RLC_CP_SCHEDULERS`, and checked with one polled fence. As amdgpu's does, the kernel
-    interface queue fences with `WRITE_DATA`: a `RELEASE_MEM` on it was fetched but never
-    completed (commit `b4476c1b`), leaving the second MEC busy. The first compute queue,
-    which shares the faulted queue's pipe, then writes three fences, whether or not the
-    reset worked. If it worked, the VMID 1 queue is started again and writes three
-    more.
+    no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and the
+    driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
+    `CPC_UTCL1_ERROR`. The fault stops the first MEC until the GPU is reset (see
+    [Reference data](#reference-data)), so it is the last thing the driver has the
+    engines do.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
 compute queues' rings, writeback pages, MQDs and end-of-pipe buffers, and VMID 1's page
-tables share the 4 MiB below the PSP's region with the PSP's structures.
+tables, the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
+share the 4 MiB below the PSP's region with the PSP's structures.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
@@ -305,7 +303,15 @@ Its pipe reset through `CP_MEC_CNTL` is enabled only on GC 9.4.3 and later with 
 firmware. Neither register path worked here (commit `183e8254`): after a `RESET_WAVES`
 dequeue request and then a pipe reset, the HQD was still active. `CPC_UTCL1_STATUS` read
 `00000f01`, a fault latched by the CPC's translation cache (`FAULT_DETECTED`, UTCL1 ID
-`f`), which amdgpu only ever reads for a register dump.
+`f`), which amdgpu only ever reads for a register dump. A kernel interface queue on the
+second MEC (commit `e12b7e5c`) fetched the six-dword `UNMAP_QUEUES` and never finished it.
+Meanwhile the first compute queue, on the faulted queue's pipe, stopped taking packets.
+`CP_MEC1_INSTR_PNTR` read `42d` in every run, so the first MEC's firmware is stalled on
+the faulting write, and neither the MEC nor anything asking it to act can recover. On
+Raven, amdgpu's recovery then falls back to a mode2 reset
+(`soc15_asic_reset_method` for MP1 10.0), the SMU's `DeviceDriverReset` (`0x1e`) with mode
+2. The kernel interface queue's first fence, a `RELEASE_MEM`, was fetched but never
+completed (commit `b4476c1b`); amdgpu fences that queue with `WRITE_DATA`, which worked.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -348,12 +354,9 @@ against the trace:
    tables. The first half is a VMID with page tables the driver writes and a queue that
    runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
    Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
-   A faulting queue does not recover whether retry is allowed or not, and neither a
-   dequeue request nor a pipe reset removes it, so the driver now resets it through a
-   kernel interface queue; that is written but has not yet run on hardware. The
-   second is the interface for them: a
-   device-neutral GPU interface and pinned system memory, below, which want a proposal
-   first.
+   A command processor's own fault stops its MEC until the GPU is reset, which is a
+   later step. The second half is the interface for them: a device-neutral GPU
+   interface and pinned system memory, below, which want a proposal first.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over a DesktopOS
    winsys replacing its libdrm_amdgpu calls, as
    [the Venus backend](../../ports/mesa/vn_renderer_desktop.c) replaced virtio's.
@@ -363,7 +366,9 @@ against the trace:
    porting amdgpu's display core. Mode changes wait for a display driver.
 
 Clock and power gating, video decode, RAS and GPU reset are left out; until reset
-exists, a hang needs a reboot.
+exists, a hang needs a reboot. That includes a command processor's fault on an unmapped
+page, which user command buffers can cause, so a mode2 reset through the SMU has to come
+before the GPU runs untrusted work.
 
 Architectural work this needs:
 

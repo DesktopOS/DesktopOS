@@ -25,13 +25,6 @@ inline constexpr uint32_t kOpPreambleCntl = 0x4a;
 inline constexpr uint32_t kOpSetContextReg = 0x69;
 inline constexpr uint32_t kOpSetUconfigReg = 0x79;
 inline constexpr uint32_t kOpWriteData = 0x37;
-inline constexpr uint32_t kOpUnmapQueues = 0xa3;
-
-// UNMAP_QUEUES' action (amdgpu_unmap_queues_action) for a queue that is stuck: remove it without
-// waiting for its work.
-inline constexpr uint32_t kUnmapResetQueues = 1;
-inline constexpr uint32_t kUnmapOneQueue = 1u << 29;
-inline constexpr uint32_t kUnmapDoorbellOffsetShift = 2;
 
 // A NOP of one dword, the count the CP treats as a header alone.
 inline constexpr uint32_t kNop = packet3(kOpNop, 0x3fff);
@@ -79,13 +72,4 @@ template <typename Emit> void writeData(Emit &&emit, uint64_t address, uint32_t 
   emit(value);
 }
 
-// gfx_v9_0_kiq_unmap_queues for one compute queue, named by its doorbell offset in dwords.
-template <typename Emit> void unmapQueue(Emit &&emit, uint32_t action, uint32_t doorbellIndex) {
-  emit(packet3(kOpUnmapQueues, 4));
-  emit(action | kUnmapOneQueue);
-  emit(doorbellIndex << kUnmapDoorbellOffsetShift);
-  emit(0);
-  emit(0);
-  emit(0);
-}
 } // namespace desktop::amdgpu::pm4

@@ -187,11 +187,6 @@ void ComputeQueue::makeInterfaceQueue() {
                (me_ << 5) | (pipe_ << 3) | queue_ | kRlcScheduler0Valid);
 }
 
-uint32_t ComputeQueue::resetQueue(uint32_t doorbellIndex) {
-  unmapQueue([&](uint32_t dword) { emit(dword); }, kUnmapResetQueues, doorbellIndex);
-  return signal();
-}
-
 void ComputeQueue::enableInterrupts() {
   mmio_.modify(kGcCpMe1Pipe0IntCntl, 0,
                kCpMecIntTimeStamp | kCpMecIntPrivReg | kCpMecIntOpcodeError);
