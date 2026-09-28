@@ -389,6 +389,11 @@ invalidation engine invalidates only within an address range; firmware leaves en
 rounds passed: each value landed in the page its address mapped to, the compute queue
 skipped its flush in round 5, and each round completed 46-98 us after submission.
 
+[amdgpu-linux-query.c](../../tools/amdgpu-linux-query.c) records, on Linux, the
+answers the driver must give Mesa's native-context `QUERY_INFO`: every `AMDGPU_INFO`
+query RADV can make, as the raw bytes virglrenderer would pass back, and the capset
+virglrenderer builds for the device. Its comment says how to build and run it.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
