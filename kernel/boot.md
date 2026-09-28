@@ -195,8 +195,12 @@ archive, and the system and data volumes as RAM disks, about 55 MB in all.
 The PC needs network boot enabled in its firmware settings, with Secure Boot off,
 and a wired interface its firmware can boot from.
 
-Nothing a network-booted machine writes survives it: the data volume is a RAM
-disk too.
+The data volume served as a RAM disk is a scratch home, and nothing written to
+it survives the machine stopping. `--command-line "home=desktopfs:…"` names a
+persistent home instead, on a USB stick or a disk partition; see
+[a persistent home](../services/storage.md#a-persistent-home). A copy of the same
+build's system volume on an attached disk is not a conflict: the namespace uses
+the RAM disk and lists the other under `/Volumes`.
 
 ## The ARM boards
 

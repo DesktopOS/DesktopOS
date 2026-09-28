@@ -9,6 +9,7 @@
     tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py system    test --disk /dev/disk4           the system volume and boot files, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
+    tools/deploy.py home      test --disk /dev/disk4           give the data volume a new identity and make it /Home
     tools/deploy.py log       test --disk /dev/disk4           what the loader and the system said on the last boot
                                                                (the system's only after a boot with keeplog=1)
     tools/deploy.py log       test --disk /dev/disk4 --previous  the system's log from the boot before
@@ -26,7 +27,12 @@ it was built with by its seal.
 `write`, `update`, and `system` also accept `--command-line` to set boot arguments before
 ejecting. See library/commandline.md for command-line defaults and overrides.
 
-Only `write` writes the home volume, so /Home survives a refresh."""
+Only `write` writes the home volume, so /Home survives a refresh.
+
+A stick's data volume is its own, not the build's: `write` gives it a new identity and puts home= naming it on the
+stick's command line, so the stick's /Home is its data volume whatever else is attached, and a network boot can name it
+the same way. `home` does that to a stick written before, keeping what is on it. Setting the command line keeps an
+existing home= unless the new line names one. See services/storage.md for how /Home is chosen."""
 
 from __future__ import annotations
 
@@ -37,12 +43,15 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from desktopfs import BLOCK_SIZE, with_identity
 from mkdesktopfs import Volume
 from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
 
@@ -319,9 +328,65 @@ def put(point: str, path: str, content: bytes) -> None:
         os.remove(sidecar)
 
 
+def read_command_line(point: str) -> str:
+    path = os.path.join(point, COMMAND_LINE_PATH)
+    if not os.path.exists(path):
+        return ""
+
+    with open(path, encoding="utf-8", errors="replace") as source:
+        return source.read().strip()
+
+
+def with_home(line: str, home: str | None) -> str:
+    """`line` with home= set to `home`, or with no home= at all when it is None."""
+    words = [word for word in line.split() if not word.startswith("home=")]
+    return " ".join(words + ([f"home={home}"] if home else []))
+
+
 def put_command_line(point: str, line: str) -> None:
+    """Sets the stick's kernel command line, keeping its home= unless `line` names one.
+
+    The home= a stick carries names its own data volume, which no build or image knows, so replacing the rest of the
+    line must not lose it.
+    """
+    if not any(word.startswith("home=") for word in line.split()):
+        kept = [word for word in read_command_line(point).split() if word.startswith("home=")]
+        line = " ".join(line.split() + kept[-1:])
+
     put(point, COMMAND_LINE_PATH, (line + "\n").encode())
     print(f"deploy: the kernel command line is now {line!r}. See library/commandline.md.")
+
+
+def renew_home(identifier: str, entry: dict) -> str:
+    """Gives the stick's data volume a new UUID and returns its identity as home= names it.
+
+    Only the superblock changes, so what the volume holds is kept. The disk must be offline.
+    """
+    block = entry["offset"] // BLOCK_SIZE
+    result = subprocess.run(
+        ["sudo", "dd", f"if={raw(identifier)}", f"bs={BLOCK_SIZE}", f"iseek={block}", "count=1"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or len(result.stdout) != BLOCK_SIZE:
+        raise SystemExit("deploy: reading the data volume failed:\n" + result.stderr.decode(errors="replace"))
+
+    identity = uuid.uuid4()
+    try:
+        renamed = with_identity(result.stdout, identity.bytes)
+    except ValueError as error:
+        raise SystemExit(f"deploy: the {entry['label']} partition is {error}.") from None
+
+    with tempfile.NamedTemporaryFile() as held:
+        held.write(renamed)
+        held.flush()
+        subprocess.run(
+            ["sudo", "dd", f"if={held.name}", f"of={raw(identifier)}", f"bs={BLOCK_SIZE}", f"oseek={block}", "count=1"],
+            capture_output=True,
+            check=True,
+        )
+
+    return f"desktopfs:{identity}"
 
 
 def image_esp_file(image: str, path: str) -> bytes:
@@ -393,7 +458,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "action",
-        choices=("list", "write", "update", "system", "boot-args", "log"),
+        choices=("list", "write", "update", "system", "boot-args", "home", "log"),
         help="what to do; see the description",
     )
     parser.add_argument("mode", nargs="?", choices=MODES, help="which build to write; required")
@@ -446,9 +511,12 @@ def main() -> int:
         quiesce(identifier)
         copy_region(image, 0, raw(identifier), 0, size)
         subprocess.run(["sync"], check=False)
-        if options.command_line is not None:
-            with esp(identifier) as point:
-                put_command_line(point, options.command_line)
+        quiesce(identifier)
+        home = renew_home(identifier, partition(directory, "desktopfs", "Data"))
+        subprocess.run(["sync"], check=False)
+        with esp(identifier) as point:
+            line = read_command_line(point) if options.command_line is None else options.command_line
+            put_command_line(point, with_home(line, home))
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print("deploy: written and ejected.")
         return 0
@@ -457,11 +525,12 @@ def main() -> int:
         # No confirmation: this replaces boot files on the existing EFI partition. Read sources before mounting the
         # stick, so a missing source leaves it untouched. Explicit boot arguments take precedence over a saved image.
         sources = []
+        arguments_from_image = bool(options.image) and options.command_line is None
         if options.image:
             for esp_path, _source in ESP_FILES:
                 sources.append((esp_path, image_esp_file(image, esp_path)))
-            if options.command_line is None:
-                sources.append((COMMAND_LINE_PATH, image_esp_file(image, COMMAND_LINE_PATH)))
+            if arguments_from_image:
+                options.command_line = image_esp_file(image, COMMAND_LINE_PATH).decode(errors="replace").strip()
         else:
             for esp_path, source in ESP_FILES:
                 local = os.path.join(directory, source)
@@ -480,7 +549,7 @@ def main() -> int:
 
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if options.image:
-            what = "boot files and boot arguments" if options.command_line is None else "boot files"
+            what = "boot files and boot arguments" if arguments_from_image else "boot files"
             print(f"deploy: {what} are from {image}.")
         else:
             print("deploy: the loader, kernel and boot archive are from the selected build.")
@@ -502,6 +571,19 @@ def main() -> int:
                 put_command_line(point, options.command_line)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print(f"deploy: {entry['label']} is this build's; /Home is untouched.")
+        return 0
+
+    if options.action == "home":
+        entry = partition(directory, "desktopfs", "Data")
+        confirm(info, f"give the {entry['label']} partition a new identity and make it /Home", options.yes)
+        quiesce(identifier)
+        home = renew_home(identifier, entry)
+        subprocess.run(["sync"], check=False)
+        with esp(identifier) as point:
+            put_command_line(point, with_home(read_command_line(point), home))
+
+        subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
+        print(f"deploy: {entry['label']} is now {home}; a network boot names it with home={home}.")
         return 0
 
     if options.action == "log":

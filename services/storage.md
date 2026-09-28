@@ -206,6 +206,37 @@ boot command line names another, or none (see
   on it fail with `kCanceled`, and a later volume with the home identity
   establishes `/Home` again.
 
+### A persistent home
+
+The build's data volume has the same UUID in every build and on every medium
+made from one, including a network boot's RAM disk, so it serves as a scratch
+home and not as one to keep. A home meant to last is a volume with an identity
+of its own, named with `home=`:
+
+- **A USB stick.** `tools/deploy.py write` gives the stick's data volume a new
+  UUID and writes `home=` naming it to the stick's command line; `tools/deploy.py
+  home` does the same to a stick written before, keeping its contents. Changing
+  the stick's command line with `deploy.py` keeps its `home=`.
+- **A partition of a disk**, such as one beside Linux on the internal SSD. Create
+  an empty partition of any type with the partitioning tool of your choice, then
+  format it from a checkout of this tree, which needs only Python 3:
+
+  ```sh
+  sudo python3 tools/mkdesktopfs.py --output /dev/nvme0n1p5 --label Data --uuid random
+  ```
+
+  This writes only what an empty volume uses and prints the identity, such as
+  `desktopfs:1b4e28ba-2fa1-11d2-883f-0016d3cca427`. The partition must be on a
+  disk with 512-byte logical sectors, which is the only kind whose partition
+  table Volumes reads, and behind a controller the system has a driver for:
+  SATA through AHCI, USB storage, or virtio. There is no NVMe driver yet.
+
+A network boot names either with `tools/netboot.py serve production
+--command-line "home=desktopfs:…"`; see
+[kernel/boot.md](../kernel/boot.md#network-boot). The home is formatted for
+this build's desktopfs version, and a later version refuses it until it is
+formatted again.
+
 ## Block cache and removable media
 
 `library/filesystem` caches small `Reader::read` requests for repeated metadata

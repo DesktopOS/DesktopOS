@@ -63,6 +63,7 @@ OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
 # magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum, and the volume's
 # digest as built (all zeros if unsealed).
 SUPERBLOCK = struct.Struct("<8sIIQ16s64sIIQ32s")
+SUPERBLOCK_UUID_OFFSET = 24
 SUPERBLOCK_CHECKSUM_OFFSET = 112
 DIGEST_SIZE = 32
 SUPERBLOCK_DIGEST_OFFSET = 120
@@ -224,3 +225,22 @@ def levels_for(blocks: int) -> int:
 def record_length(name: bytes) -> int:
     """Directory records are 8-byte aligned so scanning them is cheap."""
     return (DIRECTORY_RECORD_SIZE + len(name) + 7) & ~7
+
+
+def with_identity(superblock: bytes, identity: bytes) -> bytes:
+    """A superblock giving its volume another UUID, with its checksum recomputed.
+
+    The UUID appears nowhere else on the volume, so this renames it. A sealed volume is refused: its digest covers the
+    superblock, so the renamed volume would no longer match it.
+    """
+    if superblock[:8] != MAGIC:
+        raise ValueError("not a desktopfs volume")
+    if any(superblock[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE]):
+        raise ValueError("a sealed volume cannot be renamed")
+
+    renamed = bytearray(superblock[:BLOCK_SIZE])
+    renamed[SUPERBLOCK_UUID_OFFSET : SUPERBLOCK_UUID_OFFSET + 16] = identity
+    renamed[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
+    digest = checksum(bytes(renamed))
+    renamed[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+    return bytes(renamed)
