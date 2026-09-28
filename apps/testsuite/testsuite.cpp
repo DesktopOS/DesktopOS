@@ -15470,6 +15470,235 @@ static desktop::base::Async<bool> heldBlockCanceled(HeldBlock &held) {
   co_return !response.ok() && response.status() == desktop::SystemCallError::kCanceled;
 }
 
+// Whether the VFS has a volume mounted from `source`, asked until it says `wanted` or about ten
+// seconds pass: the VFS learns of membership changes from its own watch, after the partition layer
+// has already answered.
+static desktop::base::Async<bool> awaitMounted(desktop::rpc::Vfs::Client &vfs,
+                                               const std::string &source, bool wanted) {
+  timespec pause{0, 50 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 200; ++attempt) {
+    auto listed = co_await vfs.mountsRequest().send();
+    if (!listed.ok()) {
+      co_return false;
+    }
+
+    auto found = false;
+    for (auto mount : listed.results().getMounts()) {
+      found = found || (source == mount.getSource().cStr());
+    }
+    if (found == wanted) {
+      co_return true;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  co_return false;
+}
+
+// What the partition layer says of where each partition is, and a claim of the EFI system
+// partition: it leaves the membership and the VFS while held, cancels channels opened before it,
+// and returns under a new name when released. The build's boot disk has one, named for its FAT
+// label; a network boot has none, and the claim is then not tried.
+static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
+                                             desktop::rpc::VolumeRegistry::Client &volumes,
+                                             desktop::rpc::Vfs::Client &vfs, int &failures) {
+  constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+
+  auto listed = co_await volumes.listRequest().send();
+  if (!listed.ok()) {
+    debugf("  listing volumes failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto names = copyNames(listed.results().getVolumes());
+  std::string esp;
+  std::string espGuid;
+  for (const auto &name : names) {
+    auto request = volumes.describeRequest();
+    request.setName(name.c_str());
+    auto described = co_await request.send();
+    if (!described.ok()) {
+      debugf("  describing %s failed with %ld.\n", name.c_str(),
+             static_cast<long>(described.status()));
+      ++failures;
+      continue;
+    }
+
+    auto place = described.results().getDescription();
+    auto gpt = place.getScheme() == ::Scheme::GPT;
+    debugf("  %s: %s %s, %llu blocks at %llu, type %s%02x, \"%s\" %s\n", name.c_str(),
+           place.getDisk().cStr(), gpt ? "GPT" : "MBR",
+           static_cast<unsigned long long>(place.getBlockCount()),
+           static_cast<unsigned long long>(place.getFirstBlock()), place.getTypeGuid().cStr(),
+           place.getMbrType(), place.getName().cStr(), place.getUniqueGuid().cStr());
+
+    // A GUID is 36 characters in canonical form, and an MBR partition has a type byte instead.
+    auto consistent = std::string_view(place.getDisk().cStr()).starts_with("block/") &&
+                      place.getBlockCount() && place.getBlockSize() &&
+                      (gpt ? (place.getTypeGuid().size() == 36 &&
+                              place.getUniqueGuid().size() == 36 && !place.getMbrType())
+                           : (place.getMbrType() && !place.getTypeGuid().size()));
+    if (!consistent) {
+      debugf("  that description is not self-consistent.\n");
+      ++failures;
+    }
+
+    if (gpt && (place.getTypeGuid() == kEspType) && (place.getName() == "BOOT")) {
+      esp = name;
+      espGuid = place.getUniqueGuid().cStr();
+    }
+  }
+
+  if (esp.empty()) {
+    debugf("  no EFI system partition named BOOT, so no claim is tried.\n");
+    executor.stop();
+    co_return;
+  }
+
+  if (!co_await awaitMounted(vfs, esp, true)) {
+    debugf("  %s was never mounted to begin with.\n", esp.c_str());
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto held = co_await holdVolumes(executor, volumes, {esp});
+  auto claimRequest = volumes.claimRequest();
+  claimRequest.setName(esp.c_str());
+  auto claimed = co_await claimRequest.send();
+  if (held.size() != 1 || !claimed.ok()) {
+    debugf("  opening and claiming %s failed with %ld.\n", esp.c_str(),
+           static_cast<long>(claimed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  {
+    desktop::base::Channel channel(desktop::base::ChannelRef(claimed.handles.volume));
+    desktop::base::rpc::Client transport(executor, channel.handle(),
+                                         desktop::rpc::Block::kInterfaceId);
+    desktop::rpc::Block::Client block(transport);
+    transport.start();
+
+    if (!co_await heldBlockCanceled(held[0])) {
+      debugf("  a channel opened before the claim still answers.\n");
+      ++failures;
+    }
+
+    auto after = co_await volumes.listRequest().send();
+    auto gone = after.ok();
+    for (auto name : after.results().getVolumes()) {
+      gone = gone && (esp != name.cStr());
+    }
+    if (!gone) {
+      debugf("  %s is still listed while claimed.\n", esp.c_str());
+      ++failures;
+    }
+
+    if (!co_await awaitMounted(vfs, esp, false)) {
+      debugf("  the VFS kept %s mounted while it was claimed.\n", esp.c_str());
+      ++failures;
+    }
+
+    // The holder can read and write: block 0 back to itself, then a flush.
+    constexpr size_t kSize = 0x1000;
+    auto buffer = desktop::base::PagesetRef::create(kSize);
+    buffer.alloc(0, kSize);
+    auto readCopy = buffer.duplicate(desktop::PagesetRights::kAll);
+    auto read = block.readRequest();
+    read.setBlock(0);
+    read.setCount(1);
+    read.setOffset(0);
+    read.handles.buffer = readCopy.handle();
+    readCopy.release();
+    auto readAnswer = co_await read.send();
+
+    auto writeCopy = buffer.duplicate(desktop::PagesetRights::kAll);
+    auto write = block.writeRequest();
+    write.setBlock(0);
+    write.setCount(1);
+    write.setOffset(0);
+    write.handles.buffer = writeCopy.handle();
+    writeCopy.release();
+    auto writeAnswer = co_await write.send();
+    auto flushAnswer = co_await block.flushRequest().send();
+    if (!readAnswer.ok() || !writeAnswer.ok() || !flushAnswer.ok()) {
+      debugf("  the claim's own channel failed: read %ld, write %ld, flush %ld.\n",
+             static_cast<long>(readAnswer.status()), static_cast<long>(writeAnswer.status()),
+             static_cast<long>(flushAnswer.status()));
+      ++failures;
+    }
+
+    transport.stop();
+  }
+
+  // Released: the same partition under a name the VFS has not seen, mounted again.
+  std::string returned;
+  timespec pause{0, 50 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 200 && returned.empty(); ++attempt) {
+    auto after = co_await volumes.listRequest().send();
+    if (after.ok()) {
+      for (auto name : after.results().getVolumes()) {
+        auto request = volumes.describeRequest();
+        request.setName(name);
+        auto described = co_await request.send();
+        if (described.ok() && (described.results().getDescription().getUniqueGuid() == espGuid)) {
+          returned = name.cStr();
+        }
+      }
+    }
+    if (returned.empty()) {
+      nanosleep(&pause, nullptr);
+    }
+  }
+
+  debugf("  %s returned as %s.\n", esp.c_str(), returned.c_str());
+  if (returned.empty() || (returned == esp)) {
+    debugf("  a released partition has to come back under a new name.\n");
+    ++failures;
+  } else if (!co_await awaitMounted(vfs, returned, true)) {
+    debugf("  the VFS did not mount %s again.\n", returned.c_str());
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+static int useVolumeClaim() {
+  debugf("Describing and claiming partitions:\n");
+
+  desktop::ChannelHandle volumesChannel;
+  desktop::ChannelHandle vfsChannel;
+  if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
+      openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"volumes\" or \"vfs\" failed.\n");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client volumesTransport(executor, volumesChannel,
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(vfsTransport);
+
+  volumesTransport.start();
+  vfsTransport.start();
+  executor.spawn(volumeClaimCaller(executor, volumes, vfs, failures));
+  executor.run();
+
+  desktop::base::handleClose(volumesChannel);
+  desktop::base::handleClose(vfsChannel);
+  return failures;
+}
+
 static std::string usbMount(uint64_t *inode = nullptr) {
   auto directory = opendir("/Volumes");
   if (!directory) {
@@ -16497,6 +16726,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVolumes", useVolumes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useVolumeClaim", useVolumeClaim)) {
     return result;
   }
 

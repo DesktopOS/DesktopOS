@@ -18,6 +18,12 @@ This is a plan, not a description of the tree. What exists today is described in
 - The EFI loader reads its files from its own directory (see
   [boot.md](boot.md#the-pc)), so a copy in `\EFI\DesktopOS\` on a shared EFI
   system partition reads its own `Kernel` and `Boot.img`.
+- `VolumeRegistry.describe` reports each partition's disk and GPT type, unique
+  GUID and name, and `VolumeRegistry.claim` takes a partition away from the VFS
+  and every other holder while it is rewritten; see
+  [block cache and removable media](../services/storage.md#block-cache-and-removable-media).
+  Any program can reach either; restricting raw access to a right is a separate
+  gap.
 - A desktopfs volume may be smaller than its partition; only a partition smaller
   than the volume is refused (`DesktopFormat` in
   [desktopformat.cpp](../services/desktopfs/desktopformat.cpp)).
@@ -70,25 +76,6 @@ stick's ESP when booted from a stick, so installing from a stick works too.
 Handing the files from the loader to the kernel was the alternative. It needs
 new `BootInfo` fields, a kernel device and a service to serve them, and the loader
 would have to keep the kernel's file as well as placing it.
-
-## Volumes: partition identity and exclusive access
-
-- **`VolumeRegistry.describe`** reports, beside the medium, the disk a partition
-  is on, the partition scheme, and for GPT the partition's unique GUID, type GUID
-  and name. The installer finds slots by name and the ESP by type
-  (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`) on the same disk. The unique GUID is
-  what Linux shows as `PARTUUID`, so a slot can also be named explicitly.
-- **`VolumeRegistry.claim`** returns a Block channel for a partition and
-  withdraws the partition from the membership `watch` reports for as long as the
-  channel is open. The VFS sees it removed and withdraws its mount through the
-  surprise-removal path, so no filesystem is caching blocks that are being
-  rewritten beneath it (see
-  [block cache and removable media](../services/storage.md#block-cache-and-removable-media)).
-  Closing the channel restores it, and the VFS probes what was written.
-
-Any program can already open any partition for writing through
-`VolumeRegistry.open`; `claim` does not change that. Restricting raw access to a
-right is a separate gap.
 
 ## The installer
 
@@ -180,9 +167,7 @@ the RAM disk already wins.
 
 Each is tested and committed on its own.
 
-1. `VolumeRegistry.describe` reports partition identity, and `claim` withdraws a
-   partition while held. Suite tests for both.
-2. `ninja netboot` serves the boot partition as `RamDisk2.img`.
-3. `install --list`, then the write path, and the two-boot QEMU test.
-4. The laptop: `efibootmgr`, an install, and a boot from the SSD.
-5. Where the boot came from.
+1. `ninja netboot` serves the boot partition as `RamDisk2.img`.
+2. `install --list`, then the write path, and the two-boot QEMU test.
+3. The laptop: `efibootmgr`, an install, and a boot from the SSD.
+4. Where the boot came from.

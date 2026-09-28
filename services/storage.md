@@ -268,6 +268,15 @@ Volumes watches complete block-device membership snapshots. VFS watches volume
 snapshots, probes arrivals and names each one's mount point. Device, volume and
 namespace identities are monotonic within a boot.
 
+`VolumeRegistry.describe` reports where a partition is: its disk, scheme, first
+block and length, and for a GPT its type GUID, unique GUID (Linux's `PARTUUID`)
+and name. `VolumeRegistry.claim` hands out the only working channel to a partition
+for rewriting it whole: channels opened earlier fail with `kCanceled`, the
+partition leaves the membership, and the VFS withdraws its mount as it would a
+removed disk's. When that channel closes, the partition returns under a new name,
+so the VFS probes what was written rather than trusting what it cached. See
+[volume.capnp](volumes/volume.capnp).
+
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes
 are not sent to absent media. What removing the system or home volume does is

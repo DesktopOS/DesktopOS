@@ -79,8 +79,11 @@ constexpr size_t kGptEntryChecksumOffset = 88;
 // Within one entry. An all-zero type is an unused slot, as a zero type byte is in an MBR; most of
 // the array is unused, since it is sized once.
 constexpr size_t kGptTypeSize = 16;
+constexpr size_t kGptUniqueOffset = 16;
 constexpr size_t kGptFirstBlockOffset = 32;
 constexpr size_t kGptLastBlockOffset = 40;
+constexpr size_t kGptNameOffset = 56;
+constexpr size_t kGptNameUnits = 36;
 
 // The layout accepted, which every partitioning tool writes: 128 entries of 128 bytes after the
 // header. The bound keeps the read below fixed in size.
@@ -114,6 +117,48 @@ uint64_t readLittle64(const uint8_t *from) {
          (static_cast<uint64_t>(readLittle(from + 4)) << 32);
 }
 
+// A GUID as a GPT stores it, in the canonical lowercase form Linux prints: the first three fields
+// are little-endian on disk and the last two are bytes in order.
+std::string guidText(const uint8_t *guid) {
+  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (unsigned at = 0; at < 16; ++at) {
+    if (at == 4 || at == 6 || at == 8 || at == 10) {
+      text += '-';
+    }
+    text += kDigits[guid[kOrder[at]] >> 4];
+    text += kDigits[guid[kOrder[at]] & 0xf];
+  }
+  return text;
+}
+
+// A GPT partition name, UTF-16LE up to its first NUL, as UTF-8. A unit that is half of a surrogate
+// pair becomes U+FFFD, since partitioning tools do not write characters outside the first plane.
+std::string gptName(const uint8_t *from) {
+  std::string text;
+  for (size_t at = 0; at < kGptNameUnits; ++at) {
+    uint32_t unit = from[2 * at] | static_cast<uint32_t>(from[2 * at + 1]) << 8;
+    if (!unit) {
+      break;
+    }
+    if (unit >= 0xd800 && unit < 0xe000) {
+      unit = 0xfffd;
+    }
+    if (unit < 0x80) {
+      text += static_cast<char>(unit);
+    } else if (unit < 0x800) {
+      text += static_cast<char>(0xc0 | unit >> 6);
+      text += static_cast<char>(0x80 | (unit & 0x3f));
+    } else {
+      text += static_cast<char>(0xe0 | unit >> 12);
+      text += static_cast<char>(0x80 | ((unit >> 6) & 0x3f));
+      text += static_cast<char>(0x80 | (unit & 0x3f));
+    }
+  }
+  return text;
+}
+
 // The standard CRC-32 a GPT uses for its header and entry array, computed bitwise: it covers 17 KiB
 // once per disk at boot, so a lookup table would cost more than it saves.
 uint32_t checksum(const uint8_t *from, size_t size) {
@@ -142,17 +187,23 @@ struct Disk {
   bool active = true;
 };
 
-// One partition, served as a Block.
+// One channel's access to a partition, which a claim revokes from every channel but its own.
+struct Access {
+  bool revoked = false;
+};
+
+// One partition as one channel sees it, served as a Block.
 //
 // Every method forwards to the underlying disk with the partition's first block added. The bounds
 // check matters: a holder of this effectively holds the disk's channel, and the offset is all that
 // confines it to the partition.
 class Volume : public rpc::Block::Service {
 public:
-  Volume(Disk &disk, uint64_t first, uint64_t count) : disk_(disk), first_(first), count_(count) {}
+  Volume(Disk &disk, uint64_t first, uint64_t count, std::shared_ptr<const Access> access)
+      : disk_(disk), first_(first), count_(count), access_(std::move(access)) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    if (!disk_.active) {
+    if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -172,7 +223,7 @@ public:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
-    if (!disk_.active) {
+    if (!usable()) {
       base::handleClose(buffer);
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -191,7 +242,7 @@ public:
     request.handles.buffer = buffer;
 
     auto answer = co_await request.send();
-    if (!disk_.active) {
+    if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -210,7 +261,7 @@ public:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
-    if (!disk_.active) {
+    if (!usable()) {
       base::handleClose(buffer);
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -229,7 +280,7 @@ public:
     request.handles.buffer = buffer;
 
     auto answer = co_await request.send();
-    if (!disk_.active) {
+    if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -249,13 +300,13 @@ public:
   // and grants no control, and the alternative, refusing to flush partitioned disks, would leave no
   // volume able to guarantee ordering.
   base::rpc::Handled flush(FlushContext context) override {
-    if (!disk_.active) {
+    if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
     auto answer = co_await disk_.block->flushRequest().send();
-    if (!disk_.active) {
+    if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -269,6 +320,8 @@ public:
   }
 
 private:
+  bool usable() const { return disk_.active && !access_->revoked; }
+
   // Subtraction rather than `block + count <= count_`, since that sum could overflow and make a
   // request past the end appear to fit.
   bool within(uint64_t block, uint32_t count) const {
@@ -278,6 +331,7 @@ private:
   Disk &disk_;
   uint64_t first_;
   uint64_t count_;
+  std::shared_ptr<const Access> access_;
 };
 
 class Registry : public rpc::VolumeRegistry::Service {
@@ -338,7 +392,7 @@ public:
   base::rpc::Handled list(ListContext context) override {
     std::vector<const Named *> active;
     for (const auto &volume : volumes_) {
-      if (volume.active) {
+      if (volume.listed()) {
         active.push_back(&volume);
       }
     }
@@ -355,47 +409,63 @@ public:
   base::rpc::Handled open(OpenContext context) override {
     std::string wanted = context.params().getName().cStr();
 
-    Named *named = nullptr;
-    for (auto &candidate : volumes_) {
-      if (candidate.active && (candidate.name == wanted)) {
-        named = &candidate;
-        break;
-      }
-    }
-
     // Not logged: a file system is asked about every source, including ones that are not volumes,
     // and answers by trying to open it, so unknown names are normal.
+    auto *named = find(wanted);
     if (!named) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
-    // tells a driver about a caller, the partition layer replies itself.
-    auto pair = base::Channel::create();
-    auto server =
-        std::make_unique<rpc::Block::Server>(executor_, pair.second.handle(), *named->volume);
-    server->start();
-
-    servers_.push_back(std::move(server));
-    held_.push_back(std::move(pair.second));
-
-    context.handles.volume = pair.first.release();
+    auto access = std::make_shared<Access>();
+    named->opened.push_back(access);
+    context.handles.volume = serve(*named, std::move(access), nullptr);
     context.reply();
     co_return;
   }
 
   base::rpc::Handled describe(DescribeContext context) override {
-    std::string wanted = context.params().getName().cStr();
-    for (const auto &volume : volumes_) {
-      if (volume.active && (volume.name == wanted)) {
-        context.results().setMedium(volume.disk->medium);
-        context.reply();
-        co_return;
-      }
+    auto *named = find(context.params().getName().cStr());
+    if (!named) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
     }
 
-    context.fail(SystemCallError::kNotFound);
+    auto into = context.results().initDescription();
+    into.setMedium(named->disk->medium);
+    into.setDisk(named->disk->name.c_str());
+    into.setScheme(named->place.scheme);
+    into.setFirstBlock(named->place.first);
+    into.setBlockCount(named->place.count);
+    into.setBlockSize(named->disk->blockSize);
+    into.setMbrType(named->place.mbrType);
+    into.setTypeGuid(named->place.typeGuid.c_str());
+    into.setUniqueGuid(named->place.uniqueGuid.c_str());
+    into.setName(named->place.name.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled claim(ClaimContext context) override {
+    auto *named = find(context.params().getName().cStr());
+    if (!named) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Every channel opened so far fails from here on, so whatever was using the partition cannot
+    // write to it behind the holder, and the partition leaves the membership so the VFS withdraws
+    // its mount.
+    for (auto &access : named->opened) {
+      access->revoked = true;
+    }
+    named->opened.clear();
+    named->claimed = std::make_shared<Access>();
+    membershipChanged();
+    desktop::base::logInfo("%s was claimed.", named->name.c_str());
+
+    context.handles.volume = serve(*named, named->claimed, named);
+    context.reply();
     co_return;
   }
 
@@ -409,7 +479,7 @@ public:
 
     std::vector<const Named *> active;
     for (const auto &volume : volumes_) {
-      if (volume.active) {
+      if (volume.listed()) {
         active.push_back(&volume);
       }
     }
@@ -425,12 +495,89 @@ public:
   }
 
 private:
+  // Where a partition is, as its table describes it.
+  struct Place {
+    ::Scheme scheme = ::Scheme::MBR;
+    uint64_t first = 0;
+    uint64_t count = 0;
+    uint8_t mbrType = 0;
+    std::string typeGuid;
+    std::string uniqueGuid;
+    std::string name;
+  };
+
   struct Named {
     std::string name;
-    std::unique_ptr<Volume> volume;
+    Place place;
     Disk *disk = nullptr;
     bool active = true;
+
+    // Every channel open on it, to revoke when it is claimed, and the claim's own while held.
+    std::vector<std::shared_ptr<Access>> opened;
+    std::shared_ptr<Access> claimed;
+
+    bool listed() const { return active && !claimed; }
   };
+
+  // A partition that can be opened, described or claimed by its name. Stable while the executor
+  // does not suspend: volumes_ does not grow inside a handler, since only discovery calls take.
+  Named *find(const std::string &wanted) {
+    for (auto &candidate : volumes_) {
+      if (candidate.listed() && (candidate.name == wanted)) {
+        return &candidate;
+      }
+    }
+    return nullptr;
+  }
+
+  // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
+  // tells a driver about a caller, the partition layer replies itself. `claimed` is set for a
+  // claim, whose end returns the partition.
+  ChannelHandle serve(Named &named, std::shared_ptr<Access> access, Named *claimed) {
+    auto pair = base::Channel::create();
+    auto channel = std::make_unique<Served>();
+    channel->registry = this;
+    channel->volume = std::make_unique<Volume>(*named.disk, named.place.first, named.place.count,
+                                               std::move(access));
+    channel->server =
+        std::make_unique<rpc::Block::Server>(executor_, pair.second.handle(), *channel->volume);
+    channel->end = std::move(pair.second);
+    if (claimed) {
+      channel->claimed = claimed->claimed;
+      channel->server->onEnded(&Registry::claimEnded, channel.get());
+    }
+    channel->server->start();
+    channels_.push_back(std::move(channel));
+    return pair.first.release();
+  }
+
+  // One served channel. Kept for the life of the process, as the servers always were: a Block
+  // server's loop can outlive its channel, and nothing is gained by collecting them.
+  struct Served {
+    Registry *registry = nullptr;
+    std::unique_ptr<Volume> volume;
+    std::unique_ptr<rpc::Block::Server> server;
+    base::Channel end;
+    std::shared_ptr<Access> claimed;
+  };
+
+  // A claim's channel closed: the partition returns under a new name, so a watcher that never saw
+  // it leave still sees a partition it has not probed.
+  static void claimEnded(void *state) {
+    auto &channel = *static_cast<Served *>(state);
+    auto &registry = *channel.registry;
+    channel.claimed->revoked = true;
+    for (auto &named : registry.volumes_) {
+      if (named.claimed == channel.claimed) {
+        named.claimed.reset();
+        auto previous = named.name;
+        named.name = "volume/" + std::to_string(registry.nextVolumeIndex_++);
+        desktop::base::logInfo("%s was released and is now %s.", previous.c_str(),
+                               named.name.c_str());
+        registry.membershipChanged();
+      }
+    }
+  }
 
   base::Async<bool> scanDisk(std::string name) {
     auto openRequest = devices_->openRequest();
@@ -566,7 +713,9 @@ private:
 
   // Adds one volume after checking its bounds against the disk. `where` says which table and slot
   // it came from, for the log line recording how the disk was read.
-  void take(Disk &disk, uint64_t first, uint64_t count, const char *where, unsigned index) {
+  void take(Disk &disk, Place place, const char *where, unsigned index) {
+    auto first = place.first;
+    auto count = place.count;
     // A partition table is disk-supplied data, so it is checked rather than trusted. An entry
     // extending past the device would otherwise become a volume whose bounds check accepts blocks
     // the device lacks.
@@ -581,8 +730,7 @@ private:
                            where, index, static_cast<unsigned long long>(count),
                            static_cast<unsigned long long>(first));
 
-    volumes_.push_back(
-        {std::move(name), std::make_unique<Volume>(disk, first, count), &disk, true});
+    volumes_.push_back({std::move(name), std::move(place), &disk, true, {}, {}});
     membershipChanged();
   }
 
@@ -672,9 +820,17 @@ private:
         continue;
       }
 
-      auto first = readLittle64(entry + kGptFirstBlockOffset);
+      Place place;
+      place.scheme = ::Scheme::GPT;
+      place.first = readLittle64(entry + kGptFirstBlockOffset);
       auto last = readLittle64(entry + kGptLastBlockOffset);
-      take(disk, first, last < first ? 0 : last - first + 1, "partition", index);
+      place.count = last < place.first ? 0 : last - place.first + 1;
+      place.typeGuid = guidText(entry);
+      place.uniqueGuid = guidText(entry + kGptUniqueOffset);
+      if (entrySize >= kGptNameOffset + 2 * kGptNameUnits) {
+        place.name = gptName(entry + kGptNameOffset);
+      }
+      take(disk, std::move(place), "partition", index);
     }
   }
 
@@ -699,8 +855,11 @@ private:
 
       desktop::base::logDebug("%s record entry %u is of type %02x.", disk.name.c_str(), index,
                               entry[kTypeOffset]);
-      take(disk, readLittle(entry + kFirstBlockOffset), readLittle(entry + kBlockCountOffset),
-           "record entry", index);
+      Place place;
+      place.first = readLittle(entry + kFirstBlockOffset);
+      place.count = readLittle(entry + kBlockCountOffset);
+      place.mbrType = entry[kTypeOffset];
+      take(disk, std::move(place), "record entry", index);
     }
   }
 
@@ -711,8 +870,7 @@ private:
   std::unique_ptr<rpc::DeviceRegistry::Client> devices_;
   std::vector<std::unique_ptr<Disk>> disks_;
   std::vector<Named> volumes_;
-  std::vector<std::unique_ptr<rpc::Block::Server>> servers_;
-  std::vector<base::Channel> held_;
+  std::vector<std::unique_ptr<Served>> channels_;
   std::vector<base::Channel> volumeWaiters_;
   uint64_t deviceGeneration_ = 0;
   uint64_t generation_ = 1;

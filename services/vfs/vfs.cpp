@@ -1056,7 +1056,7 @@ private:
     request.setName(name.c_str());
 
     auto described = co_await request.send();
-    co_return described.ok() ? described.results().getMedium() : ::Medium::UNKNOWN;
+    co_return described.ok() ? described.results().getDescription().getMedium() : ::Medium::UNKNOWN;
   }
 
   // What a mount point name says a volume is on, when volumes share a label. An NVMe device is
