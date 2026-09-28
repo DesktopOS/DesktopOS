@@ -88,26 +88,15 @@ template <typename Emit> void writeRegister(Emit &&emit, bool pfp, uint32_t reg,
   emit(value);
 }
 
-// WAIT_REG_MEM's function "equal", its memory space and its engine select for the PFP.
+// WAIT_REG_MEM's function "equal", its memory space, its operation that writes one register before
+// waiting on another, and its engine select for the PFP.
 inline constexpr uint32_t kWaitEqual = 3;
 inline constexpr uint32_t kWaitMemory = 1u << 4;
+inline constexpr uint32_t kWaitWriteFirst = 1u << 6;
 inline constexpr uint32_t kWaitEnginePfp = 1u << 8;
 // Poll intervals, as amdgpu gives them for a register and a fence.
 inline constexpr uint32_t kWaitRegisterInterval = 0x20;
 inline constexpr uint32_t kWaitMemoryInterval = 4;
-
-// gfx_v9_0_ring_emit_reg_wait: waits until the register at dword index `reg`, masked, equals
-// `value`.
-template <typename Emit>
-void waitRegister(Emit &&emit, uint32_t reg, uint32_t value, uint32_t mask) {
-  emit(packet3(kOpWaitRegMem, 5));
-  emit(kWaitEqual);
-  emit(reg);
-  emit(0);
-  emit(value);
-  emit(mask);
-  emit(kWaitRegisterInterval);
-}
 
 // gfx_v9_0_ring_emit_pipeline_sync: waits until the ring's fence at `address` reads `value`, that
 // is, until everything submitted before has completed. The graphics ring waits in the PFP.
@@ -136,14 +125,22 @@ struct VmFlush {
 
 // gfx_v9_0_ring_emit_vm_flush through gmc_v9_0_emit_flush_gpu_tlb on the GFXHUB, which needs no
 // invalidation semaphore: the table base written again, then an invalidation requested and its
-// acknowledgement awaited. amdgpu writes and waits in one WAIT_REG_MEM only with firmware it has
-// checked; the separate write and wait it falls back to work with any. The graphics ring then has
-// the PFP wait for the ME, so it fetches nothing through the old translations.
+// acknowledgement awaited, both in one WAIT_REG_MEM, as amdgpu does once its firmware is new enough
+// (gfx_v9_0_check_fw_write_wait; see kWriteWaitFirmware in amdgpu.cpp). amdgpu's fallback of a
+// separate write and wait does not work on this GFXHUB: the acknowledgement read right after the
+// request can be the last invalidation's, and on Picasso the next packets then ran through the old
+// translations. The graphics ring then has the PFP wait for the ME, so it fetches nothing through
+// them either.
 template <typename Emit> void vmFlush(Emit &&emit, bool graphics, const VmFlush &flush) {
   writeRegister(emit, graphics, flush.tableBaseLo, static_cast<uint32_t>(flush.tableBase));
   writeRegister(emit, graphics, flush.tableBaseHi, static_cast<uint32_t>(flush.tableBase >> 32));
-  writeRegister(emit, graphics, flush.request, flush.requestValue);
-  waitRegister(emit, flush.acknowledge, 1u << flush.vmid, 1u << flush.vmid);
+  emit(packet3(kOpWaitRegMem, 5));
+  emit(kWaitEqual | kWaitWriteFirst | (graphics ? kWaitEnginePfp : 0));
+  emit(flush.request);
+  emit(flush.acknowledge);
+  emit(flush.requestValue);
+  emit(1u << flush.vmid);
+  emit(kWaitRegisterInterval);
   if (graphics) {
     emit(packet3(kOpPfpSyncMe, 0));
     emit(0);

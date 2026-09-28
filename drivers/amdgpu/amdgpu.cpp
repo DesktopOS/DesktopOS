@@ -169,6 +169,16 @@ constexpr SystemPage kSystemPages[] = {
     {"UC", PageTables::kSystemUncachedReadWrite, true},
 };
 
+// The firmware gfx_v9_0_check_fw_write_wait requires on Raven and Picasso before it has the rings
+// write and wait in one WAIT_REG_MEM, which their VM flushes need (see pm4::vmFlush): at least
+// these versions, each with a feature version of at least kWriteWaitFeature.
+struct FirmwareMinimum {
+  const char *name;
+  uint32_t version;
+};
+constexpr FirmwareMinimum kWriteWaitFirmware[] = {{"me", 0x9c}, {"pfp", 0xb1}, {"mec", 0x192}};
+constexpr uint32_t kWriteWaitFeature = 42;
+
 // The invalidation engines amdgpu's allocation gives the graphics ring and the first compute ring
 // on the GFXHUB.
 constexpr uint32_t kGfxInvalidationEngine = 0;
@@ -264,6 +274,7 @@ constexpr uint32_t kFwTypeRlcRestoreListCntl = 22;
 // Header offsets past amdgpu_ucode.h's common header: gfx_firmware_header_v1_0's jump table, in
 // dwords from the image, and rlc_firmware_header_v2_1's three save/restore lists, in bytes from the
 // file's start.
+constexpr size_t kCpFeatureVersion = 32;
 constexpr size_t kCpJumpTableOffset = 36;
 constexpr size_t kCpJumpTableSize = 40;
 constexpr size_t kRlcListCntlSize = 116;
@@ -1108,6 +1119,17 @@ private:
   // progress page reports it and the value is in the page the address maps to now and not the
   // other. False, after a report, if a round does not.
   base::Async<bool> checkSubmissions() {
+    for (const auto &minimum : kWriteWaitFirmware) {
+      const auto *file = findFirmware(minimum.name);
+      auto feature = file ? file->word(kCpFeatureVersion) : 0;
+      if (!file || (file->version() < minimum.version) || (feature < kWriteWaitFeature)) {
+        base::logError("Not checking submissions: the %s firmware (%x, feature %u) cannot flush a "
+                       "VMID from a ring.",
+                       minimum.name, file ? file->version() : 0, feature);
+        co_return false;
+      }
+    }
+
     auto &context = *context_;
     using Heap = Buffer::Heap;
     auto *indirect = context.allocate(Heap::kVram, kPspPage);

@@ -122,6 +122,9 @@ void MemoryHub::disableContext(uint32_t vmid) {
 
 bool MemoryHub::flush(uint32_t vmid) {
   mmio_.write(registers_.invalidateReq, kInvalidateAllLevels | (1u << vmid));
+  // gmc_v9_0_flush_gpu_tlb's dummy read: before GC 9.4.2, the GFXHUB's acknowledgement can still
+  // be the last invalidation's until the request has been read back.
+  (void)mmio_.read(registers_.invalidateReq);
   auto deadline = std::chrono::steady_clock::now() + kFlushTimeout;
   do {
     if (mmio_.read(registers_.invalidateAck) & (1u << vmid)) {

@@ -160,7 +160,9 @@ in a translated address space. On binding it:
     page tables waits for its own earlier work and flushes the VMID itself, as
     `gfx_v9_0_ring_emit_vm_flush` does, with the invalidation engine amdgpu gives that
     ring (0 for the graphics ring, 1 for the compute queue; the driver's own flushes use
-    17). The address is remapped to a second frame buffer page before the third round
+    17). The request and the wait for its acknowledgement are one `WAIT_REG_MEM`, which
+    needs the CP firmware versions amdgpu checks for; the check does not run without
+    them. The address is remapped to a second frame buffer page before the third round
     and back before the fourth, with no flush from the driver, so a stale translation
     would put the value in the wrong page. The fifth round, on the compute queue again,
     has nothing to flush; in the sixth the graphics ring flushes, since the compute
@@ -367,6 +369,18 @@ of the fence that follows their work. With commit `ebabafc4`, both NC fences rea
 once the queue had written a following fence to heap memory, and the UC fence read back
 at its interrupt; each interrupt arrived 38 us after submission, and no fault was
 latched.
+
+With commit `e444bf95`, the graphics ring and the compute queue each ran an indirect
+buffer in VMID 1 whose value landed, and the progress page reported both (55 and 98 us
+from submission). After the target address was remapped to another page, the graphics
+ring's next buffer, run after the ring's own VM flush, still wrote to the old page. That
+flush requested the invalidation with one `WRITE_DATA` and awaited it with a separate
+`WAIT_REG_MEM`, amdgpu's fallback for old firmware. On GFX 9 before 9.4.2 the GFXHUB's
+acknowledgement read just after a request can still be the previous invalidation's,
+which is why amdgpu's own register flush reads the request back before polling. The
+laptop's CP firmware (ME `a7`, PFP `c3`, MEC `1d8`, each feature version 54) is new
+enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead, which the next
+build uses.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
